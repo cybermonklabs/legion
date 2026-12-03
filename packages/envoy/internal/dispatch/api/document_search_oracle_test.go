@@ -150,9 +150,10 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // lateral's twenty-five lines are not copied into a place where they could only ever answer
 // null. The statements whose rows can carry covers are this release's own meaning ones, and
 // they are held against main's meaning statements as search_oracle_test.go freezes them, whose
-// page carries that lateral. The other is the text the headline is cut from, which the package
-// selects beside the headline for the snippet's reading (pmdoc.SearchSnippet); it is copied here
-// as the package writes it, a lateral the headline reads too, since its value is a row's own.
+// page carries that lateral. The other is the text the headline is cut from and its free sentinel
+// pair, which the package selects beside the headline for the snippet's reading
+// (pmdoc.SearchSnippet); both are copied here as the package writes them, laterals the headline
+// reads too, since their values are a row's own.
 func mainSearchPageAndTailSQL(legsSource string) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score
@@ -164,7 +165,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, null::text, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       %s
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -203,8 +204,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
- order by r.score desc, r.updated_at desc, r.id
-`, legsSource)
+%s order by r.score desc, r.updated_at desc, r.id
+`, legsSource, searchHeadlineSelectSQL, searchSentinelLateralSQL)
 }
 
 // mainSearchQOpener is main's searchQOpener, its own_key as the one-key array the legs above

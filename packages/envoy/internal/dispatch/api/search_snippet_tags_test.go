@@ -159,7 +159,7 @@ func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx,
 				`select ts_headline('english', search_text($1), websearch_to_tsquery('english', $2), $3),
 				        exists (select from ts_debug('english', search_text($1)) where alias = 'tag')`,
-				source, "zqai", headlineOptions).Scan(&headline, &tag); err != nil {
+				source, "zqai", headlineOptionsFor(markStart, markEnd)).Scan(&headline, &tag); err != nil {
 				t.Fatalf("cut the headline of %q: %v", source, err)
 			}
 			if tag != row.tag {
@@ -191,10 +191,10 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 	var headline string
 	if err := database.Pool.QueryRow(ctx,
 		`select ts_headline('english', search_text($1), websearch_to_tsquery('english', $2), $3)`,
-		source, "zqai", headlineOptions).Scan(&headline); err != nil {
+		source, "zqai", headlineOptionsFor(markStart, markEnd)).Scan(&headline); err != nil {
 		t.Fatalf("cut the headline of %q: %v", source, err)
 	}
-	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source)
+	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source, markStart, markEnd)
 	if err != nil {
 		t.Fatalf("query the headline row: %v", err)
 	}
@@ -216,5 +216,99 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 	}
 	if strings.Contains(string(tree), markStart) || strings.Contains(string(tree), markEnd) {
 		t.Errorf("a sentinel reached the snippet tree: %s", tree)
+	}
+}
+
+// A stored U+E000 or U+E001 inside a hit's window beside a tag is no match sentinel on the search
+// route: the statement picks a free private-use pair for that row, so both snippet and snippet_tree
+// keep the tag as written, keep the stored character intact, and mark only the match.
+func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
+	t.Parallel()
+	tail := strings.Repeat(" word", 25)
+	spec := "Keep note \uE000 beside <b>x</b> zqspec here" + tail
+	commentU0 := "Keep note \uE000 beside <b>x</b> zqnote here" + tail
+	commentU1 := "Keep note \uE001 beside <b>x</b> zqstop here" + tail
+
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "SENT", "Stored sentinel text", spec)
+	postComment := func(body string) string {
+		t.Helper()
+		resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": body}, "alice")
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("create comment: status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		return decodeBody[model.Comment](t, resp).ID
+	}
+	commentU0ID := postComment(commentU0)
+	commentU1ID := postComment(commentU1)
+
+	for _, hit := range []struct {
+		name, word, kind, id, stored string
+	}{
+		{"document holding U+E000", "zqspec", "document", issue.PrimaryArtifactID, "\uE000"},
+		{"comment holding U+E000", "zqnote", "comment", commentU0ID, "\uE000"},
+		{"comment holding U+E001", "zqstop", "comment", commentU1ID, "\uE001"},
+	} {
+		t.Run(hit.name, func(t *testing.T) {
+			body := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+hit.word, true))
+			result := searchResultOf(body, hit.kind, hit.id)
+			if result == nil {
+				t.Fatalf("results = %#v, want kind=%q id=%q", body.Results, hit.kind, hit.id)
+			}
+			for _, want := range []string{"&lt;b&gt;x&lt;/b&gt;", "<mark>" + hit.word + "</mark>", hit.stored} {
+				if !strings.Contains(result.Snippet, want) {
+					t.Errorf("snippet %q does not hold %q", result.Snippet, want)
+				}
+			}
+			if got := strings.Count(result.Snippet, "<mark>"); got != 1 {
+				t.Errorf("snippet %q holds %d <mark> tags, want 1", result.Snippet, got)
+			}
+			if got := strings.Count(result.Snippet, "</mark>"); got != 1 {
+				t.Errorf("snippet %q holds %d </mark> tags, want 1", result.Snippet, got)
+			}
+			tree := json.RawMessage(result.SnippetTree)
+			reading := readSnippetTree(t, tree)
+			if !strings.Contains(reading.text, "<b>x</b>") || !strings.Contains(reading.text, hit.stored) {
+				t.Errorf("snippet tree text %q lost the tag or stored %q: %s", reading.text, hit.stored, tree)
+			}
+			if highlighted := highlightedText(t, tree); !slices.Equal(highlighted, []string{hit.word}) {
+				t.Errorf("snippet tree highlights %q, want [%q]: %s", highlighted, hit.word, tree)
+			}
+		})
+	}
+}
+
+// The search statement picks from eight pairs, U+E000 and U+E001 to U+E00E and U+E00F
+// (searchSentinelLateralSQL). A window that holds a character of the first seven pairs is read
+// with the eighth, so its tag stands as written. A window that holds a character of every pair is
+// cut with the first pair and read alone: its tag is a space, and its stored U+E000 reads as a mark.
+func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, row := range []struct {
+		name, project, held, word string
+		keepsTag                  bool
+	}{
+		{"the eighth pair free", "LAST", "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C", "zqlast", true},
+		{"no pair free", "FULL", "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C\uE00F", "zqfull", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := createInteractionIssue(t, handler, row.project, "Sentinel pairs held", "Keep "+row.held+" beside <b>x</b> "+row.word+" here")
+			resp := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+row.word, true))
+			result := searchResultOf(resp, "document", issue.PrimaryArtifactID)
+			if result == nil {
+				t.Fatalf("results = %#v, want document %q", resp.Results, issue.PrimaryArtifactID)
+			}
+			if !strings.Contains(result.Snippet, "<mark>"+row.word+"</mark>") {
+				t.Errorf("snippet %q does not mark %s", result.Snippet, row.word)
+			}
+			if got := strings.Contains(result.Snippet, "&lt;b&gt;x&lt;/b&gt;"); got != row.keepsTag {
+				t.Errorf("snippet %q keeps the tag: %v, want %v", result.Snippet, got, row.keepsTag)
+			}
+			if got, want := strings.Count(result.Snippet, "<mark>"), map[bool]int{true: 1, false: 2}[row.keepsTag]; got != want {
+				t.Errorf("snippet %q holds %d <mark> tags, want %d", result.Snippet, got, want)
+			}
+		})
 	}
 }

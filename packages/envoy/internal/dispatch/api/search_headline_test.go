@@ -10,15 +10,22 @@ import (
 
 // searchRowShape is one row of the column shape searchQuery and searchQueryMeaning share, in the
 // order scanSearchRows reads it (search.go, the select of searchPageAndTailSQL): the totals, the
-// hit's kind and owner, its artifact, its ids, its score, and last its headline and the text the
-// headline was cut from. The values are a document hit of an issue, which is the shape a document
-// whose markdown is missing arrives in; $1 is that row's headline and $2 its text, so one call
-// gives the scan a row with a headline and another gives it a row with none.
+// hit's kind and owner, its artifact, its ids, its score, and last its headline, the text the
+// headline was cut from and the row's sentinel pair. The values are a document hit of an issue,
+// which is the shape a document whose markdown is missing arrives in; $1 is that row's headline,
+// $2 its text and $3/$4 its start and stop sentinels, so one call gives the scan a row with a
+// headline and another gives it a row with none.
 const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	'SRCH-1'::text, 'Navigation instruments'::text, 'open'::text,
 	null::text, null::text, null::text, null::text,
 	'spec'::text, 'spec.md'::text, true,
-	'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text, null::text, null::text, 0.42::float8, $1::text, $2::text`
+	'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text, null::text, null::text, 0.42::float8, $1::text, $2::text, $3::text, $4::text`
+
+// headlineOptionsFor is the options searchHeadlineSelectSQL hands ts_headline for a row whose pair
+// is start and stop.
+func headlineOptionsFor(start, stop string) string {
+	return "StartSel=" + start + ", StopSel=" + stop + ", " + headlineOptions
+}
 
 // TestSearchScanTakesARowWithANullHeadline: scanSearchRows dereferenced the headline pointer, so
 // one row whose headline is null took the process down for every search on it - a nil-pointer
@@ -37,7 +44,7 @@ func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	rows, err := database.Pool.Query(ctx, searchRowShape, nil, nil)
+	rows, err := database.Pool.Query(ctx, searchRowShape, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("query the null-headline row: %v", err)
 	}
@@ -59,7 +66,7 @@ func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 		t.Errorf("the row with no headline lost its href: %+v", response.Results[0])
 	}
 
-	marked, err := database.Pool.Query(ctx, searchRowShape, markStart+"astrolabe"+markEnd+" & sextant", "astrolabe & sextant")
+	marked, err := database.Pool.Query(ctx, searchRowShape, markStart+"astrolabe"+markEnd+" & sextant", "astrolabe & sextant", markStart, markEnd)
 	if err != nil {
 		t.Fatalf("query the headline row: %v", err)
 	}
@@ -90,10 +97,10 @@ func TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom(t *testing.T
 	var headline string
 	if err := database.Pool.QueryRow(ctx,
 		`select ts_headline('english', search_text($1), websearch_to_tsquery('english', $2), $3)`,
-		source, "CORE-1", headlineOptions).Scan(&headline); err != nil {
+		source, "CORE-1", headlineOptionsFor(markStart, markEnd)).Scan(&headline); err != nil {
 		t.Fatalf("cut the headline: %v", err)
 	}
-	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source)
+	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source, markStart, markEnd)
 	if err != nil {
 		t.Fatalf("query the headline row: %v", err)
 	}

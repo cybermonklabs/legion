@@ -518,57 +518,91 @@ func TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	}
 }
 
-// A snippet is picked by the headline's own matches alone: a character of the source that is a
-// sentinel's counts as no match in the checks that pick it (SearchSnippet's stand-ins), and the
-// snippet holds it as the source does, so its tree reads a U+E000 of the source as a start all the
-// same. In the first row the source holds U+E000 in a paragraph before the cut's, which the whole
-// hit's tree would mark as a match that no cut can, so the hit would fall back to the whole
-// source; a document's snippet is the cut. In the second, a body's, the cut widened to its token is
-// `<!--zqai--!><b>bold</b>`, then the source's U+E000 and `x`: a body draws nothing of the comment
-// `<!--zqai--!>`, so the cut's tree loses the match, and the source's U+E000 would count in its
-// place. The snippet is the paragraph the cut stands in, whose tree marks zqai, and, from the
-// source's U+E000 on, the rest of the line. In the third the cut starts inside a link, at
+// secondStart and secondStop are the pair the search statement picks for a window that holds
+// U+E000 or U+E001 and neither of these two (searchSentinelLateralSQL in
+// internal/dispatch/api/search.go).
+const (
+	secondStart = "\uE002"
+	secondStop  = "\uE003"
+)
+
+// A snippet is picked by the headline's own matches alone: each row's source holds U+E000 or
+// U+E001 and is read with the pair the search statement picks for it (secondStart, secondStop), so
+// the stored character counts as no match in SearchSnippet and is no highlight in
+// DisplaySnippetJSON. In the first row the source holds U+E000 in a paragraph before the cut's,
+// which the whole hit's tree would mark as a match that no cut can if U+E000 were the start
+// sentinel; a document's snippet is the cut. In the second, a body's, the cut widened to its token
+// is `<!--zqai--!><b>bold</b>`, then the source's U+E000 and `x`: a body draws nothing of the
+// comment `<!--zqai--!>`, so the cut's tree loses the match, and the source's U+E000 does not count
+// in its place. The snippet is the paragraph the cut stands in, whose tree marks zqai alone and
+// keeps the stored U+E000 as text. In the third the cut starts inside a link, at
 // `cccc](x\uE001.md)zqai`: the link's text holds a bracket, so the widening takes no link whole
-// (searchSnippetLink), and the balancer mends the link's tail to its words, which takes the
-// destination out and the source's U+E001 with it. Counted as a match, that U+E001 would make the
-// balanced cut mark fewer matches than the cut, which would stand as it is; counted as none, the
-// balanced cut is the snippet. In the last the source and the headline hold every character of
-// U+E000 to U+F8FF but one, so no two are free to stand in: the source's U+E000 counts as a match,
-// and the hit of the first row falls back to its whole source.
+// (searchSnippetLink), and the balancer mends the link's tail to its words, taking the destination
+// and its stored U+E001 out, which counts as no match lost.
 func TestASearchSnippetsTreeCountsTheHeadlinesMatchesAlone(t *testing.T) {
 	t.Parallel()
-	marked := snippetStart + "zqai" + snippetStop
-	source := "Earlier " + snippetStart + " note." + short + "\n\nUse `zqai` here" + short + "\n\nAfter."
+	start, stop := secondStart, secondStop
+	marked := start + "zqai" + stop
+	source := "Earlier \uE000 note." + short + "\n\nUse `zqai` here" + short + "\n\nAfter."
 	headline := "`" + marked + "` here" + short
-	if got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest); got != headline {
+	if got := SearchSnippet(headline, source, start, stop, DisplayLatest); got != headline {
 		t.Errorf("SearchSnippet(%q, %q) of a document = %q, want %q", headline, source, got, headline)
 	}
-	source = "Before" + short + "\n\nTo <!--zqai--!><b>bold</b>" + snippetStart + "x" + short + " and more words here\n\nAfter."
+
+	source = "Before" + short + "\n\nTo <!--zqai--!><b>bold</b>\uE000x" + short + " and more words here\n\nAfter."
 	headline = marked + "--!> bold"
-	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody)
-	if want := "To <!--" + marked + "--!><b>bold</b>" + snippetStart + "x" + short + " and more words here"; got != want {
+	got := SearchSnippet(headline, source, start, stop, DisplayBody)
+	if want := "To <!--" + marked + "--!><b>bold</b>\uE000x" + short + " and more words here"; got != want {
 		t.Errorf("SearchSnippet(%q, %q) of a body = %q, want %q", headline, source, got, want)
 	}
-	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayBody)
-	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai", "x" + short + " and more words here"}) {
-		t.Errorf("SearchSnippet(%q, %q) of a body = %q, whose tree %s marks %q, want zqai and, from the source's U+E000 on, the rest of the line",
+	tree := DisplaySnippetJSON(got, start, stop, DisplayBody)
+	if _, highlighted := readHTMLSnippet(t, tree); !slices.Equal(highlighted, []string{"zqai"}) {
+		t.Errorf("SearchSnippet(%q, %q) of a body = %q, whose tree %s marks %q, want zqai alone",
 			headline, source, got, tree, highlighted)
 	}
+
 	window := short[:strings.Index(short, " w24")]
-	source = "Before" + short + "\n\nSee [aa [bb] cccc](x" + snippetStop + ".md)zqai" + short + "\n\nAfter."
+	source = "Before" + short + "\n\nSee [aa [bb] cccc](x\uE001.md)zqai" + short + "\n\nAfter."
 	headline = marked + window
-	if got, want := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest), "cccc"+marked+window; got != want {
+	if got, want := SearchSnippet(headline, source, start, stop, DisplayLatest), "cccc"+marked+window; got != want {
 		t.Errorf("SearchSnippet(%q, %q) of a document = %q, want %q", headline, source, got, want)
 	}
-	var crowded strings.Builder
-	for char := '\uE000'; char < '\uF8FF'; char++ {
-		crowded.WriteRune(char)
-	}
-	source = "Earlier " + crowded.String() + " note." + short + "\n\nUse `zqai` here" + short + "\n\nAfter."
-	headline = "`" + marked + "` here" + short
-	if got, want := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest), strings.Replace(source, "`zqai`", "`"+marked+"`", 1); got != want {
-		t.Errorf("SearchSnippet(%q, a source of every private-use character but U+F8FF) of a document = %d bytes, want the whole source, %d bytes",
-			headline, len(got), len(want))
+}
+
+// A stored U+E000 or U+E001 inside the window beside a tag is no match sentinel when the hit is
+// read with the pair the search statement picks for it (secondStart, secondStop): SearchSnippet
+// sets the tag back as written and DisplaySnippetJSON marks only the match, with the stored
+// character as text.
+func TestASearchSnippetKeepsTagsBesideAStoredSentinel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stored string
+	}{
+		{"stored U+E000", "\uE000"},
+		{"stored U+E001", "\uE001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "Keep note " + tc.stored + " beside <b>x</b> zqai here" + short
+			start, stop := secondStart, secondStop
+			headline := "Keep note " + tc.stored + " beside  x  " + start + "zqai" + stop + " here"
+			want := "Keep note " + tc.stored + " beside <b>x</b> " + start + "zqai" + stop + " here"
+			for _, mode := range []DisplayMode{DisplayLatest, DisplayBody} {
+				got := SearchSnippet(headline, source, start, stop, mode)
+				if got != want {
+					t.Errorf("SearchSnippet(%q, %q) in mode %v = %q, want %q", headline, source, mode, got, want)
+				}
+				tree := DisplaySnippetJSON(got, start, stop, mode)
+				text, highlighted := readHTMLSnippet(t, tree)
+				wantText := "Keep note " + tc.stored + " beside <b>x</b> zqai here"
+				if text != wantText {
+					t.Errorf("DisplaySnippetJSON(%q) in mode %v text = %q, want %q: %s", got, mode, text, wantText, tree)
+				}
+				if !slices.Equal(highlighted, []string{"zqai"}) {
+					t.Errorf("DisplaySnippetJSON(%q) in mode %v highlights %q, want [zqai]: %s", got, mode, highlighted, tree)
+				}
+			}
+		})
 	}
 }
 

@@ -521,7 +521,7 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 		); err != nil {
 			return nil, err
 		}
-		candidate.Snippet = markSnippet(headline)
+		candidate.Snippet = markSnippet(headline, markStart, markEnd)
 		candidate.Href = "/issues/" + candidate.Key
 		candidates = append(candidates, candidate)
 	}
