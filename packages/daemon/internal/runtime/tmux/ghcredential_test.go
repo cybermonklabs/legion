@@ -84,6 +84,11 @@ func staticControllerCredential(ctx context.Context, defaultOwner string) (ghcon
 	return bundle, nil
 }
 
+func claimNamedRole(_ context.Context, token claim.Token) (claim.Role, error) {
+	_, agent, _ := token.Cut()
+	return claim.Role(agent), nil
+}
+
 // fakeServerRuntime is a runtime built by New over a tmux that is never run: its PATH names a stub
 // tmux so New resolves one, and run and readProc are replaced by a server that answers every
 // launch command as a fresh private server would — no session, then one window, pane %1 with pid
@@ -112,7 +117,7 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
-		GH: fakeGH, ClaimRepository: acmeWidgets, Log: log,
+		GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole, Log: log,
 	}
 	if credential != nil {
 		opts.GitHubBundles = appauth.BundlesOf(credential)
@@ -388,10 +393,28 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 			AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
+			ControllerCredential: staticControllerCredential, ClaimRole: claimNamedRole,
 		})
 		if err == nil || !strings.Contains(err.Error(), "real gh") {
 			t.Errorf("New with GH %q = %v, want a refusal naming the real gh", gh, err)
 		}
+	}
+}
+
+func TestNewRefusesGitHubBundlesWithoutClaimRole(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Options{
+		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
+		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
+		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
+		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+	})
+	if err == nil || !strings.Contains(err.Error(), "ClaimRole") {
+		t.Fatalf("New with GitHubBundles and no ClaimRole = %v, want a refusal naming ClaimRole", err)
 	}
 }
 
@@ -424,15 +447,21 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	}
 	stale, current, gone := token("LEGION-43", claim.RoleTester), token("LEGION-44", claim.RoleImplementer), token("LEGION-45", claim.RoleReviewer)
 	controller, nameless := claim.ControllerToken("omp"), claim.Token("not-a-claim")
-	repos := map[claim.Token]ghrepo.Repository{
-		stale: ghrepo.MustParse("acme/widgets"), current: ghrepo.MustParse("sjawhar/widgets"),
-		gone: ghrepo.MustParse("sjawhar/widgets"), controller: {}, nameless: ghrepo.MustParse("acme/widgets"),
-	}
-	for i, token := range []claim.Token{stale, current, gone, controller, nameless} {
+	for i, pane := range []struct {
+		token claim.Token
+		role  claim.Role
+		repo  ghrepo.Repository
+	}{
+		{stale, claim.RoleTester, ghrepo.MustParse("acme/widgets")},
+		{current, claim.RoleImplementer, ghrepo.MustParse("sjawhar/widgets")},
+		{gone, claim.RoleReviewer, ghrepo.MustParse("sjawhar/widgets")},
+		{controller, claim.RoleController, ghrepo.Repository{}},
+		{nameless, "", ghrepo.MustParse("acme/widgets")},
+	} {
 		r.track(runtime.Locator{
-			Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:" + string(rune('1'+i)),
+			Runtime: runtime.RuntimeTmux, Claim: pane.token, Incarnation: "4242:" + string(rune('1'+i)),
 			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%" + string(rune('1'+i))},
-		}, "LEGION-45", repos[token], "acme", []claim.Role{claim.RoleTester, claim.RoleImplementer, claim.RoleReviewer, claim.RoleController, ""}[i])
+		}, "LEGION-45", pane.repo, "acme", pane.role)
 	}
 	root := func(token claim.Token) string { return runtime.GHConfigDir(r.stateDir, token) }
 	staleBundle, _ := staticCredential(ctx, claim.RoleTester, ghrepo.MustParse("acme/widgets"))

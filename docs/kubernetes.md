@@ -8362,7 +8362,8 @@ No container is told `LEGION_GIT_PATH` or `LEGION_JJ_PATH` (for the credential h
 a pod's `git` and `jj` are the image's, resolved on its PATH.
 The daemon renders the gh keys when it writes each slot's Secret at the pod's start and logs `sandbox runtime: github credential written` with the sandbox, role, App, `expiresAt` and directories.
 Each minute the refresher renders each live slot's bundle for the pod's repository, or for the controller's recorded `github-default` owner.
-It uses the role recorded by the launch if that record is current, the claim's stored role otherwise, and the slot's own name if no claim holds it.
+It uses a valid launch record unless the stored claim is newer.
+Otherwise it uses the claim's stored role, or the slot's own name if no stored claim holds it.
 It skips a slot whose role has no GitHub App and a slot with a start in flight.
 It updates the directories whose `hosts.yml` changed and logs `sandbox runtime: github credential refreshed`.
 The kubelet rewrites the projection in place so the next `gh` reads the new token.
@@ -12511,7 +12512,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A name or path that collides with Legion's own is refused at load, naming both:
   a variable the runtime, the worker image's `ENV` or every launch sets, a volume name Legion uses, or a mount at, under or above a path Legion mounts, the image owns, or a tool runs from, or `workspace-init`'s state home (`/home/legion/.local/state`, where `workspace-init` keeps the XDG state it provisions the issue under:
   no role's agent keeps its Oh My Pi state there any more
-  — every role's state home is under the issue's scratch on the issue's volume, which the `/legion` mount fence already covers
+  — every agent's state home is under the issue's scratch on the issue's volume, which the `/legion` mount fence already covers
   — but a mount there would still land on what that init container writes, so it is refused here rather than left to fail in a pod).
   `legion config check` runs the same check.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).

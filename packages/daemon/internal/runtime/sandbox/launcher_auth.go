@@ -498,22 +498,14 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 }
 
 // forgetLauncherCredentials drops what is held of every slot Secret of the Sandbox read as s
-// (launcherCredentials.forgetSandbox), once that Sandbox is deleted, and drops each slot's last App
-// for the slots of s (sandboxRoles: the roles a pod of its kind is built with now, then each other
-// role its stored template names, a role the deployment dropped since its pod was built among
-// them). While a launch is in flight, keep its version because a refresh compares that version to
-// detect a launch that started after it began. The release of a kept volume forgets each Secret it
-// deletes itself (deleteRoleSecrets).
+// (launcherCredentials.forgetSandbox), once that Sandbox is deleted, and drops the launch fence of
+// each slot of s (sandboxRoles: the roles a pod of its kind is built with now, then each other role
+// its stored template names, a role the deployment dropped since its pod was built among them). The
+// release of a kept volume forgets each Secret it deletes itself (deleteRoleSecrets).
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
 	r.launcherAuth.forgetSandbox(s.Name)
 	roles := r.sandboxRoles(s)
-	r.launchedMu.Lock()
-	defer r.launchedMu.Unlock()
 	for _, role := range roles {
-		key := slotKey{sandbox: s.Name, slot: claim.Agent(role)}
-		delete(r.launchedApp, key)
-		if r.launching[key] == 0 {
-			delete(r.launchVersion, key)
-		}
+		r.forgetSlot(slotKey{sandbox: s.Name, slot: claim.Agent(role)})
 	}
 }

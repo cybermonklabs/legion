@@ -167,7 +167,7 @@ func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Rol
 	if entry.role != "" {
 		return entry.role, nil
 	}
-	if _, _, named := token.Cut(); !named || r.claimRole == nil {
+	if _, _, named := token.Cut(); !named {
 		return "", nil
 	}
 	role, err := r.claimRole(ctx, token)

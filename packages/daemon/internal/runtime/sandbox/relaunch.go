@@ -263,7 +263,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	r.issueSlots(ctx, &l)
-	slot, _ := spec.Claim.Slot()
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
@@ -614,7 +613,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
 	// restarted daemon counts it too (Runtime.DispatchTokens).
 	carried := l.secrets[dispatchTokenKey] != ""
-	if err := r.recordAddresses(starting, s, launcherOf(slot), spec.Generation, l.enrolls(r), carried); err != nil {
+	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
@@ -637,21 +636,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
-	// Before starting in a kept pod, write the slot's credential and hold off its refresher
-	// until the start is answered. Only a launcher that advertised the wait gets a digest.
-	// Bound its wait by the time left before the termination grace.
+	// Write the kept pod's slot credential and hold off the refresher until the start is answered.
 	if !replace {
-		unmark, err := r.markSlotLaunch(starting, slotKey{sandbox: pod.Name, slot: slot})
+		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+		defer release()
 		if err != nil {
-			return fail("wait out the refresh of its slot's github credential", err)
-		}
-		defer unmark()
-		credential, err := r.writeLaunchCredential(starting, pod, spec, session.credentialWait)
-		if err != nil {
-			return fail("write its slot's github credential", err)
-		}
-		if credential != nil {
-			credential.WaitMs = int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds())
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
 		}
 		l.gitHubCredential = credential
 	}
@@ -1778,7 +1768,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 	if err != nil {
 		return err
 	}
-	launching, _ := l.spec.Claim.Slot()
+	launching := l.slot()
 	for _, role := range l.roles {
 		token, err := launcherToken()
 		if err != nil {
@@ -1872,7 +1862,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 				"sandbox", l.name, "err", err)
 			holders = map[slotKey]slotHolder{}
 		}
-		launching, _ = l.spec.Claim.Slot()
+		launching = l.slot()
 		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
 	}
 	memo := r.newGitHubBundles()

@@ -86,19 +86,6 @@ func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner s
 	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-func slotHostsToken(t *testing.T, g *rig, name string, slot claim.Role) string {
-	t.Helper()
-	s := g.secret(roleSecretName(name, slot))
-	if s == nil {
-		t.Fatalf("no Secret for slot %s of %s", slot, name)
-	}
-	token, err := ghconfig.TokenFromHosts(s.Data[GitHubHostsKey(string(s.Data[GitHubDefaultKey]))])
-	if err != nil {
-		t.Fatalf("slot %s's default hosts.yml: %v", slot, err)
-	}
-	return token
-}
-
 // The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own, in
 // the order of an issue's roles (Legion's six, then the deployment's by name, whatever order the
 // map gives), and the image probe is told an overlay of a role the deployment defines: the role's

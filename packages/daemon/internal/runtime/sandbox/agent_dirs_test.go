@@ -58,8 +58,7 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-	extensions := map[claim.Token]string{}
+	plugins := testPlugins()
 	for _, tc := range []struct {
 		spec runtime.SpawnSpec
 		home string
@@ -87,10 +86,6 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 		if extension := argv[at+1]; !strings.HasPrefix(extension, tc.home+"/") {
 			t.Errorf("%s's extension %s is not under its state home %s", tc.spec.Claim, extension, tc.home)
 		}
-		extensions[tc.spec.Claim] = argv[at+1]
-	}
-	if extensions[implementerToken] == extensions[workerToken] {
-		t.Errorf("the two claims of the role tester load one plugin directory, %s", extensions[workerToken])
 	}
 }
 

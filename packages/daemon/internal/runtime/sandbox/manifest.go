@@ -426,8 +426,10 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
 type launch struct {
-	spec runtime.SpawnSpec
-	name string
+	spec         runtime.SpawnSpec
+	name         string
+	preparedSlot claim.Agent
+
 	// kind is the pod's kind, decided once from the claim (prepare): every facet of the pod that an
 	// issue pod and the project controller's build differently is the kind's.
 	kind podKind
@@ -936,6 +938,15 @@ func sessionIDFault(id string) string {
 // agent command, its launcher file and three of its variables are the Claude lane's.
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+// slot is the agent's slot. Spawn validation admits only claims that have a slot.
+func (l launch) slot() claim.Agent {
+	if l.preparedSlot != "" {
+		return l.preparedSlot
+	}
+	slot, _ := l.spec.Claim.Slot()
+	return slot
+}
+
 // prepare checks spec and resolves everything a launch needs from it, reading the prompt files on
 // the daemon's disk, so a launch that cannot be honoured is refused before any API call: the
 // shared refusal, over every name a spec may not set — the runtime's own, the composed ones and,
@@ -968,7 +979,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	slot, _ := spec.Claim.Slot()
+	l := launch{spec: spec, name: SandboxName(spec.Claim), preparedSlot: slot, kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
@@ -983,7 +995,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		slot, _ := spec.Claim.Slot()
+		slot := l.slot()
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
@@ -1116,7 +1128,7 @@ func (l launch) agentArgv(agent []string) []string {
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
-		slot, _ := l.spec.Claim.Slot()
+		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
@@ -1148,7 +1160,7 @@ func (l launch) agentArgv(agent []string) []string {
 // name itself is never passed. Options.Agent, the operator's Oh My Pi override, does not reach
 // here: the Claude command is the runtime's, as the tmux lane's is the host's boot-resolved one.
 func (l launch) claudeArgv() []string {
-	slot, _ := l.spec.Claim.Slot()
+	slot := l.slot()
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
@@ -2070,7 +2082,7 @@ func (r *Runtime) LaunchBound() time.Duration {
 // (runtime.SessionExclusiveVariable=1).
 func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	spec := l.spec
-	slot, _ := spec.Claim.Slot()
+	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
 	add("LEGION_ROLE", string(spec.Role))

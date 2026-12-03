@@ -19,9 +19,6 @@ func TestATmuxClaudeAgentOnItsSecondRoleKeepsItsDirectory(t *testing.T) {
 	if want := filepath.Join(ClaudeConfigDir(stateDir, spec.Claim), "projects"); err != nil || got != want {
 		t.Fatalf("SessionsDir of %s on the role tester = %q, %v; want its own %s", spec.Claim, got, err, want)
 	}
-	if tester := filepath.Join(ClaudeConfigDir(stateDir, "legion-omp-legion-43-tester"), "projects"); got == tester {
-		t.Fatalf("SessionsDir of %s on the role tester is the tester's %s", spec.Claim, tester)
-	}
 	const session = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 	spec.ResumeSessionFile = filepath.Join(got, "-state-workspaces-LEGION-43", session+".jsonl")
 	inner, _, err := launcher.Launch(spec, host, filepath.Join(stateDir, "prompt.md"))

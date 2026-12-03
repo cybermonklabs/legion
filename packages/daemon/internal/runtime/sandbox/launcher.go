@@ -1027,7 +1027,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
-	slot, _ := l.spec.Claim.Slot()
+	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {
 		claudeDir = claudeConfigDir(slot)
