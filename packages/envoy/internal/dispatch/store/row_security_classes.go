@@ -321,7 +321,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
 		"(dispatch_search_record_made_by_viewer, its caller by the viewer's session or person; a caller that names neither names no viewer), " +
 		"within the projects that viewer still sees, as the read route's rule (api's searchRecordSeenSQL) holds a reader to them (dispatch_search_record_visible); " +
-		"the read route reads it as the owner under that rule (dispatch://INFRA-6168/comment/cdd00284-1d7b-4f99-8905-be441e049976)"},
+		"a record that names no project passes an open viewer and its own maker by the strict match (dispatch_search_record_maker_is_viewer); " +
+		"the read route reads it as the owner under that rule"},
 
 	// SH: through a search record.
 	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},

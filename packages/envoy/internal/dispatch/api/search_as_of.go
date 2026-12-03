@@ -408,7 +408,7 @@ func searchAsOfDocumentLegs(cut string) string {
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return columns + `
-    from q cross join lateral dispatch_document_matches(q.tsq, $2) found
+    from q cross join ` + matchedOnceWith("dispatch_document_matches", "artifact_id", "$2") + `
     join document_search v on v.artifact_id = found.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key

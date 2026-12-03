@@ -882,11 +882,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 // mine names the ask columns active and the count read: a.* would compute every column for every
 // ask of the scope, which at a cut includes the asks shadow's search vector, about 0.7 ms an ask
 // on a copy of production's event log. node_kind is among them because the open test reads the
-// ask's node where its row names one (askOpenOf). Its two arms are the two scopes, of which the
-// request names exactly one: an author session's asks are the ones dispatch_session_asks answers
-// (plan D6, form F2, migration 20261129182417), which reads asks_session_author_created_at_id_idx
-// as the owner, since under row security no index serves the author's expression, each read by its
-// id under row security.
+// ask's node where its row names one (askOpenOf), and node_address because the ask-node probes key
+// on it (askNodeAnswerOf, askNodeValueOf, askNodeRelationOf): without it a probe of mine's row
+// could not name the node. Its two arms are the two scopes, of which the request names exactly
+// one: an author session's asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
+// under row security no index serves the author's expression, each read by its id under row
+// security.
 func openAsksStatement(clock string) string {
 	const mineColumns = `a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.node_address`

@@ -1318,6 +1318,89 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			openHit(t, w.handler, "/api/v1", aliceOpen, rlsMember, uuid.NewString(), openedHitOf(openHits[0], 1)),
 			openHit(t, w.handler, "/api/v1", missing, rlsMember, uuid.NewString(), openedHitOf(openHits[0], 1)), aliceOpen, missing)
 	})
+	t.Run("a_limited_members_search_with_no_project_filter_keeps_her_opened_hit_and_no_other_viewer_reads_it", func(t *testing.T) {
+		// Lena, a limited member, searches with no project filter, the command bar's usual search, so
+		// her record names no project, and opens its first hit: 201, as on main. A record that names no
+		// project passes its own maker by a strict match (dispatch_search_record_maker_is_viewer), so
+		// storeSearchOpenedHit reads it under her viewer. Bob, an open full member, and liam, another
+		// limited member, read no row of the record or of its hit under dispatch_app, and the store
+		// holds the record, so their count of none is no record missing.
+		ctx := context.Background()
+		response := serveSearch(w.handler, searchAs("/api/v1/search?q="+hush.word, rlsGrouped, ""))
+		search := searchIDOf(t, "lena's search with no project filter", response)
+		hits := decodeBody[model.SearchResponse](t, response).Results
+		if len(hits) == 0 {
+			t.Fatalf("lena's search of %q with no project filter answered no hit, so the row proves nothing", hush.word)
+		}
+		w.served.detached.wait()
+		if opened := openHit(t, w.handler, "/api/v1", search, rlsGrouped, uuid.NewString(), openedHitOf(hits[0], 1)); opened.Code != http.StatusCreated {
+			t.Errorf("lena's own first hit of her search with no project filter answered %d %s, want 201", opened.Code, opened.Body.String())
+		}
+		const counts = `select (select count(*) from search_records where id = $1::uuid and not filters ? 'projects' and not filters ? 'number_project'),
+			(select count(*) from search_opened_hits where search_id = $1::uuid)`
+		var stored, storedHits int
+		if err := w.database.Pool.QueryRow(ctx, counts, search).Scan(&stored, &storedHits); err != nil {
+			t.Fatalf("read lena's record as the owner: %v", err)
+		}
+		if stored != 1 {
+			t.Fatalf("the store holds %d records of lena's search %s that name no project, want 1", stored, search)
+		}
+		for _, other := range []string{rlsMember, rlsListed} {
+			var records, opened int
+			if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, personViewer(t, w.database, other)), counts, search).Scan(&records, &opened); err != nil {
+				t.Fatalf("read lena's record as %s under dispatch_app: %v", other, err)
+			}
+			if records != 0 || opened != 0 {
+				t.Errorf("%s reads %d rows of lena's search record %s and %d of its %d opened hits under dispatch_app, want none", other, records, search, opened, storedHits)
+			}
+		}
+	})
+	t.Run("a_private_project_its_owner_creates_passes_her_browser_and_no_agent_credential_whose_list_does_not_name_it", func(t *testing.T) {
+		// projects' policy admits the row a request writes for its own person as the visible
+		// projects' formula admits a project (access.VisibleProjectsSQL): its owner is the viewer's
+		// person, and it is public or the credential is the person's browser. The viewer's list is
+		// read before the row exists, so only this arm can pass it. Alice's browser inserts a
+		// private project of her own under dispatch_app, and it is stored; her personal token,
+		// whose list cannot name a project that does not exist yet, is refused the same insert.
+		// Each insert is rolled back.
+		ctx := context.Background()
+		browser := personViewer(t, w.database, rlsOwner)
+		browser.Credential = &model.CallerCredential{Kind: "user", ID: rlsOwner}
+		agent := aliceTokenViewer()
+		const insert = `insert into projects (key, name, default_assignee, visibility) values ($1, $2, $3, 'private') returning key`
+		create := func(viewer model.Viewer, key string) error {
+			tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, viewer))
+			if err != nil {
+				t.Fatalf("begin under dispatch_app: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var stored string
+			return tx.QueryRow(ctx, insert, key, "Alice's own private project", rlsOwner).Scan(&stored)
+		}
+		if err := create(browser, "OWNB"); err != nil {
+			t.Errorf("alice's browser insert of a private project of her own under dispatch_app answered %v, want it stored", err)
+		}
+		const refusal = `new row violates row-level security policy for table "projects"`
+		var pgErr *pgconn.PgError
+		if err := create(agent, "OWNA"); !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != refusal {
+			t.Errorf("alice's personal token's insert of a private project its list does not name answered %v, want 42501 %q", err, refusal)
+		}
+	})
+	t.Run("an_agent_token_whose_list_names_no_project_reads_no_private_project_its_person_owns", func(t *testing.T) {
+		// Alice owns HUSH and VEIL, both private. Her personal token lists no project, so it reads
+		// the public projects alone: an owner's own project passes a credential only as the formula
+		// passes it, public or through her browser. The route lists what the token's viewer sees,
+		// and under dispatch_app the token's viewer reads no row of either project.
+		w.requireSight(t, "alice's personal token that lists no project", w.personal(w.personalToken(t, rlsOwner)), rlsList, rlsOpen)
+		var read int
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(context.Background(), aliceTokenViewer()),
+			`select count(*) from projects where key = any($1)`, []string{rlsHush, rlsVeil}).Scan(&read); err != nil {
+			t.Fatalf("read HUSH and VEIL as alice's token under dispatch_app: %v", err)
+		}
+		if read != 0 {
+			t.Errorf("alice's personal token that lists no project reads %d rows of HUSH and VEIL, her own private projects, under dispatch_app, want none", read)
+		}
+	})
 	t.Run("a_document_cited_only_from_a_hidden_project_is_still_refused_removal", func(t *testing.T) {
 		cited := emptyDocument(t, w.handler, open.issue, "Cited from a hidden project")
 		uncited := emptyDocument(t, w.handler, open.issue, "Cited from nowhere")
@@ -2490,4 +2573,13 @@ func lookupRowCount(t *testing.T, ctx context.Context, tx pgx.Tx, statement stri
 		t.Fatalf("read %s: %v", statement, err)
 	}
 	return count
+}
+
+// aliceTokenViewer is the viewer of a personal token of alice's whose list names no project, as
+// access.Resolve answers an agent credential of a full member: the public projects alone, open,
+// with the credential a token's, not her browser's.
+func aliceTokenViewer() model.Viewer {
+	owner := rlsOwner
+	return model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsList, rlsOpen}, AnyPrivate: true,
+		Credential: &model.CallerCredential{Kind: "token", ID: "alice-token", Owner: &owner}}
 }

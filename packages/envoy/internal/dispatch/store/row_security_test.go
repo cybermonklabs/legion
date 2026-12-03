@@ -237,6 +237,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_search_record_visible":        definer("search_records' policy: a key a record's filters name is held to the projects the viewer sees, and a record whose search named more projects than it kept to every project of the deployment, which it reads as the owner, so a private project the viewer does not see is not read as a key no project holds"),
 	"dispatch_search_record_id_visible":     definer("search_opened_hits' policy: reads the search record by id as the owner and asks dispatch_search_record_visible, the rule search_records' own policy asks, keeping the child policy from expanding the parent's"),
 
+	// The strict maker match of a search record that names no project (20261202081226): the
+	// viewer's session or person, never a caller that names no viewer; it reads the viewer's
+	// settings alone.
+	"dispatch_search_record_maker_is_viewer": invoker,
+
 	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
 	// security takes from the request role, a condition that is not leakproof, so it runs as its
 	// owner, applies its table's policy itself through the rule function that policy calls, and
@@ -384,7 +389,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"comments_search_term_queue":              invoker,
 	"comments_watermark":                      invoker,
 	"comments_written_version":                invoker,
-	"delivery_change_log":                     invoker,
+	"delivery_change_log":                     definer("each Delivery table's trigger calls it to write the change log's row of the write that fired it, which it writes as the owner (20261202234015) and alone: a session group's and the delivery settings' row names no repository, which delivery_changes' policy passes only to an open viewer, so a limited member's own write of either failed the policy's WITH CHECK; it reads no row and returns none"),
 	"delivery_pull_requests_changed":          invoker,
 	"delivery_run_jobs_changed":               invoker,
 	"delivery_runs_changed":                   invoker,
@@ -475,7 +480,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// server_processes and dashboard_builds are RowSecurityNone machinery.
 	"dashboard_builds_last_live": invoker,
 
-	// The Legion facts consumer and change-log outbox (#5814, migrations 20261117100001,
+	// The Legion facts consumer and change-log outbox (migrations 20261117100001,
 	// 20261117100002, 20261117100019, 20261127133240), each run as its invoker:
 	// - delivery_change_log_pending inserts into delivery_changes_pending (class N, no policy) and
 	//   notifies delivery_changes, so it passes under any role, including a trigger fired by a
@@ -492,7 +497,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issue_facts_changed":         invoker,
 	"issue_filings_changed":       invoker,
 
-	// The search_items queue triggers (#6680, migration 20261201082432), each run as its invoker:
+	// The search_items queue triggers (migration 20261201082432), each run as its invoker:
 	// each inserts at most one (kind, item_id) pair into search_items_queue (class N, no policy)
 	// from the OLD or NEW row the statement wrote, reading no other table, so it passes under any
 	// role including a request write as dispatch_app.

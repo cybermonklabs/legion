@@ -117,7 +117,7 @@ and the production check after the close.
 - Builds, tests, tools or a database in the pod:
   `skill://legion-worker/references/tools.md`; before you unpack or install what the image lacks: `skill://legion-worker/references/withheld-capability.md`.
 
-- gh's variables, a credential, a comment with the broker's implement App token, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
+- gh's variables, a credential, a comment on a pull request in another repository, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
 
 - Reading CI, many pull requests or a repository's files, and a subagent's task that reads GitHub: `skill://legion-worker/references/github-reads.md`.
 

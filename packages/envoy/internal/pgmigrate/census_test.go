@@ -63,6 +63,12 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"CREATE POLICY \"viewer\" ON public.\"comments\" USING (exists (select 1 from issues i where i.key = issue_key));":                                                                                           {"comments"},
 		"create policy p on refs for update to public using (true);":      {"refs"},
 		"create policy p on refs as restrictive for delete using (true);": {"refs"},
+		// alter policy and drop policy lock the table the policy is on, as create policy does
+		// (limited_member_own_writes alters projects' policy).
+		"alter policy viewer on public.projects using (true) with check (true);": {"projects"},
+		"ALTER POLICY \"viewer\" ON \"projects\" USING (true);":                  {"projects"},
+		"drop policy if exists p on refs;":                                       {"refs"},
+		"DROP POLICY \"viewer\" ON public.\"comments\";":                         {"comments"},
 		// alter view names the view it alters (graph_edges' security_invoker): a view is no table
 		// the size rule reads, and its base tables are not altered.
 		"alter view public.graph_edges set (security_invoker = on);":          {"graph_edges"},

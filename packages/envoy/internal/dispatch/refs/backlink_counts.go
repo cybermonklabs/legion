@@ -707,8 +707,8 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // text, leakproof under row security - in an uncorrelated IN subquery that Postgres hashes once
 // across every refs row, rather than calling documentBlockHolds' owner lookup and re-reading
 // block_refs_pkey once per held document mention. block_refs is read directly under row security,
-// so a viewer sees only the block links its policy admits. The three item-block arms keep
-// blockHolds' typed uuid probe.
+// so a viewer sees only the block links its policy admits. The three item-block arms are
+// heldByABlock's own (mentionHeldByABlock), blockHolds' typed uuid probe.
 func countHeldByABlock(alias string, target backlinkTarget, toIDIs string) string {
 	docSubquery := `select b.to_id, b.artifact_id::text from block_refs b where b.to_kind = '` + target.kind + `' and b.to_id` + toIDIs
 	docHeld := `(` + alias + `.from_kind = 'artifact' and (` + alias + `.to_id, ` + alias + `.from_id) in (` + docSubquery + `))`
@@ -716,12 +716,7 @@ func countHeldByABlock(alias string, target backlinkTarget, toIDIs string) strin
 		docSubquery = `select b.artifact_id::text from block_refs b where b.to_kind = '` + target.kind + `' and b.to_id` + toIDIs
 		docHeld = `(` + alias + `.from_kind = 'artifact' and ` + alias + `.from_id in (` + docSubquery + `))`
 	}
-	holders := []string{docHeld}
-	for _, item := range itemKinds {
-		tables, _ := item.tables()
-		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
-	}
-	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
+	return mentionHeldByABlock(alias, docHeld)
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
