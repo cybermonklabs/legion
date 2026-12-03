@@ -405,43 +405,66 @@ function accessFilter(
   return `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND ((${term})${writes})`;
 }
 
+function cappedLogMillisecond(entry: unknown, range: Window): number {
+  const value = record(entry)?.timestamp;
+  // The cursor uses whole milliseconds. Drop extra digits before parsing so they cannot round up.
+  const at =
+    typeof value === "string" ? timestamp(value.replace(/(\.\d{3})\d{1,6}Z$/, "$1Z")) : undefined;
+  if (at === undefined || !inWindow(at, range))
+    fail("Cloud Logging returned an invalid envelope timestamp on a capped request page.");
+  return at;
+}
+
 async function cloudRequests(log: Logging, window: Window, opts: ReadOptions, queries: string[]) {
   const projected: RequestRow[] = [];
-  let reads = 0;
-  async function readPage(range: Window): Promise<boolean> {
-    if (++reads > 128)
-      fail(
-        "The request log needs more than 128 bounded reads. Select a shorter --logs-from window."
-      );
+  const flags = [...logScope(log, true), `--limit=${LOG_CAP}`, "--order=desc", "--format=json"];
+  let to = window.to;
+  for (let reads = 0; reads < 128; reads++) {
+    const range = { from: window.from, to };
     const filter = accessFilter(log, range, opts.issues, opts.rum !== undefined);
-    const flags = [...logScope(log, true), `--limit=${LOG_CAP}`, "--format=json"];
     const { out } = await readCommand(
       ["gcloud", "logging", "read", filter, ...flags],
       "Cloud Logging request read"
     );
     const raw = parseJSON(out, "Cloud Logging");
     if (!Array.isArray(raw)) fail("Cloud Logging did not return a request array.");
-    if (raw.length >= LOG_CAP) return false;
-    for (const entry of raw) {
-      const row = projectRequest(entry);
+    let cutoff: number | undefined;
+    let kept = raw.length;
+    if (raw.length >= LOG_CAP) {
+      const oldest = cappedLogMillisecond(raw[kept - 1], range);
+      cutoff = oldest + 1;
+      if (cutoff >= to)
+        fail(
+          "Cloud Logging reached 20,000 rows in one millisecond. No complete figures can be reported."
+        );
+      // Remove the whole oldest millisecond, including entries with different nanoseconds.
+      let previous = oldest;
+      kept--;
+      for (let i = kept - 1; i >= 0; i--) {
+        const at = cappedLogMillisecond(raw[i], range);
+        if (at < previous)
+          fail("Cloud Logging returned capped request rows out of descending timestamp order.");
+        previous = at;
+        if (at === oldest) kept = i;
+      }
+    }
+    for (let i = 0; i < kept; i++) {
+      const row = projectRequest(raw[i]);
       if (row !== undefined) projected.push(row);
     }
+    const count =
+      cutoff === undefined
+        ? `${kept} returned before exact projection`
+        : `${kept} kept before exact projection, capped page cutoff: envelope timestamp >= ${stamp(cutoff)}`;
     queries.push(
-      `- Request log (${raw.length} returned before exact projection): \`gcloud logging read ${shellQuote(filter)} ${flags.join(" ")}\``
+      `- Request log (${count}): \`gcloud logging read ${shellQuote(filter)} ${flags.join(" ")}\``
     );
-    return true;
+    if (cutoff === undefined) return projected;
+    to = cutoff;
   }
-  async function read(range: Window): Promise<void> {
-    if (await readPage(range)) return;
-    if (range.to - range.from <= 60_000) {
-      fail("Cloud Logging reached 20,000 rows in one minute. No complete figures can be reported.");
-    }
-    const mid = Math.floor((range.from + range.to) / 2);
-    await read({ from: range.from, to: mid });
-    await read({ from: mid, to: range.to });
-  }
-  await read(window);
-  return projected;
+  return fail(
+    "The request log needs more than 128 bounded reads. Select a shorter --logs-from window."
+  );
 }
 
 async function historicalFleet(log: Logging, { from, to }: Window, queries: string[]) {

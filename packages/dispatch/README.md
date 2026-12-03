@@ -972,10 +972,15 @@ bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
 ```
 
 `--logs-from` can start the request log window earlier than the event and transcript window.
-Use the oldest timestamp the request view retains, up to 90 days. The reader splits an
-interval that returns 20,000 rows. It refuses at the cap if the interval is one minute or
-shorter or the run would need more than 128 reads. The fleet announcement identifies a server
-commit, not an individual request.
+Use the oldest timestamp the request view retains, up to 90 days. The reader requests up to 20,000
+rows at a time, newest first by Cloud Logging envelope timestamp. On a capped page, it keeps only
+rows newer than the oldest millisecond. The next query rereads that millisecond, with the start
+of the following millisecond as its exclusive upper bound. The report prints each exact query.
+For a capped query, it gives the inclusive cutoff and counts only rows kept for projection.
+A page below the cap completes the read. The reader refuses to report if the upper bound cannot
+move earlier or the run needs more than 128 reads.
+
+The fleet announcement identifies a server commit, not an individual request.
 A request without the browser asset field remains unattributed.
 
 The event journal returns pages of 1,000 IDs with no timestamp filter. The reader stops at the

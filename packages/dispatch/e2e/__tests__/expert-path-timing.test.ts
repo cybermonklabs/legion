@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -269,12 +270,18 @@ function figures(
   return { count, median, p90, max };
 }
 
-async function cli(args: string[]) {
+async function cli(
+  args: string[],
+  env: Record<string, string | undefined> = {
+    PATH: process.env.PATH,
+    DISPATCH_URL: "https://must-not-connect.example.test",
+  }
+) {
   const proc = Bun.spawn([process.execPath, script, ...args], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { PATH: process.env.PATH, DISPATCH_URL: "https://must-not-connect.example.test" },
+    env,
   });
   const [status, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -575,6 +582,75 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     dbWait: undefined,
   });
   expect(JSON.stringify(structured)).not.toContain("secret-example");
+});
+
+test("Cloud Logging CLI keeps complete milliseconds and rereads the capped millisecond", async () => {
+  const directory = dirs();
+  const gcloud = join(directory, "gcloud");
+  const boundary = window.from + 12_345;
+  const cutoff = stamp(boundary + 1);
+  const logStamp = (ms: number, submillisecond = "000000") =>
+    `${stamp(ms).slice(0, -1)}${submillisecond}Z`;
+  const entry = (n: number, timestamp: string) => ({
+    insertId: `fixture-${n}`,
+    textPayload: requestText(n),
+    timestamp,
+  });
+  const newer = Array.from({ length: 10 }, (_, i) => entry(20 - i, logStamp(boundary + 1)));
+  const tied = ["999999", "700000", "100000"].map((fraction, i) =>
+    entry(10 - i, logStamp(boundary, fraction))
+  );
+  const older = Array.from({ length: 7 }, (_, i) => entry(7 - i, logStamp(boundary - 1)));
+  const padding = 20_000 - newer.length - 2; // Leave room for two of the three tied rows.
+  const ignored = {
+    textPayload: `${requestText(1)} aborted=true`,
+    timestamp: logStamp(boundary + 1),
+  };
+  await Bun.write(
+    gcloud,
+    `#!${process.execPath}
+const [resource, action, filter, ...flags] = process.argv.slice(2);
+if (resource !== "logging" || action !== "read") process.exit(1);
+if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--view="))) {
+  console.log("[]");
+} else {
+  if (!["--view=fixture-view", "--order=desc", "--limit=20000", "--format=json"].every((flag) => flags.includes(flag))) process.exit(1);
+  const range = /timestamp >= "([^"]+)" AND timestamp < "([^"]+)"/.exec(filter);
+  if (range === null) process.exit(1);
+  const [, from, to] = range.map((at) => at.replace(/Z$/, "000000Z"));
+  const entries = [
+    ...${JSON.stringify(newer)},
+    ...Array(${padding}).fill(${JSON.stringify(ignored)}),
+    ...${JSON.stringify([...tied, ...older])},
+  ];
+  console.log(JSON.stringify(entries.filter(({ timestamp }) => from <= timestamp && timestamp < to).slice(0, 20000)));
+}
+`
+  );
+  await chmod(gcloud, 0o755);
+  const run = await cli(
+    [
+      ...readFlags,
+      "--logging-project=fixture-project",
+      "--logging-location=global",
+      "--logging-bucket=fixture-bucket",
+      "--logging-view=fixture-view",
+    ],
+    { PATH: directory }
+  );
+  expect(run.status).toBe(0);
+  expect(run.stderr).toBe("");
+  expect(run.stdout).toContain("| 20 | 10.5 | 18 | 20 | Request log:");
+  const queries = run.stdout.split("\n").filter((line) => line.startsWith("- Request log ("));
+  expect(queries).toHaveLength(2);
+  expect(queries[0]).toContain(
+    `19998 kept before exact projection, capped page cutoff: envelope timestamp >= ${cutoff}`
+  );
+  expect(queries[0]).toContain(`timestamp < "${stamp(window.to)}"`);
+  expect(queries[1]).toContain("10 returned before exact projection");
+  expect(queries[1]).toContain(`timestamp >= "${stamp(window.from)}" AND timestamp < "${cutoff}"`);
+  expect(run.stdout).not.toContain("secret-example");
+  checkRecord(run.stdout);
 });
 
 test("the actual reader refuses a slow request p90 before it prints Markdown", async () => {
