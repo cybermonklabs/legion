@@ -8,8 +8,6 @@ import {
   modelSelector,
 } from "@legion/pi-shared/fallback-chain";
 import {
-  type FallbackArming,
-  type FallbackCause,
   type FallbackCooldownInput,
   type FallbackCooldownLimits,
   type FallbackCooldownState,
@@ -43,22 +41,16 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
  *
  * A host that owns every fallback's cooldown and return (`ctx.models.recordFallback` with
- * `ctx.models.cooldownUntil`, LINUX-2309's Oh My Pi member; the pinned host has neither) leaves
- * this runner no clock and no return of its own. A fallback that host applies is recorded with the
- * end of the host's cooldown of the model the session goes back to, and nothing more; this
- * runner's own step down the chain, for a content filter that host did not walk, tells the host
- * the model it left (`recordFallback`), and the host cools it and makes the return. The host
- * returns the session at its first turn after the cooldown ends (its
- * `retry.fallbackRevertPolicy: cooldown-expiry`, the default; a deployment that sets it to `never`
- * must drop that setting when `.omp-pin` moves to such a host).
- *
- * A relaunch loses the host's record of its fallback and of its cooldowns, and the daemon starts
- * the relaunched worker on the role's own model (`--model`). The transcript's record of the
- * fallback holds the end of the host's cooldown of that model, and the relaunched worker hands it
- * back to the host (`recordFallback` with that time): while it is still to come, the host takes
- * the session off that model at its first turn and returns it there when that time is over. A
- * session still on the fallback is handed back the same way whatever that time; one the launch put
- * on its own model after that time stays there.
+ * `ctx.models.cooldownUntil`, LINUX-2309's Oh My Pi member; the pinned host has neither) holds
+ * all of it, and this runner keeps no clock, no deadline, no record and no return there. It takes
+ * one step of its own, for a content filter that host did not walk: it passes over each model the
+ * host says is cooling (`cooldownUntil`), sets the next one, and tells the host the model it left
+ * (`recordFallback`), which the host cools and returns from. A fallback the host applies itself is
+ * the host's alone. A relaunch hands that host nothing: the runner reads no record an older build
+ * wrote, and a walk the branch records is no new failure. What a relaunch keeps of a cooldown is
+ * the host's to keep. The host makes the return at its first turn after the cooldown ends, which
+ * `retry.fallbackRevertPolicy: never` would stop: deployments drop that setting when `.omp-pin`
+ * moves to such a host (docs/kubernetes.md).
  *
  * Every collaborator is a field of `ModelFallbackDeps`, the shape
  * `packages/pi-shared/src/phase-reminder.ts` has: this module imports nothing of Oh My Pi, so a
@@ -252,12 +244,11 @@ export interface ModelFallback {
    * (`restoreFallbackCooldown`), or undefined when this session has never fallen back. A
    * relaunched worker comes back with its due time and its doubling levels, and a session already
    * sitting on a fallback the record does not hold is armed from the branch itself. On a host that
-   * owns every return, the arming is handed to the host (`recordFallback`), whose own record of
-   * its fallback does not outlive the process. */
+   * owns every return the runner drops the record, hands the host nothing and arms nothing. */
   readonly restore: (state: FallbackCooldownState | undefined, ctx: ModelFallbackContext) => void;
   /** The host's `retry_fallback_applied`: the host walked the chain itself, for a refusal or an
    * error, and the return waits out the cooldown whichever it was. On a host that owns every
-   * return, the arming is only the record a relaunch reads. */
+   * return nothing is armed: the event only tells a settled turn that the host walked. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
   /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
    * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
@@ -300,7 +291,7 @@ export interface ModelFallback {
    *
    * Each trigger only asks whether the cooldown is over. A prompt, the daemon's or a person's,
    * makes no return of its own before that: its run starts on the fallback model. On a host that
-   * owns every return, no trigger makes one: the host does, and its return supersedes the arming.
+   * owns every return the runner holds no arming, and no trigger makes one: the host does.
    */
   readonly maybeRestore: (ctx: ModelFallbackContext) => Promise<void>;
 }
@@ -407,7 +398,7 @@ function modelKey(ctx: ModelFallbackContext, selector: string): string {
 }
 
 /** Whether this host owns every fallback's cooldown and return (`ctx.models.recordFallback`,
- * LINUX-2309's Oh My Pi member): this runner then doubles no wait and makes no return. */
+ * LINUX-2309's Oh My Pi member): this runner then keeps no clock, no record and no return. */
 function hostOwnsReturns(ctx: ModelFallbackContext): boolean {
   return typeof ctx.models?.recordFallback === "function";
 }
@@ -556,12 +547,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * runs in between), and a timer that fires then has no session to make its return into. */
   let session: string | undefined;
 
-  /** The `model_change` entry of the arming whose return a host that owns every return makes
-   * (`hostOwnsReturns`): no trigger of this runner's makes it, and no timer is set for it. Every
-   * arming this runner makes on such a host is one; `restore` sets it again for the arming it hands
-   * to the host, and clears it on any other host. */
-  let hostReturns: string | undefined;
-
   /**
    * The timer trigger of the return (`ModelFallback.maybeRestore` states the rule): the host's
    * timer for the due time of the arming, in pieces no longer than a timer can hold, and
@@ -572,7 +557,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    */
   const armReturn = (delayMs?: number): void => {
     const arming = state.arming;
-    if (arming === undefined || arming.entryId === hostReturns || arming.dueAt === timerFor) return;
+    if (arming === undefined || arming.dueAt === timerFor) return;
     const set = deps.armTimer(
       async () => {
         // A newer arming set a timer of its own; this one belongs to none.
@@ -608,57 +593,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   /** One step of the cooldown machine against the state this runner holds. */
   const step = (input: FallbackCooldownInput): FallbackCooldownState =>
     stepFallbackCooldown(state, input, deps.limits);
-
-  /** The arming of a fallback whose return a host that owns every return makes: the end of that
-   * host's cooldown of the model it goes back to (`cooldownUntil`, read now), or the deadline the
-   * state already records for that model where that is later, and no level rises. */
-  const armForHost = (
-    ctx: ModelFallbackContext,
-    target: {
-      readonly restoreTo: string;
-      readonly restoreModel: string;
-      readonly thinkingLevel: string | undefined;
-    },
-    entry: { readonly entryId: string; readonly fallbackLevel: string | undefined },
-    cause: FallbackCause
-  ): void => {
-    const now = deps.now();
-    const hostEnd = hostCooldownEnd(ctx, ctx.models?.resolve?.(target.restoreTo), now);
-    hostReturns = entry.entryId;
-    save(
-      step({
-        kind: "host-cooldown",
-        ...target,
-        ...entry,
-        cause,
-        dueAt: Math.max(hostEnd ?? now, state.cooldowns?.[target.restoreModel] ?? now),
-        now,
-      })
-    );
-  };
-
-  /**
-   * A relaunched worker's `arming`, handed to a host that owns every return: `recordFallback` of
-   * the model it goes back to, cooled until the arming's due time. That host returns the session
-   * there once that time is over, and while it is still to come takes a session its launch put
-   * back on that model off it at its first turn. An arming whose time is past is handed back only
-   * while the session is still on the fallback its entry names. On any other host nothing is
-   * handed, and the return stays this runner's.
-   */
-  const handToHost = (ctx: ModelFallbackContext, arming: FallbackArming): void => {
-    if (!hostOwnsReturns(ctx)) return;
-    const resolve = ctx.models?.resolve;
-    const back = resolve?.(arming.restoreTo);
-    if (back === undefined) return;
-    const newest = newestModelChange(ctx);
-    const fallback =
-      newest?.entry.id === arming.entryId && newest.entry.model !== undefined
-        ? resolve?.(newest.entry.model)
-        : undefined;
-    if (arming.dueAt <= deps.now() && !sameModel(ctx.models?.current?.(), fallback)) return;
-    ctx.models?.recordFallback?.(back, { untilMs: arming.dueAt });
-    hostReturns = arming.entryId;
-  };
 
   /**
    * The event's own fallback, or undefined when it is not this session's.
@@ -775,12 +709,12 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * pinned tag), so nothing on the branch would carry the host's claim at all.
    *
    * The step walks the list of the model that refused, and passes over every model of it still in
-   * its cooldown: this runner's own (`inCooldown`), and, on a host that keeps each model's
-   * cooldown itself, that host's (`hostCooldownEnd`). A chain that leads back to a model that
-   * failed earlier, such as Sol's to Opus and Opus's to Sol, would otherwise put the session back
-   * on that model before its cooldown is over. A model passed over hands the step to the next
-   * entry of the same list, never to that model's own list (`nextFallbackModel`). Where every
-   * model of the list is in its cooldown, the session stays where it is.
+   * its cooldown: the host's (`hostCooldownEnd`) on a host that owns every return, and this
+   * runner's own (`inCooldown`) on any other. A chain that leads back to a model that failed
+   * earlier, such as Sol's to Opus and Opus's to Sol, would otherwise put the session back on that
+   * model before its cooldown is over. A model passed over hands the step to the next entry of the
+   * same list, never to that model's own list (`nextFallbackModel`). Where every model of the list
+   * is in its cooldown, the session stays where it is.
    */
   const walkChain = async (
     ctx: ModelFallbackContext,
@@ -799,12 +733,13 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       return;
     }
     const now = deps.now();
+    const ownsReturns = hostOwnsReturns(ctx);
     const cooling: string[] = [];
     const next = await deps.nextModel(chain, current, (candidate) => {
       if (sameModel(candidate, current)) return true;
-      const inItsCooldown =
-        hostCooldownEnd(ctx, candidate, now) !== undefined ||
-        inCooldown(state, modelSelector(candidate), now);
+      const inItsCooldown = ownsReturns
+        ? hostCooldownEnd(ctx, candidate, now) !== undefined
+        : inCooldown(state, modelSelector(candidate), now);
       if (inItsCooldown) cooling.push(modelSelector(candidate));
       return inItsCooldown;
     });
@@ -821,7 +756,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   };
 
   /** Sets `next` as one step down the chain from `current`, which failed with `reason` (the
-   * provider's error text), and arms the return on the `model_change` entry the switch wrote. */
+   * provider's error text). A host that owns every return is told `current` failed; on any other,
+   * the return is armed on the `model_change` entry the switch wrote. */
   const applyStep = async (
     ctx: ModelFallbackContext,
     current: HostModel,
@@ -836,6 +772,12 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       });
       return;
     }
+    // The host is told which model failed: it cools that model for its usual cooldown for that
+    // error and makes the return, and the runner records nothing.
+    if (hostOwnsReturns(ctx)) {
+      ctx.models?.recordFallback?.(current, reason === undefined ? undefined : { reason });
+      return;
+    }
     const change = newestModelChange(ctx);
     if (change === undefined) {
       deps.log.warn("legion: the model switch left no model_change entry to arm the return on", {
@@ -846,13 +788,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     }
     const target = restoreTarget(ctx, change, selector);
     const entry = { entryId: change.entry.id, fallbackLevel: change.currentLevel };
-    if (hostOwnsReturns(ctx)) {
-      // The host made no switch here: it is told which model failed, cools it for its usual
-      // cooldown for that error and makes the return; the arming is the record a relaunch reads.
-      ctx.models?.recordFallback?.(current, reason === undefined ? undefined : { reason });
-      armForHost(ctx, target, entry, "refusal");
-      return;
-    }
     save(
       step({
         kind: "fallback-applied",
@@ -901,9 +836,13 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     const current = ctx.models?.current?.();
     if (outcome.kind === "content-filter") {
       // A host build whose `retry_fallback_applied` carried no reason: the walk already happened
-      // for this filter, and its arming waits out the cooldown as every arming does, so the
-      // session steps down no further.
-      if (applied?.reasoned === false && state.arming?.entryId === applied.entryId) return;
+      // for this filter, and its cooldown (the arming's, or the host's on a host that owns every
+      // return) runs as every cooldown does, so the session steps down no further.
+      if (
+        applied?.reasoned === false &&
+        (hostOwnsReturns(ctx) || state.arming?.entryId === applied.entryId)
+      )
+        return;
       // A dropped retry republishes the original end, not a reply from the fallback model
       // (`session/agent-session.ts:7291-7298, 7341-7352` at the pinned tag). When the host
       // already walked for this refusal, it needs no second step.
@@ -964,9 +903,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       save(step({ kind: "superseded", now }));
       return;
     }
-    // A return a host that owns every return makes (`hostReturns`) is that host's: its restore
-    // supersedes the arming, above, and nothing here moves the model.
-    if (arming.entryId === hostReturns) return;
     const target = resolve?.(arming.restoreTo);
     if (target === undefined) {
       // Gone from this session's roster (a credential lost, a catalog change): nothing to go back
@@ -1024,14 +960,19 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   return {
     restore: (restored, ctx) => {
       try {
-        state = restored ?? { levels: {} };
         session = ctx.sessionManager.getSessionId?.();
         // A fallback applied in a turn of the session this pane has just left is no fallback of
         // this one.
         appliedThisTurn = undefined;
-        // The host's own record of a fallback outlives neither the process nor a move to another
-        // session: an arming is the host's to return from again only once it is handed back.
-        hostReturns = undefined;
+        // A host that owns every fallback's cooldown and return holds all a record would. The
+        // runner reads no record an older build wrote and hands the host nothing from one: its
+        // deadline is not the host's, and its return can name a model an operator has since moved
+        // the role off. A walk the branch records is no new failure either.
+        if (hostOwnsReturns(ctx)) {
+          state = { levels: {} };
+          return;
+        }
+        state = restored ?? { levels: {} };
         const recorded = state.arming;
         if (recorded !== undefined) {
           // A relaunched worker's arming: its return is due when the record says, whatever the
@@ -1044,7 +985,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
             deps.now(),
             deps.limits
           );
-          if (upgraded.arming !== undefined) handToHost(ctx, upgraded.arming);
           if (upgraded !== state) {
             save(upgraded);
             return;
@@ -1069,27 +1009,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           deps.log.warn(
             "legion: this session runs on a fallback model and its branch does not say which model it came from",
             { model: entry.model }
-          );
-          return;
-        }
-        // A host that owns every return is told the walk's own model failed, and cools it for its
-        // usual cooldown and makes the return, while the session is still on the walk's model; a
-        // session the launch put back on a model of its own is on no fallback.
-        if (hostOwnsReturns(ctx)) {
-          const back = ctx.models?.resolve?.(walkedFrom.model);
-          const on = entry.model === undefined ? undefined : ctx.models?.resolve?.(entry.model);
-          if (back === undefined || !sameModel(ctx.models?.current?.(), on)) return;
-          ctx.models?.recordFallback?.(back);
-          claimed.add(entry.id);
-          armForHost(
-            ctx,
-            {
-              restoreTo: walkedFrom.model,
-              restoreModel: modelKey(ctx, walkedFrom.model),
-              thinkingLevel: walkedFromLevel,
-            },
-            { entryId: entry.id, fallbackLevel: change.currentLevel },
-            "refusal"
           );
           return;
         }
@@ -1134,6 +1053,9 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         const own = ownFallback(event, ctx);
         if (own === undefined) return;
         appliedThisTurn = { entryId: own.entry.id, reasoned: event.reason !== undefined };
+        // A host that owns every return holds this fallback's cooldown and return: nothing is
+        // armed, and `appliedThisTurn` alone tells a settled turn that the host walked.
+        if (hostOwnsReturns(ctx)) return;
         // What the host walked for, in the provider's own words: it names the reason as
         // `Request failed: ` and the error text of the message that failed
         // (`session/turn-recovery.ts` at tag `v18.18.6-sami.20261130-161159`), so
@@ -1154,13 +1076,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         const cause = refusal?.kind === "content-filter" ? "refusal" : "other";
         const target = restoreTarget(ctx, own, event.from);
         const entry = { entryId: own.entry.id, fallbackLevel: own.currentLevel };
-        // A host that owns every return doubles nothing here and makes the return itself, at its
-        // first turn after its cooldown of the model it goes back to ends: the arming records
-        // that end, which is what a relaunch reads.
-        if (hostOwnsReturns(ctx)) {
-          armForHost(ctx, target, entry, cause);
-          return;
-        }
         save(
           step({
             kind: "fallback-applied",

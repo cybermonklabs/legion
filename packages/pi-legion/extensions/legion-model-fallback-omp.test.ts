@@ -64,17 +64,14 @@ const PROVIDERS: readonly StandinProvider[] = [
 /**
  * The pane's overlay, in the shape INFRA's own operator overlay carries
  * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes.md "Operator configuration"):
- * the model fallback on, the chain the case runs under, and no revert of the host's own — the
- * return is the plugin's.
+ * the model fallback on and the chain the case runs under, with the host's own revert left at its
+ * default, so a host that returns on its own does. Every case here is a content filter's: the
+ * pinned host leaves a fallback it walked for a refusal where it is whatever its revert policy,
+ * and the plugin's own step (`pi.setModel`) leaves it no fallback to revert, so on the pinned host
+ * the return is the plugin's.
  */
 function overlay(chains: readonly string[]): readonly string[] {
-  return [
-    "retry:",
-    "  modelFallback: true",
-    "  fallbackRevertPolicy: never",
-    "  fallbackChains:",
-    ...chains,
-  ];
+  return ["retry:", "  modelFallback: true", "  fallbackChains:", ...chains];
 }
 
 /** One step: the chain every case but the two-refusal walk runs under. */

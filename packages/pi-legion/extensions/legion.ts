@@ -989,10 +989,11 @@ export default function legionExtension(pi: PiApi): void {
     return messages === undefined ? undefined : { messages };
   });
 
-  // The host walked this session's own fallback chain: the plugin owns the return, since the
-  // host's restore never comes for a refusal it pinned (dispatch://INFRA-956). The event's own
-  // reason says whether a content filter earned the walk, and a settled turn says so for a host
-  // build whose event carries none (src/model-fallback.ts).
+  // The host walked this session's own fallback chain. On the pinned host the plugin owns the
+  // return, since the host's restore never comes for a refusal it pinned (dispatch://INFRA-956);
+  // on a host that owns every return, the event only tells a settled turn that the host walked.
+  // The event's own reason says whether a content filter earned the walk, and a settled turn says
+  // so for a host build whose event carries none (src/model-fallback.ts).
   pi.on("retry_fallback_applied", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
     modelFallback.armFromEvent(event, context);

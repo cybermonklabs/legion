@@ -283,52 +283,6 @@ describe("a record an older build wrote", () => {
   });
 });
 
-// A host that owns every fallback's cooldown and return (LINUX-2309's Oh My Pi member).
-describe("an arming on a host that owns every fallback's cooldown and return", () => {
-  const hostArmed = (state: FallbackCooldownState, dueAt: number, now: number) =>
-    stepFallbackCooldown(
-      state,
-      {
-        kind: "host-cooldown",
-        restoreTo: OPUS,
-        restoreModel: OPUS,
-        dueAt,
-        thinkingLevel: undefined,
-        fallbackLevel: undefined,
-        entryId: "e1",
-        cause: "other",
-        now,
-      },
-      DEFAULT_FALLBACK_COOLDOWN
-    );
-
-  test("is due when the host's cooldown ends, as the model's deadline, doubles nothing and reads back", () => {
-    const state = hostArmed(EMPTY, 1_000 + 5 * 60_000, 1_000);
-    expect(state).toEqual({
-      arming: {
-        restoreTo: OPUS,
-        entryId: "e1",
-        armedAt: 1_000,
-        dueAt: 1_000 + 5 * 60_000,
-        cause: "other",
-        hostCooldown: true,
-      },
-      levels: {},
-      cooldowns: { [OPUS]: 1_000 + 5 * 60_000 },
-    });
-    expect(
-      restoreFallbackCooldown([
-        {
-          type: "custom",
-          customType: LEGION_FALLBACK_ENTRY,
-          data: recordedFallbackCooldown(state),
-        },
-      ])
-    ).toEqual(state);
-    expect(upgradeRecordedArming(state, OPUS, 2_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(state);
-  });
-});
-
 describe("the limits the worker's environment sets", () => {
   const silent = { warn: () => {} };
 
