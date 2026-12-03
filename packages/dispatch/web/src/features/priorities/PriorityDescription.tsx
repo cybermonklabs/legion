@@ -431,6 +431,9 @@ export function PriorityDescription({
         timer: undefined,
       };
       take(current, latest.current.description, latest.current.reading);
+      // A description's text goes in after the build, which had no blocks to show, so the
+      // editor's root is shown here (`@legion/proof-editor`'s `reveal`), with its text in it.
+      created.reveal();
       seen.current = latest.current.description;
       held.current = current;
       doc.on("update", onUpdate);

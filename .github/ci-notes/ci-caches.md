@@ -13,11 +13,12 @@ workflow file to.
 ## Why a workflow of its own fills the caches, on a push to main
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
-finds them warm. ci.yaml runs on a pull request, a merge group and a dispatch, and no longer on a
-push to main: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
+lands as, so a run on a push to main would only test that tree again
+(.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
-dispatched run, so the caches it restores need a filler of their own, and ci-caches.yaml is it.
+dispatched or a scheduled run, so the caches it restores need a filler of their own, and
+ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -
@@ -92,8 +93,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in two
-workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -307,15 +308,16 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-forced-order.sh's builds (envoy-go-race's last two steps) compile a hooked copy of nats-server
+forced-order.sh's builds (envoy-go-race's last three steps) compile a hooked copy of nats-server
 under the odatrace tag; this entry gives them the race standard library and the modules below
 nats-server, and they compile the hooked copy and what imports it as before.
 
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
+(`go test -tags smoke ./internal/smoke/`) in packages/envoy's own workspace, and envoy-infra's host
+live tests (`go test -tags pulumilive ./host/`) and plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
@@ -330,9 +332,10 @@ Why a family of its own. No other family holds the build of these three packages
 builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
 infra modules' commands"), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: the
-infra workspace chooses other versions of the modules the two share (golang.org/x/sys 0.49 there,
-0.50 in the root workspace), and holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
+14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
+that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
+chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
+workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
@@ -463,11 +466,11 @@ which restore go-envoy-race. The script took nats-server's tree from
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.10.29 run). So every fill that saves a module cache deletes its zips before the save: the end
-command of .github/scripts/go-cache-working-set.sh does it for go-daemon, go-notices, go-envoy,
-go-envoy-test, go-envoy-smoke, go-envoy-race and go-browser-binaries, and its zips command alone
-for go-envoy-infra, which builds from nothing and runs
-no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
+for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
+runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
 module cache; its save holds only its own darwin build cache directory, so the zips it deletes
 are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
 again, as it downloads a module the entry never held.

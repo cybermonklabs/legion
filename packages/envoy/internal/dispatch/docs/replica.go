@@ -158,10 +158,6 @@ type renderedReplica struct {
 	verdict atomic.Int32
 }
 
-// schemaVerdict is what a rendering of a document said of it against the Proof schema: inside it,
-// outside it (ErrDocOutsideSchema), or unknown - a rendering that failed for another reason, or a
-// replica that holds no state of the room (recover) - which a socket's admission answers by
-// reading and rendering the document itself.
 type schemaVerdict int32
 
 const (
@@ -170,7 +166,6 @@ const (
 	verdictOutsideSchema
 )
 
-// verdictOf is the schemaVerdict a rendering that ended with err gives.
 func verdictOf(err error) schemaVerdict {
 	switch {
 	case err == nil:
@@ -225,8 +220,6 @@ var replicaEpochs atomic.Uint64
 // renderings. All replicas use the service's counters (keepReplica); tests and measurement
 // builds read them to tell reuse from rendering.
 type renderPathCounts struct {
-	// observerReused counts the logged updates the update observer classified with the rendering
-	// a published live write made of the very state the update left, in place of one of its own.
 	observerReused atomic.Uint64
 	// observerRendered counts the logged updates the update observer applied and then rendered the
 	// replica whole for (updateChangesMarkdown's whole path).

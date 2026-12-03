@@ -273,7 +273,6 @@ const containers: readonly Container[] = [
   },
 ];
 
-// What may follow the code of a container that needs no closing line.
 const nexts = [
   "",
   "after",
@@ -292,7 +291,6 @@ const innerIndents = [4, 5, 6, 8];
 const innerCounts = [0, 1, 2, 3];
 const trailingCounts = [1, 2, 3, 4];
 
-// Whitespace-only line bodies: zero to ten spaces, or a tab mixed with spaces.
 const spaces = Array.from({ length: 11 }, (_, width) => " ".repeat(width));
 const tabbed = ["\t", " \t", "  \t", "   \t", "\t ", "\t  ", "\t\t", "\t \t"].flatMap((lead) =>
   ["", " ", "  ", "   "].map((pad) => lead + pad)
@@ -319,7 +317,6 @@ const markdownIn = (container: Container): string => {
   const next = pick(container.close ? container.nexts : [...nexts, ...container.nexts]);
   if (next) lines.push(next);
   if (container.close) lines.push(...container.close);
-  // A document ending in its whitespace-only lines ends, one time in three, with no line feed.
   const ending = container.close || next ? "\n" : pick(["\n", "\n", ""]);
   return `${lines.join("\n")}${ending}`;
 };

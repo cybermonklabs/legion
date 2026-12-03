@@ -97,7 +97,9 @@ test("an issue reference reads as its key then its title", async () => {
   }
 });
 
-test("a message reference reads as the headline of its body, as a comment's does", async () => {
+// A message reference reads as a citation - its issue's key, its kind and its author - as a
+// comment's does, never as the head of what it says, which is its card's and its peek's.
+test("a message reference reads as its citation, as a comment's does", async () => {
   const message: MessageRead = {
     message: {
       author: { id: "planner", kind: "session" },
@@ -120,18 +122,17 @@ test("a message reference reads as the headline of its body, as a comment's does
 
   try {
     const link = await within(view.container).findByRole("link");
-    // The author is no title: the headline of what the message says is.
-    await waitFor(() => expect(link.textContent).toBe("Shipped it The deploy went out at noon."));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · message by session:planner…"));
   } finally {
     view.unmount();
   }
 });
 
-// A reference link's text is the headline of the post it names, so the link is a print of that
-// post: a link to a post its author deleted says that it is deleted, and a link to a message its
-// author edited marks it as edited (INFRA-1523, R2 and R3). A deleted post's body is empty, and a
-// headline cut from it is an empty title, which drew the link as an anchor with no text and no
-// size: the reader could not see that the post cited anything, nor hover or click the link.
+// A reference link's text is the citation of the post it names, so the link prints how that post
+// stands: a link to a post its author deleted says that it is deleted, and a link to a message
+// its author edited marks it as edited. A deleted post's body is empty, and a headline cut from
+// it is an empty title, which drew the link as an anchor with no text and no size: the reader
+// could not see that the post cited anything, nor hover or click the link.
 // The body, and so the link, draws only once the lazily loaded Markdown engine has, so each row
 // loads the engine before it renders: its own 2 s wait is for the link alone, and the web-cold
 // lane holds the engine's loads 2 to 3 s.
@@ -251,28 +252,31 @@ test("a reference to an edited message marks it as edited, and one to a standing
     const paragraph = (id: string) =>
       view.container.querySelector(`a[data-dispatch-ref$="${id}"]`)?.closest("p")?.textContent ??
       "";
-    await waitFor(() => expect(paragraph(EDITED_MESSAGE)).toContain("Shipped it, as corrected."));
-    await waitFor(() => expect(paragraph(standing)).toContain("Shipped it."));
-    expect(paragraph(EDITED_MESSAGE)).toContain("edited");
-    expect(paragraph(standing)).not.toContain("edited");
+    const citation = "CORE-1 · message by session:planner…";
+    await waitFor(() => expect(paragraph(EDITED_MESSAGE)).toBe(`see ${citation} · edited`));
+    await waitFor(() => expect(paragraph(standing)).toBe(`and ${citation}`));
   } finally {
     view.unmount();
   }
 });
 
 test("a reference whose target is missing reads as the words its author wrote", async () => {
-  spies.push(
-    spyOn(api, "getAsk").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: "no ask" })
-    )
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "no ask" })
   );
+  spies.push(getAsk);
   const written = `dispatch://CORE-1/ask/${ASK_ID}`;
   const view = render(withQueries(freshClient(), <MarkdownBody markdown={`see ${written}`} />));
 
   try {
-    const link = await within(view.container).findByRole("link", { name: written });
-    // Never the short form `CORE-1 ask`: a target that never resolves reads as the page's words.
-    await waitFor(() => expect(link.textContent).toBe(written));
+    // Once Dispatch has answered that the ask does not exist, never the short form `CORE-1 ask`
+    // and never the key and kind a citation reads while the ask loads: a target that never
+    // resolves reads as the page's words, with no link (R8).
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dispatch-missing]")?.textContent).toBe(written)
+    );
+    expect(getAsk).toHaveBeenCalledWith(ASK_ID);
+    expect(within(view.container).queryByRole("link")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -295,7 +299,7 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
     // The link appears once the prefix resolves, and the paint that draws it replaces the
     // element, so the anchor is read from the container each time rather than held.
     const link = () => view.container.querySelector("a");
-    await waitFor(() => expect(link()?.textContent).toBe("Ship it?"));
+    await waitFor(() => expect(link()?.textContent).toBe("CORE-1 · question by session:planner…"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
     expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
     expect(getAsk).toHaveBeenCalledWith(ASK_ID);
