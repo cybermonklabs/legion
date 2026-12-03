@@ -735,25 +735,25 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenRoleOf is the one statement of "the worker of the open
-// phase" — which role a release arms a backstop for, which worker a CI settlement wakes, and which
-// ready or suspended claim is given its phase's work — and it answers none for a phase the
-// architect works, none for a phase no role works, and at step the role of the running step, read
-// with the issue (record.Issue.StepRole). OpenPhaseRole, its reading of the phase alone, answers
-// the same but at step, where it names none. Admitted and accepting are the two the architect
-// works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that owns its
-// acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
+// R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
+// read here of an issue at a phase with no plan rows, as the idle view reads it
+// (record.IssueStanding), and at step with the one plan row of its running step. Its roles
+// (OpenWorkers) are the one statement of "the workers of the open steps" — which roles a release
+// arms a backstop for, which workers a CI settlement wakes, and which live claim has a phase
+// reminder armed in it — and it answers none for a phase the architect works, none for a phase no
+// role works, and at step the role the plan names for the running step. Admitted and accepting
+// are the two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
+// architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		p     phase.Phase
-		step  claim.Role
-		want  claim.Role
-		alone claim.Role
+		name string
+		p    phase.Phase
+		step claim.Role
+		want claim.Role
 	}{
-		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer, alone: claim.RoleImplementer},
-		{name: "testing", p: phase.Testing, want: claim.RoleTester, alone: claim.RoleTester},
+		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer},
+		{name: "testing", p: phase.Testing, want: claim.RoleTester},
 		{name: "admitted is the architect's", p: phase.Admitted},
 		{name: "accepting is the architect's", p: phase.Accepting},
 		{name: "awaiting a person", p: phase.AwaitingPerson},
@@ -762,11 +762,17 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenRoleOf(record.Issue{Phase: tc.p, StepRole: tc.step}); got != tc.want {
-				t.Fatalf("OpenRoleOf(%s, step role %q) = %q, want %q", tc.p, tc.step, got, tc.want)
+			standing := pods.StepStanding{Phase: tc.p}
+			if tc.step != "" {
+				standing.Planned = true
+				standing.Running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(tc.step), At: 1}}
 			}
-			if got := OpenPhaseRole(tc.p); got != tc.alone {
-				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.alone)
+			var got claim.Role
+			if open := OpenWorkers(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
+				got = open[0]
+			}
+			if got != tc.want {
+				t.Fatalf("the worker of the open step of an issue at %s, step role %q = %q, want %q", tc.p, tc.step, got, tc.want)
 			}
 		})
 	}
