@@ -213,7 +213,9 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"ask":{"id":"ask-largest","question":"x"},"replies":[{"body":"x"},{"body":"x"}],"edits":[],"answers":[]}`)
+		if _, err := fmt.Fprint(w, `{"ask":{"id":"ask-largest","question":"x"},"replies":[{"body":"x"},{"body":"x"}],"edits":[],"answers":[]}`); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 	err := verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{

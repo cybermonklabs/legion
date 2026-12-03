@@ -35,7 +35,7 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	noVerdict := func(err error) int {
-		fmt.Fprintf(stdout, "Verdict: no verdict: %v\n", err)
+		_, _ = fmt.Fprintf(stdout, "Verdict: no verdict: %v\n", err)
 		return 2
 	}
 	if fs.NArg() != 0 || *summaryPath == "" || *latency == "" || *mix == "" || *readers == "" || *v1 == "" || *v2 == "" || !validSubscriberMode(*mode) {
@@ -71,10 +71,10 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 		return noVerdict(err)
 	}
 	if printReadLimitsRoutes(stdout, expected, report.Routes, *mode, true) {
-		fmt.Fprintln(stdout, "\nVerdict: fail")
+		_, _ = fmt.Fprintln(stdout, "\nVerdict: fail")
 		return 1
 	}
-	fmt.Fprintln(stdout, "\nVerdict: pass")
+	_, _ = fmt.Fprintln(stdout, "\nVerdict: pass")
 	return 0
 }
 
@@ -335,11 +335,11 @@ func reconcileReadLimits(sum summary, report latencyReport, mix readLimitsMix, m
 }
 
 func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]latencyStats, mode string, reconciled bool) (failed bool) {
-	fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times baseline", mix.rate(), mix.Baseline)
+	_, _ = fmt.Fprintf(w, "\nMix: %.6f requests/s (%.6f at ten times baseline", mix.rate(), mix.Baseline)
 	if mix.Floor > 0 {
-		fmt.Fprintf(w, "; %d floor rows at 1 request/s each because of a baseline rate of zero", mix.Floor)
+		_, _ = fmt.Fprintf(w, "; %d floor rows at 1 request/s each because of a baseline rate of zero", mix.Floor)
 	}
-	fmt.Fprint(w, ").\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | 429 | Other 4xx | Transport | Scheduled/s | Mix/s | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
+	_, _ = fmt.Fprint(w, ").\n\n| Route | Count | p50 ms | p95 ms | p99 ms | Max ms | ≥1 s | 5xx | 503 | 429 | Other 4xx | Transport | Scheduled/s | Mix/s | Verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
 	for _, pattern := range slices.Sorted(maps.Keys(mix.Patterns)) {
 		p, s := mix.Patterns[pattern], routes[pattern]
 		decision := "not judged"
@@ -354,9 +354,9 @@ func printReadLimitsRoutes(w io.Writer, mix readLimitsMix, routes map[string]lat
 			rate += " (floor)"
 		}
 		if reconciled {
-			fmt.Fprintf(w, " %d | %d | %d | %.6f | %s | %s |\n", s.Throttled, s.ClientErrors, p.Transport, float64(p.Scheduled)/readLimitsWindowS, rate, decision)
+			_, _ = fmt.Fprintf(w, " %d | %d | %d | %.6f | %s | %s |\n", s.Throttled, s.ClientErrors, p.Transport, float64(p.Scheduled)/readLimitsWindowS, rate, decision)
 		} else {
-			fmt.Fprintf(w, " %d | %d | — | — | %s | %s |\n", s.Throttled, s.ClientErrors, rate, decision)
+			_, _ = fmt.Fprintf(w, " %d | %d | — | — | %s | %s |\n", s.Throttled, s.ClientErrors, rate, decision)
 		}
 	}
 	return failed

@@ -82,7 +82,7 @@ func runRefsCensus(args []string) (err error) {
 	}
 	mode := args[0]
 	fs := flag.NewFlagSet("refs-census "+mode, flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), refsCensusUsage) }
+	fs.Usage = func() { _, _ = fmt.Fprint(fs.Output(), refsCensusUsage) }
 	base := fs.String("dispatch", "", "Dispatch base URL")
 	tokenFile := fs.String("token-file", "", "file holding the Dispatch bearer")
 	out := fs.String("out", "", "output JSON file")
@@ -161,7 +161,7 @@ func scanRefsCensusTSV(path string, row func(int, string) error) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	scanner := bufio.NewScanner(file)
 	for line := 1; scanner.Scan(); line++ {
 		if err := row(line, scanner.Text()); err != nil {
@@ -292,7 +292,7 @@ func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		// Allow reuse for small API refusals without reading an unbounded error body.
 		_, _ = io.CopyN(io.Discard, resp.Body, 4096)

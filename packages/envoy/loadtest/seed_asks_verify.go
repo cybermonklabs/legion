@@ -205,10 +205,10 @@ func seedFieldCount(answer any, field string) (int, error) {
 		if !ok {
 			return 0, fmt.Errorf("expected a JSON list for %s", field)
 		}
-		switch {
-		case field == "$":
+		switch field {
+		case "$":
 			return len(rows), nil
-		case field == "waiting_on_person":
+		case "waiting_on_person":
 			people := make(map[string]struct{})
 			for _, item := range rows {
 				row, _ := item.(map[string]any)

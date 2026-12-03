@@ -92,7 +92,7 @@ func (c *Client) EndSession(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
@@ -187,7 +187,7 @@ func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode/100 != 2 {
 		return answer, &Refusal{URL: c.URL + path, Status: response.StatusCode, Body: answer}

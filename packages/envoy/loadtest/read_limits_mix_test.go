@@ -239,7 +239,9 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 				}
 				w.WriteHeader(tc.status)
 				if tc.code != "" {
-					fmt.Fprintf(w, `{"code":%q}`, tc.code)
+					if _, err := fmt.Fprintf(w, `{"code":%q}`, tc.code); err != nil {
+						t.Error(err)
+					}
 				}
 			}))
 			defer server.Close()

@@ -129,7 +129,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
 		Kind: graphstore.KindComment, ID: privateReply, Supertag: graphstore.KindComment,
 		Visibility: visibility, State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: author, SourceEvent: graphstore.NoEvent,

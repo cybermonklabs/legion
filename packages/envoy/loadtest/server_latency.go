@@ -51,7 +51,7 @@ func runServerLatency(args []string, stderr io.Writer) int {
 		return 2
 	}
 	noVerdict := func(err error) int {
-		fmt.Fprintf(stderr, "server-latency: no verdict: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "server-latency: no verdict: %v\n", err)
 		return 2
 	}
 	if fs.NArg() != 0 || *log == "" || *window == "" || *out == "" || !validSubscriberMode(*mode) {
@@ -69,7 +69,7 @@ func runServerLatency(args []string, stderr io.Writer) int {
 	if err != nil {
 		return noVerdict(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	report, err := reduceServerLatency(f, seq)
 	if err != nil {
 		return noVerdict(fmt.Errorf("%s: %w", *log, err))
@@ -178,13 +178,13 @@ func deliveredLatencyDecision(route string, s latencyStats, onlyReport bool, fai
 }
 
 func writeLatencyCells(w io.Writer, route string, s latencyStats) {
-	fmt.Fprintf(w, "| `%s` | %d |", route, s.Count)
+	_, _ = fmt.Fprintf(w, "| `%s` | %d |", route, s.Count)
 	if s.Count == 0 {
-		fmt.Fprint(w, " — | — | — | — |")
+		_, _ = fmt.Fprint(w, " — | — | — | — |")
 	} else {
-		fmt.Fprintf(w, " %d | %d | %d | %d |", s.P50, s.P95, s.P99, s.Max)
+		_, _ = fmt.Fprintf(w, " %d | %d | %d | %d |", s.P50, s.P95, s.P99, s.Max)
 	}
-	fmt.Fprintf(w, " %d | %d | %d |", s.Slow, s.ServerErrors, s.Unavailable)
+	_, _ = fmt.Fprintf(w, " %d | %d | %d |", s.Slow, s.ServerErrors, s.Unavailable)
 }
 
 func requiredLatencyRoutes(path string) (map[string]bool, error) {
@@ -220,7 +220,7 @@ func readLatencyWindow(path string) (map[uint64]latencyWindowRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	s := bufio.NewScanner(f)
 	requests := make(map[uint64]latencyWindowRequest)
 	for i := 1; s.Scan(); i++ {

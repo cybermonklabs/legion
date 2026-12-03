@@ -60,7 +60,9 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		fmt.Fprint(w, `[]`)
+		if _, err := fmt.Fprint(w, `[]`); err != nil {
+			t.Error(err)
+		}
 	})
 	var preflightReads atomic.Int32
 	var dismissWrites atomic.Int32

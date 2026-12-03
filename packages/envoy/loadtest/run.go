@@ -1162,7 +1162,9 @@ func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, 
 		if res.status != http.StatusOK && !reportedSubscriberRefusal(rt.Template, mode, res) {
 			return fmt.Errorf("preflight %s: HTTP %d %s, want 200", rt.Name, res.status, res.errorCode())
 		}
-		fmt.Fprintf(out, "preflight %s: HTTP %d %s\n", rt.Name, res.status, res.errorCode())
+		if _, err := fmt.Fprintf(out, "preflight %s: HTTP %d %s\n", rt.Name, res.status, res.errorCode()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
