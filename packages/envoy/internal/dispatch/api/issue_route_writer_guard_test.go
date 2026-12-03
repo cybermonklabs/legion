@@ -268,6 +268,8 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/store/storetest/listseed/listseed.go", "the lists' corpus fixture (dispatch://INFRA-7293): it seeds synthetic issues, with their statuses, into a database that the list-page tests and the load stack's seed (loadgen seed-lists) write before a server reads it, " +
+		serverImportsNone},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
@@ -275,11 +277,11 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 // TestNoServerPackageImportsTheFixtureWriters holds to the server's own packages.
 const serverImportsNone = "and which no request reaches: no package of the server imports it"
 
-// TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
-// statusLabelsOrParentWriters because no server package imports it. No function of the server's
-// call graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch`
-// lists, read from its source) is declared in the directory of that writer's file. A server
-// package that imported it would let a request reach writes R26 never judges.
+// TestNoServerPackageImportsTheFixtureWriters checks the writers exempted in
+// statusLabelsOrParentWriters because no server package imports them. No function of the
+// server's call graph (copyLockGraph, every package of the module that `go list -deps
+// ./cmd/dispatch` lists, read from its source) is declared in the directory of such a writer's
+// file. A server package that imported one would let a request reach writes R26 never judges.
 func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
@@ -298,10 +300,14 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 			}
 		}
 	}
-	if exempt != 1 {
-		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the one fixture", exempt)
+	if exempt != serverImportsNoneWriters {
+		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the %d fixtures", exempt, serverImportsNoneWriters)
 	}
 }
+
+// serverImportsNoneWriters is how many writers of statusLabelsOrParentWriters end their reason with
+// serverImportsNone: the delivery history fixture and the lists' corpus fixture.
+const serverImportsNoneWriters = 2
 
 // statusLabelsOrParentWriter answers the index in statusLabelsOrParentWriters of the writer that
 // path, a path from the module's root, belongs to, and false for a path of no such writer.

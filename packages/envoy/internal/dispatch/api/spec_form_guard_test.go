@@ -161,6 +161,10 @@ var askOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	// The lists' corpus fixture of dispatch://INFRA-7293 seeds plain asks, none an approval
+	// request, into a database that no server serves while it writes.
+	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
+	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
 }
 
 // askOpeningChangeCensus is every function that builds a change of an ask's answer state that can

@@ -616,7 +616,7 @@ func sessionActor(n int) string {
 		Kind: "session",
 		ID:   id,
 		Origin: &model.ActorOrigin{
-			Host:         fmt.Sprintf("box-%d.example.ts.net", n%12),
+			Host:         fmt.Sprintf("box-%d.example-tailnet.ts.net", n%12),
 			Machine:      fmt.Sprintf("machine-%02d", n%12),
 			Cwd:          fmt.Sprintf("/work/session-%03d", n),
 			Tmux:         fmt.Sprintf("legion:%d", n%9),
