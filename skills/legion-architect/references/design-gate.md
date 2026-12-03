@@ -87,9 +87,9 @@ For each gated step, once every child is filed:
 6. End your turn. The person's review brings your next task (the `design-approved` row of
    `skill://legion-architect/references/wake-routing.md`).
 
-- A version you write moves the request to your turn, out of the person's sight: once they
-  agree, request approval again. One of only their answer, resolve or decline keeps the turn and
-  the approval; browser text settled into it sends the request to its agent.
+- A version you write moves the request to your turn, out of their sight: once they agree,
+  request it again. A version of only their answer, resolve or decline keeps the turn and the
+  approval; settled browser text sends it to its agent.
 - `already approved at version <N>`: still `register_gate` that id and version.
 - A view (no requirement of its own; each check `serves` the nearest reviewed ancestor's latest
   spec) skips steps 4 and 6: register with `basis` (its `dispatch://<KEY>/spec`), `basisVersion`
@@ -103,12 +103,12 @@ For each gated step, once every child is filed:
 
 ## After approval
 
-An approval is pinned to its version: a new version closes that step, and the daemon tells you
+An approval is pinned to its version: a new version closes that step and the daemon tells you
 and each phase holder. Four keep it: the approver's later answer to an ask block (one
 added since too), at a browser or with an approve-scope credential; the approved text restored
 exactly, with no ask block decided since; a change only of readings in decisions or answered asks,
 server-owned ask attributes or the decisions step's `## Decisions` write; and, after a reopen, the
-approved text with only the questions the close withdrew open again. For each, Dispatch records an
+approved text with only the questions the close withdrew open again. Dispatch records an
 `approved` review and the daemon sends `design-approved`: request nothing unless `read_record`'s
 `gatedSteps` reads the step `waiting`. A close's own version keeps none: the approval reads
 stale until the reopen's.
