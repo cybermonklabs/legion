@@ -70,14 +70,14 @@ spec:
   # "Eviction").
   podFailurePolicy:
     rules:
-    - action: FailJob
-      onExitCodes:
-        containerName: lists
-        operator: In
-        values: [3, 4]
-    - action: Count
-      onPodConditions:
-      - type: DisruptionTarget
+      - action: FailJob
+        onExitCodes:
+          containerName: lists
+          operator: In
+          values: [3, 4]
+      - action: Count
+        onPodConditions:
+          - type: DisruptionTarget
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
@@ -103,68 +103,68 @@ spec:
       nodeSelector:
         cloud.google.com/compute-class: default   # on demand: a run that cannot resume and may pass 4 h (references/sizing.md, "Which class")
       volumes:
-      - name: scratch
-        ephemeral:
-          volumeClaimTemplate:
-            spec:
-              accessModes: [ReadWriteOnce]
-              storageClassName: build-scratch
-              resources:
-                requests:
-                  # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
-                  # (cmd/dispatch/README.md), held twice (the template dispatch_seed and the step's
-                  # clone of it, which the reset writes through the WAL), beside the stack's own seed
-                  # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
-                  # and module caches and the logs: about 45 GB, with a margin of three.
-                  storage: 150Gi
-      containers:
-      - name: lists
-        # The worker image the issue pod runs, by digest (${LISTS_IMAGE}, above).
-        image: "${LISTS_IMAGE}"
-        env:
-        - name: LISTS_HARNESS_COMMIT
-          value: "${LISTS_HARNESS_COMMIT}"
-        - name: LOADTEST_DISPATCH_COMMIT
-          value: "${LISTS_DISPATCH_COMMIT}"
-        - name: LISTS_RUN
-          value: "${LISTS_RUN}"
-        - name: LISTS_BUCKET
-          value: "${LISTS_BUCKET}"
-        - name: LISTS_CORPUS_DUMP_IN
-          value: "${LISTS_CORPUS_DUMP_IN}"
-        - name: LISTS_CORPUS_DUMP_OUT
-          value: "${LISTS_CORPUS_DUMP_OUT}"
-        - name: LISTS_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
-          valueFrom:
-            resourceFieldRef: {resource: limits.cpu}
-        - name: LISTS_WORK
-          value: /scratch
-        command: ["/bin/bash", "-c"]
-        args:
-        - |
-          set -euo pipefail
-          curl -fsSL --retry 5 -o /scratch/lists-run.sh \
-            "https://raw.githubusercontent.com/cybermonklabs/legion/$LISTS_HARNESS_COMMIT/packages/envoy/loadtest/job/lists-run.sh"
-          exec bash /scratch/lists-run.sh
-        volumeMounts:
         - name: scratch
-          mountPath: /scratch
-        # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
-        securityContext:
-          allowPrivilegeEscalation: false
-          capabilities: {drop: [ALL]}
-          seccompProfile: {type: RuntimeDefault}
-        resources:
-          # cpu: [placeholder] request = limit (timed run). The README's 8-CPU-quota Job (INFRA-592,
-          # "The pod's CPU quota") peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
-          # loadgen; this run sends 297.4 requests and 20.6 writes a second against its 1x's 60 and
-          # 4, and the plan's pod figures put the ten-times /api/v1 agents list alone at about 150 ms
-          # of one Dispatch core a request (12.6 a second: about 1.9 cores) and, at the base, about
-          # 1.6 s of database time a second for its last-activity read: about 5 cores of Dispatch,
-          # 4 of Postgres and 2 of loadgen.
-          # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections
-          # (stack.sh initdb), Dispatch's resident memory, cmd/dispatch-seed's plan of the scale-1
-          # corpus and the Go builds; under runc the corpus's page cache is evictable. Request = limit.
-          # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
-          requests: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}
-          limits: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: build-scratch
+                resources:
+                  requests:
+                    # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
+                    # (cmd/dispatch/README.md), held twice (the template dispatch_seed and the step's
+                    # clone of it, which the reset writes through the WAL), beside the stack's own seed
+                    # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
+                    # and module caches and the logs: about 45 GB, with a margin of three.
+                    storage: 150Gi
+      containers:
+        - name: lists
+          # The worker image the issue pod runs, by digest (${LISTS_IMAGE}, above).
+          image: "${LISTS_IMAGE}"
+          env:
+            - name: LISTS_HARNESS_COMMIT
+              value: "${LISTS_HARNESS_COMMIT}"
+            - name: LOADTEST_DISPATCH_COMMIT
+              value: "${LISTS_DISPATCH_COMMIT}"
+            - name: LISTS_RUN
+              value: "${LISTS_RUN}"
+            - name: LISTS_BUCKET
+              value: "${LISTS_BUCKET}"
+            - name: LISTS_CORPUS_DUMP_IN
+              value: "${LISTS_CORPUS_DUMP_IN}"
+            - name: LISTS_CORPUS_DUMP_OUT
+              value: "${LISTS_CORPUS_DUMP_OUT}"
+            - name: LISTS_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
+              valueFrom:
+                resourceFieldRef: {resource: limits.cpu}
+            - name: LISTS_WORK
+              value: /scratch
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              curl -fsSL --retry 5 -o /scratch/lists-run.sh \
+                "https://raw.githubusercontent.com/cybermonklabs/legion/$LISTS_HARNESS_COMMIT/packages/envoy/loadtest/job/lists-run.sh"
+              exec bash /scratch/lists-run.sh
+          volumeMounts:
+            - name: scratch
+              mountPath: /scratch
+          # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            # cpu: [placeholder] request = limit (timed run). The README's 8-CPU-quota Job (INFRA-592,
+            # "The pod's CPU quota") peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
+            # loadgen; this run sends 297.4 requests and 20.6 writes a second against its 1x's 60 and
+            # 4, and the plan's pod figures put the ten-times /api/v1 agents list alone at about 150 ms
+            # of one Dispatch core a request (12.6 a second: about 1.9 cores) and, at the base, about
+            # 1.6 s of database time a second for its last-activity read: about 5 cores of Dispatch,
+            # 4 of Postgres and 2 of loadgen.
+            # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections
+            # (stack.sh initdb), Dispatch's resident memory, cmd/dispatch-seed's plan of the scale-1
+            # corpus and the Go builds; under runc the corpus's page cache is evictable. Request = limit.
+            # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
+            requests: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}
+            limits: {cpu: "12", memory: 32Gi, ephemeral-storage: 10Gi}
