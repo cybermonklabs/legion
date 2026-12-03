@@ -45,3 +45,16 @@ func shortBudgetListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")
 }
+
+// heldWindowsListenerBinary builds the listener with promptListenerBuildFlags and with
+// laneForwardTimeoutBuild and claimLeaderReadTimeoutBuild at 1000h: far longer than any test
+// binary runs, and far inside what a time.Duration, or a time that far on, can hold.
+// TestListenerSIGTERMIsAnOrderedShutdown holds a role lane forward and a session relay's claim
+// read across the signal, and with these windows neither can end inside a step the test holds, so
+// only the shutdown ends them: the forward once the test releases it, after the lane's drain closed
+// the lane's connection, and the claim read when the shutdown stops the relay. Tests must not
+// decide their verdict by any of their values.
+func heldWindowsListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimLeaderReadTimeoutBuild=1000h")
+}

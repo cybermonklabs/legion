@@ -962,9 +962,9 @@ type keptRoleHandover struct {
 // the record decides, since a copy whose hour ended needs no holder to end; that walk ends the
 // handover only where it drained the lane, and there it writes a WARN line naming the resolution
 // that failed, since no read of the record follows to say why the walk had no holder. That record
-// is read under roleHolderReadTimeout and not under ctx, since a handover whose window ended inside
-// a read still decides by the record whether that read's failure is carried out; the listener's
-// shutdown, which cancels ctx, is asked before the read and after it.
+// is read under listenerClaimLeaderReadTimeout and not under ctx, since a handover whose window
+// ended inside a read still decides by the record whether that read's failure is carried out; the
+// listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
 // not confirm, that this handover's own cancellation ended: the listener is shutting the sweep's
@@ -1529,8 +1529,9 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 // readRoleClaimHolder reads role's claim record from the role bucket stream's leader
-// (store.Registry.RoleClaimFromLeader, within ctx and roleHolderReadTimeout, whichever ends
-// first), and returns the session it names, empty for a role no record claims. It is the read the
+// (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimLeaderReadTimeout, whichever
+// ends first; that bound is roleHolderReadTimeout in every build but the SIGTERM test's), and
+// returns the session it names, empty for a role no record claims. It is the read the
 // session relay makes before it delivers a role message (takeOverFrame) and the read the kept lane
 // makes of who holds a role outside a resolution - the handover's retry and the drain hold - so
 // each decides on the record, and none on the registry's watched copy of the bucket, which can
@@ -1538,7 +1539,7 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // replicated bucket a copy that has not applied a takeover answers the previous holder's claim,
 // and the relay would hand that holder a role message the new holder never receives.
 func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
-	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleHolderReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimLeaderReadTimeout)
 	defer cancel()
 	claim, err := cfg.registry.RoleClaimFromLeader(readCtx, role)
 	if err != nil {

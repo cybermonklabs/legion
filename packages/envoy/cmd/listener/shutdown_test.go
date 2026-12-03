@@ -16,7 +16,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,10 +52,8 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 //     stream leader (takeOverFrame, relayClaimHolder, readRoleClaimHolder) is held at the proxy,
 //     which Held says. That read is the only one of B's role's claim from the leader here: the
 //     lane reads claims by direct get (Registry.RoleClaim), and a handover reads one only for a
-//     kept lane that holds copies, which B's does not. It is never released. The read's own
-//     window (roleHolderReadTimeout, 2 s on the listener's clock, readRoleClaimHolder) must cover
-//     the test from Held to the relays' stop: past it the read ends unanswered, and the relay
-//     gives M2 back (NakWithDelay) before the shutdown reaches it.
+//     kept lane that holds copies, which B's does not. It is never released: only the shutdown
+//     ends it, when it stops the relay.
 //   - M1, a role message to A's role: the lane takes it, and its forward's publish leaves the
 //     listener and is held at the proxy, which Held says, so the stream has neither stored nor
 //     acknowledged it.
@@ -67,18 +64,24 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // That wait is the drain this test exists to hold: it keeps a forward's reply subscription and its
 // connection open until the stream's acknowledgement comes. Released at the signal, the forward is
 // acknowledged while the session relays stop, before the shutdown reaches the lane, and a shutdown
-// that closed the main client without that wait would pass. The forward's own window
-// (roleForwardTimeout, 2 s on the listener's clock from its publish) must therefore cover the
-// shutdown up to the lane's drain: the relays' stop, the HTTP server's and the session consumers'
-// connection's drain. M2 is held first, so that window does not also cover M2's way to its relay.
-// Each verdict names its message:
+// that closed the main client without that wait would pass.
+//
+// Each held step has a window of its own on the listener's clock, 2 s in a production build: M1's
+// forward the role lane's forward window (listenerLaneForwardTimeout), which the drain's wait for
+// it takes too, and M2's claim read the bound of a claim read from the leader
+// (listenerClaimLeaderReadTimeout, readRoleClaimHolder). So the test builds the listener with both
+// windows far longer than the test binary can run (heldWindowsListenerBinary, which sets
+// laneForwardTimeoutBuild and claimLeaderReadTimeoutBuild): neither ends inside a step the test
+// holds, however slowly a loaded machine runs the listener, and only the shutdown ends the held
+// claim read. Each verdict names its message:
 //
 //   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
 //     kept the forward's reply subscription and its connection open until the stream's
 //     acknowledgement came, which a connection that is already draining refuses.
 //   - B's session relay did not give M2 back before the signal, which it logs when its claim read
 //     ends unanswered: the read stood at the proxy when the signal came, so the run held M2
-//     across it.
+//     across it. The read's window outlasts the test binary, so a give-back before the signal is
+//     something other than that window giving M2 back.
 //   - The shutdown did not acknowledge M2, and B's consumer delivers it again to its next owner:
 //     the consumer's ack floor is below M2, and a pull as its next owner is handed M2 first. A
 //     session consumer delivers a message again once its ack wait passes unacknowledged, so this
@@ -87,25 +90,26 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // Each verdict is read before the listener's errors, so a lost message fails by its name, with the
 // listener's output after its signal, which holds any error it logged.
 //
-// One failure is not counted: a role forward whose window (roleForwardTimeout) ended before it was
-// published, which its line marks "window_ended_before_publish":true (finishRoleForward). The
-// window runs on the listener's own wall clock, which a loaded machine spends without the listener
-// running, so that failure says how the machine ran and not what the shutdown did. A drain cannot
-// cause it: a forward meets a connection before its publish only in ensureConnWithContext, which
-// serves a draining connection and refuses a stopped client at once, in SubscribeSync, which
-// refuses a draining connection with an error of its own, counted here, and in publishConfirmed's
-// read of the connection's state, which waits for nats.go's connection lock within the window. A
-// drain takes that lock only for short steps, and never while it waits for the server's answer
-// (nats.go's drainConnection, FlushTimeout and close). A reconnect's handshake holds it through
-// its dial: a forward whose read has not answered when its window ends carries the mark, and its
-// error names bus.ErrReconnecting. A drain that holds a forward after its publish fails it on its
-// flush or its acknowledgement, with no mark, and is counted. What this cannot see is a shutdown
-// path that holds a forward before its publish, behind a lock say: that forward would carry the
-// mark. A change to the shutdown path or to bus.Client.StartRequestStoredTo is read against this
-// test for that case.
+// One failure is not counted: a role forward whose window ended before it was published, which its
+// line marks "window_ended_before_publish":true (finishRoleForward). The role lane's own forwards
+// have the long window here, so such a line comes from a forward that keeps roleForwardTimeout, a
+// kept-lane walk's: that window runs on the listener's own wall clock, which a loaded machine
+// spends without the listener running, so that failure says how the machine ran and not what the
+// shutdown did. A drain cannot cause it: a forward meets a connection before its publish only in
+// ensureConnWithContext, which serves a draining connection and refuses a stopped client at once,
+// in SubscribeSync, which refuses a draining connection with an error of its own, counted here,
+// and in publishConfirmed's read of the connection's state, which waits for nats.go's connection
+// lock within the window. A drain takes that lock only for short steps, and never while it waits
+// for the server's answer (nats.go's drainConnection, FlushTimeout and close). A reconnect's
+// handshake holds it through its dial: a forward whose read has not answered when its window ends
+// carries the mark, and its error names bus.ErrReconnecting. A drain that holds a forward after
+// its publish fails it on its flush or its acknowledgement, with no mark, and is counted. What
+// this cannot see is a shutdown path that holds such a forward before its publish, behind a lock
+// say: that forward would carry the mark. A change to the shutdown path or to
+// bus.Client.StartRequestStoredTo is read against this test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldWindowsListenerBinary(t)
 
 	for run := 1; run <= 10; run++ {
 		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
@@ -132,10 +136,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			if _, err := holder.ChanSubscribe(contracts.LegacyAgentSubject(holderSession), taken); err != nil {
 				t.Fatalf("run %d: holder subscribe: %v", run, err)
 			}
-			// nats.go refuses a flush whose context shows no deadline, as testwait.Context's has
-			// none under -timeout 0.
-			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-			defer cancel()
+			ctx := testnats.Context(t)
 			if err := holder.FlushWithContext(ctx); err != nil {
 				t.Fatalf("run %d: holder flush: %v", run, err)
 			}
@@ -231,7 +232,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				return record["event_id"] == m2.EventID
 			})
 			if gaveBack > 0 {
-				t.Fatalf("run %d: B's session relay gave M2 (%s) back before the signal: its claim read, which the proxy held, ended on its own window (roleHolderReadTimeout) before the shutdown, so the run did not hold M2 across the signal:\n%s",
+				t.Fatalf("run %d: B's session relay gave M2 (%s) back before the signal: its claim read, which the proxy held and whose window outlasts the test binary, ended before the shutdown, so something other than that window gave M2 back, and the run did not hold M2 across the signal:\n%s",
 					run, m2.EventID, output)
 			}
 			consumers := observeConsumers(t, uri)

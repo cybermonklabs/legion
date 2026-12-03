@@ -35,6 +35,21 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
+// laneForwardTimeoutBuild is a test build's window of a role lane forward, as time.ParseDuration
+// reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
+// "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
+// holds across the signal, and the role lane drain's wait for it, end when the test releases it
+// and not 2 s into a step the test holds; no verdict reads the value. It is empty in every other
+// build, and a build that set it to no positive duration stops at the start.
+var laneForwardTimeoutBuild string
+
+// listenerLaneForwardTimeout is the window of a role lane forward this binary runs with:
+// roleForwardTimeout, or laneForwardTimeoutBuild in a test build that set it. It is the wait of
+// the forward the role lane's forwarder starts (roleForwarder.publish), the wait the late-forward
+// judgement of that forward names (lateForwardFailure) and the drain's wait for the forwards the
+// lane handed over (roleLane.drain); every other forward keeps roleForwardTimeout.
+var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardTimeout)
+
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
 // listener infrastructure defines, matches it exactly, so every site that logs it uses this constant.
