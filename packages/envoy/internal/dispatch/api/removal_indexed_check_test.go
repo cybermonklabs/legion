@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -22,13 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// removalIndexedColumns are the four columns whose foreign key to artifacts (id) no plain index
-// led before, each now led by an index of its own: asks.block_artifact_id, whose
-// asks_block_id_unique holds only the rows where block_id is not null;
-// related_checks.source_artifact_id; user_document_reads.artifact_id, whose primary key leads
-// login; and write_suggestions.source_artifact_id, whose write_suggestions_pending_artifact holds
-// only the rows where outcome = 'ignored'. Without such an index the check of each key, which the
-// delete of a document's row runs under the issue's owner lock, reads its whole table.
+// removalIndexedColumns are the four columns whose foreign key to artifacts (id) an index of its
+// own leads, where no other index of the table leads with the column over every row:
+// asks.block_artifact_id, whose asks_block_id_unique holds only the rows where block_id is not
+// null; related_checks.source_artifact_id; user_document_reads.artifact_id, whose primary key
+// leads with login; and write_suggestions.source_artifact_id, whose
+// write_suggestions_pending_artifact holds only the rows where outcome = 'ignored'. Without that
+// index the check of each key, which the delete of a document's row runs under the issue's owner
+// lock, reads its whole table.
 var removalIndexedColumns = []artifactColumn{
 	{table: "asks", column: "block_artifact_id"},
 	{table: "related_checks", column: "source_artifact_id"},
@@ -36,133 +36,43 @@ var removalIndexedColumns = []artifactColumn{
 	{table: "write_suggestions", column: "source_artifact_id"},
 }
 
-// removalIndexedLockTimeout is the longest lock_timeout the removal's transaction may set: it sets
-// one of the code's two values, '200ms' (embeddingProjectKeysFilledLockWait) or '5s' (store's
-// repoRenameLockTimeout), and the test bounds its wait by the longer, so the bound holds whichever
-// it sets. removalIndexedSlack is what the test allows past it for the refusal to reach its answer.
+// removalIndexedLockTimeout is the lock_timeout the removal's transaction sets once it holds the
+// issue's owner lock: artifactRemovalLockTimeout, 5 s. removalIndexedSlack is what the test allows
+// past it for the refusal to reach its answer.
 const (
 	removalIndexedLockTimeout = 5 * time.Second
 	removalIndexedSlack       = 5 * time.Second
 )
 
-// removalIndexedKey is one foreign key that references artifacts (id), as the delete of a row of
-// artifacts checks it: its name, its table, its columns in key order with the type of the column of
-// artifacts each references, the attribute number of its first column, and what it does on that
-// delete (pg_constraint.confdeltype).
-type removalIndexedKey struct {
-	name, table    string
-	columns, types []string
-	first          int16
-	action         string
+// removalIndexedPlan is the generic plan (explaintest.GenericPlan) of the read the check of the
+// foreign key on key makes when a row of artifacts is deleted, the rows of key's table whose
+// column names that row, by a uuid the plan is built without: a key that takes no action probes
+// those rows, one that cascades deletes them and one that sets null updates them, each through
+// the scan this read plans. Sequential scans are off: the test's tables are small, and on a small
+// table the planner reads the whole table though an index is there.
+func removalIndexedPlan(t *testing.T, ctx context.Context, connection *pgxpool.Conn, key artifactColumn) []explaintest.Node {
+	t.Helper()
+	plan := explaintest.GenericPlan(t, ctx, connection, "removal_check",
+		"select 1 from only "+key.table+" where "+key.column+" = $1",
+		[]string{"uuid"}, []string{"'00000000-0000-0000-0000-000000000000'"},
+		"set local enable_seqscan = off")
+	return explaintest.Nodes(t, plan)
 }
 
-// removalIndexedKeys is every foreign key that references artifacts (id), read from pg_constraint.
-func removalIndexedKeys(t *testing.T, database *store.Store) []removalIndexedKey {
+// removalIndexedKeyName is the name of the foreign key to artifacts (id) on key, which a failure
+// names.
+func removalIndexedKeyName(t *testing.T, ctx context.Context, database *store.Store, key artifactColumn) string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select k.conname::text, k.conrelid::regclass::text, k.confdeltype::text, k.conkey[1],
-		       array(select a.attname::text from unnest(k.conkey) with ordinality as c (attnum, n)
-		             join pg_attribute a on a.attrelid = k.conrelid and a.attnum = c.attnum order by c.n),
-		       array(select format_type(a.atttypid, a.atttypmod) from unnest(k.confkey) with ordinality as c (attnum, n)
-		             join pg_attribute a on a.attrelid = k.confrelid and a.attnum = c.attnum order by c.n)
-		from pg_constraint k
+	var name string
+	if err := database.Pool.QueryRow(ctx, `
+		select k.conname::text
+		from pg_constraint k join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
 		where k.contype = 'f' and k.confrelid = 'artifacts'::regclass
-		order by 2, 1
-	`)
-	if err != nil {
-		t.Fatalf("read the foreign keys to artifacts (id): %v", err)
+		  and k.conrelid = $1::regclass and a.attname = $2
+	`, key.table, key.column).Scan(&name); err != nil {
+		t.Fatalf("read the name of the foreign key on %s: %v", key, err)
 	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (removalIndexedKey, error) {
-		var key removalIndexedKey
-		err := row.Scan(&key.name, &key.table, &key.action, &key.first, &key.columns, &key.types)
-		return key, err
-	})
-	if err != nil {
-		t.Fatalf("read the foreign keys to artifacts (id): %v", err)
-	}
-	return keys
-}
-
-// statement is the statement the key's trigger runs when a row of artifacts is deleted, each value
-// of the deleted row a parameter of the type of the column it comes from: the probe of the rows
-// that still name it, locked for key share, for a key with no action (or one that restricts), the
-// delete of those rows for a key that cascades, and their update for a key that sets null or its
-// default.
-func (key removalIndexedKey) statement() string {
-	conditions := make([]string, len(key.columns))
-	assignments := make([]string, len(key.columns))
-	value := "null"
-	if key.action == "d" {
-		value = "default"
-	}
-	for index, column := range key.columns {
-		quoted := pgx.Identifier{column}.Sanitize()
-		conditions[index] = fmt.Sprintf("$%d::%s = %s", index+1, key.types[index], quoted)
-		assignments[index] = quoted + " = " + value
-	}
-	where := strings.Join(conditions, " and ")
-	switch key.action {
-	case "c":
-		return "delete from only " + key.table + " where " + where
-	case "n", "d":
-		return "update only " + key.table + " set " + strings.Join(assignments, ", ") + " where " + where
-	default:
-		return "select 1 from only " + key.table + " x where " + where + " for key share of x"
-	}
-}
-
-// removalIndexedPlan is the generic plan of statement, the plan built with no value for its
-// parameters (explain (generic_plan)), taken with sequential scans off: the test's tables are
-// small, and on a small table the planner reads the whole table though an index is there. The
-// explain goes through the simple query protocol, which carries the statement's parameters as
-// written; pgx's extended protocol would ask for a value for each.
-func removalIndexedPlan(t *testing.T, database *store.Store, statement string) []explaintest.Node {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the plan of %s: %v", statement, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-		t.Fatalf("turn sequential scans off: %v", err)
-	}
-	results, err := tx.Conn().PgConn().Exec(ctx, `explain (generic_plan, format json) `+statement).ReadAll()
-	if err != nil {
-		t.Fatalf("explain %s: %v", statement, err)
-	}
-	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
-		t.Fatalf("explain %s answered %d results, want one plan", statement, len(results))
-	}
-	return explaintest.Nodes(t, explaintest.OnePlan(t, results[0].Rows[0][0]))
-}
-
-// removalIndexedLeads is the first key column of each index of table, by the index's name, as the
-// attribute number pg_index.indkey[0] holds (0 for an expression).
-func removalIndexedLeads(t *testing.T, database *store.Store, table string) map[string]int16 {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname::text, x.indkey[0]
-		from pg_index x join pg_class c on c.oid = x.indexrelid
-		where x.indrelid = to_regclass($1::text)
-	`, table)
-	if err != nil {
-		t.Fatalf("read the indexes of %s: %v", table, err)
-	}
-	defer rows.Close()
-	leads := map[string]int16{}
-	for rows.Next() {
-		var index string
-		var lead int16
-		if err := rows.Scan(&index, &lead); err != nil {
-			t.Fatalf("read an index of %s: %v", table, err)
-		}
-		leads[index] = lead
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the indexes of %s: %v", table, err)
-	}
-	return leads
+	return name
 }
 
 // requireRemovalIndexMigrations reads the migration set through pgmigrate.Load, which admits a
@@ -208,16 +118,16 @@ func requireRemovalIndexMigrations(t *testing.T) {
 // Each foreign-key check of a document's removal probes an index, and the removal's transaction
 // sets a lock_timeout.
 //
-// On a database migrated to this head, every foreign key that references artifacts (id) is read
-// from pg_constraint, the four of removalIndexedColumns among them. For each key the statement its
-// trigger runs when a row of artifacts is deleted is planned with no value for its uuid parameter
-// (explain (generic_plan)) and sequential scans off: the plan holds an Index Scan, an Index Only
-// Scan or a Bitmap Index Scan on an index whose first key column (pg_index.indkey[0]) is the key's
-// column, and no Seq Scan. An index that serves the probe through a later column, as
-// user_document_reads_pkey (login, artifact_id) does, does not count. Each of the four columns'
-// indexes is built by a migration of its own, marked non-transactional, whose one statement builds
-// it concurrently (requireRemovalIndexMigrations): pgmigrate admits one concurrent index build in
-// a migration (concurrentIndex).
+// On a migrated database, every foreign key that references artifacts (id) is read from the
+// catalogue (everyArtifactKey), the four of removalIndexedColumns among them. For each key the
+// read its check makes when a row of artifacts is deleted is planned with no value for its uuid
+// parameter (explaintest.GenericPlan) and sequential scans off: the plan holds an Index Scan, an
+// Index Only Scan or a Bitmap Index Scan on an index whose first key column
+// (explaintest.IndexKeys.FirstKey) is the key's column, and no Seq Scan. An index that serves the
+// read through a later column, as user_document_reads_pkey (login, artifact_id) does, does not
+// count. Each of the four columns' indexes is built concurrently by a migration of its own, the
+// one statement pgmigrate admits in a migration that runs outside a transaction (concurrentIndex,
+// requireRemovalIndexMigrations).
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
@@ -227,39 +137,42 @@ func requireRemovalIndexMigrations(t *testing.T) {
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	requireRemovalIndexMigrations(t)
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 
-	keys := removalIndexedKeys(t, database)
+	keys := everyArtifactKey(t, database)
 	t.Logf("%d foreign keys reference artifacts (id)", len(keys))
 	for _, want := range removalIndexedColumns {
-		if !slices.ContainsFunc(keys, func(key removalIndexedKey) bool {
-			return key.table == want.table && len(key.columns) == 1 && key.columns[0] == want.column
-		}) {
+		if !slices.Contains(keys, want) {
 			t.Errorf("no foreign key on %s", want)
 		}
 	}
-	requireRemovalIndexMigrations(t)
-	scans := []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
-	for _, key := range keys {
-		statement := key.statement()
-		nodes := removalIndexedPlan(t, database, statement)
-		leads := removalIndexedLeads(t, database, key.table)
-		sequential, led := false, false
-		for _, node := range nodes {
-			switch {
-			case node.Type == "Seq Scan":
-				sequential = true
-			case slices.Contains(scans, node.Type):
-				if lead, held := leads[node.Index]; held && lead == key.first {
+	// The plans run on one connection, let go before the removal below takes its own.
+	func() {
+		connection, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection for the plans: %v", err)
+		}
+		defer connection.Release()
+		firstKeys := explaintest.NewIndexKeys(database.Pool)
+		scans := []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
+		for _, key := range keys {
+			nodes := removalIndexedPlan(t, ctx, connection, key)
+			sequential, led := false, false
+			for _, node := range nodes {
+				switch {
+				case node.Type == "Seq Scan":
+					sequential = true
+				case slices.Contains(scans, node.Type) && firstKeys.FirstKey(t, node.Index) == key.column:
 					led = true
 				}
 			}
+			if sequential || !led {
+				t.Errorf("the foreign key %s of %s plans no scan of an index led by %s", removalIndexedKeyName(t, ctx, database, key), key, key.column)
+				t.Logf("the generic plan of the check of %s: %v", key, nodes)
+			}
 		}
-		if sequential || !led {
-			t.Errorf("the foreign key %s of %s.%s plans no scan of an index led by %s", key.name, key.table, key.columns[0], key.columns[0])
-			t.Logf("the generic plan of %s: %v", statement, nodes)
-		}
-	}
+	}()
 
 	// The removal behind a held lock.
 	createTestProject(t, handler, "TEST")
