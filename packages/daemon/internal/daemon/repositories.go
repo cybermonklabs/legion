@@ -1367,10 +1367,10 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	defer cancel()
 	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
 	// deferred is each issue of the listing that the pass reads GitHub for and does not record:
-	// unrecorded, in scope, one admission would record (admissionBound), and resolved to a
-	// repository still unread as the pass took its set. An issue admission would not record reads
-	// GitHub for nothing (prepareUnrecorded), so it is reconciled as before: noted silent, it would
-	// keep its repository listed for ever, since nothing would ever record it.
+	// unrecorded, in scope, one admission would record (intake.DispatchIssue.AdmissionBound), and
+	// resolved to a repository still unread as the pass took its set. An issue admission would not
+	// record reads GitHub for nothing (prepareUnrecorded), so it is reconciled as before: noted
+	// silent, it would keep its repository listed for ever, since nothing would ever record it.
 	var deferred []dispatch.IssueSummary
 	// scopedOn is the repository that brought each issue of the scope into it (recoveredOn).
 	scopedOn := map[string]string{}
@@ -1383,7 +1383,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			scopedOn[summary.Key] = repo
-			if records[summary.Key] == nil && admissionBound(intake.ListedIssue(summary)) && unread[strings.ToLower(summary.ResolvedRepo)] {
+			if records[summary.Key] == nil && intake.ListedIssue(summary).AdmissionBound() && unread[strings.ToLower(summary.ResolvedRepo)] {
 				deferred = append(deferred, summary)
 				return false
 			}
@@ -2061,7 +2061,7 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 			return repo, true
 		}
 		seen := map[string]bool{summary.Key: true}
-		for parent := parentKey(summary.Parent); parent != "" && !seen[parent]; {
+		for parent := intake.ParentKey(summary.Parent); parent != "" && !seen[parent]; {
 			above, listed := byKey[parent]
 			if !listed {
 				return "", false
@@ -2070,7 +2070,7 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 				return repo, true
 			}
 			seen[parent] = true
-			parent = parentKey(above.Parent)
+			parent = intake.ParentKey(above.Parent)
 		}
 		return "", false
 	}
@@ -2095,12 +2095,6 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 	defer w.recoveringMu.Unlock()
 	_, waiting := w.unread[strings.ToLower(resolved)]
 	return waiting
-}
-
-// admissionBound is whether issue's event is one admission records an unrecorded issue from: in
-// todo, handed to Legion or a child of a tree.
-func admissionBound(issue intake.DispatchIssue) bool {
-	return issue.Status == "todo" && (issue.HandedOver || issue.Parent != "")
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
@@ -2696,7 +2690,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		}
 		return prepared, nil
 	}
-	if !admissionBound(issue) {
+	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
 			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
 				return issue, err
@@ -3331,7 +3325,8 @@ func (w *workflowRuntime) listingRecords(ctx context.Context) (map[string]*recor
 }
 
 // prepareUnrecorded readies the event of an issue the workflow does not record, as
-// prepareRepository says. Only an issue admission would record reads anything (admissionBound):
+// prepareRepository says. Only an issue admission would record reads anything
+// (intake.DispatchIssue.AdmissionBound):
 // admission records an unrecorded issue only from a todo handed to Legion or released under a
 // parent (admission's putNewRoot, the engine's recordChild), so a person's own todo issue, whose
 // apply never resolves its repository, reads GitHub for nothing and leaves nothing unread, since
@@ -3354,7 +3349,7 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 		}
 		issue.ResolvedRepo, issue.ResolvedRepoMissing = shown.ResolvedRepo, false
 	}
-	if !admissionBound(issue) || issue.ResolvedRepo == "" {
+	if !issue.AdmissionBound() || issue.ResolvedRepo == "" {
 		return issue, nil
 	}
 	read, recorded := w.repositories.lookup(issue.ResolvedRepo)

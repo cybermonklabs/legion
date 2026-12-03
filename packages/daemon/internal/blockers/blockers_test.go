@@ -191,7 +191,7 @@ func chainsOf(t *testing.T, issues []record.Issue) *record.Chains {
 			}
 		}
 		var err error
-		if chains, err = record.ReadChains(ctx, tx, records, "LEGION", keys); err != nil {
+		if chains, err = record.ReadChains(ctx, tx, records, issues[0].Project, keys); err != nil {
 			t.Fatalf("read the chains: %v", err)
 		}
 	})

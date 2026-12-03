@@ -1587,6 +1587,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			},
 		},
 	} {
+		// Every historical release above preceded #6728, even those whose newest
+		// migration already sorts above its slots-reading migration.
+		if release.newest >= slotsReadingVersion {
+			release.lacks = append(release.lacks, slotsReadingVersion)
+		}
 		t.Run(release.name, func(t *testing.T) { upgradeFrom(t, release) })
 	}
 }

@@ -474,6 +474,9 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // them, so a session's write in Dispatch can be judged by the holders Dispatch was shown when it
 // recorded the write (record.Store.RoleHoldersAt).
 //
+// stopped_at dates the first transition into suspended or retired. A transition between
+// them keeps it; any other state clears it. The store uses Postgres's own clock.
+//
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
 // column that holds it (supervise.RuleBigintFit), an int past its integer column (claimInt4Columns,
@@ -590,13 +593,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run, held_for,
 		retired_at_write_mark, launch_tree, issue_epoch, holds_gate, published_since, launch_owner,
 		review_launch_head, review_launch_generation,
-		start_phase, start_generation)
+		start_phase, start_generation, stopped_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end, $71, $72, $73,
 		case when ($11, $26) in (select * from unnest($74::text[], $75::text[])) then now() end, $76, $77, $78,
-		$79, $80)
+		$79, $80, case when $11 in ('suspended', 'retired') then now() end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
 		launch_tree = excluded.launch_tree, issue_epoch = excluded.issue_epoch, holds_gate = excluded.holds_gate,
@@ -621,6 +624,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		unpublished_since = case when (excluded.state, excluded.suspended_by) not in (select * from unnest($74::text[], $75::text[]))
 				and (claims.state, claims.suspended_by) in (select * from unnest($74::text[], $75::text[]))
 			then now() else claims.unpublished_since end,
+		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
+			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,

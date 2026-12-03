@@ -148,6 +148,7 @@ packages/daemon:
       - internal/tlsalert
       - internal/treelifecycle
       - internal/record/fencetest
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs

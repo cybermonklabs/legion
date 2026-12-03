@@ -245,7 +245,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
-	if state := r.claimState(architect); claimEnded(state) {
+	if state := r.claimState(architect); record.ClaimEnded(state) {
 		const ended = "its claim has failed, retired, or is not supervised"
 		if err := r.parkDecision(ctx, row.Issue, snapshot.root, payload, key, row.ID); err != nil {
 			return err

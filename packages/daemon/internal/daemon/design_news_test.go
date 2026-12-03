@@ -149,7 +149,7 @@ func (r *newsReconcileRig) treeMembers(tx pgx.Tx) ([]memberDraft, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), newNewsClaims(*root, chains))
+	return readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, chains))
 }
 
 // member records key in the tree in phase at, the tree's root when it is reconcileRoot, the child

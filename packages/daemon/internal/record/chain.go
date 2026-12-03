@@ -351,6 +351,19 @@ func (c *Chains) TopIssue(key string) string {
 	return key
 }
 
+// TopRecord is the top issue whose rank the line reads. If the chain is unknown or
+// holds no other recorded issue in Legion's work, the line reads the issue's own rank.
+func (c *Chains) TopRecord(issue Issue) Issue {
+	if c != nil && c.Chain(issue.Key).Known() {
+		if top := c.TopIssue(issue.Key); top != issue.Key {
+			if record, ok := c.Record(top); ok {
+				return record
+			}
+		}
+	}
+	return issue
+}
+
 // AncestryHolder is the issue that holds key in R19's ancestry hold: the nearest issue above key
 // in Legion's work (Above), where key's parent is out of Legion's work and so is not that issue
 // (R21 of dispatch://INFRA-3320: INFRA-1238 held ancestry under INFRA-7); "" where key's parent is

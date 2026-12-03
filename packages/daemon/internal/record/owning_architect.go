@@ -190,6 +190,12 @@ func isArchitectOf(project string, architect claim.Token, issue string) bool {
 	return err == nil && token == architect
 }
 
+// ClaimEnded reports that the claim is absent, failed or retired. A suspended claim can
+// resume and has not ended.
+func ClaimEnded(state supervise.ClaimState) bool {
+	return state == "" || supervise.FailedOrRetired(state)
+}
+
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (OwnerWalkOver): it reads
 // in tx the architect claims of keys in one statement (Store.RoleClaims), and answers whether a
 // token's claim holds its role as the store records it (supervise.HoldsRole, the whole rule for

@@ -66,8 +66,9 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since the engine's %s",
+			root.Key, held.Phase, held.Hold, engine.now())
 	}
 	return held
 }
@@ -209,8 +210,9 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 				t.Fatalf("task a after the move to %s is %s (%q) at %+v, want stopped at step 2 with the reason %q", status, task.State, task.StoppedReason, task.Place, stopsBy)
 			}
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
-				*issue.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) || issue.Generation != root.Generation {
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held ||
+				!reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) ||
+				issue.Generation != root.Generation {
 				t.Fatalf("%s after the move to %s stands in %s with hold %+v at generation %d, want held from testing for the stopped task at %d",
 					root.Key, status, issue.Phase, issue.Hold, issue.Generation, root.Generation)
 			}

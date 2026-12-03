@@ -40,12 +40,8 @@ func (s routeRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, er
 // The admission block has one assembly (blockers.AdmissionOf), which the state route serves over
 // its judgement (blockers.JudgeAdmission) and the admission pass's state event carries, both
 // judged from the pass's own read: the project's live records and its own slots. It holds the
-// block the state serves (Project), and the block its observed view serves (Observe), to the
-// judgement's block as the event carries it (record.AdmissionBlock), over the store
-// TestTheControllersClaimIsOnNoIssue projects and over one holding what the two reads part on:
-// done issues — a child, a child holding a slot still, a parent on a member's chain, a done root —
-// another project's slot, and a done parent whose child still works, a root of its own on the
-// Dispatch chain (R15 of dispatch://INFRA-3320).
+// observed view's block (and the full view's block without its slots reading) to the
+// block the pass's judgement would publish, using records and Dispatch links.
 func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 	architect, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
 	if err != nil {
@@ -67,7 +63,12 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Project: %v", err)
 			}
-			served, err := json.Marshal(state.Admission)
+			if state.Admission.Slots == nil {
+				t.Fatal("the state serves no admission.slots, so leaving them out proves nothing")
+			}
+			admission := state.Admission
+			admission.Slots = nil
+			served, err := json.Marshal(admission)
 			if err != nil {
 				t.Fatalf("encode the served block: %v", err)
 			}

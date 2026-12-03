@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -88,12 +86,6 @@ func (w *workflowRuntime) logForeignRead(read foreignRead, written, changed bool
 	w.log.Info("the controller tick re-read a blocker of another project", attrs...)
 }
 
-// blockerReadFanout is how many blocker keys one turn reads one at a time: up to this many are
-// read singly, and above it the whole project is listed once instead. The listing is a single
-// unpaged request (dispatch.HTTPClient.ListIssues) and Dispatch caps an issue at 20 blockers, so
-// the fan-out a waiting set can ask for is bounded on both sides of the choice.
-const blockerReadFanout = 25
-
 // observeWaitedOn is what Dispatch says now about the issues this daemon is holding something
 // back for, and about the children of every issue whose phases have started, with each read of a
 // key of another project among them, for its line (foreignRead). It is empty on a turn where
@@ -115,113 +107,21 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) ([]intake.IssueSt
 	return w.readObserved(ctx, waiting)
 }
 
-// waitingSet is what the turn reads from Dispatch, as waitedOn reads it: keys, what this daemon
-// holds something back for; parents, the issues whose children the turn reads; and foreign, the
-// turn's entry for each key of another project among keys.
 type waitingSet struct {
 	keys, parents []string
 	foreign       map[string]foreignRead
 }
 
-// waitedOn's keys are the distinct keys of everything this daemon holds something back for, in one
-// short read-only transaction: the judgement the deciders themselves make, read rather than remade
-// (blockers.Blocked), over every root on the waiting line (record.Waiting), every recorded child
-// a blocker holds at phase.Admitted, every open Dispatch child holding a parent's own first
-// phase (record.ChildWaitsOf), and every open child a parent waiting in awaiting_children waits
-// on (blockers.ChildRows). A candidate the rule exempts is read for nothing, as promotion admits
-// it whatever its links say and nothing consults the answer (blockers.Exempt), and the keys come
-// out in that judgement's own order, by the issue waiting on them. Then come the open children of
-// every other started parent (record.LineFacts.StartedParentWaits), which the admission pass moves
-// into awaiting_children or leaves where it stands from the same judgement, and of every parent
-// held before its retro (record.RetroHolds.Open, in record.LineFacts.RetroHolds), whose retro the
-// admission pass starts once none of them is open (admit's childrenWaits). Both kinds of parent
-// are sorted together by key, and each parent's open children are added in that order, a key
-// already added keeping the place it took first.
-//
-// An open child is in the set because the turn's re-read is what writes its row of the copy
-// again: a reading of all five values, each of which replaces the one an older reading wrote. A
-// child the architect filed and has not released has no event this daemon consumes — it reaches
-// the copy from a reading of Dispatch alone — so without this its row would stand until the next
-// boot, and its move to icebox, to another parent or out from under its parent would not end the
-// wait it holds.
-//
-// parents is every issue whose phases have started (record.StartedParents): one in planning
-// through accepting, held from one of them, owing its worker a start, or waiting in
-// awaiting_children (dispatch://INFRA-3320 R13), and every parent held before its retro (R8), which
-// an open Dispatch child holds as well: the keys of record.LineFacts.RetroHolds, which holds an
-// entry for each such parent (record.RetroHeldParents) whatever holds it. A child filed under
-// such an issue is in no mirror row until a listing shows it, and the admission pass holds the
-// issue's next start, stops the phase under way, or holds its retro, the moment the mirror does,
-// so the turn reads the children of each of them whatever the number of keys (readObserved).
-//
-// foreign is an entry for each key of another project among the keys (foreignReads), read in this
-// same transaction, so the line the turn writes of its read of such a key names the issues
-// waiting on it and the copy's row of it as they stood before the tick wrote anything.
+// waitedOn reads the admission judgement and the foreign blocker log's context in one transaction.
 func (w *workflowRuntime) waitedOn(ctx context.Context) (waitingSet, error) {
 	var waiting waitingSet
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
-		if err != nil {
-			return fmt.Errorf("list the issues of %s: %w", w.dispatchProject, err)
-		}
-		slots, err := w.records.Slots(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("list the admission slots: %w", err)
-		}
-		facts, err := record.ReadLineFacts(ctx, tx, w.records, w.dispatchProject, issues, w.gatedSteps)
+		keys, parents, blocked, err := blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps)
 		if err != nil {
 			return err
 		}
-		// Judged through the one judgement admission itself promotes from (blockers.JudgeLine):
-		// the rows of every issue a blocker can hold come before the line, which leaves such an
-		// issue out and cannot judge that itself (record.LineFacts.Held); the issues the line
-		// names are read after it, since only the line says which they are. This read wants those
-		// keys alone and drops the held rows.
-		rows, facts, line, _, err := blockers.JudgeLine(ctx, tx, w.records, w.dispatchProject, issues, slots, facts, nil)
-		if err != nil {
-			return err
-		}
-		seen := make(map[string]struct{})
-		add := func(key string) {
-			if _, repeated := seen[key]; repeated {
-				return
-			}
-			seen[key] = struct{}{}
-			waiting.keys = append(waiting.keys, key)
-		}
-		blocked := blockers.Blocked(rows, issues, line, facts)
-		for _, wait := range blocked {
-			for _, blocker := range wait.BlockedBy {
-				add(blocker)
-			}
-		}
-		waiting.parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
-		slices.Sort(waiting.parents)
-		waiting.parents = slices.Compact(waiting.parents)
-		for _, parent := range waiting.parents {
-			for _, child := range facts.StartedParentWaits[parent].Open {
-				add(child.Key)
-			}
-			for _, child := range facts.RetroHolds[parent].Open {
-				add(child)
-			}
-		}
-		// Every chain the copy cannot read to its top is read again as well (R16 of
-		// dispatch://INFRA-3320): the issue and each link of its chain as the copy holds it, up to
-		// record.MaxChainLinks, present rows included, so a row a stale reading left is replaced
-		// by Dispatch's own answer. The daemon's own re-read (rereadChains) reads such a chain
-		// within seconds of a pass finding it; the turn reads every one the copy holds once more.
-		for _, key := range facts.Chains.Unknown() {
-			add(key)
-			chain := facts.Chains.Chain(key)
-			for _, link := range chain.Links {
-				add(link)
-			}
-			if chain.At != "" {
-				add(chain.At)
-			}
-		}
-		waiting.foreign, err = w.foreignReads(ctx, tx, waiting.keys, blocked)
+		waiting.keys, waiting.parents = keys, parents
+		waiting.foreign, err = w.foreignReads(ctx, tx, keys, blocked)
 		return err
 	})
 	return waiting, err
@@ -280,14 +180,14 @@ func (w *workflowRuntime) foreignReads(ctx context.Context, tx pgx.Tx, keys []st
 // makes that names an issue's children (dispatch.IssueSummary.Parent). Above the bound the listing
 // takes them with every other summary. At or below it, where some parent stands, the turn lists
 // the project once and takes the summary of each key of this project it waits on and of each
-// issue whose parent is one of parents. The listing already holds every key of this project, with
-// the fields a single read gives (blockers.Observed), so the turn reads none of them singly as
-// well: that would repeat up to blockerReadFanout requests on nearly every turn of a project at
-// work. A child filed and not released reaches the daemon so within one wake interval, and so
-// does its close, its move to icebox and its move to another parent, since every child the mirror
-// already holds under a started parent is among keys (waitedOn). That branch takes the keys and
-// the children alone, not the whole listing, so a turn writes the mirror rows of what it waits on
-// and of those children and no others.
+// issue whose parent is one of parents (blockers.Taken). The listing already holds every key of
+// this project, with the fields a single read gives (blockers.Observed), so the turn reads none of
+// them singly as well: that would repeat up to blockers.ReadFanout requests on nearly every turn of
+// a project at work. A child filed and not released reaches the daemon so within one wake
+// interval, and so does its close, its move to icebox and its move to another parent, since every
+// child the mirror already holds under a started parent is among keys (waitedOn). That branch
+// takes the keys and the children alone, not the whole listing, so a turn writes the mirror rows
+// of what it waits on and of those children and no others.
 //
 // This turn is the only reader of a foreign key: an event whose subject key is another project's
 // is dropped undecoded (intake.decodeDispatchFact), so a foreign blocker's close reaches the
@@ -328,58 +228,40 @@ func (w *workflowRuntime) readObserved(ctx context.Context, waiting waitingSet) 
 			observed = append(observed, status)
 		}
 	}
-	if len(waiting.keys) > blockerReadFanout {
+	list, all, single := blockers.ReadPlan(w.dispatchProject, waiting.keys, waiting.parents)
+	if all {
 		summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 		if err != nil {
 			w.log.Warn("the controller tick's re-read of the project's issues failed", "blockers", len(waiting.keys), "error", err)
 			return nil, nil
 		}
-		observed = make([]intake.IssueStatus, 0, len(summaries))
+		observed = make([]intake.IssueStatus, 0, len(summaries)+len(single))
 		for _, summary := range summaries {
 			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
 		}
-		for _, key := range waiting.keys {
-			if w.ownDispatchKey(key) {
-				continue
-			}
+		for _, key := range single {
 			readSingly(key)
 		}
 		return observed, reads
 	}
-	observed = make([]intake.IssueStatus, 0, len(waiting.keys))
-	if len(waiting.parents) == 0 {
-		for _, key := range waiting.keys {
-			readSingly(key)
-		}
-		return observed, reads
-	}
-	own := make(map[string]struct{}, len(waiting.keys))
-	for _, key := range waiting.keys {
-		if w.ownDispatchKey(key) {
-			own[key] = struct{}{}
-			continue
-		}
+	for _, key := range single {
 		readSingly(key)
+	}
+	if !list {
+		return observed, reads
 	}
 	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		w.log.Warn("the controller tick's read of the children of the issues whose phases have started failed", "parents", len(waiting.parents), "error", err)
 		for _, key := range waiting.keys {
-			if _, waited := own[key]; !waited {
-				continue
+			if blockers.OwnKey(w.dispatchProject, key) {
+				readSingly(key)
 			}
-			readSingly(key)
 		}
 		return observed, reads
 	}
 	for _, summary := range summaries {
-		_, waited := own[summary.Key]
-		// parents comes sorted (record.StartedParents), so each summary's parent is one search.
-		started := false
-		if summary.Parent != nil {
-			_, started = slices.BinarySearch(waiting.parents, *summary.Parent)
-		}
-		if waited || started {
+		if blockers.Taken(w.dispatchProject, summary, waiting.keys, waiting.parents) {
 			observed = append(observed, blockers.Observed(w.dispatchProject, summary))
 		}
 	}
@@ -431,8 +313,6 @@ func (w *workflowRuntime) logBlockerFailure(key string, err error) {
 	}
 }
 
-// ownDispatchKey says whether key is an issue of this daemon's own Dispatch project, by its key's
-// project as intake's decodeDispatchFact reads it (claim.KeyProject).
 func (w *workflowRuntime) ownDispatchKey(key string) bool {
-	return claim.KeyProject(key) == w.dispatchProject
+	return blockers.OwnKey(w.dispatchProject, key)
 }
