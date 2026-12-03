@@ -34,9 +34,8 @@ import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   beginNamedPress,
-  captureNamedAnswerRemoval,
-  drawNamedAnswerRemoval,
-  ignoreNamedAnswer,
+  captureNamedAnswer,
+  type NamedAnswerDraw,
   type NamedPress,
   registerNamedWrite,
 } from "../../lib/browser-timings";
@@ -155,6 +154,7 @@ interface ClarificationPress extends AskPress {
  *  Every state of the form lives as long as the form does, so a body drawn again for it - its
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
+  readonly answerTiming: { current: NamedAnswerDraw | undefined };
   readonly answerFailure: AskAnswerFailure | null;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
@@ -177,7 +177,6 @@ export interface AskAnswerForm {
   readonly clarificationRefusal: string | null;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
-  readonly ownCompletion: boolean;
   /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
   readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
@@ -313,6 +312,7 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
+  const answerTiming = useRef<NamedAnswerDraw | undefined>(undefined);
   // The form lives across the record being replaced by a new body, so it keeps the press's
   // focus until the new body has its controls.
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);
@@ -440,13 +440,6 @@ export function useAskAnswerForm({
     onSuccess: (updatedAsk, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
-      if (updatedAsk !== null) {
-        if (!drawnFor(press) || displayedAsk.answer?.at === updatedAsk.answer?.at) {
-          ignoreNamedAnswer(updatedAsk);
-        } else if (press.deferRowRemoval) {
-          drawNamedAnswerRemoval(updatedAsk);
-        }
-      }
       if (drawnFor(press)) {
         replacing.current = undefined;
         setChanging(false);
@@ -616,7 +609,9 @@ export function useAskAnswerForm({
         deferRowRemoval === true &&
         displayedAsk.state === "open" &&
         input.expected_answer_at === undefined;
-      if (keepRow && timing !== undefined) captureNamedAnswerRemoval(timing, ask.id);
+      if (timing !== undefined) {
+        captureNamedAnswer(timing, ask.id, displayedAsk.answer?.at, answerTiming, keepRow);
+      }
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
@@ -786,7 +781,7 @@ export function useAskAnswerForm({
     isApproval,
     mutation,
     otherSelected,
-    ownCompletion: completed !== null && completed === justAnswered,
+    answerTiming,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

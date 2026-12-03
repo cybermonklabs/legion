@@ -30,6 +30,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  cancelNamedWriteResult,
   DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   finishNamedRequest,
@@ -1019,11 +1020,18 @@ export class DispatchApiClient {
                 response.headers.get(DISPATCH_TIMING_ID)
               );
               if (sendKey !== undefined) recordNamedWriteAnswer(timing.press, result);
+            } else {
+              cancelNamedWriteResult(timing.press);
             }
             return result;
           };
     if (limit === null) {
-      return readAnswer(await this.answered(path, init, undefined, uploaded, sendKey, timing));
+      try {
+        return await readAnswer(await this.answered(path, init, undefined, uploaded, sendKey, timing));
+      } catch (error) {
+        if (timing !== undefined) cancelNamedWriteResult(timing.press);
+        throw error;
+      }
     }
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
@@ -1039,6 +1047,7 @@ export class DispatchApiClient {
         await this.answered(path, { ...init, signal }, arrived, uploaded, sendKey, timing)
       );
     } catch (error) {
+      if (timing !== undefined) cancelNamedWriteResult(timing.press);
       // An answer Dispatch gave stays its answer and the caller's abort stays the caller's: only
       // what the deadline cut short is a timeout.
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {

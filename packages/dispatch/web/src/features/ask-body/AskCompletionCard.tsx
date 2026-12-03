@@ -337,6 +337,7 @@ function AnsweredAsk({
                   className="font-semibold"
                   data-ask-answer-result=""
                   {...{ elementtiming: "issue-answer-result" }}
+                  key={`${ask.id}:${answer.at}`}
                 >
                   {actorActText(answer.user, answer.act)}
                 </span>{" "}

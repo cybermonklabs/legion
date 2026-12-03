@@ -279,6 +279,7 @@ test("named Send waits for its saved visible turn and needs a fresh server timin
     expect(mark).toHaveBeenCalledTimes(1);
     expect(mark).toHaveBeenCalledWith("dispatch.agent-live.send", {
       duration_ms: expect.any(Number),
+      press_to_mark_ms: expect.any(Number),
       render_bound_ms: expect.any(Number),
       render_source: "frame_bound",
       request_id: timingId,

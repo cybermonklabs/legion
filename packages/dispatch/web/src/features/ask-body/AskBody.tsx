@@ -8,7 +8,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
-import { drawNamedAnswer, rememberTrustedPress } from "../../lib/browser-timings";
+import { rememberTrustedPress } from "../../lib/browser-timings";
 import {
   growingField,
   inlineWarningText,
@@ -222,7 +222,7 @@ export function AskBody({
     isApproval,
     mutation,
     otherSelected,
-    ownCompletion,
+    answerTiming,
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
@@ -268,10 +268,13 @@ export function AskBody({
   );
   useLayoutEffect(() => {
     const result = answerResult.current?.querySelector("[data-ask-answer-result]");
-    if (ownCompletion && completed?.answer != null && result != null) {
-      return drawNamedAnswer(completed, result);
-    }
-  }, [completed, ownCompletion]);
+    if (completed?.answer == null || result == null) return;
+    const draw = { at: completed.answer.at, element: result, id: completed.id };
+    answerTiming.current = draw;
+    return () => {
+      if (answerTiming.current === draw) answerTiming.current = undefined;
+    };
+  }, [answerTiming, completed]);
   // Picking Request changes moves the person straight to the field the server insists on. The
   // form keeps whether the field stood for a reason at the last commit
   // (`reasonFieldShownBefore`), so the field takes the focus as it comes to, and a body drawn
