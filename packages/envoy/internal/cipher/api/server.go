@@ -204,16 +204,8 @@ type Deps struct {
 	// projectaccess presents). Nil is a broker that reads no Dispatch, where that route answers
 	// every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
-	// Clock is the clock the server arms its request timers on: a held read of
-	// GET /v1/requests/{id}?wait= counts its wait on it (readHeld) from the request's arrival,
-	// which the answer recorder reads on the clock answer.MiddlewareOn is given, handle arms each
-	// bounded route's bound on it (routeHandler.bound, bounded), the machine-login routes'
-	// member-kind read arms projectaccess.RelayedReadBound on it (machineLoginsOwnOnly), and
-	// RegisterEdge arms each health ping's timeout (cachedPing, Edge.PingTimeout,
-	// healthPingTimeout) on it. The server's clock and the answer recorder's are one clock. nil
-	// is clock.Real(), as cmd/cipherd leaves both (answer.Middleware); a test of the hold, of a
-	// route's bound, of a machine-login route's member-kind read, or of the edge's health ping
-	// hands one clocktest.Fake to both.
+	// Clock is the clock the server arms its request timers on. The server's clock and the answer
+	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
 }
 
@@ -383,10 +375,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 // the row's handler run. Register mounts every row through it, and RegisterEdge the edge's three
 // behind its gates, so a row runs one way on either listener. A row with a bound
 // (routeHandler.bound, bounded) runs all three on a request whose context ends that long after
-// handle starts, armed on the server's clock (Deps.Clock, clock.Real() in a deployment), so every
-// read they make and the answer's record see the one bound: a store that outlasts it ends the
-// request as context.DeadlineExceeded, the broker's own failure, and a caller that leaves first
-// still ends it as context.Canceled.
+// handle starts, so every read they make and the answer's record see the one bound: a store that
+// outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
+// caller that leaves first still ends it as context.Canceled.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if route.Handler.bound > 0 {
@@ -1063,13 +1054,12 @@ const healthPingTimeout = 2 * time.Second
 
 // cachedPing is a Postgres ping whose result is kept for healthCacheFor: the edge's
 // Deps.DatabasePing (RegisterEdge). At most one ping runs at a time, on a context of its own
-// (context.WithoutCancel of the caller's, with timeout armed on the server's clock), so a caller
-// that leaves mid-ping neither cancels it, which in pgx closes the pool's connection, nor keeps
-// its result from the next caller. Its result is kept and, when it failed, logged with one ERROR
-// line naming port (answer.PortEdge), whoever waited for it: a failing or hung database writes one
-// line a ping, at most one per healthCacheFor plus timeout per pod, whatever the number of
-// callers. A caller that asks while a ping runs waits for it, and leaves as soon as its own
-// request ends.
+// (context.WithoutCancel of the caller's, with timeout), so a caller that leaves mid-ping neither
+// cancels it, which in pgx closes the pool's connection, nor keeps its result from the next
+// caller. Its result is kept and, when it failed, logged with one ERROR line naming port
+// (answer.PortEdge), whoever waited for it: a failing or hung database writes one line a ping, at
+// most one per healthCacheFor plus timeout per pod, whatever the number of callers. A caller that
+// asks while a ping runs waits for it, and leaves as soon as its own request ends.
 type cachedPing struct {
 	ping func(context.Context) error
 	now  func() time.Time
@@ -1077,8 +1067,7 @@ type cachedPing struct {
 	port string
 	// timeout bounds one ping; zero means healthPingTimeout.
 	timeout time.Duration
-	// timers is the clock run arms the ping's timeout on; nil means clock.Real().
-	timers clock.Timeouts
+	timers  clock.Timeouts
 
 	mu  sync.Mutex
 	at  time.Time
@@ -1115,9 +1104,9 @@ func (c *cachedPing) result(ctx context.Context) error {
 }
 
 // run is the one ping running now, which result started: on context.WithoutCancel(ctx) with the
-// ping's own timeout armed on the server's clock (timers, or clock.Real() when nil), its result
-// kept and, when it failed, logged. It clears running and closes done in a defer, so a ping that
-// panics leaves the next caller to ping again rather than wait on a ping that will never end.
+// ping's own timeout, its result kept and, when it failed, logged. It clears running and closes
+// done in a defer, so a ping that panics leaves the next caller to ping again rather than wait on
+// a ping that will never end.
 func (c *cachedPing) run(ctx context.Context, done chan struct{}) error {
 	defer func() {
 		c.mu.Lock()

@@ -602,9 +602,6 @@ func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *test
 	}
 }
 
-// stalledKindRead is what stalledKinds captured at the entry of one stalled MemberKind call, before
-// signalling the test: the fake clock's present, the deadlines armed on it then, the context handed
-// to MemberKind, and whether the capture missed an exact RelayedReadBound arm.
 type stalledKindRead struct {
 	now       time.Time
 	armed     []time.Time
@@ -658,7 +655,6 @@ func (s *stalledKinds) MemberKind(ctx context.Context, person string) (string, e
 	return "", ctx.Err()
 }
 
-// uiAnswer is the response read by callUI off the test goroutine.
 type uiAnswer struct {
 	status int
 	body   []byte
@@ -696,10 +692,6 @@ func (ts *testServer) callUI(ctx context.Context, method, path string, body any)
 	return uiAnswer{status: resp.StatusCode, body: respBody}
 }
 
-// driveStalledMachineLogin sends one machine-login UI route call on a goroutine, waits for its
-// stalled member-kind read to capture the server clock's RelayedReadBound arm, advances fake by
-// RelayedReadBound, verifies the read's context ends immediately with context.DeadlineExceeded, and
-// returns the route's HTTP response.
 func driveStalledMachineLogin(t *testing.T, ts *testServer, fake *clocktest.Fake, stalled *stalledKinds, what, method, path string, body any) uiAnswer {
 	t.Helper()
 	reqCtx, cancelReq := context.WithCancel(testwait.Context(t))
@@ -836,9 +828,6 @@ func TestTheMachineLoginRoutesReadTheMemberKindWithinTheRelaysWait(t *testing.T)
 	}
 }
 
-// TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock: with no Deps.Clock set, the
-// server arms machineLoginsOwnOnly's projectaccess.RelayedReadBound on clock.Real(), so a
-// member-kind read receives a context whose own deadline is at most RelayedReadBound away.
 func TestTheMachineLoginRoutesBoundTheMemberKindReadOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	const bob = "bob@example.com"

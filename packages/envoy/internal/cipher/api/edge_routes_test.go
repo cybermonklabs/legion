@@ -61,9 +61,6 @@ func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now f
 	return newTestEdgeMuxOn(t, ping, now, nil, 0)
 }
 
-// newTestEdgeMuxOn is newTestEdgeMuxClocked with clk as Deps.Clock (nil leaves Deps.Clock nil, so
-// the server uses clock.Real()) and pingTimeout as Edge.PingTimeout (zero leaves the default
-// healthPingTimeout).
 func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func() time.Time, clk clock.Clock, pingTimeout time.Duration) *http.ServeMux {
 	t.Helper()
 	provider, err := oauth.New(oauth.Config{
@@ -122,8 +119,6 @@ func TestTheEdgesHealthIsServedFromItsCachedPing(t *testing.T) {
 	}
 }
 
-// requireEdgePingErrorLines holds log to want records, each an ERROR "broker: ping Postgres failed"
-// naming port=edge.
 func requireEdgePingErrorLines(t *testing.T, log *logtest.Recorder, what string, want int) {
 	t.Helper()
 	records := log.Records()
@@ -144,9 +139,6 @@ func requireEdgePingErrorLines(t *testing.T, log *logtest.Recorder, what string,
 	}
 }
 
-// driveHungEdgePing sends one GET /healthz with a 20ms caller timeout on mux, confirms the hung
-// ping arms wantTimeout on fake, waits for the caller's own context to end while the ping stays
-// running, advances fake by wantTimeout, checks the 503 answer, and confirms no timer stays armed.
 func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, entered <-chan struct{}, wantTimeout time.Duration, what string) {
 	t.Helper()
 	start := fake.Now()

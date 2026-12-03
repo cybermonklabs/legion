@@ -443,7 +443,6 @@ func (tr *ownerAndStateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 
 func (*ownerAndStateTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// unblock lets the held statement go; a second call does nothing.
 func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.release) }) }
 
 // TestAHeldReadStepsOnTheDefaultClock: on a server registered without Deps.Clock, as cmd/cipherd

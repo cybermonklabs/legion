@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,8 +40,6 @@ func (ts *testServer) boundedURL(t *testing.T, fake *clocktest.Fake, bound time.
 	return srv.URL
 }
 
-// boundAnswer is what a bounded request's caller read: the status, or the error the call ended
-// with.
 type boundAnswer struct {
 	status int
 	err    error
@@ -109,16 +106,12 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
 		{"a read of the pending list that outlasts the bound", "list pending requests", "account", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
-			holder, _ := ts.lockHeld(t, "credential_requests")
-			holderPID := holder.Conn().PgConn().PID()
+			probe := newLockProbe(t, ts, "credential_requests")
 			header := http.Header{"Authorization": {"Bearer " + ts.uiToken}}
 			send := func(ctx context.Context) (int, error) {
 				return sendOn(ctx, http.DefaultClient, http.MethodGet, bounded+"/v1/pending?approver="+testApprover, header, "")
 			}
-			stalled := func() bool {
-				return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1
-			}
-			return send, stalled
+			return send, probe.stalled
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

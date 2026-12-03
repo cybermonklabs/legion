@@ -166,13 +166,11 @@ const floodTokens = 60
 const floodKeys = 4
 
 // floodSigningKeys are the floodKeys keys every flood's tokens are signed with, made once when the
-// test binary starts and shared by each test that mints a flood. Generating an RSA-2048 key
-// takes about a quarter of a second, and a measured profile of the two callers of forgedFlood put
-// 69 % of their CPU there, so each test paid it again for keys that are never published: the
-// verifier never checks a signature with their private halves, since a forgery misses on its key
-// id first. The keys stay RS256, the algorithm of every key the issuers publish, so a forgery
-// reaches the key cache's key-id comparison (internal/oidc/keys.go selectKey) rather than missing
-// on its algorithm.
+// test binary starts and shared by each test that mints a flood. Generating an RSA-2048 key is
+// expensive, and these keys are never published: the verifier never checks a signature with their
+// private halves, since a forgery misses on its key id first. The keys stay RS256, the algorithm
+// of every key the issuers publish, so a forgery reaches the key cache's key-id comparison
+// (internal/oidc/keys.go selectKey) rather than missing on its algorithm.
 var floodSigningKeys = newFloodSigningKeys()
 
 func newFloodSigningKeys() []*oidctest.Key {

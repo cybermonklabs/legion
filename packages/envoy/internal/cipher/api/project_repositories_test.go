@@ -68,18 +68,9 @@ func edgeListeners(t *testing.T, services string) []api.EdgeListener {
 // Envoy listener in BROKER_API_ACCOUNTS too, as a deployment does.
 func newRepositoriesServer(t *testing.T, dispatch *projectaccesstest.Server) *testServer {
 	t.Helper()
-	edges := edgeListeners(t, edgeServices)
-	return newTestServerWith(t, func(d *api.Deps) {
-		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
-		d.EdgeListeners = edges
-		if dispatch != nil {
-			d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
-		}
-	})
+	return newRepositoriesServerOn(t, dispatch, nil)
 }
 
-// newRepositoriesServerOn is newRepositoriesServer whose repository reader arms
-// projectrepos.Timeout on clk (projectrepos.NewOn) rather than the real clock.
 func newRepositoriesServerOn(t *testing.T, dispatch *projectaccesstest.Server, clk clock.Timeouts) *testServer {
 	t.Helper()
 	edges := edgeListeners(t, edgeServices)
@@ -87,7 +78,11 @@ func newRepositoriesServerOn(t *testing.T, dispatch *projectaccesstest.Server, c
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 		d.EdgeListeners = edges
 		if dispatch != nil {
-			d.ProjectRepositories = projectrepos.NewOn(clk, dispatch.URL, dispatch.Account, nil)
+			if clk == nil {
+				d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
+			} else {
+				d.ProjectRepositories = projectrepos.NewOn(clk, dispatch.URL, dispatch.Account, nil)
+			}
 		}
 	})
 }
@@ -98,9 +93,9 @@ func askRepositories(base, bearer, project string) (int, []byte, error) {
 	return askRepositoriesQuery(base, bearer, "project="+url.QueryEscape(project))
 }
 
-// askRepositoriesQueryOn is GET /v1/project-repositories?<query> with bearer sent on ctx through
-// client, safe to call from a goroutine: it fails nothing and answers what went wrong.
-func askRepositoriesQueryOn(ctx context.Context, client *http.Client, base, bearer, query string) (int, []byte, error) {
+// askRepositoriesQueryOn is GET /v1/project-repositories?<query> with bearer sent on ctx, safe to
+// call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesQueryOn(ctx context.Context, base, bearer, query string) (int, []byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+repositoriesPath+"?"+query, nil)
 	if err != nil {
 		return 0, nil, err
@@ -108,7 +103,7 @@ func askRepositoriesQueryOn(ctx context.Context, client *http.Client, base, bear
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := client.Do(request)
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -117,15 +112,15 @@ func askRepositoriesQueryOn(ctx context.Context, client *http.Client, base, bear
 	return response.StatusCode, body, err
 }
 
-// askRepositoriesOn is GET /v1/project-repositories?project=<project> with bearer sent on ctx
-// through client, safe to call from a goroutine: it fails nothing and answers what went wrong.
-func askRepositoriesOn(ctx context.Context, client *http.Client, base, bearer, project string) (int, []byte, error) {
-	return askRepositoriesQueryOn(ctx, client, base, bearer, "project="+url.QueryEscape(project))
+// askRepositoriesOn is GET /v1/project-repositories?project=<project> with bearer sent on ctx,
+// safe to call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesOn(ctx context.Context, base, bearer, project string) (int, []byte, error) {
+	return askRepositoriesQueryOn(ctx, base, bearer, "project="+url.QueryEscape(project))
 }
 
 // askRepositoriesQuery is askRepositories with the query written as given.
 func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
-	return askRepositoriesQueryOn(context.Background(), http.DefaultClient, base, bearer, query)
+	return askRepositoriesQueryOn(context.Background(), base, bearer, query)
 }
 
 // repositories asks for project's repositories as account, presenting that account's own
@@ -311,7 +306,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			reqCtx, giveUp := context.WithCancel(testwait.Context(t))
 			defer giveUp()
 			budget := newCallersTimeout(t, row.name, start, deadline, giveUp)
-			client := &http.Client{Transport: http.DefaultTransport}
 
 			var fakeStart time.Time
 			if row.stall {
@@ -323,7 +317,7 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 
 			answered := make(chan repoAnswer, 1)
 			go func() {
-				st, b, err := askRepositoriesOn(reqCtx, client, ts.URL, bearer, "PRIV")
+				st, b, err := askRepositoriesOn(reqCtx, ts.URL, bearer, "PRIV")
 				done := time.Now()
 				answered <- repoAnswer{status: st, body: b, err: err, done: done}
 			}()

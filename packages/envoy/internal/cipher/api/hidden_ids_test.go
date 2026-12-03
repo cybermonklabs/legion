@@ -60,8 +60,6 @@ func hiddenServer(t *testing.T, adjust ...func(*api.Deps)) (*testServer, *projec
 	return hiddenServerOn(t, nil, adjust...)
 }
 
-// hiddenServerOn is hiddenServer on clk: the clock the answer recorder reads each request's
-// arrival on and the server counts a held read's wait on (newTestServerOf), nil for clock.Real().
 func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}

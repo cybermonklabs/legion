@@ -99,10 +99,9 @@ var sessionRoutes = []sessionRoute{
 // server.handle arms for a route (routeHandler.bound) is a WithTimeout, which stays on the wall
 // clock: wire.ReleaseDeadline on POST /v1/grants/{id}/values among them, so a release, and the
 // reads of Dispatch a non-holder's call of it makes, each ending its reserve before that deadline
-// (projectaccess.ReadContext), run under the real deadline they ran under before the rig took a
-// fake. A fake's deadline context keeps its deadline to itself (clock.WithShownDeadline), so on the
-// fake those reserves would end nothing. It also leaves a held read's steps the only timers armed
-// on the fake, as nextOf reads them.
+// (projectaccess.ReadContext), run under real deadlines. A fake's deadline context keeps its
+// deadline to itself (clock.WithShownDeadline), so on the fake those reserves would end nothing.
+// It also leaves a held read's steps the only timers armed on the fake, as nextOf reads them.
 type heldReadsOnFake struct{ *clocktest.Fake }
 
 var _ clock.Clock = heldReadsOnFake{}
@@ -133,8 +132,6 @@ func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.
 // DEEL_API_KEY with a reason naming no issue (podHidden, podServed: pending, and PRIV's only
 // because the credential that asked names PRIV), and two that ask nothing, podMapped of
 // workerAccount and podElsewhere of otherAccount.
-//
-// Its server runs on heldReadsOnFake over fake, which a held read of the rig steps on.
 type sessionHiddenRig struct {
 	ts                            *testServer
 	access                        *projectaccesstest.Swappable

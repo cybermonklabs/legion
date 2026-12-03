@@ -95,9 +95,6 @@ func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 	rows.Wait()
 }
 
-// stallProbe tracks whether a channel-backed stall point (heldReads, heldDescribes) has been
-// entered, supporting both a blocking wait (reached) and a non-blocking poll (stalled) and a
-// reset between the two halves of stalledCall.check.
 type stallProbe struct {
 	entered chan struct{}
 	hit     bool
@@ -452,8 +449,6 @@ func dispatchStatus(err error) (int, error) {
 	return 0, err
 }
 
-// lockProbe holds an exclusive lock on one table of ts for the row's run and exposes reached,
-// stalled, and reset probes for stalledCall.
 type lockProbe struct {
 	t         *testing.T
 	ts        *testServer
@@ -635,8 +630,6 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 	}
 }
 
-// deadlineRecordingReader wraps a secretstore.Reader to record whether the context passed to Read
-// carried a deadline and how much time remained until it, then delegates immediately.
 type deadlineRecordingReader struct {
 	secretstore.Reader
 
@@ -656,9 +649,6 @@ func (r *deadlineRecordingReader) Read(ctx context.Context, source string, opts 
 	return r.Reader.Read(ctx, source, opts)
 }
 
-// TestABoundedRouteArmsItsBoundOnTheDefaultClock: a server registered without Deps.Clock arms a
-// bounded route's timeout on clock.Real(), so the context reaching the route's store carries a
-// real deadline within the route's bound.
 func TestABoundedRouteArmsItsBoundOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(*api.Deps) {})
@@ -667,14 +657,7 @@ func TestABoundedRouteArmsItsBoundOnTheDefaultClock(t *testing.T) {
 	ts.machine.Secrets = recorder
 
 	path := "/v1/grants/" + grantID + "/values"
-	p, err := proof.Sign(key, enrollmentID, http.MethodPost, ts.URL+path, time.Now())
-	if err != nil {
-		t.Fatalf("proof.Sign: %v", err)
-	}
-	status, err := sendOn(testwait.Context(t), http.DefaultClient, http.MethodPost, ts.URL+path, http.Header{"Proof": {p}}, "")
-	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
-	}
+	status, _ := ts.session(t, key, enrollmentID, http.MethodPost, path, nil)
 	if status != http.StatusOK {
 		t.Fatalf("POST %s = %d, want 200", path, status)
 	}

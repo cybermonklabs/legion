@@ -48,9 +48,7 @@ type Edge struct {
 	// Now is the clock the edge's health cache reads (cachedPing); nil means time.Now.
 	// cmd/cipherd leaves it nil. A test sets it to hold the cache's one-second window still.
 	Now func() time.Time
-	// PingTimeout bounds one ping of the edge's health cache (cachedPing); zero means
-	// healthPingTimeout (2 s). cmd/cipherd leaves it zero, as it leaves Now and DeviceLogin. A
-	// test sets it to a value of its own to hold the field.
+	// PingTimeout bounds one ping of the edge's health cache (cachedPing); zero means healthPingTimeout.
 	PingTimeout time.Duration
 }
 
