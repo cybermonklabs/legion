@@ -99,5 +99,5 @@ The shadows read `schema_migrations`, and some statements name `public.events`, 
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) serves no read in this release.
-The index stays because this release adds no migration.
+The index stays because this release adds no migration that drops it.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.

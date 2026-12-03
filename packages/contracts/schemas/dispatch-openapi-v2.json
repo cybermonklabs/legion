@@ -26473,13 +26473,13 @@
             "type": "integer"
           },
           "from": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "kind": {
             "type": "string"
           },
           "to": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           }
         },
         "required": [
@@ -26495,7 +26495,7 @@
         "additionalProperties": false,
         "properties": {
           "from": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "items": {
             "items": {
@@ -26513,7 +26513,7 @@
             "type": "integer"
           },
           "to": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "total": {
             "type": "integer"
@@ -29725,7 +29725,7 @@
           },
           "links": {
             "items": {
-              "$ref": "#/components/schemas/DecisionLink"
+              "$ref": "#/components/schemas/DecisionLinkRead"
             },
             "type": [
               "array",
@@ -29856,6 +29856,35 @@
           },
           "to": {
             "$ref": "#/components/schemas/GraphNode"
+          }
+        },
+        "required": [
+          "from_block",
+          "to",
+          "created_version",
+          "created_at",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "DecisionLinkRead": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_version": {
+            "type": "integer"
+          },
+          "from_block": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "to": {
+            "$ref": "#/components/schemas/GraphNodeRead"
           }
         },
         "required": [
@@ -32546,7 +32575,7 @@
         "additionalProperties": false,
         "properties": {
           "block": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "created_at": {
             "format": "date-time",
@@ -32562,7 +32591,7 @@
             "type": "string"
           },
           "node": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "source_seq": {
             "type": [
@@ -34284,6 +34313,19 @@
           "components": {
             "$ref": "#/components/schemas/IssueComponents"
           },
+          "components_reason_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -34868,6 +34910,19 @@
           "text": {
             "type": "string"
           },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "to": {
             "type": "integer"
           },
@@ -34901,7 +34956,7 @@
             "type": "boolean"
           },
           "item": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "revision": {
             "type": "integer"
@@ -37108,6 +37163,19 @@
           "first_line": {
             "type": "string"
           },
+          "first_line_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "id": {
             "type": "string"
           },
@@ -39148,6 +39216,19 @@
           },
           "title": {
             "type": "string"
+          },
+          "title_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -39424,6 +39505,19 @@
           "body": {
             "type": "string"
           },
+          "body_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "edited_at": {
             "format": "date-time",
             "type": "string"
@@ -39613,6 +39707,19 @@
           },
           "value": {
             "type": "string"
+          },
+          "value_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -40340,7 +40447,7 @@
             "type": "object"
           },
           "node": {
-            "$ref": "#/components/schemas/GraphNode"
+            "$ref": "#/components/schemas/GraphNodeRead"
           },
           "via": {
             "$ref": "#/components/schemas/ReferenceVia"
@@ -41198,7 +41305,7 @@
             "$ref": "#/components/schemas/AskAnswerWithTrees"
           },
           "resolution": {
-            "$ref": "#/components/schemas/AskResolution"
+            "$ref": "#/components/schemas/AskResolutionWithTrees"
           },
           "state": {
             "enum": [
@@ -41984,8 +42091,37 @@
             },
             "type": "array"
           },
+          "selected_trees": {
+            "items": {
+              "additionalProperties": true,
+              "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "text": {
             "type": "string"
+          },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -42009,6 +42145,19 @@
           },
           "question": {
             "type": "string"
+          },
+          "question_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -43341,6 +43490,19 @@
           "answer": {
             "type": "string"
           },
+          "answer_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
           "answered_at": {
             "type": "string"
           },
@@ -43359,6 +43521,22 @@
           "selected": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "selected_trees": {
+            "items": {
+              "additionalProperties": true,
+              "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             },
             "type": "array"
           },
@@ -43748,6 +43926,19 @@
           },
           "snippet": {
             "type": "string"
+          },
+          "snippet_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         },
         "required": [

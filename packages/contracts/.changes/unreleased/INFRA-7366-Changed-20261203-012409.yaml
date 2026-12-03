@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+    The generated Dispatch API types gain the display tree that a read answers beside a stored
+    text for a caller that sends `Dispatch-Trees: 1`: `question_tree` on an open ask and on the
+    ask a session answer answers, `text_tree` on an item block and on a session answer,
+    `selected_trees` beside the labels an answer chose, `answer_tree` on a text read's ask,
+    `body_tree` on a post's history entry, `value_tree` on a priority's act, `first_line_tree` on
+    a reply, `title_tree` on a person's node, `excerpt_tree` on a backlink, `snippet_tree` on a
+    write suggestion, and `components_reason_tree` on an issue summary. Each is optional, since
+    the route writes it only under that header.
+
+    A read that shows a row an event payload also carries answers a shape of its own, which keeps
+    the name the type already had: `ArtifactReferences`, `BlockLink`, `BlockLinks`, `Decision`,
+    `ItemBlocks`, `OutgoingReference` and `ReferenceMember` are the same imports as before, each
+    with the tree fields beside the texts its nodes show. `DecisionLinkRead` is the one new name:
+    a decision's link, with the tree of the block it reaches. The doc comment of
+    `HANDOFF_BODIES_MAX_BYTES` now says that the first id asked is answered whole, its body and
+    its `field_trees` alike.
+time: 2026-12-03T01:24:09Z
+custom:
+    Issue: INFRA-7366

@@ -94,6 +94,20 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueReferencesRead{}):  "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):    "ReferenceLink",
 
+	// The reads whose shape replaced the model's own in every route that answers it, which take
+	// that model's published name: each of these is the body or the row a read answers, with the
+	// display tree of each text its nodes show, and no route answers the model behind it any
+	// more. Declared under their Go names they would delete the names main publishes, which the
+	// contracts package holds to (packages/contracts/src/export-surface.test.ts) and which
+	// packages/envoy-client and the dashboard import.
+	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
+	reflect.TypeOf(blockLinkRead{}):          "BlockLink",
+	reflect.TypeOf(blockLinksRead{}):         "BlockLinks",
+	reflect.TypeOf(decisionRead{}):           "Decision",
+	reflect.TypeOf(itemBlocksRead{}):         "ItemBlocks",
+	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",
+	reflect.TypeOf(referenceMemberRead{}):    "ReferenceMember",
+
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports
 	// (packages/contracts/.changes/unreleased/pr2234-added-1.yaml announces them).

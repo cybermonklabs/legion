@@ -1,0 +1,41 @@
+kind: Changed
+body: |-
+  Every Dispatch read of stored text now carries that text's display tree beside it for a caller
+  that sends `Dispatch-Trees: 1`, and still carries no tree field for a caller that does not. The
+  reads that gained one are the event logs, the open asks, a comment's and a message's history
+  and corrections, the session answers, an issue list's components reason, a priority's history
+  and its acts, a document's references, an item's blocks, a person's nodes, an ask inside a text
+  read, a reply's first line, a search snippet and a related item's snippet. `GET
+  /api/v1/issues/{key}/handoffs/bodies` counts each entry's trees inside its one-megabyte bound
+  and answers the first id asked whole, its body and its trees alike, whatever their size.
+
+  Dispatch reads an issue key by one rule in every place that reads one. A value shaped like a
+  key but not one, such as `CORE-0` or `INFRA-007`, is now refused `400` where a read took it:
+  `GET /api/v1/issues/resolve?ref=` and `GET /api/v2/issues?ref=` answer `400
+  INVALID_ISSUE_REF` where they answered `404` and an empty list, and `exclude_issue` on the
+  related reads answers `400 EXCLUDE_ISSUE_INPUT` for the shape rather than as an issue it could
+  not find. A `DISPATCH_SPEC_ROOTS` entry that is no key is refused at boot. No stored key
+  changes.
+
+  A reference written in code is held by no index. A key or a `dispatch://` address in a code
+  span, a fenced block or an indented block makes no edge, no backlink and no block mention, in
+  a document, a comment, a reply, an issue message and an ask alike; one written outside code is
+  indexed as before.
+
+  A mention inside an ask block now makes one edge, and the document holds it. The question and
+  the options of an ask that a document block holds belong to the block, so the ask indexes its
+  answer alone, and the references read of such an ask, `GET
+  /api/v1/references?from=dispatch://KEY/ask/<id>`, now lists its answer's links alone. Where one
+  edit adds an ask block and cites it by `#id` in the same edit, no event names the cited ask:
+  the `#id` resolves only once the settlement has opened that ask, and the block index the
+  settlement owes the document writes that edge after it.
+
+  A new queue converges the edges already stored to these rules, with no command run. The
+  migrations add it, its triggers owe it every write of a source and every edge an older build
+  inserts, and a seed owes it every stored source whose edges the rules can change; the server
+  drains it beside the reference forms queue, in the same loop and under the same lease, so the
+  edges of text written before this release follow the rules with no edit and no `rebuild-refs`
+  run.
+time: 2026-12-03T01:24:09Z
+custom:
+  Issue: INFRA-7366
