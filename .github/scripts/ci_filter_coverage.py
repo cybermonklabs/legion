@@ -5594,7 +5594,14 @@ def check() -> int:
             problems.append(error(GATES_DIR, f"filter {name} has {unread_filter_patterns(filters[name])[0]}, "
                                              f"a brace picomatch expands and this check does not read"))
     check_dead_patterns(data, expander, problems)
-    check_declared_reads(data, session, expander, files, unreduced, problems)
+    # check_declared_reads (rules 28 and 29) judges only the //ci: lines of the Go tests, and the
+    # Go files they read, and changes no filter: the generate mode, which computes the filters,
+    # leaves it to the ci-filters job, whose filter selects every Go file (`**/*.go`, `**/*_test.go`)
+    # and so runs it on every change that can fail it. check_dead_patterns (rule 9) stays here,
+    # since a file a //ci:reads line or a gate read names may be deleted outside that filter, where
+    # only the generate mode's own run sees the pattern go dead.
+    if mode != "generate":
+        check_declared_reads(data, session, expander, files, unreduced, problems)
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
         problems = list(dict.fromkeys(problems))
