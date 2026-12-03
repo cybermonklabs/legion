@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/sqlcheck"
+	"golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
 )
 
 func put(t *testing.T, root, name, text string) {
@@ -102,6 +105,135 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 		})
 	}
 	t.Run("pull requests opened before the lint", testPullRequestAdmission)
+	t.Run("a move", testMovedPackage)
+}
+
+func testMovedPackage(t *testing.T) {
+	const (
+		fixture = "../../testdata/repo"
+		before  = "baselinecase/before"
+		after   = "baselinecase/after"
+		file    = "/holders.go"
+		newFile = "/new.go"
+		source  = "package baselinecase\n\nimport _ \"github.com/jackc/pgx/v5\"\n\nfunc MoveHolder() { _ = `select 1` }\n"
+		config  = `linters:
+  settings:
+    depguard:
+      rules:
+        dispatch-pgx-in-stores:
+          files:
+            - '$all'
+            # baseline
+`
+	)
+	exemption := func(path string) string { return "            - '" + pgxPathPrefix + path + "'\n" }
+	for _, tc := range []struct {
+		name         string
+		keepBaseline bool
+		addExemption bool
+	}{
+		{name: "baseline file and glob renamed"},
+		{name: "baseline file left at old path", keepBaseline: true},
+		{name: "new glob without a rename", addExemption: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := t.TempDir()
+			for _, dir := range []string{".dispatch/architecture", "pgx"} {
+				if err := os.CopyFS(filepath.Join(r, dir), os.DirFS(filepath.Join(fixture, dir))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mod, err := os.ReadFile(filepath.Join(fixture, envoyPath, "go.mod"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, r, envoyPath+"go.mod", string(mod))
+			put(t, r, envoyPath+before+file, source)
+			put(t, r, tables.BaselineDir+"/"+before+".txt", "place func MoveHolder sites=1 writes=\n")
+			put(t, r, registryPath, "package sqlcheck\nconst placeRule = \"place\"\n")
+			put(t, r, boundariesPath, config+exemption(before+file))
+			gitTest(t, r, "init", "--quiet", "--template=")
+			gitTest(t, r, "add", ".")
+			gitTest(t, r, "commit", "--quiet", "-m", "base")
+			base := gitTest(t, r, "rev-parse", "HEAD")
+
+			gitTest(t, r, "mv", envoyPath+before, envoyPath+after)
+			if !tc.keepBaseline {
+				gitTest(t, r, "mv", tables.BaselineDir+"/"+before+".txt", tables.BaselineDir+"/"+after+".txt")
+			}
+			headConfig := config + exemption(after+file)
+			if tc.addExemption {
+				put(t, r, envoyPath+after+newFile, "package baselinecase\n\nimport _ \"github.com/jackc/pgx/v5\"\n")
+				headConfig += exemption(after + newFile)
+			}
+			put(t, r, boundariesPath, headConfig)
+			gitTest(t, r, "add", ".")
+			gitTest(t, r, "commit", "--quiet", "-m", "move the package")
+
+			diagnostics := moveDiagnostics(t, r, "./"+after)
+			if tc.keepBaseline {
+				if len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "func MoveHolder:") ||
+					!strings.Contains(diagnostics[0], "holder is not in the baseline") {
+					t.Errorf("sqlowner: got %q, want a missing baseline diagnostic for MoveHolder", diagnostics)
+				}
+			} else if len(diagnostics) != 0 {
+				t.Errorf("sqlowner: got %q, want no diagnostics", diagnostics)
+			}
+
+			var out bytes.Buffer
+			err = run(t.Context(), []string{"-check", "-root", r, "-base", base}, &out, &out)
+			if tc.addExemption {
+				want := fmt.Sprintf("new dispatch-pgx-in-stores exemption %q in baseline", pgxPathPrefix+after+newFile)
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "50% similarity") {
+					t.Fatalf("-check: got %v, want %q and the 50%% similarity rule; output: %s", err, want, &out)
+				}
+			} else if err != nil {
+				t.Fatalf("-check: %v; output: %s", err, &out)
+			}
+			wantLog := "Dispatch pgx baseline: " + pgxPathPrefix + after + file + " moved from " + pgxPathPrefix + before + file + "\n"
+			if out.String() != wantLog {
+				t.Errorf("-check: log %q, want %q", &out, wantLog)
+			}
+		})
+	}
+}
+
+func moveDiagnostics(t *testing.T, root, pattern string) []string {
+	t.Helper()
+	plugin, err := sqlcheck.New(map[string]any{"root": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzers, err := plugin.BuildAnalyzers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := packages.Load(&packages.Config{
+		Context: t.Context(),
+		Mode:    packages.LoadAllSyntax,
+		Dir:     filepath.Join(root, envoyPath),
+		Env:     append(os.Environ(), "GOWORK=off"),
+	}, pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 1 || packages.PrintErrors(pkgs) != 0 {
+		t.Fatalf("load %s: want one package without errors, got %d packages", pattern, len(pkgs))
+	}
+	graph, err := checker.Analyze(analyzers, pkgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []string
+	for _, action := range graph.Roots {
+		if action.Err != nil {
+			t.Fatal(action.Err)
+		}
+		for _, diagnostic := range action.Diagnostics {
+			messages = append(messages, diagnostic.Message)
+		}
+	}
+	return messages
 }
 
 func testPullRequestAdmission(t *testing.T) {
@@ -130,6 +262,7 @@ func testPullRequestAdmission(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_DATE", "2026-01-03T01:00:00Z")
 	tip := gitTest(t, r, "commit-tree", tree, "-p", base, "-m", "advance main")
 	gitTest(t, r, "update-ref", "refs/heads/main", tip)
+	gitTest(t, r, "update-ref", "HEAD", tip)
 	gitTest(t, r, "remote", "add", "origin", r)
 	script, err := filepath.Abs("../../../../../.github/scripts/dispatch-lint-admission.sh")
 	if err != nil {

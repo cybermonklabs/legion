@@ -206,10 +206,29 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 			return err
 		}
 	}
-	return checkPGXExceptions(repo, rev, oldConfig, admission)
+	readRenames := func() (map[string]string, error) {
+		data, err := git("diff", "--find-renames", "--diff-filter=R", "-z", "--name-status", base, "HEAD")
+		if err != nil {
+			return nil, err
+		}
+		renames := make(map[string]string)
+		for records := string(data); records != ""; {
+			// -z --name-status writes the status, old path and new path as NUL-terminated fields.
+			_, paths, hasStatus := strings.Cut(records, "\x00")
+			from, paths, hasOld := strings.Cut(paths, "\x00")
+			to, rest, hasNew := strings.Cut(paths, "\x00")
+			if !hasStatus || !hasOld || !hasNew {
+				return nil, errors.New("git diff returned an incomplete rename record")
+			}
+			renames[to] = from
+			records = rest
+		}
+		return renames, nil
+	}
+	return checkPGXExceptions(repo, rev, oldConfig, admission, readRenames)
 }
 
-func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission) error {
+func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission, readRenames func() (map[string]string, error)) error {
 	old, err := pgxExceptions(oldConfig)
 	if err != nil {
 		return fmt.Errorf("%s:%s: %w", rev, boundariesPath, err)
@@ -228,26 +247,49 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission file
 	if err := new.checkShared(repo); err != nil {
 		return fmt.Errorf("%s: %w", boundariesPath, err)
 	}
-	if old != nil { // The change that installs the rule can record its first exemptions.
-		for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
-			for _, glob := range slices.Sorted(maps.Keys(new[section])) {
-				if new[section][glob] > old[section][glob] {
-					name, exact := anchoredPGXPath(glob)
-					if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && old[section][glob] == 0 && new[section][glob] == 1 {
-						imports, err := importsPGX(repo, name)
-						if err != nil {
+	if old == nil {
+		return nil // The change that installs the rule can record its first exemptions.
+	}
+	var renames map[string]string
+	for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
+		before, after := old[section], new[section]
+		for _, glob := range slices.Sorted(maps.Keys(after)) {
+			extra := after[glob] - before[glob]
+			if extra <= 0 {
+				continue
+			}
+			name, exact := anchoredPGXPath(glob)
+			if exact && extra == 1 {
+				if renames == nil {
+					renames, err = readRenames()
+					if err != nil {
+						return err
+					}
+				}
+				if rel, ok := strings.CutPrefix(renames[name], envoyPath); ok {
+					oldGlob := pgxPathPrefix + rel
+					if _, exact := anchoredPGXPath(oldGlob); exact && before[oldGlob] > after[oldGlob] {
+						if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: %s moved from %s\n", glob, oldGlob); err != nil {
 							return err
 						}
-						if imports {
-							if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
-								return err
-							}
-							continue
-						}
+						delete(renames, name) // The old glob covers only one move.
+						continue
 					}
-					return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s", boundariesPath, glob, section)
 				}
 			}
+			if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && before[glob] == 0 && after[glob] == 1 {
+				imports, err := importsPGX(repo, name)
+				if err != nil {
+					return err
+				}
+				if imports {
+					if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s; Git pairs a moved file with its old path only at 50%% similarity or more by default, so a file rewritten below that threshold counts as a new exemption", boundariesPath, glob, section)
 		}
 	}
 	return nil

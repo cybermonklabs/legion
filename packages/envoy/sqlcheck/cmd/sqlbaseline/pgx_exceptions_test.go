@@ -102,7 +102,10 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 				"packages/envoy/claimed/old.go":             {Data: []byte("package claimed\n")},
 				"packages/envoy/shared/new.go":              {Data: []byte("package shared\n")},
 			}
-			err := checkPGXExceptions(repo, "base", base, fileAdmission{})
+			err := checkPGXExceptions(repo, "base", base, fileAdmission{}, func() (map[string]string, error) {
+				t.Fatal("read renames without a rise in the checked sections")
+				return nil, nil
+			})
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("checkPGXExceptions: got %v, want %q", err, tc.want)
 			}

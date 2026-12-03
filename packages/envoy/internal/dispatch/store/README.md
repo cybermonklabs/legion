@@ -43,6 +43,10 @@ For example, from the repository root, run `git diff --name-only --diff-filter=A
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
 The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
 
+When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
+The baseline step uses Git's rename detection and logs each moved glob.
+Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.

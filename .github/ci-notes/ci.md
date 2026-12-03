@@ -2704,6 +2704,9 @@ The cache stores the compiler output for the exact inputs, not a lint result; th
 
 The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches the comparison commit with `.github/scripts/edited-migrations-base.sh`.
 It normally refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
+When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
+The step compares the base and head commits with Git's rename detection and logs each moved glob.
+Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
 For a pull request opened before `main` first held `packages/envoy/sqlcheck/rules.go`, it admits new `place`, `dynamic` and `owner` lines for holders in files its own diff adds or changes.
 It also admits exact globs in the pgx `baseline` list for those files when they import pgx.
 The step logs each allowance with the pull request number.
