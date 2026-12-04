@@ -163,6 +163,15 @@ export async function openView(
     SEED_ROWS_MS
   );
   await expectLoadSettled(traffic);
+  // The first frame's gate opens after the reads answer on the wire, in a commit that mounts the
+  // view row's controls and the view's first rows together (`FirstFrameGate`). Waiting for a
+  // control before `expectRowsDrawn` stops the wait from seeing zero pending marks while the gate
+  // is still closed and no view body is mounted yet (A7 failed in `q51` when `decisionGaps` polled
+  // across arriving chunks).
+  await expect(
+    viewRow(page).locator("a, button").first(),
+    `${view}'s view row drew no control`
+  ).toBeVisible({ timeout: SEED_ROWS_MS });
   // The outline's rows come after the reads, in chunks (`useRowChunks.ts`).
   await expectRowsDrawn(page, SEED_ROWS_MS);
 }
@@ -1344,8 +1353,7 @@ export function decisionGaps(page: Page): Promise<EntryGap[]> {
           const above = entry.getBoundingClientRect();
           const below = next.getBoundingClientRect();
           const x = above.left + above.width / 2;
-          let line = false;
-          for (let y = above.bottom; y <= below.top && !line; y += 0.5) {
+          const hasLineAt = (y: number): boolean => {
             for (const element of document.elementsFromPoint(x, y)) {
               const box = element.getBoundingClientRect();
               const style = getComputedStyle(element);
@@ -1363,10 +1371,17 @@ export function decisionGaps(page: Page): Promise<EntryGap[]> {
                 box.top >= above.bottom - 0.75 &&
                 box.bottom <= below.top + 0.75
               ) {
-                line = true;
-                break;
+                return true;
               }
             }
+            return false;
+          };
+          // Try the gap's middle first, where a centred divider stands, before scanning every
+          // 0.5 px of the gap: on 135 pairs that cuts the hit tests about 25x without missing a
+          // divider drawn anywhere else in the gap.
+          let line = hasLineAt((above.bottom + below.top) / 2);
+          for (let y = above.bottom; y <= below.top && !line; y += 0.5) {
+            line = hasLineAt(y);
           }
           gaps.push({
             between: `${entry.getAttribute("data-node-id")} and ${next.getAttribute("data-node-id")}`,
