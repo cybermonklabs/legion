@@ -3157,6 +3157,7 @@ that holds the capture's commands.
 | `issue_reads_rates.go` | The workload file's form, R1's variants (`issueReadVariants`) with their forms, and `loadgen issue-reads-rates`, its newest window and its floor among them |
 | `issue_reads.go` | `loadgen issue-reads`, the driver |
 | `issue_reads_shapes.go` | `loadgen issue-reads-shapes`: the census (one file or several) as the shape file of `seed-issue-shape` (`internal/dispatch/cmd/seed-issue-shape`), and the placeholder map extended |
+| `issue_reads_actors.go` | An actor's signature (`actorSignature`, census.sql's `actor_sig`) and the actor a shape carries of it (`materialiseActor`), and the census's facts made into the shapes' |
 | `issue_reads_capture.go` | `loadgen issue-reads-capture-writes`: `writes.json` from production's answers, sizes, structures and placeholders alone |
 | `issue_reads_writes.go` | `writes.json`'s form, and `loadgen issue-reads-writes`: the writes on the seeded stack the SQL seed cannot make, then `targets.json` |
 | `issue_reads_text.go` | A document's block structure (`documentStructure`) and synthetic text of a structure at an exact size (`structuredMarkdown`) |
@@ -3371,6 +3372,14 @@ beside the contract's `documents`, `coverage` and `steps`, the structure of ever
 Markdown version (`versions`) and the gzip size of every served JSON file version (`files`), and
 for a live text that is no newest version its size and structure (`live.bytes`, `live.blocks`).
 
+Beside its counts the census reads every fact production's answers hold that the read-back
+compares (dispatch://INFRA-7290/artifact/facts-contract-md): an issue's own columns, its roster
+holders, its ancestors, children and asks, and each document's creator, its versions' authors,
+summaries and mimes, and its approval. An actor is read as its signature (its keys, its JSON
+types and its kind), so the census names nothing; the shapes carry an actor made of each
+signature, and the seed writes each fact as rows. A census without facts builds the shapes it
+built before.
+
 `issue-reads-writes` uploads each text target's newest version, text of its structure that
 renders to its size, and writes each coverage target's spec and serving blocks (on its first
 seeded child, which no count holds) and each steps target's plan and step rows through the
@@ -3378,6 +3387,10 @@ daemon's routes. No route leaves a live text other than the newest version, so f
 production answered as an older version or as none it stores the live state directly: a scratch
 document of project `SRC` is uploaded with the live text, and its stored history replaces the
 target's, the older version's row taking the same text (its doc comment says how).
+The writes then set what no upload can: each version they uploaded takes the authors its shape
+plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
+uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
+`text_bytes`, the size its uploaded text takes).
 `issue-reads-readback` then compares the skeletons, as `issue-reads-skeleton compare` does.
 
 ### Its tests
@@ -3390,6 +3403,11 @@ and no field outside its placeholders. `TestTheRatesReachEachSeededTarget` build
 as two that share lines, with a lost artifact and a changed count as its negative controls, and
 holds two census files that read other versions of one target to a census that answers every
 version either read;
+`TestTheShapesCarryTheCensusFacts` holds each fact of `census-sample.jsonl` to the shapes, each
+actor of the census's signature, a census without facts to the shapes it built before, and
+`TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState` the ask groups an upload's ask blocks
+take; `TestAnActorsSignatureIsTheOneTheCensusComputes` and
+`TestAnActorMadeOfASignatureHasThatSignature` hold the signature and its round trip.
 `TestTheTextTargetsMarkTheDocumentsTheWritesUpload` holds the marks `writes.json` makes, and
 `TestTheWritesTextHoldsTheRecordedStructure` the writes' text to its structure and its exact size.
 `TestAnUploadWithNoVersionToHoldReadsNothingBack` holds the writes' upload of `plan.md`, which the
