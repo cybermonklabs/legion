@@ -163,7 +163,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
-			SupersededApproval: superseded, VersionsThrough: &versionsThrough,
+			SupersededApproval: superseded, VersionsThrough: versionsThrough,
 		}))
 	if err != nil {
 		return Retirement{}, fmt.Errorf("append %s: %w", model.DocumentRetiredEventType, err)

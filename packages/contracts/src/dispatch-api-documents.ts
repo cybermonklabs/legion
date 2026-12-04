@@ -323,8 +323,7 @@ export type DecisionKeptEventPayload = z.output<typeof DecisionKeptEventPayloadS
 /** `document.retired`: one event on the document's owner per retirement by `docs.RetireDocument`: the
  *  document, the role it played until its retirement cleared it (absent where it had none), why
  *  it was retired, the standing approval the retirement superseded (null where none stood), and
- *  `versions_through`, the document's newest version number when it was retired, which a read at
- *  a past cut takes from the latest retirement at the cut. */
+ *  `versions_through`, the document's newest version number when it was retired. */
 export const DocumentRetiredEventPayloadSchema = z
   .strictObject({
     artifact_id: z.string(),
@@ -341,7 +340,7 @@ export const DocumentRetiredEventPayloadSchema = z
       })
       .readonly()
       .nullable(),
-    versions_through: z.number().int().optional(),
+    versions_through: z.number().int(),
   })
   .readonly();
 

@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -156,20 +159,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
 			index:     explaintest.AnyIndex,
 		},
-		{
-			// The latest retirement at the cut of a document retired again after it: its owner's
-			// latest document.retired event at the cut, which gives last_retired_at and
-			// versions_through, an issue's document's on its issue.
-			name:      "the retirement at the cut of an issue's document retired again after it",
-			statement: `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5('notes-10')::uuid`,
-			index:     explaintest.AnyIndex,
-		},
-		{
-			// A project document's on the document itself.
-			name:      "the retirement at the cut of a project document retired again after it",
-			statement: `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5('handbook-1')::uuid`,
-			index:     explaintest.AnyIndex,
-		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			bound, err := asof.Bind(read.statement, cut)
@@ -184,6 +173,52 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
 			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
+			}
+		})
+	}
+
+	// The retirement at the cut of a document retired before the cut and again after it: the
+	// shadow answers the first retirement's time and version mark, which it reads from that
+	// retirement's document.retired event, and that read runs, keyed by the document's owner: an
+	// issue's document's events by issue_key, a project document's by artifact_id.
+	eventIndexes := indexesOf(t, w, "events")
+	for _, retired := range []struct {
+		name, document string
+		// first is the first retirement's time, and owner the first key column of the events
+		// index the read probes.
+		first time.Time
+		owner string
+	}{
+		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key"},
+		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id"},
+	} {
+		name := "the retirement at the cut of " + retired.name + " retired again after it"
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			statement := `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5($1)::uuid`
+			bound, err := asof.Bind(statement, cut)
+			if err != nil {
+				t.Fatalf("Bind(%q): %v", statement, err)
+			}
+			var last time.Time
+			var mark *int64
+			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last, &mark); err != nil {
+				t.Fatalf("read %s at the cut: %v", name, err)
+			}
+			if !last.Equal(retired.first) || mark == nil || *mark != 1 {
+				t.Errorf("%s answers last_retired_at %v and versions_through %v, want the first retirement's, %v and 1", name, last, mark, retired.first)
+			}
+			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, retired.document)
+			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+			probed := false
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Loops > 0 && eventIndexes[node.Index] && keys.FirstKey(t, node.Index) == retired.owner &&
+					explaintest.CondNamesFirstKey(node.IndexCond, retired.owner) {
+					probed = true
+				}
+			}
+			if !probed {
+				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, retired.owner, text)
 			}
 		})
 	}
@@ -250,9 +285,12 @@ func indexedTypes(t *testing.T, index string) []string {
 // 2026-11-01T00:00Z for issue n, then six comment.edited, a comment.deleted and a message.edited.
 // Most of an issue's events do not record its state, as in production. The project holds four
 // documents of its own too. The document of every tenth issue and each of the project's own is
-// retired 3 h 30 min after it was made, with the document.retired event the retirement appends on
-// its owner: the issue, else the document (docs.RetireDocument). The issues' events run to 03:20
-// and the retirements to 06:50, past the test's cut. The edits and deletes fill
+// retired 3 h 30 min after it was made, with version mark 0 and the document.retired event the
+// retirement appends on its owner: the issue, else the document (docs.RetireDocument). The
+// document of issue 20 and the project's second document were first retired 30 min after they
+// were made, with version mark 1 and an event of their own, so a cut between the two retirements
+// reads the first one's event; their latest retirement has version mark 2. The issues' events run
+// to 03:20 and the retirements to 06:50, past the test's cut. The edits and deletes fill
 // events_post_text_changes (20261121160853), the index of every post's text change, keyed by
 // event id. If this index were empty, the planner would scan it whole for the edits of a few
 // posts and filter by post id, but in production it holds every edit and delete of every post.
@@ -318,18 +356,28 @@ func seedIndexedReads(t *testing.T, w world) {
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 4) n`)
 	w.exec(`
-		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
-		select id, created_at + interval '3 hours 30 minutes', created_at + interval '3 hours 30 minutes'
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
+		select id,
+			created_at + case when id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) then interval '30 minutes' else interval '3 hours 30 minutes' end,
+			created_at + interval '3 hours 30 minutes',
+			case when id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) then 2 else 0 end
 		from artifacts where issue_key is null or split_part(issue_key, '-', 2)::int % 10 = 0`)
 	w.exec(`
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
-		select a.issue_key, case when a.issue_key is null then a.id end, case when a.issue_key is null then 1 else 34 end,
+		select a.issue_key, case when a.issue_key is null then a.id end,
+			case when a.issue_key is null then 0 else 33 end + retirement.n,
 			'document.retired', '{"kind":"user","id":"alice"}',
-			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.', 'versions_through', 0),
-			false, r.retired_at
-		from artifact_retirements r join artifacts a on a.id = r.artifact_id`)
-	w.exec(`update issues set last_seq = case when number % 10 = 0 then 34 else 33 end`)
-	w.exec(`update artifacts set last_seq = 1 where issue_key is null`)
+			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.',
+				'versions_through', retirement.mark),
+			false, retirement.at
+		from artifact_retirements r join artifacts a on a.id = r.artifact_id
+		cross join lateral (
+			select 1 as n, r.retired_at as at, 1 as mark where r.retired_at < r.last_retired_at
+			union all
+			select case when r.retired_at < r.last_retired_at then 2 else 1 end, r.last_retired_at, r.versions_through
+		) retirement`)
+	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
+	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
 	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
 }
 
@@ -353,4 +401,23 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 		t.Fatalf("explain %q: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+// indexesOf is the set of the names of table's indexes, as the catalog holds them.
+func indexesOf(t *testing.T, w world, table string) map[string]bool {
+	t.Helper()
+	rows, err := w.database.Pool.Query(context.Background(),
+		`select indexname from pg_indexes where schemaname = 'public' and tablename = $1`, table)
+	if err != nil {
+		t.Fatalf("read the indexes of %s: %v", table, err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the indexes of %s: %v", table, err)
+	}
+	indexes := make(map[string]bool, len(names))
+	for _, name := range names {
+		indexes[name] = true
+	}
+	return indexes
 }

@@ -450,6 +450,7 @@ test("document.retired refreshes its issue's reads and does not refresh everythi
         role: "decisions",
         reason: "Converted to decision blocks.",
         superseded_approval: null,
+        versions_through: 2,
       },
     };
     receive(socket, eventFrame(sub, retired));

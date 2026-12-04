@@ -2153,6 +2153,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ref_key: "CORE-1/decisions-md",
     role: "decisions",
     superseded_approval: null,
+    versions_through: 2,
   }),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",

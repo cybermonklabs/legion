@@ -139,7 +139,7 @@ func TestRetireDocument(t *testing.T) {
 	}
 	if events != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
 		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
-		written.VersionsThrough == nil || *written.VersionsThrough != mark || mark != newest {
+		written.VersionsThrough != mark || mark != newest {
 		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",
 			events, written, retirement.Event.Type, mark, newest)
 	}

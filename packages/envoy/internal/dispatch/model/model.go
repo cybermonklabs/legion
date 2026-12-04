@@ -1848,7 +1848,7 @@ type DocumentRetiredEventPayload struct {
 	Role               string              `json:"role,omitempty"`
 	Reason             string              `json:"reason"`
 	SupersededApproval *SupersededApproval `json:"superseded_approval"`
-	VersionsThrough    *int64              `json:"versions_through,omitempty"`
+	VersionsThrough    int64               `json:"versions_through"`
 }
 
 // SupersededApproval is an approval a write ended rather than carried: the review that gave it,

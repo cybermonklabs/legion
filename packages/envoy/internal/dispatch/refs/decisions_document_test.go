@@ -13,8 +13,7 @@ import (
 // The function and DecisionsDocumentOf agree on present reads of every document shape. At a cut
 // of the transaction's time the lookup omits the stored update and checkpoint tests, because
 // neither table keeps a history the cut can read, sees no version written after the cut, and
-// reads a version by the version mark where the shadow of the retirement answers one, as it does
-// where the mark and the times disagree. The test names each expected answer so agreement on no
+// reads a version by the version mark. The test names each expected answer so agreement on no
 // rows is not enough.
 func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testing.T) {
 	t.Parallel()

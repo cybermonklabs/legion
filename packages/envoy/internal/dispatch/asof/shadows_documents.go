@@ -12,11 +12,7 @@ package asof
 //   - role: the row's if it was never retired. At or after its first retirement it is null,
 //     even if a later rollback upload has set a role. Before the first retirement the shadow
 //     reads the role recorded by that document.retired event, its owner's first for the
-//     document. RetireDocument appends it on the document's owner (docs' documentAskEvent): an
-//     issue's document's event names the issue alone and is read by issue_key
-//     (events_issue_key_seq_key, or events_issue_activity, whose predicate the type implies), a
-//     project document's names the document alone (artifact_id) and is read through
-//     events_artifact_id_seq_key.
+//     document (documentRetiredOnOwner).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -46,29 +42,35 @@ func artifactsShadow(cut string) string {
 		case
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
-			when a.issue_key is not null then (
-			select nullif(r.payload->>'role', '') from public.events r
-			where r.issue_key = a.issue_key and r.type = 'document.retired'
-				and r.payload->>'artifact_id' = a.id::text
-			order by r.seq limit 1)
-			else (
-			select nullif(r.payload->>'role', '') from public.events r
-			where r.artifact_id = a.id and r.type = 'document.retired'
-				and r.payload->>'artifact_id' = a.id::text
-			order by r.seq limit 1) end as role
+			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner + `
+				order by e.seq limit 1) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
 }
 
+// documentRetiredOnOwner is the FROM and WHERE of a read of the document.retired events of the
+// document aliased `a`, aliased `e`, on the document's owner, where RetireDocument appends them
+// (docs' documentAskEvent): an issue's document's events name the issue alone and are read by
+// issue_key (events_issue_key_seq_key, or events_issue_activity, whose predicate the type
+// implies), and a project document's name the document alone (artifact_id) and are read through
+// events_artifact_id_seq_key. The two reads are the arms of one UNION ALL, which Postgres reads as
+// one appended relation, testing the type and the payload's document in each arm and reading
+// each arm through its own index; the arm of the other owner reads nothing. A caller adds its
+// own conditions with `and`, and its order and limit.
+const documentRetiredOnOwner = `(
+			select * from public.events where issue_key = a.issue_key
+			union all
+			select * from public.events where a.issue_key is null and artifact_id = a.id) e
+		where e.type = 'document.retired' and e.payload->>'artifact_id' = a.id::text`
+
 // artifactRetirementsShadow includes each document first retired at or before the cut. Where the
 // latest retirement follows the cut, last_retired_at and versions_through are those of the latest
 // retirement at or before the cut, both read from its document.retired event, which records the
-// version mark (docs.RetireDocument): the event is the document's owner's, read by issue_key for
-// an issue's document and by artifact_id for a project document, as the role is (artifactsShadow),
-// and with no such event the first retirement's time stands. updates_through is null there: the
-// events hold no update mark, and no past-time reader uses it. refs.DecisionsDocumentOf reads
-// versions_through at a cut.
+// version mark (docs.RetireDocument), on the document's owner (documentRetiredOnOwner). With no
+// such event the first retirement's time stands and versions_through is null. updates_through is
+// null there: the events hold no update mark, and no past-time reader uses it.
+// refs.DecisionsDocumentOf reads versions_through at a cut.
 func artifactRetirementsShadow(cut string) string {
 	return `select r.artifact_id, r.retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
@@ -78,13 +80,8 @@ func artifactRetirementsShadow(cut string) string {
 	from public.artifact_retirements r
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (
-		select e.created_at, e.payload from public.events e
-		where r.last_retired_at > ` + cut + ` and e.issue_key = a.issue_key and e.type = 'document.retired'
-			and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
-		union all
-		select e.created_at, e.payload from public.events e
-		where r.last_retired_at > ` + cut + ` and a.issue_key is null and e.artifact_id = a.id and e.type = 'document.retired'
-			and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
-		order by created_at desc limit 1) latest on true
+		select e.created_at, e.payload from ` + documentRetiredOnOwner + `
+			and r.last_retired_at > ` + cut + ` and e.created_at <= ` + cut + `
+		order by e.created_at desc limit 1) latest on true
 	where r.retired_at <= ` + cut
 }
