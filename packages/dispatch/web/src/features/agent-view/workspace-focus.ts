@@ -1,17 +1,25 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import { focusLost } from "../../components/focus-place";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { AgentPane } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";
+export const OPEN_AGENT_ATTRIBUTE = "data-open-agent";
+export const OPEN_AGENTS_SHEET_ATTRIBUTE = "data-open-agents-sheet";
 const FOCUS_ATTRIBUTES = ["class", "disabled", "hidden", "inert", "open", "style"];
+
+export function isCompactWorkspaceViewport(): boolean {
+  return window.matchMedia(COMPACT_VIEWPORT_QUERY).matches;
+}
 
 export function paneElement(area: HTMLElement | null, pane: AgentPane): HTMLElement | null {
   return area?.querySelector<HTMLElement>(`[${PANE_ATTRIBUTE}="${pane}"]`) ?? null;
 }
 
-export function workspaceFocusVisible(node: Element): boolean {
-  if (!node.isConnected || node.closest("[hidden],[inert]") !== null) return false;
+export function workspaceFocusAvailable(node: Element): boolean {
+  if (node.matches(":disabled") || !node.isConnected || node.closest("[hidden],[inert]") !== null)
+    return false;
   if (typeof node.checkVisibility === "function") {
     return node.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
   }
@@ -23,19 +31,29 @@ export function workspaceFocusVisible(node: Element): boolean {
   return true;
 }
 
-/** A hidden element can remain active until the browser updates focus on the next frame. */
-export function focusLostFrom(node: Element | null): boolean {
+/** A hidden or disabled element can remain active until the browser updates focus. */
+export function focusLostFrom(node: Element | null = document.activeElement): boolean {
   return (
     focusLost() ||
-    (node !== null && node === document.activeElement && !workspaceFocusVisible(node))
+    (node !== null && node === document.activeElement && !workspaceFocusAvailable(node))
   );
 }
 
-/** `targetFor` returns undefined while a named hand-off is pending, or null to leave focus alone. */
+interface WorkspaceFocusSource {
+  readonly surface: "workspace" | "sheet" | "header";
+  readonly row: string | null;
+}
+
+export const FOCUS_PENDING = "pending";
+
 export function useWorkspaceFocusFallback(
   root: RefObject<HTMLDivElement | null>,
+  sheetTrigger: RefObject<HTMLButtonElement | null> | undefined,
   shown: boolean,
-  targetFor: (lastPane: AgentPane | null, fromRow: boolean) => HTMLElement | null | undefined
+  targetFor: (
+    lastPane: AgentPane | null,
+    source: WorkspaceFocusSource
+  ) => HTMLElement | null | typeof FOCUS_PENDING
 ): void {
   const target = useRef(targetFor);
   const retry = useRef<(() => void) | null>(null);
@@ -43,9 +61,8 @@ export function useWorkspaceFocusFallback(
   useLayoutEffect(() => {
     const region = root.current;
     if (!shown || region === null) return;
-    let focused: Element | null = null;
+    let focused: (WorkspaceFocusSource & { node: Element }) | null = null;
     let lastPane: AgentPane | null = null;
-    let fromRow = false;
 
     const clear = () => {
       focused = null;
@@ -55,12 +72,12 @@ export function useWorkspaceFocusFallback(
     const restore = () => {
       if (
         focused === null ||
-        (document.activeElement !== focused && !focusLost()) ||
-        (!focused.matches(":disabled") && workspaceFocusVisible(focused))
+        !focusLostFrom(focused.node) ||
+        (document.activeElement !== focused.node && workspaceFocusAvailable(focused.node))
       )
         return;
-      const next = target.current(lastPane, fromRow);
-      if (next === undefined) {
+      const next = target.current(lastPane, focused);
+      if (next === FOCUS_PENDING) {
         retry.current = restore;
         return;
       }
@@ -81,44 +98,57 @@ export function useWorkspaceFocusFallback(
     const observer = new MutationObserver((records) => {
       restore();
       // A DOM move can leave the same element visible under a new ancestry.
-      if (focused !== null && records.some((record) => record.removedNodes.length > 0)) {
-        observe(focused);
+      if (focused?.node.isConnected && records.some((record) => record.removedNodes.length > 0)) {
+        observe(focused.node);
       }
     });
     const remember = () => {
-      clear();
       const node = document.activeElement;
-      if (node === null || !region.contains(node)) return;
-      // The sheet has its own focus trap and return target.
-      if (node.closest('[role="dialog"][aria-modal="true"]') !== null) return;
-      focused = node;
+      if (node === null || node === document.body) return;
+      clear();
+      const header = sheetTrigger?.current === node;
+      if (!header && !region.contains(node)) return;
+      // The workspace owns the Open agents sheet, but not another dialog inside it or a pane.
+      const dialog = node.closest('[role="dialog"],dialog');
+      if (dialog !== null && !dialog.hasAttribute(OPEN_AGENTS_SHEET_ATTRIBUTE)) return;
+      focused = {
+        node,
+        surface: header ? "header" : dialog === null ? "workspace" : "sheet",
+        row: node.closest(`[${OPEN_AGENT_ATTRIBUTE}]`)?.getAttribute(OPEN_AGENT_ATTRIBUTE) ?? null,
+      };
       const pane = node.closest(`[${PANE_ATTRIBUTE}]`)?.getAttribute(PANE_ATTRIBUTE);
       if (pane === "left" || pane === "right") lastPane = pane;
-      fromRow = node.closest("[data-open-agent]") !== null;
       observe(node);
     };
-    const forgetOnBlur = () => {
+    const forgetOnBlur = (event: FocusEvent) => {
       const previous = focused;
+      if (previous === null || event.target !== previous.node) return;
       queueMicrotask(() => {
-        if (previous === null || focused !== previous || document.activeElement === previous)
-          return;
-        if (!previous.matches(":disabled") && workspaceFocusVisible(previous)) clear();
+        if (focused !== previous) return;
+        if (document.activeElement !== previous.node && workspaceFocusAvailable(previous.node))
+          clear();
         else restore();
       });
     };
     document.addEventListener("focusin", remember, true);
-    region.addEventListener("focusout", forgetOnBlur, true);
+    document.addEventListener("focusout", forgetOnBlur, true);
     remember();
     return () => {
       document.removeEventListener("focusin", remember, true);
-      region.removeEventListener("focusout", forgetOnBlur, true);
+      document.removeEventListener("focusout", forgetOnBlur, true);
       clear();
     };
-  }, [root, shown]);
+  }, [root, sheetTrigger, shown]);
 
   // The next commit can finish a hand-off whose target was not mounted yet.
   useLayoutEffect(() => {
     target.current = targetFor;
-    retry.current?.();
+    const restore = retry.current;
+    // A target in the shell can attach its ref later in the same commit.
+    if (restore !== null) {
+      queueMicrotask(() => {
+        if (retry.current === restore) restore();
+      });
+    }
   });
 }

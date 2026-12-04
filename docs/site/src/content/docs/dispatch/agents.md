@@ -269,6 +269,7 @@ Drag the column's left edge to change its width, or double-click it to restore t
 When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
 When you collapse or expand the column with the keyboard, focus moves to the control that reverses the change.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
+Press **Escape** to close the sheet and return focus to **Open agents** in the header.
 
 If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
 If there is no next row, focus moves to the previous row.
@@ -281,7 +282,9 @@ The active pane is the one that last held keyboard focus.
 Choose a visible conversation in the open list, on the Agents page, in the sidebar or from a live link to focus its pane.
 Choosing another conversation replaces the active pane and keeps the other.
 The same rule applies when you follow a live link from a page you visited after leaving the split.
-When you follow an agent link inside a pane, focus moves to the pane that opens the conversation unless focus is already on another control that stays visible.
+Click or press **Enter** on a link to the conversation in the other pane to make that pane active and give it focus.
+Both conversations stay open and the address stays the same.
+If the link opens a different conversation, its pane takes focus unless another control already has focus and stays visible.
 Drag the divider to change the panes' widths, or double-click it to make their widths equal.
 Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
 Only visible panes mark replies read.
@@ -290,11 +293,14 @@ Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
 If focus was inside the right pane or on the divider, it moves to the left pane.
 If the window switches to the sheet layout, **Open agents** takes focus from the row or its control once the button appears in the header.
+If the window widens while an agent's row in the sheet holds focus, focus moves to the desktop row for the same agent if it is visible.
+Otherwise, or if **Open agents** in the header held focus, focus moves to the first visible desktop row.
+If no row is visible, focus moves to the pane area.
 If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
 If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
 If no rows remain, focus moves to the pane area.
 A narrower window can disable **Open to the side** even while the column stays visible.
-If another focused control disappears or becomes disabled, focus returns to the last pane that held focus, if it is still visible.
+If another focused control in the panes or desktop column disappears or becomes disabled, focus returns to the last pane that held focus if it is still visible.
 Otherwise focus moves to the first visible row, or to the pane area if no row is visible.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.

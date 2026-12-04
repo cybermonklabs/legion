@@ -22,7 +22,6 @@ import {
   useState,
 } from "react";
 
-import { focusLost } from "../../components/focus-place";
 import {
   focusVisibleRing,
   secondaryButtonCompact,
@@ -31,17 +30,19 @@ import {
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
 import { OpenAgentsColumn, WorkspaceEmptyLine } from "./OpenAgentsColumn";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
 import {
+  FOCUS_PENDING,
+  focusLostFrom,
+  isCompactWorkspaceViewport,
   PANE_ATTRIBUTE,
   paneElement,
   useWorkspaceFocusFallback,
-  workspaceFocusVisible,
+  workspaceFocusAvailable,
 } from "./workspace-focus";
 import { DEFAULT_PANE_SHARE, MIN_PANE_WIDTH, PANE_GAP, paneWidths } from "./workspace-width";
 
@@ -209,6 +210,10 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   );
 }
 
+function availableFocus(node: HTMLElement | null): HTMLElement | null {
+  return node !== null && workspaceFocusAvailable(node) ? node : null;
+}
+
 type ColumnProps = Pick<
   ComponentProps<typeof OpenAgentsColumn>,
   "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
@@ -217,6 +222,7 @@ type ColumnProps = Pick<
 /** Every session keeps the same React parent and key when it changes panes. */
 export function MountedLiveViews({
   collapsed,
+  onCollapsedChange,
   sheetOpen,
   sheetTriggerRef,
   workspace,
@@ -234,8 +240,11 @@ export function MountedLiveViews({
   const emptyInColumn = rowsShown && empty;
   const root = useRef<HTMLDivElement>(null);
   const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
+  const columnToggle = useRef<HTMLButtonElement>(null);
   const emptyLine = useRef<HTMLParagraphElement>(null);
-  const rowCloseFocus = useRef<{ sessionId: string; target: string | undefined } | null>(null);
+  const rowCloseFocus = useRef<{ sessionId: string; target: string | null } | null>(null);
+  const columnToggleFocus = useRef<boolean | null>(null);
+  const reorderFocus = useRef<{ node: HTMLElement; sessionId: string; to: number } | null>(null);
   const mounted = useMountedLiveViews();
   const names = useAgentText();
   const title =
@@ -248,52 +257,114 @@ export function MountedLiveViews({
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
 
-  useLayoutEffect(workspace.focusOnEntry);
-  useLayoutEffect(workspace.focusOnClose);
+  // Finish named requests after DOM refs are set, before the shared fallback may use them.
   useLayoutEffect(() => {
-    const request = rowCloseFocus.current;
-    if (request === null) return;
-    if (!rowsShown) {
-      rowCloseFocus.current = null;
-      return;
-    }
-    // Removing the last row can commit before navigation clears the pane.
-    if (opened.includes(request.sessionId) || (request.target === undefined && !emptyInColumn))
-      return;
-    rowCloseFocus.current = null;
-    if (!focusLost()) return;
-    const target = request.target === undefined ? emptyLine.current : rowNodes.get(request.target);
-    target?.focus();
-  }, [emptyInColumn, opened, rowNodes, rowsShown]);
-  useLayoutEffect(workspace.focusOnNarrowing);
-  useWorkspaceFocusFallback(root, shown, (lastPane, fromRow) => {
-    if (compact && sheetOpen) return null;
-    if (rowCloseFocus.current !== null || workspace.awaitingPaneFocus()) return undefined;
-    // CSS can hide the row before React mounts the compact header in the shell.
-    if (
-      fromRow &&
-      sheetTriggerRef !== undefined &&
-      window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
-    ) {
-      return sheetTriggerRef.current ?? undefined;
-    }
-    const pane = lastPane === null ? null : paneElement(area.current, lastPane);
-    if (pane !== null && workspaceFocusVisible(pane)) return pane;
-    if (rowsShown) {
-      for (const sessionId of opened) {
-        const row = rowNodes.get(sessionId);
-        if (row !== undefined && workspaceFocusVisible(row)) return row;
+    workspace.focusOnEntry();
+    workspace.focusOnClose();
+
+    const rowClose = rowCloseFocus.current;
+    if (rowClose !== null) {
+      if (!rowsShown) rowCloseFocus.current = null;
+      // Removing the last row can commit before navigation clears the pane.
+      else if (
+        !opened.includes(rowClose.sessionId) &&
+        (rowClose.target !== null || emptyInColumn)
+      ) {
+        rowCloseFocus.current = null;
+        if (focusLostFrom()) {
+          const target =
+            rowClose.target === null ? emptyLine.current : (rowNodes.get(rowClose.target) ?? null);
+          availableFocus(target)?.focus();
+        }
       }
     }
-    return area.current;
+
+    workspace.focusOnNarrowing();
+
+    const toggle = columnToggleFocus.current;
+    if (toggle !== null) {
+      if (!shown || compact) columnToggleFocus.current = null;
+      else if (toggle !== rowsShown) {
+        columnToggleFocus.current = null;
+        if (focusLostFrom()) availableFocus(columnToggle.current)?.focus();
+      }
+    }
+
+    const move = reorderFocus.current;
+    if (move !== null) {
+      if (!rowsShown || !opened.includes(move.sessionId)) reorderFocus.current = null;
+      else if (opened[move.to] === move.sessionId) {
+        reorderFocus.current = null;
+        if (focusLostFrom()) availableFocus(move.node)?.focus();
+      }
+    }
+  });
+  useWorkspaceFocusFallback(root, sheetTriggerRef, shown, (lastPane, { surface, row }) => {
+    const fromCompact = surface === "sheet" || surface === "header";
+    const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;
+    // CSS can hide the source before React has switched layouts and mounted a target.
+    const compactCss = (fromCompact || fromDesktopRow) && isCompactWorkspaceViewport();
+    const widening = fromCompact && !compactCss;
+    const narrowing = fromDesktopRow && compactCss;
+    const header = narrowing ? availableFocus(sheetTriggerRef?.current ?? null) : null;
+    const layoutHandoff = (widening && compact) || (narrowing && header === null);
+    const {
+      paneClose,
+      paneEntry,
+      paneFollow,
+      narrowing: paneNarrowing,
+    } = workspace.pendingPaneFocus;
+    if (
+      rowCloseFocus.current !== null ||
+      paneClose !== null ||
+      paneEntry !== null ||
+      paneFollow !== null ||
+      paneNarrowing !== null ||
+      layoutHandoff ||
+      columnToggleFocus.current !== null ||
+      reorderFocus.current !== null
+    ) {
+      return FOCUS_PENDING;
+    }
+
+    const visibleRow = (preferred: string | null): HTMLElement | null => {
+      if (!rowsShown) return null;
+      if (preferred !== null) {
+        const same = availableFocus(rowNodes.get(preferred) ?? null);
+        if (same !== null) return same;
+      }
+      for (const sessionId of opened) {
+        if (sessionId === preferred) continue;
+        const candidate = availableFocus(rowNodes.get(sessionId) ?? null);
+        if (candidate !== null) return candidate;
+      }
+      return null;
+    };
+    if (widening) return visibleRow(row) ?? area.current;
+    if (compact && sheetOpen) return visibleRow(row) ?? availableFocus(columnToggle.current);
+    if (surface === "sheet") return null; // Normal sheet closes return to their opener.
+    if (narrowing) return header;
+    const pane = lastPane === null ? null : paneElement(area.current, lastPane);
+    return availableFocus(pane) ?? visibleRow(null) ?? area.current;
   });
   const close = (sessionId: string) => {
     // A pointer click need not focus the button. Check the whole row before it is removed.
     if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
       const index = opened.indexOf(sessionId);
-      rowCloseFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] };
+      rowCloseFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] ?? null };
     }
     workspace.close(sessionId);
+  };
+  const toggleColumn = (collapsed: boolean) => {
+    if (document.activeElement === columnToggle.current) columnToggleFocus.current = rowsShown;
+    onCollapsedChange(collapsed);
+  };
+  const reorder = (sessionId: string, to: number) => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && rowNodes.get(sessionId)?.contains(focused)) {
+      reorderFocus.current = { node: focused, sessionId, to };
+    }
+    workspace.reorder(sessionId, to);
   };
   useKeymapScope(shown ? "agent-live" : null);
   useKeymap(
@@ -428,8 +499,11 @@ export function MountedLiveViews({
           empty={emptyInColumn}
           emptyLine={emptyLine}
           onClose={close}
+          onCollapsedChange={toggleColumn}
+          onReorder={reorder}
           rowNodes={rowNodes}
           rowsShown={rowsShown}
+          toggle={columnToggle}
           workspace={workspace}
         />
       </div>

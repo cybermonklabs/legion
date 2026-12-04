@@ -107,7 +107,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...[
     "(canSplit) ? …",
-    "(!settling && requestedRight !== null && right === null && entering.current === requestedRight) ? …",
+    "(!settling && requestedRight !== null && right === null && pendingPaneFocus.paneEntry === requestedRight) ? …",
     "if (requestedRight !== null && right === null)",
     "if (!shown || invalid !== null || settling || left === null) return …",
     'if (restore || (right === null && new URLSearchParams(location.search).has("beside")))',

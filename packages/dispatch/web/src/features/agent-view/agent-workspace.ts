@@ -9,7 +9,6 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { focusLost } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
 import { useLiveViews } from "./live-views";
@@ -27,12 +26,23 @@ export function hasPaneFocus(): boolean {
   return document.activeElement?.closest(`[${PANE_ATTRIBUTE}]`) != null;
 }
 
+interface PaneFocusRequests {
+  paneClose: { from: string; login: string; path: string } | null;
+  paneEntry: string | null;
+  paneFollow: {
+    focused: Element | null;
+    from: string;
+    sessionId: string;
+    source: HTMLElement;
+  } | null;
+  narrowing: Element | null;
+}
+
 export interface AgentWorkspace {
   active: AgentPane;
   activeSession: string | null;
   area: RefObject<HTMLDivElement | null>;
   areaWidth: number | null;
-  awaitingPaneFocus: () => boolean;
   besideUnavailable: (sessionId: string | undefined) => string | undefined;
   canSplit: boolean;
   close: (sessionId: string) => void;
@@ -47,6 +57,7 @@ export interface AgentWorkspace {
   openAt: (sessionId: string, pane: AgentPane, move?: boolean) => void;
   opened: readonly string[];
   paneOf: (sessionId: string) => AgentPane | undefined;
+  pendingPaneFocus: Readonly<PaneFocusRequests>;
   reorder: (sessionId: string, index: number) => void;
   resizePanes: (width: number) => void;
   right: string | null;
@@ -77,18 +88,17 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const canSplit = !measuredCompact && areaWidth !== null && fitsTwoPanes(areaWidth);
   const settling = requestedRight !== null && areaWidth === null;
   const right = canSplit ? requestedRight : null;
-  const closeFocus = useRef<{ from: string; login: string; path: string } | null>(null);
-  const focusAfterNarrowing = useRef<Element | null>(null);
-  const entering = useRef<string | null>(null);
-  const following = useRef<{
-    focused: Element | null;
-    from: string;
-    sessionId: string;
-    source: HTMLElement;
-  } | null>(null);
+  const paneFocus = useRef<PaneFocusRequests | null>(null);
+  if (paneFocus.current === null) {
+    paneFocus.current = { paneClose: null, paneEntry: null, paneFollow: null, narrowing: null };
+  }
+  const pendingPaneFocus = paneFocus.current;
   // An ordinary link from another page still opens its target when the old split no longer fits.
   const left =
-    !settling && requestedRight !== null && right === null && entering.current === requestedRight
+    !settling &&
+    requestedRight !== null &&
+    right === null &&
+    pendingPaneFocus.paneEntry === requestedRight
       ? requestedRight
       : requestedLeft;
   const active = right !== null && selected === right ? "right" : "left";
@@ -98,7 +108,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const box = area.current;
     if (!shown || box === null) {
       setAreaWidth(null);
-      focusAfterNarrowing.current = null;
+      pendingPaneFocus.narrowing = null;
       return;
     }
     const measure = () => {
@@ -111,7 +121,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
         box.contains(focused) &&
         !paneElement(box, "left")?.contains(focused)
       ) {
-        focusAfterNarrowing.current = focused;
+        pendingPaneFocus.narrowing = focused;
       }
       setAreaWidth(width);
     };
@@ -121,7 +131,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [compact, shown]);
+  }, [compact, pendingPaneFocus, shown]);
 
   useLayoutEffect(() => {
     views.restore(login);
@@ -160,46 +170,47 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     [sessionAt]
   );
   const focusOnNarrowing = () => {
-    const focused = focusAfterNarrowing.current;
+    const focused = pendingPaneFocus.narrowing;
     if (focused === null || right !== null || paneElement(area.current, "left") === null) return;
-    focusAfterNarrowing.current = null;
+    pendingPaneFocus.narrowing = null;
     if (focusLostFrom(focused)) focusPane("left");
   };
 
   const focusOnClose = () => {
-    const request = closeFocus.current;
+    const request = pendingPaneFocus.paneClose;
     if (request === null || (request.login === login && request.from === location.key)) return;
     if (
       request.login !== login ||
       request.path !== `${location.pathname}${location.search}${location.hash}`
     ) {
-      closeFocus.current = null;
+      pendingPaneFocus.paneClose = null;
       return;
     }
     // A sleeping row's pane appears on the mount update after the route changes.
     const target = left === null ? area.current : paneElement(area.current, "left");
     if (target === null) return;
-    closeFocus.current = null;
-    if (focusLost()) target.focus({ preventScroll: true });
+    pendingPaneFocus.paneClose = null;
+    if (focusLostFrom()) target.focus({ preventScroll: true });
   };
 
   const focusOnEntry = () => {
-    const link = following.current;
+    const link = pendingPaneFocus.paneFollow;
     if (link !== null && location.key !== link.from) {
       const pane = paneOf(link.sessionId);
       if (pane === undefined) {
-        following.current = null;
+        pendingPaneFocus.paneFollow = null;
       } else if (paneElement(area.current, pane) !== null) {
-        following.current = null;
+        pendingPaneFocus.paneFollow = null;
         if (link.source.contains(document.activeElement) || focusLostFrom(link.focused)) {
           focusPane(pane);
         }
       }
     }
-    if (settling || entering.current === null) return;
-    const pane = paneOf(entering.current);
+    const entry = pendingPaneFocus.paneEntry;
+    if (settling || entry === null) return;
+    const pane = paneOf(entry);
     if (pane === undefined || paneElement(area.current, pane) === null) return;
-    entering.current = null;
+    pendingPaneFocus.paneEntry = null;
     focusPane(pane);
   };
 
@@ -239,13 +250,17 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       activeSession,
       open: (sessionId: string, source: HTMLAnchorElement) => {
         if (shown) {
-          if (area.current?.contains(source) && source.closest(`[${PANE_ATTRIBUTE}]`) !== null) {
+          const sourcePane = area.current?.contains(source)
+            ? source.closest(`[${PANE_ATTRIBUTE}]`)?.getAttribute(PANE_ATTRIBUTE)
+            : null;
+          if (sourcePane === "left" || sourcePane === "right") {
             const pane = paneOf(sessionId);
             if (pane !== undefined) {
-              if (source.contains(document.activeElement) || focusLost()) focusPane(pane);
+              if (pane !== sourcePane || source.contains(document.activeElement) || focusLostFrom())
+                focusPane(pane);
               return true;
             }
-            following.current = {
+            pendingPaneFocus.paneFollow = {
               focused: document.activeElement,
               from: location.key,
               sessionId,
@@ -264,7 +279,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
           : selected === right
             ? { left, right: sessionId }
             : { left: sessionId, right };
-        entering.current = sessionId;
+        pendingPaneFocus.paneEntry = sessionId;
         setSelected(sessionId);
         void navigate(buildAgentLivePath(next));
         return true;
@@ -280,6 +295,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       navigate,
       openAt,
       paneOf,
+      pendingPaneFocus,
       selected,
       shown,
       views,
@@ -293,7 +309,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       const remaining =
         other ?? (invalid === null ? opened.find((id) => id !== sessionId) : undefined) ?? null;
       const path = buildAgentLivePath({ left: remaining, right: null });
-      closeFocus.current =
+      pendingPaneFocus.paneClose =
         invalid === null && area.current?.contains(document.activeElement)
           ? { from: location.key, login, path }
           : null;
@@ -319,11 +335,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     activeSession,
     area,
     areaWidth,
-    awaitingPaneFocus: () =>
-      closeFocus.current !== null ||
-      entering.current !== null ||
-      focusAfterNarrowing.current !== null ||
-      following.current !== null,
     besideUnavailable,
     canSplit,
     close,
@@ -338,6 +349,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     openAt,
     opened,
     paneOf,
+    pendingPaneFocus,
     reorder: (sessionId, index) => views.reorder(sessionId, index),
     resizePanes,
     right,

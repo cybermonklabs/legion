@@ -1,12 +1,19 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
-import { focusLost } from "../../components/focus-place";
 import {
   backdrop50,
   focusVisibleRing,
@@ -30,6 +37,11 @@ import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
+import {
+  isCompactWorkspaceViewport,
+  OPEN_AGENT_ATTRIBUTE,
+  OPEN_AGENTS_SHEET_ATTRIBUTE,
+} from "./workspace-focus";
 import {
   DEFAULT_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH,
@@ -133,7 +145,7 @@ function OpenAgentRow({
     <li
       aria-current={active ? "true" : undefined}
       className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
-      data-open-agent={sessionId}
+      {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
       data-view-state={state}
@@ -219,10 +231,12 @@ export function OpenAgentsColumn({
   emptyLine,
   onClose,
   onCollapsedChange,
+  onReorder,
   onSheetClose,
   onWidthChange,
   rowNodes,
   rowsShown,
+  toggle,
   width,
   workspace,
 }: {
@@ -231,21 +245,20 @@ export function OpenAgentsColumn({
   emptyLine: Ref<HTMLParagraphElement>;
   onClose: (sessionId: string) => void;
   onCollapsedChange: (collapsed: boolean) => void;
+  onReorder: (sessionId: string, to: number) => void;
   onSheetClose: () => void;
   onWidthChange: (width: number) => void;
   rowNodes: Map<string, HTMLLIElement>;
   rowsShown: boolean;
+  toggle: RefObject<HTMLButtonElement | null>;
   width: number;
   workspace: AgentWorkspace;
 }): ReactNode {
-  const toggle = useRef<HTMLButtonElement>(null);
-  const focusAfterToggle = useRef<boolean | null>(null);
   const column = useRef<HTMLElement>(null);
   const { area, opened, shown } = workspace;
   const sheetShown = compact && rowsShown;
   const virtualRow = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const restoreFocus = useRef<{ node: HTMLElement; sessionId: string; to: number } | null>(null);
   const split = workspace.right !== null;
   const [splitMax, setSplitMax] = useState(MAX_COLUMN_WIDTH);
   const columnMax = split ? Math.max(MIN_COLUMN_WIDTH, splitMax) : MAX_COLUMN_WIDTH;
@@ -282,16 +295,8 @@ export function OpenAgentsColumn({
     initialFocusRef: toggle,
     onClose: onSheetClose,
     open: sheetShown,
+    shouldRestoreFocus: isCompactWorkspaceViewport,
   });
-  const toggleColumn = (collapsed: boolean, button: HTMLButtonElement) => {
-    if (document.activeElement === button) focusAfterToggle.current = rowsShown;
-    onCollapsedChange(collapsed);
-  };
-  useLayoutEffect(() => {
-    if (focusAfterToggle.current === null || focusAfterToggle.current === rowsShown) return;
-    focusAfterToggle.current = null;
-    if (!compact && focusLost()) toggle.current?.focus();
-  }, [compact, rowsShown]);
 
   const selectedRow = (): string | undefined => {
     if (!rowsShown) {
@@ -315,11 +320,7 @@ export function OpenAgentsColumn({
   };
   const reorder = (sessionId: string, to: number) => {
     if (to < 0 || to >= opened.length || to === opened.indexOf(sessionId)) return;
-    const focused = document.activeElement;
-    if (focused instanceof HTMLElement && rowNodes.get(sessionId)?.contains(focused)) {
-      restoreFocus.current = { node: focused, sessionId, to };
-    }
-    workspace.reorder(sessionId, to);
+    onReorder(sessionId, to);
     setAnnouncement(`Moved to position ${to + 1} of ${opened.length}.`);
   };
   const reorderStep = (direction: number) => {
@@ -338,12 +339,6 @@ export function OpenAgentsColumn({
     if (!shown || rowsShown) virtualRow.current = null;
     if (!shown) setAnnouncement("");
   }, [rowsShown, shown]);
-  useLayoutEffect(() => {
-    const move = restoreFocus.current;
-    if (move === null || opened[move.to] !== move.sessionId) return;
-    restoreFocus.current = null;
-    if (move.node.isConnected && document.activeElement === document.body) move.node.focus();
-  }, [opened]);
   useDndMonitor({
     onDragEnd: ({ active, over }) => {
       const sessionId = active.data.current?.sessionId;
@@ -454,8 +449,8 @@ export function OpenAgentsColumn({
           aria-label="Expand open agents"
           className={`${BUTTON} min-h-11 min-w-11`}
           disabled={expandBlocked}
-          onClick={(event) => {
-            if (measureLimit() >= MIN_COLUMN_WIDTH) toggleColumn(false, event.currentTarget);
+          onClick={() => {
+            if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
           }}
           ref={toggle}
           type="button"
@@ -472,7 +467,7 @@ export function OpenAgentsColumn({
           <button
             aria-label={compact ? "Close open agents" : "Collapse open agents"}
             className={BUTTON}
-            onClick={compact ? onSheetClose : (event) => toggleColumn(true, event.currentTarget)}
+            onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
             ref={toggle}
             type="button"
           >
@@ -517,6 +512,7 @@ export function OpenAgentsColumn({
           data-testid="open-agents-sheet"
           ref={dialog.containerRef}
           role="dialog"
+          {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
         >
           {contents}
         </aside>

@@ -849,11 +849,17 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(left, "Narrowing must move divider focus left").toBeFocused();
 
   const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const widen = async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await settledState("the wide open agents layout", [["desktop column", column]]);
+    await expect(trigger).toHaveCount(0);
+    await expect(sheet).toHaveCount(0);
+  };
   for (const [width, source] of [
     [900, row(third)],
     [390, closeRow(third)],
   ] as const) {
-    if (width === 390) await page.setViewportSize({ width: 1440, height: 900 });
     await source.focus();
     await expect(source).toBeFocused();
     await page.setViewportSize({ width, height: 800 });
@@ -862,6 +868,14 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
       await trigger.evaluate((button) => button === document.activeElement),
       `The compact header must take focus from the row at ${width}px`
     ).toBe(true);
+    if (width === 900) {
+      await widen();
+      expect(
+        await row(first).evaluate((node) => node === document.activeElement),
+        "Widening from the compact header must focus the first desktop row"
+      ).toBe(true);
+      await expect(left).toHaveAttribute("data-active-pane", "true");
+    }
   }
   await press("Enter");
   const closeSheet = page.getByRole("button", { name: "Close open agents", exact: true });
@@ -869,7 +883,22 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await press("Escape");
   await expect(trigger, "The compact sheet must return focus to its trigger").toBeFocused();
 
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await test.step("widening closes the Open agents dialog without taking focus back", async () => {
+    await press("Enter");
+    const sheetRow = openRow(sheet, third);
+    const focused = sheetRow.getByRole("button", { name: `Close ${third.name}`, exact: true });
+    await expectOrder(sheet, agents);
+    await focused.focus();
+    await expect(focused).toBeFocused();
+    await widen();
+    // Wait for the dialog's passive cleanup to release its scroll lock before reading focus.
+    await expect.poll(() => page.evaluate(() => document.body.style.overflow)).not.toBe("hidden");
+    expect(
+      await row(third).evaluate((node) => node === document.activeElement),
+      "Widening from a sheet row's control must focus that agent's desktop row"
+    ).toBe(true);
+    await expect(left).toHaveAttribute("data-active-pane", "true");
+  });
   await split.click();
   await expectPane(right, first);
   await press("l");
@@ -891,6 +920,16 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expectOrder(column, []);
   await expect(left).toHaveCount(0);
   await expect(area, "The last pane's Close must focus the pane area").toBeFocused();
+
+  await page.setViewportSize({ width: 900, height: 800 });
+  await settledState("the empty compact workspace", [["compact header", trigger]]);
+  await trigger.focus();
+  await expect(trigger).toBeFocused();
+  await widen();
+  expect(
+    await area.evaluate((node) => node === document.activeElement),
+    "Widening from the compact header with no rows must focus the pane area"
+  ).toBe(true);
 
   await openAgentFromRail(page, first.id);
   await expectPane(left, first);
@@ -923,6 +962,33 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await transcriptLink.click();
   await expectPane(left, second);
   await expect(row(second), "A surviving control must keep its focus").toBeFocused();
+
+  await openAgentFromRail(page, first.id);
+  await expectPane(left, first);
+  await openAtSide(column, second).click();
+  await expectPane(right, second);
+  const splitAddress = liveAddress(first, second);
+  await expect(page).toHaveURL(splitAddress);
+  for (const input of ["pointer", "keyboard"] as const) {
+    const source = input === "pointer" ? closeLeft : transcriptLink;
+    await source.focus();
+    await expect(source).toBeFocused();
+    await expect(left).toHaveAttribute("data-active-pane", "true");
+    if (input === "pointer") {
+      await preventMouseFocus();
+      await transcriptLink.click();
+    } else {
+      await press("Enter");
+    }
+    await expect(right, `${input}: the linked pane must be active`).toHaveAttribute(
+      "data-active-pane",
+      "true"
+    );
+    await expect(right, `${input}: the linked pane must hold focus`).toBeFocused();
+    await expect(page).toHaveURL(splitAddress);
+    await expectPane(left, first);
+    await expectPane(right, second);
+  }
 
   const invalid = "/agents/not%20a%20session/live";
   await page.goto(invalid);

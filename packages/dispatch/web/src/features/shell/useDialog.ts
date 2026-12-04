@@ -195,6 +195,8 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  /** Whether to return focus on close. Other open dialogs still keep their own focus. */
+  shouldRestoreFocus?: () => boolean;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -219,10 +221,13 @@ export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  shouldRestoreFocus,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const shouldRestoreFocusRef = useRef(shouldRestoreFocus);
+  shouldRestoreFocusRef.current = shouldRestoreFocus;
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
@@ -382,7 +387,7 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo)) {
+      if (handOverFocus(container, giveBackTo) || shouldRestoreFocusRef.current?.() === false) {
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
