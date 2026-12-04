@@ -71,7 +71,20 @@ async function observeSend(page: Page, text: string) {
         }
       | undefined;
     let originalTextRemoved = false;
+    let movedOffEnd = false;
+    let scrollFrame: number | undefined;
+    const scrollTolerance = 2;
     const bottomGap = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    const onScroll = () => {
+      if (movedOffEnd || scrollFrame !== undefined || bottomGap() <= scrollTolerance) return;
+      // The first frame callback can run before the resize that follows a transcript change.
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = requestAnimationFrame(() => {
+          scrollFrame = undefined;
+          movedOffEnd ||= bottomGap() > scrollTolerance;
+        });
+      });
+    };
     const remember = (records: MutationRecord[]) => {
       for (const record of records) {
         for (const node of record.addedNodes) {
@@ -113,6 +126,7 @@ async function observeSend(page: Page, text: string) {
           ),
           focus: document.activeElement,
         };
+        viewport.addEventListener("scroll", onScroll, { passive: true });
       },
       async check(shouldBeHeld: boolean, dispatchTurn?: string) {
         remember(observer.takeRecords());
@@ -147,10 +161,12 @@ async function observeSend(page: Page, text: string) {
         const { promise, resolve } = Promise.withResolvers<void>();
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
         await promise;
-        return { ...sample, stillFollowing: bottomGap() <= 2 };
+        return { ...sample, stillFollowing: bottomGap() <= scrollTolerance && !movedOffEnd };
       },
       stop() {
         observer.disconnect();
+        viewport.removeEventListener("scroll", onScroll);
+        if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
       },
     };
   }, text);
