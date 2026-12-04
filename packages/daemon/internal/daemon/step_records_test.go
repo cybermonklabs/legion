@@ -202,18 +202,19 @@ var stepRecordsSeven = []stepWant{
 // newest first: the key of a phases row by its step's (rollBackStepKey), then the roll forward's
 // as its header carries it (internal/textcheck holds it to docs/kubernetes.md), and every outbox
 // row and every count stands after them as it stood before. The earlier release came before the
-// owner's plan too, so the rollback also takes the way back of the plan's migration and of the
-// later migrations of its tables, the task copies' first (rollBackOwnersPlans), which drops the
-// issue's plan rows: kept, the place of its task would stand at implementing while the earlier
-// release moves the issue to testing. The earlier release's move is then written as the rows this
-// release reads of it: the issue in testing, and the tester's entry raised again with its last
-// handoff cleared; none of that release's deliveries stands in the store. The newer image boots,
-// its Migrate applying the key by step, the roll forward and those migrations again, which leaves
-// the issue with no plan rows, so it walks today's line. The walk ends at done, and the read holds
-// the implementer's run that the earlier release ended stopped at the moment the way back kept,
-// under the id its start wrote, the tester's run that release started as a record of its own at
-// the next count, started when its entry was raised, and the tester's run this release counted
-// under its own id.
+// owner's plan and the outbox kinds too, so the rollback also takes the outbox kinds' way back
+// first, which writes the outbox's kind check again in place of its foreign key, and then the way
+// back of the plan's migration and of the later migrations of its tables, the task copies' first
+// (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its task would stand
+// at implementing while the earlier release moves the issue to testing. The earlier release's move
+// is then written as the rows this release reads of it: the issue in testing, and the tester's
+// entry raised again with its last handoff cleared; none of that release's deliveries stands in the
+// store. The newer image boots, its Migrate applying the key by step, the roll forward and those
+// migrations again, which leaves the issue with no plan rows, so it walks today's line. The walk
+// ends at done, and the read holds the implementer's run that the earlier release ended stopped at
+// the moment the way back kept, under the id its start wrote, the tester's run that release started
+// as a record of its own at the next count, started when its entry was raised, and the tester's run
+// this release counted under its own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -394,7 +395,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 
 // rollBackStepKey runs the way back of the key of a phases row by its step (phaseStepKeyMigration)
 // as an operator runs it with the daemon stopped, before the way back of any older release
-// (docs/rollbacks/20261202142038_phase_step_key.md, "Rolling back the release that keys a phases
+// (docs/rollbacks/20261203085337_phase_step_key.md, "Rolling back the release that keys a phases
 // row by its step"): it keeps the row of each role with the highest entry and writes the key
 // (issue, role) again. The step records' way back reads one row of each role (step_run_witness),
 // and the owner's plan's drops step_task and step_place, and the key by step with them: left
@@ -412,20 +413,25 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
-// docs/rollbacks/20261202142038_phase_step_key.md), since this one drops step_task and step_place,
+// docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
-// first as their migrations' headers give them, before it: the task copies', in the header of the
-// migration whose name ends _task_copies.up.sql, which drops plan_tasks.branch,
+// first as their migrations' headers give them, before it, and before them all runs the way back of
+// the outbox kinds, in the header of the migration whose name ends _outbox_kinds.up.sql, which
+// drops the outbox's foreign key to outbox_kinds, writes outbox_kind_check again from the table's
+// rows, and drops the table and deletes its version row: that migration stands above the task
+// copies', whose way back writes the check again, and run while the outbox kinds' version stayed
+// recorded, that way back would leave the check and the foreign key together. Then the task copies',
+// in the header of the one whose name ends _task_copies.up.sql, which drops plan_tasks.branch,
 // plan_tasks.join_conflicts and plan_branches and deletes its version row; then the name of each
 // step's agent, in the header of the one whose name ends _plan_step_agent.up.sql, which drops
 // plan_steps.agent and deletes its version row; and then the givers of a plan version's, in the
 // header of the one whose name ends _plan_earlier_givers.up.sql. So the roll forward adds their
-// columns and table again to the tables it creates, which this release reads: left standing, a
-// version row would keep its migration from running again, and every read of the plan rows would
-// fail.
+// columns and table again to the tables it creates, which this release reads, and puts the outbox
+// kinds' table and foreign key back: left standing, a version row would keep its migration from
+// running again, and every read of the plan rows would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, suffix := range []string{"_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		r.exec(strings.ReplaceAll(r.wayBackEnding(suffix), "<PROJECT>", r.cfg.Project))
 	}
 }

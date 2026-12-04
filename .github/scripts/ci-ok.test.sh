@@ -13,7 +13,7 @@
 # another event than pull_request, which is what
 # PULL_REQUEST_ONLY turns on; the script takes the event as a string and knows no workflow's
 # triggers. docs also stands for one of the slow suites, whose output a pull request
-# without the label `full-ci` or the job's own `lane:<output>` holds false whatever the paths
+# without the job's own `lane:<output>` label holds false whatever the paths
 # filter answered: six cases hand the run the filter's own verdicts beside the outputs
 # (with_verdicts below) and hold the report to telling that skip from a filter miss, and to
 # naming such a job as not run at this head, with its own lane label, in its log and its job
@@ -124,8 +124,8 @@ push_selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "tr
 
 # `changes` publishes the paths filter's own verdict for every filter beside its outputs
 # (ci.yaml's changes job, filter_verdicts), as the JSON text toJSON() gives. The slow
-# suites' outputs carry a `full-ci` term in front of that verdict, so on a pull request without
-# the label `full-ci` or the job's own `lane:<output>` the output is false whatever the filter
+# suites' outputs carry a `lane:<output>` term in front of that verdict, so on a pull request
+# without that label the output is false whatever the filter
 # said; docs stands for one of them below.
 with_verdicts() { # with_verdicts <outputs> <the filter's own verdicts>
   jq -nc --argjson outputs "$1" --argjson verdicts "$2" '$outputs + {filter_verdicts: ($verdicts | tojson)}'
@@ -249,7 +249,7 @@ check "fails" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "^::error::docs ended skipped, but changes selected it (needs.changes.outputs.docs is true)")"
 
-echo "case: docs' paths matched and the pull request has no full-ci label, so changes held it back"
+echo "case: docs' paths matched and the pull request has no lane label, so changes held it back"
 run_ci_ok "$(needs success "$gated_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes, as it does for any job changes did not select" "$(is "$status" 0)"
 check "says the pull request held it back, not the filter" \
@@ -325,7 +325,7 @@ check "names no job as not run at this head" "$(is "$(contains "$out" 'not run a
 check "writes no job summary" "$(is "$step_summary" "")"
 check "and writes no notice" "$(is "$(contains "$out" '^::notice')" false)"
 
-echo "case: docs' paths matched and the pull request carries full-ci, so docs ran"
+echo "case: docs' paths matched and the pull request carries lane:docs, so docs ran"
 labelled_selects=$(with_verdicts "$selects_docs" \
   '{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "true"}')
 run_ci_ok "$(needs success "$labelled_selects" success typecheck=success envoy-client=skipped worker-image=success docs=success)"
@@ -335,7 +335,7 @@ check "names no job as not run at this head" "$(is "$(contains "$out" 'not run a
 check "writes no job summary" "$(is "$step_summary" "")"
 check "and writes no notice" "$(is "$(contains "$out" '^::notice')" false)"
 
-echo "case: a merge-group run never says full-ci, since the label term of those outputs is already true there"
+echo "case: a merge-group run never names a lane label, since the label term of those outputs is already true there"
 run_ci_ok "$(needs success "$gated_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" merge_group
 check "passes" "$(is "$status" 0)"
 check "keeps today's wording" \

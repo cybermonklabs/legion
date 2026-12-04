@@ -33,6 +33,7 @@ import type {
 } from "../../api/types";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2360,6 +2361,57 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
+    view.unmount();
+    listArtifactComments.mockRestore();
+  }
+});
+
+test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
+  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const build = Promise.withResolvers<void>();
+  const { runtime, view } = renderThread(thread, {
+    createEditor: (inner) => async (root, options) => {
+      const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
+      // First batch: earlier blocks stand in the column while the build has not reached `b-1` yet
+      // and `createEditor` has not resolved its handle.
+      root.innerHTML =
+        '<h2 data-block-id="intro">Intro</h2><p data-block-id="b-0">Earlier batch.</p>';
+      await build.promise;
+      return handle;
+    },
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane").querySelector('[data-block-id="b-0"]')).not.toBeNull()
+    );
+    // Flush microtasks/renders so a premature fallback would have committed by now.
+    await act(async () => {});
+    expect(
+      screen.getByTestId("inbox-pane").querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)
+    ).toBeNull();
+    expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
+
+    // Once the whole build finishes without `b-1`, the document is marked drawn and the column
+    // falls back to the thread alone.
+    build.resolve();
+    const fallback = await waitFor(() => {
+      const el = screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]");
+      expect(el).not.toBeNull();
+      return el;
+    });
+    expect(fallback?.querySelector("[data-inbox-thread-quote]")?.textContent).toBe(
+      "three attempts"
+    );
+  } finally {
+    build.resolve();
     view.unmount();
     listArtifactComments.mockRestore();
   }

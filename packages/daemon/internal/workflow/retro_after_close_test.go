@@ -1073,6 +1073,44 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	}
 }
 
+// The retro after a close is run by the claim of the worker on the implementer's step
+// (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
+// retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
+// step, an agent that started as the planner, so that claim's is the retro's step start and the
+// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		one  bool
+	}{
+		{name: "the planner's claim on the implementer's step", one: true},
+		{name: "the implementer's own claim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+			r.runTo(t, "LEGION-209", phase.Implementing)
+			agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
+			if tc.one {
+				agent = treeRoleToken(t, "LEGION-209", claim.RolePlanner)
+				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
+					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
+				}
+			}
+			mark := r.mark(t)
+			r.person(t, "LEGION-209", "done")
+			if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.agent != agent {
+				t.Fatalf("the run_retros row of LEGION-209 run 3 = %+v (found %t), want its retro run by %s", row, found, agent)
+			}
+			if steps, _, _ := retroStepsSince(t, r.pool, "LEGION-209", mark); len(steps) != 1 || steps[0].Agent != agent {
+				t.Fatalf("the retro step starts = %+v, want one, by %s", steps, agent)
+			}
+		})
+	}
+}
+
 // The report of a retro after a close (intake.RetroReport, the completion route's fact) from the
 // claim that serves it ends the retro's step row passed and writes the plan's rating onto that
 // run's record, as a retro's completion does, and writes no status: the issue stays done, as the
