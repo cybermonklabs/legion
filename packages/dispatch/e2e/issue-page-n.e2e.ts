@@ -14,7 +14,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import { ASK_DECLINE_WORDS, ASK_RECORD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
@@ -225,9 +224,11 @@ import {
   viewportAt,
 } from "./issue-page-p";
 import { decisionsBody, decisionsPartRows } from "./issue-page-q";
+import { runClockUntil } from "./keyed-writes";
 import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { pauseClock } from "./page-clock";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import {
   ANCHOR,
@@ -1640,17 +1641,14 @@ const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${IS
  *  periodic one of those landing inside one page's window and outside another's would make two
  *  equal pages count differently. The query string is dropped because it names the page's own
  *  issue's rows - an incremental event read asks for the ids it is missing - which differ
- *  between two pages by construction and would read as different reads. `times`, where given,
- *  takes when each read went out, `Date.now()` in this process as the request reaches it, at the
- *  read's own index. */
-function trackIssueReads(page: Page, key: string, times?: number[]): string[] {
+ *  between two pages by construction and would read as different reads. */
+function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
   const prefix = `/api/v1/issues/${key}`;
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
       reads.push(`${ISSUE_PATH}${pathname.slice(prefix.length)}`);
-      times?.push(Date.now());
     }
   });
   return reads;
@@ -1666,58 +1664,151 @@ async function untilIssueReadsSettle(
   await waitForReads(pending);
 }
 
-/** How many of `CATCH_UP_READS_MS` a counting window holds: the Steps section's catch-up
- *  (`useCatchUp` in `StepsTab.tsx`) reads the issue's `/steps` at once and again at each of those
- *  times after its start, and each window opens after its read at once and before its first timed
- *  read, holds its reads at the first two times, and closes before its third can go out. */
+/** How many of `CATCH_UP_READS_MS` a counting window holds. The Steps section's catch-up
+ *  (`useCatchUp` in `StepsTab.tsx`, whose times these are, read rather than copied) reads the
+ *  issue's `/steps` at once and again at each of those times after its start: reads the page
+ *  makes anyway, so both windows hold the same ones. Each window opens after the read at once and
+ *  before the first timed read (`untilCatchUpStarts`), holds the reads at the first two times
+ *  (`untilCatchUpReadsPass`), and closes before the third can go out. Those times pass on the
+ *  page's own clock, which the row holds from before the page loads (`holdClock`) and moves
+ *  itself, so where a window opens and closes does not hang on how long the page takes to load or
+ *  Dispatch takes to answer. */
 const CATCH_UP_READS_WAITED = 2;
 
-/** Waits until that page's Steps section has made its catch-up's read at once and it has
- *  answered, with no timed read of it out yet: where a counting window opens, so the window holds
- *  the catch-up's first timed reads whole on both pages. */
-async function untilCatchUpStarts(
-  reads: readonly string[],
-  pending: ReadonlySet<Request>
-): Promise<void> {
-  const steps = () => reads.filter((read) => read === `${ISSUE_PATH}/steps`).length;
-  await expect
-    .poll(steps, { message: "the Steps section's catch-up made no read at once" })
-    .toBeGreaterThanOrEqual(1);
-  await waitForReads(pending);
-  expect(steps(), "the Steps section's catch-up read again before the window opened").toBe(1);
+/** How far `runClockUntil` runs a held clock at each of its turns while the page draws what an
+ *  event brought into an open window: a frame, which fires TanStack's zero-delay delivery and the
+ *  frame a draw waits on, and passes the event feed's batch (`BATCH_WINDOW_MS`) in seven turns.
+ *  A turn takes at least `REAL_STEP_MS` of real time (`keyed-writes.ts`), so a draw that takes
+ *  the whole of an expect's 15 s spends at most 2.4 s of the page's clock, and the window still
+ *  closes before the catch-up's third read. */
+const HELD_DRAW_STEP_MS = 16;
+
+/** How far the row moves a page's held clock at each turn of its load until History is drawn
+ *  (`untilCatchUpStarts`): it passes React's 300 ms hold of a Suspense boundary's reveal, where
+ *  that hold applies, in six turns, and it is a small part of the catch-up's first time, which is
+ *  the most a turn taken after the catch-up's start can spend of it. Each turn waits twice this in
+ *  real time, so through the load the page's clock runs at most half as fast as real time: a
+ *  deadline the page keeps on it is never shorter than its own length in real time, and
+ *  `HISTORY_MOUNT_BOUND_MS` of it takes at least twice as long in real time. */
+const LOAD_STEP_MS = 50;
+
+/** How much of the page's clock its load may spend before History is drawn: past it the row
+ *  fails there, and says so, rather than at a wait further on. */
+const HISTORY_MOUNT_BOUND_MS = 5_000;
+
+/** Holds the page's clock still from before it loads: call it before the page's `goto`.
+ *  `install` fakes the page's timers and leaves them running at real speed (`Clock` in
+ *  playwright-core's `types.d.ts`), and `pauseClock` stops them, here on the blank page before the
+ *  load, where no timer is armed for its second's lead to fire. Playwright's clock is the
+ *  context's, and the document the `goto` loads replays every call made on it, so the page starts
+ *  with its clock standing still: no page timer fires but those the row's `runFor` reaches. */
+async function holdClock(page: Page): Promise<void> {
+  await page.clock.install();
+  await pauseClock(page);
 }
 
-/** Waits until that page's Steps section has made its catch-up's reads at the first
- *  `CATCH_UP_READS_WAITED` of `CATCH_UP_READS_MS`, on the clock of the catch-up the page started
- *  with, and each has answered: until a `/steps` read went out no sooner than the last of those
- *  times after that page's first `/steps` read, less the `MIN_REFETCH_INTERVAL_MS` within which
- *  that first read follows the catch-up's start, since the tab reads at most once in that interval
- *  (`ownQuery` in `api/query-refresh.ts`). A catch-up started again in the window - a History drawn
- *  again - reads on a later clock, so the wait holds its reads too. Answers the earliest time the
- *  catch-up's next read can go out, in `Date.now()` of this process. `times` holds when each of
- *  `reads` went out (`trackIssueReads`). */
-async function untilCatchUpReadsPass(
+/** Where a counting window opens: the page's own time then, on its held clock, and the index in
+ *  the page's reads of the first read of the issue the window holds. */
+interface CountingWindow {
+  readonly at: number;
+  readonly from: number;
+}
+
+/** Moves the page's held clock (`holdClock`) through its load, and opens a counting window once
+ *  the page has loaded (`loaded`, the row's own waits), its first reads of the issue have settled
+ *  and its catch-up's read at once has answered. A held clock fires no timer of its own accord,
+ *  and the load can wait on page timers: React can hold a Suspense boundary's reveal until 300 ms
+ *  of the page's clock after its fallback showed (`FALLBACK_THROTTLE_MS` in react-dom), and
+ *  the issue page loads behind one, in two lazy modules (`IssuePage` in `app.tsx`, and
+ *  `IssueOutlinePage` in `features/issue-page/IssuePage.tsx`). So the clock moves `LOAD_STEP_MS`
+ *  at a turn until History is drawn, and a History not drawn within `HISTORY_MOUNT_BOUND_MS`
+ *  fails the row. The catch-up is History's (`useCatchUp` in `IssueHistory.tsx`) and arms no timer
+ *  before History renders; but History renders into a stage of its own, which joins the page a
+ *  commit or more later (`DetailsSlot` in `slots/details.tsx`), so those turns also end once the
+ *  catch-up's read at once reaches this process. Both are looked for before each turn, so only
+ *  the turns taken between the catch-up's start and the look that sees it spend its first time,
+ *  and spending it would take forty of them, each a tenth of a second or more of real time. From
+ *  there the clock moves a millisecond at a turn (`runClockUntil`), which fires TanStack's
+ *  zero-delay delivery of each answer (`systemSetTimeoutZero` in query-core's
+ *  `timeoutManager.js`): a page that takes thirty turns to settle has spent 30 ms. The window
+ *  opens with the clock standing still, where the count of `/steps` reads says whether the
+ *  catch-up's first timed read is out. */
+async function untilCatchUpStarts(
+  page: Page,
   reads: readonly string[],
-  times: readonly number[],
-  pending: ReadonlySet<Request>
+  pending: ReadonlySet<Request>,
+  loaded: () => Promise<void>
+): Promise<CountingWindow> {
+  const steps = () => reads.filter((read) => read === `${ISSUE_PATH}/steps`).length;
+  for (
+    let spent = 0;
+    steps() === 0 && (await historyPanel(page).count()) === 0;
+    spent += LOAD_STEP_MS
+  ) {
+    expect(
+      spent,
+      `the History panel was not drawn within ${HISTORY_MOUNT_BOUND_MS} ms of the page's clock`
+    ).toBeLessThan(HISTORY_MOUNT_BOUND_MS);
+    await page.clock.runFor(LOAD_STEP_MS);
+    await page.waitForTimeout(2 * LOAD_STEP_MS);
+  }
+  await runClockUntil(
+    page,
+    (async () => {
+      await loaded();
+      await untilIssueReadsSettle(reads, pending);
+      await expect
+        .poll(steps, { message: "the Steps section's catch-up made no read at once" })
+        .toBeGreaterThanOrEqual(1);
+      await waitForReads(pending);
+    })(),
+    1
+  );
+  expect(steps(), "the Steps section's catch-up read again before the window opened").toBe(1);
+  return { at: await page.evaluate(() => Date.now()), from: reads.length };
+}
+
+/** Runs the page's held clock from the window's opening to each of the first
+ *  `CATCH_UP_READS_WAITED` of `CATCH_UP_READS_MS` in turn, and waits at each until the catch-up's
+ *  read at that time has gone out and answered, running the clock a millisecond at a time while
+ *  it waits for a read the refresh scheduler sends only once the read before it has settled
+ *  (`ownQuery` in `api/query-refresh.ts`). The catch-up started before the window opened, so each
+ *  run reaches its timer; and its first timed read was not out when the window opened, so it
+ *  started less than the first of those times before. Answers the page time the window must close
+ *  before: the earliest the read after the last one waited for can go out. */
+async function untilCatchUpReadsPass(
+  page: Page,
+  reads: readonly string[],
+  pending: ReadonlySet<Request>,
+  opened: CountingWindow
 ): Promise<number> {
-  const steps = `${ISSUE_PATH}/steps`;
-  const start = times[reads.indexOf(steps)];
-  const due = (k: number) => start + CATCH_UP_READS_MS[k] - MIN_REFETCH_INTERVAL_MS;
-  await expect
-    .poll(
-      () =>
-        reads.some(
-          (read, index) => read === steps && times[index] >= due(CATCH_UP_READS_WAITED - 1)
-        ),
-      {
-        message: "the Steps section's catch-up made no read at its second time",
-        timeout: CATCH_UP_READS_MS[CATCH_UP_READS_WAITED - 1] + 5_000,
-      }
-    )
-    .toBe(true);
-  await waitForReads(pending);
-  return due(CATCH_UP_READS_WAITED);
+  const steps = () =>
+    reads.slice(opened.from).filter((read) => read === `${ISSUE_PATH}/steps`).length;
+  for (const [index, ms] of CATCH_UP_READS_MS.slice(0, CATCH_UP_READS_WAITED).entries()) {
+    await page.clock.runFor(opened.at + ms - (await page.evaluate(() => Date.now())));
+    await runClockUntil(
+      page,
+      (async () => {
+        await expect
+          .poll(steps, { message: `the Steps section's catch-up made no read at ${ms} ms` })
+          .toBeGreaterThan(index);
+        await waitForReads(pending);
+      })(),
+      1
+    );
+  }
+  return opened.at + CATCH_UP_READS_MS[CATCH_UP_READS_WAITED] - CATCH_UP_READS_MS[0];
+}
+
+/** The quiet that ends a counting window, the same on both pages: 1.5 s of the page's held clock
+ *  once the event's change is drawn, through every frame and timer a read the event still owes
+ *  can wait on - such a read goes out in the frame after the event, or once the event feed's
+ *  batch and the refresh scheduler's hold of at most `MIN_REFETCH_INTERVAL_MS`
+ *  (`api/query-refresh.ts`) have passed - and then half a second of real time for a request sent
+ *  in that run to reach this process, which the page's clock cannot carry it to. */
+async function untilWindowQuiet(page: Page): Promise<void> {
+  await page.clock.runFor(1_500);
+  await page.waitForTimeout(500);
 }
 
 /** Every document the page fetched for itself, in order: its first load and every reload after
@@ -1747,22 +1838,15 @@ function trackDocumentLoads(page: Page): string[] {
 // lists are compared read for read.
 // The rotating page's window opens at the rotation's close, so every read of the issue the
 // rotation causes is in it, those the page makes while its next socket is held among them. The
-// catch-up reads of the history's runs are no extra read, and both windows hold the same ones.
-// Details is open at `/activity`, and its history reads the issue's `/steps` at once and again at
-// each of `CATCH_UP_READS_MS` after that start, on a clock of its own (`IssueHistory.tsx`'s
-// `useCatchUp`): a read the page would have made anyway. So each window opens once that page's
-// catch-up has made its read at once and before its first timed read (`untilCatchUpStarts`),
-// holds its reads at the first two of those times, and closes before its third can go out
-// (`untilCatchUpReadsPass`): each window holds the catch-up's two timed reads, and the lists
-// compare read for read. The times are read from `main`'s one source (`StepsTab.tsx`) rather than
-// copied. The rotating page rotates at once, before it has seen any event, the page's own read
-// mark among them, and waits for those reads while its next socket is held. A `/steps` read that a
+// catch-up reads of the history's runs - Details is open at `/activity` - are no extra read, and
+// both windows hold the same ones (`CATCH_UP_READS_WAITED`). The rotating page rotates at once,
+// before it has seen any event, the page's own read mark among them. A `/steps` read that a
 // rotation or an event starts - a History drawn again at the rotation's close or at the next
 // socket's open, a catch-up started again - is one more in its window, so the row fails on it.
-// SLOW(>=2s): the two quiet windows below, one on the control page and one on the rotating
-// page, are what "no extra read of the issue" is counted over. A count of what a page did not
-// do over a window is that window's own real time, and the two must stay equal for the counts
-// to compare.
+// SLOW(>=2s): two pages load, each on a held clock the row moves through the load, and each holds
+// a counting window open while Dispatch answers the catch-up's reads and carries a comment to it.
+// The catch-up's seconds are run on the page's clock rather than waited out, but the loads and
+// those answers take real time.
 // Both tags in the title are what select this row: `@phone` puts it in `iphone`, and `@firefox`
 // in `firefox`, which takes rows by title tag rather than by file name. The rotation's faults
 // this row reads are those of these two projects, so the row keeps both.
@@ -1776,50 +1860,54 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   try {
     const control = await alice.newPage();
     const controlPending = trackApiRequests(control);
-    const controlTimes: number[] = [];
-    const controlReads = trackIssueReads(control, baselineIssue.key, controlTimes);
+    const controlReads = trackIssueReads(control, baselineIssue.key);
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
+    await holdClock(control);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
-    // The title is drawn as the page's heading and again as a fact of the focused node
-    // (the root spec's R12): the page has loaded when its heading says it.
-    await expect(
-      control.getByRole("heading", { exact: true, name: "Comment request control" })
-    ).toBeVisible();
-    await controlSocket;
-    // The rotating page's window opens once its first reads and its catch-up's read at once have
-    // settled, before the catch-up's first timed read; this opens the control's window in that
-    // same state, so that both windows hold the same reads the page would have made anyway.
-    await untilIssueReadsSettle(controlReads, controlPending);
-    await untilCatchUpStarts(controlReads, controlPending);
-    const controlWindow = controlReads.length;
-    const controlCatchUpDue = await untilCatchUpReadsPass(
+    // Opened as the rotating page's window is below, so both hold the reads the page makes anyway.
+    const controlWindow = await untilCatchUpStarts(
+      control,
       controlReads,
-      controlTimes,
-      controlPending
+      controlPending,
+      async () => {
+        // The title is drawn as the page's heading and again as a fact of the focused node
+        // (the root spec's R12): the page has loaded when its heading says it.
+        await expect(
+          control.getByRole("heading", { exact: true, name: "Comment request control" })
+        ).toBeVisible();
+        await controlSocket;
+      }
+    );
+    const controlCatchUpDue = await untilCatchUpReadsPass(
+      control,
+      controlReads,
+      controlPending,
+      controlWindow
     );
     const controlComment = await createComment(
       baselineIssue.key,
       { body: "Control comment request count" },
       bob
     );
-    await expect(
-      control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
-    ).toBeVisible();
-    // A read an event invalidates goes out in the frame after that event, so a window that
-    // starts once the comment's link is on screen is a settle rather than a guess.
-    await control.waitForTimeout(1_500);
+    await runClockUntil(
+      control,
+      expect(
+        control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
+      ).toBeVisible(),
+      HELD_DRAW_STEP_MS
+    );
+    await untilWindowQuiet(control);
     expect(
-      Date.now(),
+      await control.evaluate(() => Date.now()),
       "the control's window closed after the Steps catch-up's next read"
     ).toBeLessThan(controlCatchUpDue);
-    const expectedReads = controlReads.slice(controlWindow).sort();
+    const expectedReads = controlReads.slice(controlWindow.from).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
     const page = await alice.newPage();
     const pending = trackApiRequests(page);
-    const times: number[] = [];
-    const reads = trackIssueReads(page, issue.key, times);
+    const reads = trackIssueReads(page, issue.key);
     const sockets = watchLiveSockets(page);
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
@@ -1836,38 +1924,43 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
         connect(route);
       }
     );
+    await holdClock(page);
     const first = page.waitForEvent("websocket", isLiveSocket);
     await page.goto(`/issues/${issue.key}/activity`);
-    await expect(page.getByRole("heading", { exact: true, name: "Rotation target" })).toBeVisible();
-    await expect(historyPanel(page)).toBeVisible();
-    await first;
-    await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
-    await untilIssueReadsSettle(reads, pending);
-    await untilCatchUpStarts(reads, pending);
+    const rotationWindow = await untilCatchUpStarts(page, reads, pending, async () => {
+      await expect(
+        page.getByRole("heading", { exact: true, name: "Rotation target" })
+      ).toBeVisible();
+      await expect(historyPanel(page)).toBeVisible();
+      await first;
+      await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+    });
 
     expect(sockets.received).not.toContain("event");
-    const rotationWindow = reads.length;
     holdReconnect = true;
     await rotateLiveSockets();
+    // A rotation's close opens the next socket at once, on no page timer (`lost` in
+    // `api/live-socket.ts`), so the held clock does not hold it.
     await expect.poll(() => held !== undefined).toBe(true);
-    const catchUpDue = await untilCatchUpReadsPass(reads, times, pending);
+    const catchUpDue = await untilCatchUpReadsPass(page, reads, pending, rotationWindow);
     const comment = await createComment(issue.key, { body: "Committed while rotation waits" }, bob);
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
 
     reconnectReleased.resolve();
     await expect.poll(() => sockets.received).toContain("event");
-    await expect(
-      page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
-    ).toBeVisible();
+    await runClockUntil(
+      page,
+      expect(page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)).toBeVisible(),
+      HELD_DRAW_STEP_MS
+    );
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
-    // The control's window, to the millisecond: the two lists are of equal quiet.
-    await page.waitForTimeout(1_500);
+    await untilWindowQuiet(page);
     expect(
-      Date.now(),
+      await page.evaluate(() => Date.now()),
       "the rotation's window closed after the Steps catch-up's next read"
     ).toBeLessThan(catchUpDue);
     // Read for read, sorted, so a failure names the read that differs rather than a count.
-    expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
+    expect(reads.slice(rotationWindow.from).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();
   }
