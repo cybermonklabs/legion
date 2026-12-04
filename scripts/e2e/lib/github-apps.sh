@@ -4,12 +4,7 @@
 # operator's command, and either App proved against GitHub before the run writes anything there.
 #
 # Sourced, never run. The caller defines fail (which exits) and note, and sets work, the run's
-# scratch directory. The gated Go proofs (packages/daemon/internal/api/real_github_test.go) are
-# callers too: liveProofImplementApp defines fail and reads require_app_inputs's results and
-# app_token_command from stdout, so neither of those two writes anything else to stdout, and
-# proveLiveProofApps defines fail and note, writes $work/github-apps.yaml itself from the block the
-# proofs act with, and runs check_github_apps on it. require_app_inputs reads each role from its
-# own inputs:
+# scratch directory. require_app_inputs reads each role from its own inputs:
 #   LEGION_E2E_<ROLE>_APP_ID           the App's numeric id (ROLE is IMPLEMENT or REVIEW), which
 #                                      defaults to the id below
 #   LEGION_E2E_IMPLEMENT_APP_SECRET    the name of the secrets broker's profile of the implement
@@ -20,8 +15,7 @@
 #                                      agent tier, and it defaults to the name below
 #   LEGION_E2E_REVIEW_APP_KEY_COMMAND  shell text that prints the review App's PEM private key on
 #                                      stdout. The run runs it once, on the driver, in the
-#                                      operator's own environment (write_github_apps --key-dir,
-#                                      or mint_app_tokens where the caller passes --token-dir),
+#                                      operator's own environment (write_github_apps --key-dir),
 #                                      so it may read the operator's HOME, their own gcloud or
 #                                      kubectl configuration and any variable of their shell. The
 #                                      daemon never runs it: it reads the key from the run's own
@@ -42,39 +36,31 @@
 # review role is read: that App's tokens no longer come from the broker.
 # write_github_apps writes the `github_apps` block of legion.yaml from them, one credential field
 # a role, which is what the daemon admits: the implement App a token_command that runs
-# `agent-secrets <secret> … -- …` (or reads the release file the refresher below wrote, when its
-# caller names that directory), the review App a private_key_command that reads the run's own key
+# `agent-secrets <secret> … -- …`, the review App a private_key_command that reads the run's own key
 # file with `cat`. The operator's command is never that field. It runs here instead, once, before
 # the run writes anything, in the caller's own environment, and what it prints goes to a 0600 file
 # of a directory the caller names and its cleanup removes unconditionally on every exit: --key-dir
-# DIR, which write_github_apps resolves itself, or --token-dir DIR, which mint_app_tokens wrote
-# the key into beside the releases. So the check below and the daemon can no longer disagree about
-# that command, since both run the same `cat`, and a command that reads the operator's HOME or
+# DIR, which write_github_apps resolves itself. The check below and the daemon cannot disagree about
+# the key command, since both run the same `cat`, and a command that reads the operator's HOME or
 # their own configuration is fine. Then check_github_apps proves each App from its token, whether
 # its inputs came from a default or an operator: lib/app-logins.ts reads the token's bot login from
 # GraphQL's viewer and refuses the run unless GitHub's GET /apps/<slug> answers the configured id
-# and the write permission the role's work needs. No token and no key that a command prints
-# enters this shell or an argv: each passes from its command's stdout to an owner-only file of a
-# directory its caller names and removes at teardown, and the commands the block carries read
-# those files. A token reaches a file
-# only where the daemon can run neither agent-secrets nor a key command (the sandbox proof's
-# container under bridge), through the refresher (mint_app_tokens, start_app_token_refresher,
-# writing to the devbox user's tmpfs); the review App's key reaches one in every mode.
-# A third flag, --proxy OWNER/REPO, writes the proxy route's block, for a run whose broker serves
-# no review App, as in a Legion issue pod, and which a caller takes where no review App key command
-# is given (claude-backend-tmux.sh): both roles act as the implement App, the block sets
-# one_app_for_both_roles, and each role's token_command prints a release whose token is the
-# placeholder of a nested `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run
-# narrowed to OWNER/REPO, in whose place only the broker's airlock proxy puts the App's token, so no
-# process of the run holds a GitHub token or an App key. check_github_apps then proves the App
-# inside a proxy run of its own, as the caller's daemon must run inside one. The proxy route's
-# caller runs `require_app_inputs implement` alone, since both roles act as that App.
+# and the write permission the role's work needs. No key that command prints enters this shell or
+# an argv: it passes from the command's stdout to an owner-only file of a directory its caller
+# names and removes at teardown.
+# The other route, --proxy OWNER/REPO, writes the block for a run whose broker serves no review
+# App, as in a Legion issue pod. claude-backend-tmux.sh takes it when no review App key command is
+# given: both roles act as the implement App, the block sets one_app_for_both_roles, and each
+# role's token_command prints a release whose token is the placeholder of a nested
+# `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run narrowed to OWNER/REPO.
+# Only the broker's airlock proxy replaces the placeholder with the App's token, so no process of
+# the run holds a GitHub token or an App key. check_github_apps proves the App inside a proxy run
+# of its own, as the caller's daemon must run inside one. The proxy route's caller runs
+# `require_app_inputs implement` alone, since both roles act as that App.
 # Each caller that writes a legion.yaml includes $work/github-apps.yaml as it is
 # (`$(<"$work/github-apps.yaml")` in its heredoc), never a copy or an edit, so the block the check
-# proved is the block the daemon loads; Stage 4a, which
-# writes no legion.yaml and acts as the implement App alone, hands its Go harness the same
-# implement_app_id, implement_app_secret and app_token_command the check read. app_key_unsets is
-# the `env` argument list that keeps every App credential variable out of a process the run starts.
+# proved is the block the daemon loads. app_key_unsets is the `env` argument list that keeps
+# every App credential variable out of a process the run starts.
 # It is built when require_app_inputs runs, so a variable a caller exports after that call is not
 # in it.
 
@@ -82,10 +68,9 @@ github_apps_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
 # When a credential command's stderr reaches the operator is decided by the stages its relay
 # pipeline is made of (app_token_mint_command: `head -c`, `tr`, app_token_stderr_bound, then
-# app_token_redact or app_token_redact_key), because each of them can hold a line it has already
-# read until its own buffer fills or its writer closes. All but app_token_redact's `sed -u` do,
-# with the tools a Debian devbox and this pod have — in key mode the last stage is awk too, so
-# every stage holds the line — and so a command that prints a line and then waits, a progress
+# app_token_redact_key), because each of them can hold a line it has already
+# read until its own buffer fills or its writer closes, with the tools a Debian devbox and this
+# pod have. A command that prints a line and then waits, a progress
 # line before a slow read of a deployment's own store, reaches nobody until it exits:
 #   awk        mawk, which is awk on a Debian devbox and in this pod (mawk 1.3.4), reads a pipe a
 #              block at a time unless it is given `-W interactive`, which has it read a line at a
@@ -94,8 +79,8 @@ github_apps_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 #   head, tr   each writes its stdout through stdio, which is fully buffered on a pipe, so it
 #              holds the first line until 4 KiB have gone by or its input ends, unless it is run
 #              under `stdbuf -o0`.
-# app_token_redact's `sed -u` is prompt already, which is what its `-u` is for. The buffers are
-# in series, so one stage left buffered holds the line by itself and both flags are wanted.
+# The buffers are in series, so one stage left buffered holds the line by itself and both flags
+# are wanted.
 # Measure this in a script run by `bash`, never at a prompt of a shell whose `head` is a builtin
 # (`type head` says which): a builtin writes straight out, so the pipeline looks prompt there
 # while the one a stage proof runs, with /usr/bin/head in it, is not.
@@ -106,8 +91,8 @@ github_apps_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # with a warning, and `stdbuf` works by preloading a libc shim, so on a host whose libc it cannot
 # preload into (musl) it runs the program, exits 0, says nothing and leaves it buffered as
 # before, where the prefix is useless rather than wrong. A warning is the answer that must be
-# refused: it would be a line of noise in the run's transcript once for each awk stage of every
-# mint — one in release mode, two in key mode — the channel these relays exist to keep readable.
+# refused: it would be a line of noise in the run's transcript once for each awk stage, in the
+# channel the relay exists to keep readable.
 # So app_token_flag_taken runs the flag exactly as the pipeline runs it and takes it only when that
 # run exits 0 and writes nothing at all to stderr. Both probes run once, here where the lib is
 # sourced, rather than per relay call, since neither answer can change within a run. A tool that
@@ -177,7 +162,7 @@ app_key_squeezed() {
 # no part of the value. Every other value is taken, `awk '/-----BEGIN/,/-----END/' <file>` and a
 # command carrying one long base64 word among them, since arbitrary shell text has no shape every
 # legitimate command has and no positive test can stand. A paste these refusals do not catch is
-# run: `sh` echoes back the lines it cannot run, and app_token_mint_command's key mode relays that
+# run: `sh` echoes back the lines it cannot run, and app_token_mint_command relays that
 # stderr through app_token_redact_key, which masks a PEM's armour and the body lines of a key at
 # its usual width, but not every shape a key can arrive in (that relay says which). It also
 # refuses a run that still exports the retired LEGION_E2E_REVIEW_APP_SECRET, whose broker secret
@@ -364,19 +349,15 @@ app_proxy_token_command() {
 }
 
 # app_token_dir_ok DIR fails unless DIR is a path of letters, digits and `_ . / -` alone, since the
-# credential commands carry it in their shell text. It guards every directory a credential file of
-# the run goes into: mint_app_tokens' releases and key alike, and write_github_apps' --token-dir
-# and --key-dir.
+# path is quoted in the private_key_command field write_github_apps --key-dir writes.
 app_token_dir_ok() {
   local LC_ALL=C
   [[ "$2" =~ ^[A-Za-z0-9_./-]+$ ]] ||
     fail "$1: the credential directory '$2' holds a character other than letters, digits and _ . / -, which the credential commands could not carry in their shell text"
 }
 
-# app_token_dir_made ROLE DIR makes DIR, where ROLE's credential files go, owner-only: mode 0700,
-# and umask 077 for whatever is written under it. It returns 1 with app_token_mint_failed naming
-# the directory when it cannot. Both minters below make their role's directory through this, so
-# the releases and the key are given the same directory and the same refusal.
+# app_token_dir_made ROLE DIR makes DIR owner-only (0700). It returns 1 with
+# app_token_mint_failed naming the directory when it cannot.
 app_token_dir_made() {
   if ! (umask 077 && mkdir -p -- "$2" && chmod 0700 -- "$2"); then
     app_token_mint_failed="the $1 App's credential directory $2 could not be made owner-only"
@@ -384,88 +365,21 @@ app_token_dir_made() {
   fi
 }
 
-# The refresher, for a daemon that can run neither agent-secrets nor anything else of the devbox's
-# (the Claude Code sandbox proof's container under bridge). It mints, here, each App's credential
-# into DIR, one directory a role:
-#   DIR/implement/_all.json           the release of every installation (no owner)
-#   DIR/implement/<owner>.json        OWNER's installation alone
-#   DIR/implement/<owner>.read.json   OWNER's installation, read-only
-#   DIR/review/key.pem                the review App's private key, written once by mint_app_tokens
-# owner lowercased, each file 0600 and each directory 0700, which is the layout the commands
-# write_github_apps --token-dir DIR writes read. A release, and the key with it, passes from its
-# command's `sh` child to a temporary file of the same directory, then mv renames it over the file,
-# so a reader sees the whole old file or the whole new one, and a mint that fails or prints nothing
-# leaves no temporary file and the last good file as it was. No token and no key passes through
-# this shell.
-#
-# app_token_mint DIR mints every release file of the implement App once, for the owners
-# app_token_owners lists, and returns 1 at the first failure with app_token_mint_failed naming that
-# App by its role and id, its github-app secret, the file and agent-secrets' exit status, never a
-# token. That App is the one whose credential the broker holds; the review App's key is
-# app_token_mint_key's, minted once rather than refreshed. agent-secrets' own stderr (the request a
-# grant waits on) reaches this shell's stderr as it is written and whole but for a GitHub token
-# form: its relay is app_token_redact, so the approval link of a request waiting on a person is
-# read where it is printed.
-app_token_owners=()
-# app_token_implement is set when the last mint_app_tokens minted the implement App's releases,
-# which is what the refresher mints again.
-app_token_implement=
 app_token_mint_failed=
-# app_token_mint_reason STATUS RAN WHOLE SECRET [NOTE] prints why app_token_mint_command exited
-# STATUS, which is the reason both minters below name their failure with, so a new status, or a fix
-# to one of these lines, reaches the release mints and the key mint alike. RAN is what was run
-# (agent-secrets, the key command), WHOLE what a whole output of it is (a release, a private key),
-# SECRET what it prints and this reason never does (a token, a key), and NOTE, when given, follows
-# the exit status of a status not listed here. It is called for a non-zero status alone.
+# app_token_mint_reason STATUS explains a failing key command without printing any of its output.
 app_token_mint_reason() {
-  local status=$1 ran=$2 whole=$3 secret=$4 note=${5-}
-  case "$status" in
-    125) printf '%s printed nothing' "$ran" ;;
-    126) printf '%s printed more than %s bytes, which no %s is' "$ran" "$app_token_release_limit" "$whole" ;;
-    123) printf '%s wrote more than %s bytes to stderr' "$ran" "$app_token_release_limit" ;;
-    *) printf '%s exited %s%s; no %s is printed' "$ran" "$status" "${note:+ $note}" "$secret" ;;
+  case "$1" in
+    125) printf '%s' 'the key command printed nothing' ;;
+    126) printf 'the key command printed more than %s bytes, which no private key is' "$app_token_release_limit" ;;
+    123) printf 'the key command wrote more than %s bytes to stderr' "$app_token_release_limit" ;;
+    *) printf 'the key command exited %s (124 is its 35-minute timeout); no key is printed' "$1" ;;
   esac
 }
-app_token_mint() {
-  local dir=$1 owner ro file status
-  app_token_mint_failed=
-  app_token_dir_made implement "$dir/implement" || return 1
-  for owner in "" "${app_token_owners[@]}"; do
-    owner=${owner,,}
-    for ro in "" 1; do
-      # The release of every installation is never asked read-only.
-      [ -n "$owner" ] || [ -z "$ro" ] || continue
-      file=$dir/implement/${owner:-_all}${ro:+.read}.json
-      status=0
-      app_token_mint_file "$file" "$owner" "$ro" "$implement_app_secret" || status=$?
-      [ "$status" != 0 ] || continue
-      app_token_mint_failed="the implement App (App $implement_app_id, github-app secret $implement_app_secret) gave no release for $file: $(app_token_mint_reason "$status" agent-secrets release token)"
-      return 1
-    done
-  done
-}
-# app_token_redact copies its stdin to its stdout, line by line as it arrives, with every GitHub
-# token form in it replaced by [redacted], as the daemon redacts a token command's stderr
-# (internal/appauth, tokenPattern): gh[opsur]_ or github_pat_ and 16 or more characters after it,
-# which is the 20 and the 27 of the key relay below. It is the relay of the implement App's
-# release mints and of nothing else, and its channel is agent-secrets' own stderr: the broker's
-# own words, among them what a request waits on and the link a person approves a human-tier grant
-# by. Nothing of the operator's is echoed back there — what runs is app_token_command's text,
-# which names a secret and never a key — so a token is all there is to mask, and the rest of the
-# line, approval link and path and identifier alike, reaches the operator whole. That is what the
-# channel is for: a command that failed tells the operator what went wrong in its own words alone,
-# and this script names no secret store of theirs to tell them with. Key material is masked on the
-# key command's relay below, which is the one channel a key can be pasted into; keeping the two
-# apart is the point of the two functions.
-app_token_redact() {
-  LC_ALL=C sed -u -E 's/(gh[opsur]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})/[redacted]/g'
-}
-# app_token_redact_key is the relay of that one channel: the stderr of the operator's key command,
-# which app_token_mint_key runs through app_token_mint_command's key mode. A value that was a key
+# app_token_redact_key relays the operator's key command's stderr. A value that was a key
 # itself rather than a command reaches `sh` there, and `sh` echoes back the lines it cannot run,
-# so this relay masks key material as well as the token forms above, and what it masks is settled
-# by the text of a line and not by the shape of the value that produced it. Besides those forms it
-# masks:
+# so this relay masks GitHub token forms (gh[opsur]_ or github_pat_ and at least 16 characters
+# after it) and key material. What it masks is settled by the text of a line and not by the shape
+# of the value that produced it. It also masks:
 #   a PEM armour marker, -----BEGIN… or -----END…, whole or cut to its first word by the shell
 #   that echoed the line;
 #   a run of base64 characters too long for an ordinary message to carry: 20 or more of them when
@@ -474,7 +388,7 @@ app_token_redact() {
 #   otherwise, which leaves a lower-case path in a message as it is. A `/` is a base64 character,
 #   so a long path of letters, digits and slashes alone is masked too, and a path or an identifier
 #   in the command's own error message can come back partly masked.
-# Everything else of the line is passed on, for the reason the release relay passes every word.
+# Everything else of the line is passed on to preserve the command's diagnostic.
 # What it does not mask is a run shorter than those bounds, and a key can end in one: a PEM's last
 # body line is 4*ceil((DER length mod 48)/3) characters, so a key whose DER length leaves 12 bytes
 # or fewer in its last group ends in a line of 16 characters or fewer, which this relay passes.
@@ -538,23 +452,18 @@ app_token_stderr_bound() {
       if (total > limit) { printf "" > marker; exit }
       print; fflush() }'
 }
-# app_token_mint_command FILE COMMAND [MODE] writes COMMAND's stdout to FILE atomically, which is
-# how a release and the review App's key alike reach a file. COMMAND runs under `timeout` (35
-# minutes: agent-secrets' 30-minute approval wait and a margin; killed 10 s after) with no stdin.
-# Its stdout is cut at app_token_release_limit+1 bytes into a temporary file of FILE's own
-# directory, which mv renames over FILE. Its stderr reaches the run's whole lines only, through
-# `head -c`, the NUL replacement below, app_token_stderr_bound and one of the two relays, at most
-# app_token_release_limit bytes: app_token_redact, which masks GitHub token forms alone, or, when
-# MODE is `key`, app_token_redact_key, which masks key material too. Only the key command is given
-# that mode, since it is the only COMMAND an operator can paste a key into. Each line reaches the
-# run's stderr as it is written where every stage is prompt — the probes above took their flags,
-# or the awk refused one and reads a line at a time anyway — and otherwise when the stage holding
-# it fills its own buffer or the command exits. It returns COMMAND's non-zero status (124 when it
-# timed out), 126 when it printed more than the limit, 123 when it wrote more than the limit to
-# stderr, or 125 when it succeeded and printed nothing but white space, such as the newline
-# printenv prints for an empty variable; either way it
-# leaves no temporary file and FILE as it was. What COMMAND prints passes from its stdout to the
-# file and enters no shell variable and no argv.
+# app_token_mint_command FILE COMMAND writes the review App's key to FILE atomically. COMMAND
+# runs under `timeout` (35 minutes, killed 10 s after) with no stdin. Its stdout is cut at
+# app_token_release_limit+1 bytes into a temporary file of FILE's own directory, which mv
+# renames over FILE. Its stderr reaches the run's whole lines only, through `head -c`, the NUL
+# replacement below, app_token_stderr_bound and app_token_redact_key, at most
+# app_token_release_limit bytes. Each line reaches the run's stderr as it is written where
+# every stage is prompt — the probes above took their flags, or the awk refused one and reads a
+# line at a time anyway — and otherwise when the stage holding it fills its own buffer or the
+# command exits. It returns COMMAND's non-zero status (124 when it timed out), 126 when it printed
+# more than the limit, 123 when it wrote more than the limit to stderr, or 125 when it succeeded
+# and printed nothing but white space. In those cases it leaves no temporary file and FILE as it
+# was. What COMMAND prints passes from its stdout to the file and enters no shell variable or argv.
 #
 # The NUL replacement sits between the cut and the bound because mawk under `-W interactive`
 # drops everything from a NUL byte to the end of its line and joins what is left to the next
@@ -567,12 +476,10 @@ app_token_stderr_bound() {
 # reason the cut before it is.
 app_token_release_limit=1048576
 app_token_mint_command() {
-  # COMMAND is the review App's key command in key mode, which may be a key itself, so a run under
-  # `bash -x` traces none of this function (`local -`).
+  # COMMAND may be a key itself, so a run under `bash -x` traces none of this function (`local -`).
   local -
   set +x
-  local file=$1 command=$2 mode=${3-} tmp overflow status=0 relay=app_token_redact
-  [ "$mode" != key ] || relay=app_token_redact_key
+  local file=$1 command=$2 tmp overflow status=0
   tmp=$(umask 077 && mktemp "$(dirname -- "$file")/.mint.XXXXXXXX") || return 1
   overflow=$tmp.stderr-overflow
   (
@@ -584,7 +491,7 @@ app_token_mint_command() {
         "${app_token_unbuffered[@]}" head -c "$((app_token_release_limit + 1))" |
         LC_ALL=C "${app_token_unbuffered[@]}" tr '\000' '?' |
         app_token_stderr_bound "$app_token_release_limit" "$overflow" |
-        "$relay" >&2
+        app_token_redact_key >&2
     } 3>&1 | head -c "$((app_token_release_limit + 1))" >"$tmp"
   ) || status=$?
   if [ -e "$overflow" ]; then
@@ -606,25 +513,11 @@ app_token_mint_command() {
     return 1
   fi
 }
-# app_token_mint_file FILE OWNER READ_ONLY SECRET writes one release of the secrets broker's
-# profile SECRET, or of its read profile when READ_ONLY is set, for the installation of OWNER
-# (empty for every installation), through app_token_mint_command, whose status it returns.
-app_token_mint_file() {
-  local file=$1 owner=$2 ro=$3 secret=$4
-  # The two variables are the token command's own inputs, as the daemon sets them for it: a
-  # release is keyed by the owner and the read-only flag, and reaches every repository that
-  # installation holds.
-  LEGION_GITHUB_OWNER=$owner LEGION_GITHUB_READ_ONLY=$ro \
-    app_token_mint_command "$file" "$(app_token_command "$secret")"
-}
 # app_token_mint_key DIR writes the review App's private key, once, to DIR/review/key.pem (mode
 # 0600, in a directory of mode 0700) by running the operator's LEGION_E2E_REVIEW_APP_KEY_COMMAND
-# through app_token_mint_command in its key mode: here, on the driver, in the caller's own
-# environment, so that command may read the operator's HOME and their own gcloud or kubectl
-# configuration. This is the one call that asks for the key masking, because this is the one
-# command whose input an operator can paste a key into. The daemon never runs it and reads this
-# file instead, and both ways to that file come through here — mint_app_tokens, and
-# write_github_apps --key-dir. It returns 1 with app_token_mint_failed naming the App by its role
+# through app_token_mint_command, here on the driver in the caller's own environment, so the
+# command may read the operator's HOME and their own gcloud or kubectl configuration. The daemon
+# never runs it and reads this file instead. It returns 1 with app_token_mint_failed naming the App by its role
 # and id, the file and what went wrong, and never a byte the command printed; the command's own
 # stderr has already reached the run's stderr, through app_token_redact_key.
 app_token_mint_key() {
@@ -635,126 +528,37 @@ app_token_mint_key() {
   local dir=$1 file=$1/review/key.pem status=0
   app_token_mint_failed=
   app_token_dir_made review "$dir/review" || return 1
-  app_token_mint_command "$file" "$review_app_key_command" key || status=$?
+  app_token_mint_command "$file" "$review_app_key_command" || status=$?
   [ "$status" != 0 ] || return 0
-  app_token_mint_failed="the review App (App $review_app_id, LEGION_E2E_REVIEW_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status" "the key command" "private key" key "(124 is its 35-minute timeout)")"
+  app_token_mint_failed="the review App (App $review_app_id, LEGION_E2E_REVIEW_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status")"
   return 1
 }
 
-# mint_app_tokens DIR OWNER... records the OWNERs the run serves (app_token_owners) and mints,
-# synchronously, every release file of the implement App when the last require_app_inputs read
-# that role (app_token_implement, the releases the refresher mints again) and, when that call read
-# the review role, that App's private key once into DIR/review/key.pem. It fails, naming the App by
-# its role and id, at the first mint that fails or prints nothing. A secret whose grant waits on a
-# person's approval waits here, as long as agent-secrets does. DIR must exist; the caller owns it
-# and removes it, the files with it.
-mint_app_tokens() {
-  local dir=$1 owner
-  shift
-  app_token_dir_ok mint_app_tokens "$dir"
-  [ -d "$dir" ] || fail "mint_app_tokens: the token directory $dir is not a directory"
-  [ "${#github_apps_read[@]}" -gt 0 ] || fail "mint_app_tokens: require_app_inputs has not run"
-  # An owner is a GitHub account login as the daemon reads one (ghrepo's ownerName): a letter or
-  # digit, then up to 38 letters, digits, hyphens and underscores, since a managed user's login
-  # ends in `_<shortcode>` (`mona-cat_octo`) and its repositories are ones a run may serve.
-  for owner in "$@"; do
-    [[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$ ]] ||
-      fail "mint_app_tokens: '$owner' is not a GitHub account login"
-  done
-  app_token_owners=("$@")
-  # The implement App's releases are what there is to mint, and to mint again as they expire; the
-  # review App has a key command instead, run once below. The role read decides which is minted,
-  # and the implement App's secret name is the one the broker is asked for.
-  app_token_implement=
-  if [[ " ${github_apps_read[*]} " == *" implement "* ]]; then
-    app_token_implement=1
-    app_token_mint "$dir" || fail "$app_token_mint_failed"
-  fi
-  if [[ " ${github_apps_read[*]} " == *" review "* ]]; then
-    app_token_mint_key "$dir" || fail "$app_token_mint_failed"
-  fi
-}
-
-# start_app_token_refresher DIR starts the background refresher, which mints every release file of
-# the last mint_app_tokens (the implement App's, for its owners, when that call minted them:
-# app_token_implement and app_token_owners) again every app_token_refresh_seconds (15 minutes: an
-# installation token lasts an hour, and the daemon runs its command again once fewer than 20
-# minutes remain on a lease), and sets app_token_refresher to its pid. It never touches the review
-# App's key file: a private key does not expire, and that App has no broker secret to ask for. A
-# failed mint prints one line naming the App and keeps the last good files; the next round tries
-# again. Run mint_app_tokens first, so the first releases and their failures are the
-# prerequisites'. stop_app_token_refresher kills it.
-app_token_refresh_seconds=900
-app_token_refresher=
-start_app_token_refresher() {
-  local dir=$1 driver=$$
-  # Nothing expires when the implement role's releases were never minted, so there is nothing to
-  # start.
-  [ -n "$app_token_implement" ] || return 0
-  (
-    sleeper=
-    trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 0' TERM
-    while :; do
-      sleep "$app_token_refresh_seconds" &
-      sleeper=$!
-      wait "$sleeper" || true
-      sleeper=
-      # A driver killed without its TERM trap leaves this loop behind: stop once the driver or
-      # its token directory is gone, so no orphan keeps minting tokens.
-      kill -0 "$driver" 2>/dev/null && [ -d "$dir" ] || exit 0
-      app_token_mint "$dir" ||
-        printf '   [refresher] could not refresh: %s; the last releases stay\n' "$app_token_mint_failed" >&2
-    done
-  ) &
-  app_token_refresher=$!
-}
-# stop_app_token_refresher stops the refresher, when one runs, and waits for it.
-stop_app_token_refresher() {
-  [ -n "$app_token_refresher" ] || return 0
-  kill -TERM "$app_token_refresher" 2>/dev/null || true
-  wait "$app_token_refresher" 2>/dev/null || true
-  app_token_refresher=
-}
-
-# write_github_apps (--token-dir DIR | --key-dir DIR | --proxy OWNER/REPO) ROLE... writes
-# $work/github-apps.yaml, the `github_apps` block of legion.yaml for each ROLE the last
-# require_app_inputs read, or fails naming a role it did not read, before the file is opened. Each
-# role carries its app_id and exactly one credential field, which is what the daemon admits
-# (packages/daemon/internal/config/stage3.go, readGitHubApp): the implement App a token_command,
-# app_token_command's, and the review App a private_key_command that reads the run's own key file,
-# `cat -- 'DIR/review/key.pem'`, in any POSIX sh (busybox's included). The operator's key command
-# is never that field, and the daemon never runs it, so a call that writes the review role names
-# the directory that file goes in, one of two ways, or takes the proxy route, where it has none, or
-# is refused having written nothing:
-#   --key-dir DIR    this call runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here on the driver, in
-#                    the caller's own environment, into DIR/review/key.pem (mode 0600, in a
-#                    directory of mode 0700, through app_token_mint_key). The implement App's
-#                    token_command still runs agent-secrets, which that mode's daemon can run.
-#   --token-dir DIR  the directory mint_app_tokens wrote, which already holds that key file and the
-#                    releases the implement App's token_command then reads instead of running
-#                    agent-secrets: DIR/implement/${owner:-_all}${LEGION_GITHUB_READ_ONLY:+.read}.json
-#                    with the owner lowercased, with `cat --`. That form serves what the refresher
-#                    minted, which is keyed by owner and the read-only flag, as every release the
-#                    daemon asks for is, and answers a token over every repository of the owner's
-#                    installation: the refresher mints one release an owner.
-#   --proxy OWNER/REPO  the proxy route (the header above), which has no key file: every ROLE acts
-#                    as the implement App, whose inputs alone the last require_app_inputs must have
-#                    read, with its app_id and app_proxy_token_command's token_command, a nested
-#                    agent-secrets run's placeholder narrowed to OWNER/REPO. With both roles written
-#                    the block sets one_app_for_both_roles: true, the daemon's setting that takes
-#                    one App for both roles (stage3.go, readGitHubApps, which refuses two ids under
-#                    it). OWNER must be a GitHub login and REPO a repository's name, since the token
-#                    command carries both in its shell text. It sets github_apps_proxy to OWNER/REPO.
-# The first two name one key file by two routes, so a call naming both is refused, and so is one
-# naming --proxy beside either. Either DIR must be a path the caller's cleanup removes
-# unconditionally, on every exit, since the App's private key is in it: not the evidence
-# directory, and not a workspace a failing run keeps for debugging — the rule
-# lib/install-key-file-model-route.sh's own --key-dir states for the same reason. The block names
-# commands, never a token and never a key.
+# write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE... writes $work/github-apps.yaml,
+# the `github_apps` block of legion.yaml. It fails before opening the file if the last
+# require_app_inputs did not read the inputs needed for a role. Each role carries its app_id and
+# exactly one credential field, which is what the daemon admits
+# (packages/daemon/internal/config/stage3.go, readGitHubApp).
+# Without --proxy, the implement App's token_command uses app_token_command. A call that writes
+# the review role must pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, on
+# the driver in the caller's own environment, into DIR/review/key.pem (mode 0600, in a directory
+# of mode 0700, through app_token_mint_key). The daemon's private_key_command is
+# `cat -- 'DIR/review/key.pem'` in any POSIX sh (busybox's included), not the operator's command.
+# The caller's cleanup must remove DIR unconditionally on every exit, so DIR cannot be in the
+# evidence directory or a workspace a failing run keeps for debugging, as for
+# lib/install-key-file-model-route.sh's --key-dir.
+# With --proxy OWNER/REPO there is no key file, so --key-dir is refused. Every ROLE acts as the
+# implement App, whose inputs the last require_app_inputs must have read. Each role has that
+# App's id and app_proxy_token_command's token_command, which prints a nested agent-secrets run's
+# placeholder narrowed to OWNER/REPO. With both roles written the block sets
+# one_app_for_both_roles: true (stage3.go, readGitHubApps, which refuses two ids under it).
+# OWNER must be a GitHub login and REPO a repository's name, since the command carries both in
+# its shell text. This route sets github_apps_proxy to OWNER/REPO.
+# The block names commands, never a token and never a key.
 write_github_apps() {
   local LC_ALL=C
-  local role id_var token_dir='' key_dir='' proxy='' key_file_dir field command block="github_apps:"$'\n'
-  while [ "${1-}" = --token-dir ] || [ "${1-}" = --key-dir ] || [ "${1-}" = --proxy ]; do
+  local role id_var key_dir='' proxy='' field command block="github_apps:"$'\n'
+  while [ "${1-}" = --key-dir ] || [ "${1-}" = --proxy ]; do
     if [ "$1" = --proxy ]; then
       [ "$#" -ge 2 ] || fail "write_github_apps: --proxy names no repository"
       [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] ||
@@ -763,18 +567,14 @@ write_github_apps() {
       shift 2
       continue
     fi
+    [ -z "$key_dir" ] || fail "write_github_apps: pass --key-dir only once"
     [ "$#" -ge 2 ] || fail "write_github_apps: $1 names no directory"
-    [ -z "$token_dir" ] && [ -z "$key_dir" ] ||
-      fail "write_github_apps: --token-dir and --key-dir name the review App's key file two ways; pass one"
-    case "$1" in
-      --token-dir) token_dir=$2 ;;
-      *) key_dir=$2 ;;
-    esac
-    app_token_dir_ok write_github_apps "$2"
+    key_dir=$2
+    app_token_dir_ok write_github_apps "$key_dir"
     shift 2
   done
-  [ -z "$proxy" ] || [ -z "$token_dir$key_dir" ] ||
-    fail "write_github_apps: --proxy takes the route with no key file, so it takes neither --token-dir nor --key-dir"
+  [ -z "$proxy" ] || [ -z "$key_dir" ] ||
+    fail "write_github_apps: --proxy takes the route with no key file, so it does not take --key-dir"
   for role in "$@"; do
     if [ -n "$proxy" ]; then
       case "$role" in implement | review) ;; *) fail "write_github_apps: no App role '$role'" ;; esac
@@ -784,17 +584,12 @@ write_github_apps() {
     [[ " ${github_apps_read[*]} " == *" $role "* ]] ||
       fail "write_github_apps: the $role App's inputs are unread: require_app_inputs $role has not run"
   done
-  # The directory the review App's key file is in: written here under --key-dir, by mint_app_tokens
-  # under --token-dir, and read by the private_key_command either way.
-  key_file_dir=${token_dir:-$key_dir}
   if [ -z "$proxy" ] && [[ " $* " == *" review "* ]]; then
-    [ -n "$key_file_dir" ] ||
-      fail "write_github_apps: the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment, or --token-dir DIR, the directory mint_app_tokens already wrote that key into. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
+    [ -n "$key_dir" ] ||
+      fail "write_github_apps: the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
     # The key is resolved before a line of the block is written, so a key command that fails leaves
     # no block behind either.
-    if [ -n "$key_dir" ]; then
-      app_token_mint_key "$key_dir" || fail "$app_token_mint_failed"
-    fi
+    app_token_mint_key "$key_dir" || fail "$app_token_mint_failed"
   fi
   for role in "$@"; do
     id_var=${role}_app_id
@@ -806,22 +601,10 @@ write_github_apps() {
     elif [ "$role" = review ]; then
       field=private_key_command
       # The single quotes hold the path to one word: app_token_dir_ok admits no quote in DIR.
-      command=$(printf "cat -- '%s/review/key.pem'" "$key_file_dir")
+      command=$(printf "cat -- '%s/review/key.pem'" "$key_dir")
     else
       field=token_command
-      if [ -n "$token_dir" ]; then
-        # The owner the daemon names is a lowercased login (ghrepo's ownerName): a letter or digit,
-        # then up to 38 letters, digits, hyphens and underscores, since a managed user's login ends
-        # in `_<shortcode>`. Nothing else names a release file: the release of every installation is
-        # the empty owner's `_all.json`, which no login names, since none opens with an underscore,
-        # and with no `.` or `/` admitted no owner's file lies outside the role's directory.
-        # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
-        command=$(printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in [!a-z0-9]* | *[!a-z0-9_-]*) false ;; esac && [ "${#owner}" -le 39 ] || { echo "no release file for owner $owner" >&2; exit 2; }; cat -- '\''%s/%s/'\''"${owner:-_all}${LEGION_GITHUB_READ_ONLY:+.read}.json"' "$token_dir" "$role")
-      else
-        # The implement App is the one role whose token_command asks the broker, so its secret is
-        # named here rather than reached through the role.
-        command=$(app_token_command "$implement_app_secret")
-      fi
+      command=$(app_token_command "$implement_app_secret")
     fi
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
@@ -834,25 +617,16 @@ write_github_apps() {
   github_apps_proxy=$proxy
 }
 
-# app_key_left [--check-line] DIR returns 1 when DIR is still there, and 0 when it is gone. It
+# app_key_left DIR returns 1 when DIR is still there, and 0 when it is gone. It
 # removes nothing itself: DIR is the directory write_github_apps --key-dir resolved the review
 # App's private key into, the only thing that writes it, and every proof calls this at the end of
 # its teardown to say whether the removals that teardown makes took the directory. A private key
 # never expires, so a run that leaves one behind leaves a usable credential on the driver,
 # whatever else its teardown did, and fails itself for it. The failure is the proof's own line:
-# `FAIL cleanup: …` on stderr, as the sandbox proof's remove_app_tokens prints for the credential
-# files it could not remove, or, with --check-line, the `CHECK app-key: FAIL: …` line on stdout
-# that stage4b-sandbox-tree.sh writes its teardown checks in. The caller decides what the failure
-# costs the run: an exit, a status, or a named teardown check.
+# `FAIL cleanup: …` on stderr.
 app_key_left() {
-  local check=
-  [ "${1-}" != --check-line ] || { check=1; shift; }
   [ -e "$1" ] || return 0
-  if [ -n "$check" ]; then
-    echo "CHECK app-key: FAIL: the review App's private key remains in $1"
-  else
-    printf "FAIL cleanup: the review App's private key remains in %s\n" "$1" >&2
-  fi
+  printf "FAIL cleanup: the review App's private key remains in %s\n" "$1" >&2
   return 1
 }
 
