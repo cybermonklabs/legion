@@ -222,7 +222,7 @@ which its step runs plain, beside main's own growth of that string. They share n
 a filter of the other steps but ci_router, go_workspace, bun_install and legion_command,
 which this string writes again. Seven more filters moved here when main's growth and the
 spec-check filters took the second string to 98,525 bytes, past the margin:
-broker_multiprocess, formal_models, envoy_smoke, worker_image, ci_filters, tool_fallback and
+broker_multiprocess, airlock_lean, envoy_smoke, worker_image, ci_filters, tool_fallback and
 ci_images, which need no group but ci_router and go_workspace. With them and envoy_go's two
 filters here, each of the three strings has 25,000 bytes or more of room to rule 18's margin
 again.
@@ -272,7 +272,7 @@ worker_image name it too and the image check, .github/scripts/check-image-trigge
 ## daemon_envoy_deps: The airlock's rules, its decision and its header swap
 
 The airlock's rules, its decision and its header swap. Not the whole tree: lean/
-holds the model, which formal-models reads, and testdata/ the fuzz seeds and
+holds the model, which airlock-lean alone reads, and testdata/ the fuzz seeds and
 the mutant patches, which the proxyrules package's own tests read - the daemon
 compiles that package without running them.
 
@@ -318,9 +318,8 @@ tests read outside the daemon: the contracts fixtures `packages/daemon/internal/
 `packages/daemon/internal/api/state_golden_test.go#golden`,
 `packages/daemon/internal/intake/intake_test.go#TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer` and `packages/daemon/internal/intake/intake_test.go#TestAWorkflowRunEnvelopeIsNoFact`
 read, the agents `packages/daemon/internal/prompts/roles_test.go#TestEveryTaskAgentARolePromptDispatchesIsShipped`
-stats, the GitHub App helper
-`packages/daemon/internal/api/real_github_test.go#runGitHubAppsLib` sources, and the examples and
-docs its tests hold to the code (`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
+stats, and the examples and docs its tests hold to the code
+(`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
 `packages/daemon/internal/config/controller_test.go#TestLoadControllerReadsTheShippedExample`,
 `packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod`).
 It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,
@@ -913,23 +912,24 @@ What cmd/listener's test binary compiles that `go list -deps ./cmd/listener` doe
 not, so listener_command, which is that build closure, leaves them to the jobs
 that run the tests: the chat client and the router.
 
-## formal_models: The formal models and the code they cover
+## airlock_lean: The Lean model of the airlock and the Go code it covers
 
-The gate reads the manifest for each model's directory, modelled code, patches, fixed inputs and Go test packages.
-Go's computed test closures add imported code and test fixtures.
-The gate also covers local Go module replacements that the runner copies into its scratch tree.
-It covers the daemon's Go and NATS pins and the script that checks the Postgres service.
-The NATS start step builds an external module, so neither its script pin nor the wait step's declares a local Go closure.
-The gate covers the runner, its unit tests, the pinned installers, the Lean toolchain pin and test event upload.
-This job has no label term: every pull request push that selects it runs the CI bounds.
+The Lean model of the airlock and the Go code it covers (airlock-lean): `lake build`
+and the axiom print read the model's own project, and the two fuzz runs compile the
+proxyrules package and compare it against the model's program, so a change to either
+side runs the job. Both sides live under internal/cipher/proxyrules, which one glob
+names, and the Go side also compiles internal/fold, the case fold it compares names
+in; the axiom check is a script of its own, which check k15 runs too; the Lean
+toolchain comes from the elan the job's action installs, and that action reads the
+`elan` row of the tool manifest through the fetch helper every install goes through.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
 Every file packages/envoy/docker/Dockerfile builds from, so envoy-smoke runs whenever
 the image it smokes changes, every file the held-port image built on top of it reads
 (packages/envoy/infra/host/heldportwrapper/Dockerfile and its .dockerignore), and what
-the job's tests compile: TestSmoke in the root workspace, and envoy-infra's host live
-tests and plugin in the infra one.
+the job's tests compile: TestSmoke in packages/envoy's own workspace, and envoy-infra's
+host live tests and plugin in the infra one.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a
 file the image build reads; it reads this filter only as a flat list, so the one
 anchor it names is ci_router, which stands for a single glob and leaves the list
@@ -975,10 +975,8 @@ plugins and the workspace packages they inline, the Claude Code plugin, whose so
 the plugin stage builds into the image's dist/ and legion/ with the .bun-version that
 build is pinned to, the skills and the prepack that stages them); the Go workspace; packages/envoy, copied whole for its agent-secrets
 binary but for packages/envoy/infra, which the .dockerignore drops, so each of its
-top-level directories but infra is named, including `packages/envoy/modelreplay/**`:
-the worker Dockerfile copies the replay package's non-test files with the rest of
-the Envoy module into its Go source stage. The filter also names the scripts that
-write the image's third-party notices, the Oh My Pi pin and the context's .dockerignore. Then a `!`
+top-level directories but infra is named; the scripts that write the image's
+third-party notices; the Oh My Pi pin; and the context's .dockerignore. Then a `!`
 pattern for each .dockerignore line that drops part of those packages, of
 packages/envoy or of skills/, which the step's some-with-excludes reads as an
 exclusion, so a pull request touching only files the build does not read builds no
@@ -1362,16 +1360,16 @@ A job split off another keeps its steps in that job's file instead: its caller p
 caller's `uses:`.
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
-Caches: no pull request or merge queue job saves an Actions cache entry.
-Only a dispatched or a scheduled run can save one in this workflow: setup-bun, architecture-check and spec-check can do so, as can formal-models in deep mode.
-dispatch-two-builds restores the two
+Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
+actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
+architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, pi-legion and formal-models; the test job restored
+package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
@@ -1476,7 +1474,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared) and elan (airlock-lean) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -1707,15 +1705,6 @@ run. Its step "Resolve the previous build's commit" resolves it with `build-disp
 legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
 one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
 dispatch-two-builds-same admits no dispatch, so the run skips it.
-
-## A dispatch can run the formal models at deep depth
-
-To verify the deep run before its scheduled workflow exists on main, dispatch `ci.yaml` on the branch with `formal-models-deep=true`.
-The scope step refuses this mode on main or a tag, or together with `every-job` or `two-builds-previous`.
-It skips the paths-filter step and selects `formal_models` alone among the filtered outputs.
-The router's always-run jobs and its final checks still run, as on the two-build-only dispatch.
-The job runs every model at deep depth and uses the same concurrency group as the scheduled caller.
-A newer router dispatch does not cancel a deep run.
 
 ## The commit a change is measured against
 
@@ -3505,9 +3494,9 @@ step runs in legs by area, beside a job of the other steps
 ## Why envoy-go leg 5 installs Quint
 
 Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
-`modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model, runs in formal-models, which the manifest selects it for; `.github/go-legs.yaml` names it under that job.
+It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
 The install step runs only in leg 5 and does not install Java.
-If `modelreplay` moves to another leg without the install step, its test fails when it cannot find Quint.
+If either package moves to another leg without the install step, its test fails when it cannot find Quint.
 
 ## Why envoy's Go tests run in legs
 
@@ -3640,6 +3629,30 @@ each caller to this shape: ci-ok needs it, and its file holds no job of its id a
 `if:`. It also hands ci-ok.sh each caller's result as GitHub would make it: a failed caller fails
 ci-ok and names it, a failed caller whose leg the platform killed reads as a runner shutdown, and
 a caller that succeeded passes.
+
+## The envoy module's own workspace
+
+packages/envoy has a go.work of its own (`use .`), so every go command run there selects the
+versions packages/envoy/go.mod alone selects. Those commands include each of
+ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
+agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
+agent-secrets build and the license notices of the modules it links, which both run in
+packages/envoy (packages/daemon/docker/worker.Dockerfile's go and go-notices stages). The
+server image builds at those versions too: packages/envoy/docker/Dockerfile copies
+packages/envoy, its go.work with it, and no root go.work. So packages/envoy/go.mod alone decides the
+versions of every binary built in packages/envoy. The root go.work decides only the versions of the
+daemon's builds. A bump in packages/daemon/go.mod therefore changes nothing that a binary built in
+packages/envoy links. Envoy has no reason to follow such a bump. When envoy-listener and
+agent-secrets left the root workspace, packages/envoy/go.mod took each module that a package of
+packages/envoy links at the version the root go.work selected for it then. The one exception is
+github.com/gorilla/websocket, which stays at the version the pinned ygo fork requires. In the root
+go.work the daemon's requirements (k8s.io/client-go) raise it past the version the fork's closing
+handshake works with. So neither binary links a lower version of any other module than it linked
+in the root workspace. packages/envoy/go.work.sum holds every checksum a download in this workspace
+needs, and .github/scripts/check-go-work-sum.sh checks it as it checks the root's. packages/daemon
+builds in the root go.work, which binds packages/envoy for it. An envoy test that fails at envoy's
+own versions is fixed by raising the module it fails on in packages/envoy/go.mod, never by a return
+to the root workspace.
 
 ## What envoy-go-race-impossible runs in its plain run
 
@@ -4118,27 +4131,16 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
-## What formal-models runs
+## The Lean model of the airlock, and why its fuzz run is two minutes
 
-The job tests the model command and runs the fixed-seed fixture simulation with the same arguments as a pod.
-Then it runs the changed models at the CI bounds, using [the router's base](#the-commit-a-change-is-measured-against): the first parent of the checked-out commit, which the base script fetches.
-A dispatched run and the daily audit run every model.
-The runner also selects a model when a change touches a package of the Go test's own module that its test binary compiles (`go list -deps -test`) or one of that module's local `replace` targets, so changing an imported package selects its model.
-If `go list` cannot say, the runner prints why and selects that model.
-Quint models run their simulations and exhaustive TLC checks, and Lean models build their proofs and check the axioms.
-The job also checks witnesses, planted faults one at a time, and each model's Go comparisons.
-The event artifact and the step summary retain every verdict, including passes and checks that did not run.
+The Lean model of the airlock and the Go code it covers: the model is built, the axioms the
+theorems Axioms.lean names rest on are printed and held to the three Lean's own kernel admits, and
+FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so a change made
+on one side and not on the other fails here rather than in production.
 
-Daemon Go replay tests use the same PostgreSQL 16 service as daemon-go.
-After restoring the Go cache, the job starts a loopback NATS server with JetStream at the version in the daemon's module file.
-It waits for the server's monitoring endpoint just before running the selected models.
-It passes the three fixture URLs to the replay tests.
-The job restores the arm64 `go-daemon` build and module cache filled on main and does not save it.
-
-At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue.
-The separate deep run fuzzes for 1,800 seconds and is the only caller mode that restores and saves the fuzz corpus.
-At both CI and deep bounds, the command installs the pinned Java runtime on the runner only when the selection includes an exhaustive Quint check.
-The fixture simulation also runs without Java and is the same command people can run in a pod.
+The fuzz run is two minutes, because this is a required check and a required check stays
+short. The ten-minute run the issue's verification asks for is the implementer's recorded
+result on the head that merges, not this job.
 
 ## Why the container smoke test is a job of its own
 

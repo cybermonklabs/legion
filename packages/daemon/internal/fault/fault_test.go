@@ -80,6 +80,8 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.Turn:                           {fault.ProviderBoundary, fault.Architect},
 		fault.DispatchStatus:                 {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchStatusAt:               {fault.DispatchBoundary, fault.Log},
+		fault.DispatchChildStatusRefusal:     {fault.DispatchBoundary, fault.Architect},
+		fault.DispatchKeyedWrite:             {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchMessage:                {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchRelease:                {fault.DispatchBoundary, fault.Architect},
 		fault.DispatchDesignGates:            {fault.DispatchBoundary, fault.Architect},

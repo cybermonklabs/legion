@@ -156,30 +156,6 @@ func plantedSQLStateText(err error) string {
 			{12, " PostgreSQL: fault.SQLState"},
 		})
 	})
-	for _, row := range []struct{ slug, boundary string }{
-		{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"broker", "broker"},
-		{"bucket", "bucket"}, {"daemon", "daemon API"},
-	} {
-		t.Run("planted "+row.boundary, func(t *testing.T) {
-			checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_http_"+row.slug+".go", `package supervise
-import (
-  h "net/http"
-  outage "github.com/sjawhar/envoy/httpoutage"
-)
-func classified(r *h.Response) bool {
-  _ = r.StatusCode
-  _ = h.StatusOK
-  switch r.StatusCode { case h.StatusNotFound: return true }
-  return r.StatusCode / 100 != 2 || outage.Is(r.StatusCode)
-}
-`, []plantedBoundaryRead{
-				{9, " " + row.boundary + ": http.Response.StatusCode"},
-				{9, " " + row.boundary + ": http.StatusNotFound"},
-				{10, " " + row.boundary + ": http.Response.StatusCode"},
-				{10, " " + row.boundary + ": httpoutage.Is"},
-			})
-		})
-	}
 	t.Run("planted Kubernetes, NATS and Envoy decisions", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/notify/planted_listener.go", `package notify
 import (
@@ -215,6 +191,30 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
 			{20, " Envoy: listenerwire.Outage"},
 		})
 	})
+	for _, row := range []struct{ slug, boundary string }{
+		{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"broker", "broker"},
+		{"bucket", "bucket"}, {"daemon", "daemon API"},
+	} {
+		t.Run("planted "+row.boundary, func(t *testing.T) {
+			checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_http_"+row.slug+".go", `package supervise
+import (
+  h "net/http"
+  outage "github.com/sjawhar/envoy/httpoutage"
+)
+func classified(r *h.Response) bool {
+  _ = r.StatusCode
+  _ = h.StatusOK
+  switch r.StatusCode { case h.StatusNotFound: return true }
+  return r.StatusCode / 100 != 2 || outage.Is(r.StatusCode)
+}
+`, []plantedBoundaryRead{
+				{9, " " + row.boundary + ": http.Response.StatusCode"},
+				{9, " " + row.boundary + ": http.StatusNotFound"},
+				{10, " " + row.boundary + ": http.Response.StatusCode"},
+				{10, " " + row.boundary + ": httpoutage.Is"},
+			})
+		})
+	}
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
 	out, err := cmd.Output()

@@ -76,7 +76,7 @@ nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain, pi-legion and formal-models), go-envoy
+go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
 (envoy-go,
@@ -93,8 +93,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in two
-workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -106,14 +106,15 @@ compiled them: an entry an x86_64 runner filled gives an arm64 job its modules a
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
-ubuntu-24.04 both, since each has a reader on each (typecheck, formal-models and the envoy lanes but one on the
+ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
-runner's readers build and no more: go-envoy-test's x86_64 leg leaves agent-secrets' builds to
-the arm64 leg, where the envoy-go jobs that make them run
-(#why-the-go-envoy-test-fill-builds-agent-secrets).
+runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
+runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
+run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -167,16 +168,15 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
-step-models-chain, pi-legion and formal-models set Go up from it. The key carries the runner's architecture.
-Typecheck and formal-models read the arm64 entry. The other four jobs read the x86_64 entry.
-Both legs run typecheck's vet with the `e2e` tag (.github/workflows/ci-job-typecheck.yaml).
-Only the x86_64 leg warms daemon-go's plain and race test builds.
-go-daemon's arm64 leg does not prebuild the NATS executable or the formal-models test binaries;
-formal-models can still reuse modules and build objects.
+step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
+ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
+architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
+test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
-Typecheck's darwin vet is the
+What typecheck builds is the vet behind the e2e tag. It is the one build of this family an arm64 job
+makes (.github/workflows/ci-job-typecheck.yaml), so both legs run it. typecheck's darwin vet is the
 one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
@@ -315,8 +315,9 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
+(`go test -tags smoke ./internal/smoke/`) in packages/envoy's own workspace, and envoy-infra's host
+live tests (`go test -tags pulumilive ./host/`) and plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
@@ -331,9 +332,10 @@ Why a family of its own. No other family holds the build of these three packages
 builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
 infra modules' commands"), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: the
-infra workspace chooses other versions of the modules the two share (golang.org/x/sys 0.49 there,
-0.50 in the root workspace), and holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
+14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
+that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
+chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
+workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
@@ -387,11 +389,13 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest, testdb, testnats and cmdtest are lazy), so each binary starts and
-exits; the fill has no Postgres, so a TestMain that opened one at its start would fail the fill
-and say so. The natslive build covers the five packages envoy-go's natslive step tests, not
-internal/testnats alone. -count=1 keeps the fill from saving test results, as every reader passes
-it too.
+a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
+storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
+is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
+that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
+TestMain that always opened one at its start would fail the fill and say so. The natslive build
+covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
+keeps the fill from saving test results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -564,7 +568,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -740,13 +744,13 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The elan home ci.yaml's formal-models job restores, the Lean toolchain that job's `lake build` needs.
+The elan home ci.yaml's airlock-lean job restores, the Lean toolchain that job's `lake build` needs.
 The elan job runs no setup-go and fills no Go family: the key is the runner's architecture, since
 elan and the toolchain are binaries of it, and the content of the lean-toolchain the model names,
 since that file is what decides which toolchain elan installs, so the entry is refreshed when the
 model moves to another Lean and at no other time. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner formal-models runs on at either depth.
+The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
 
 ## The two entries the changes job restores
 

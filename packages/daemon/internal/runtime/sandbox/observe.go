@@ -373,7 +373,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	}
 	if ended := status.State.Terminated; ended != nil {
 		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
-			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role))
+			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
@@ -386,7 +386,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
-			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role))
+			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
@@ -498,7 +498,7 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 		}
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", container, r.logTail(ctx, pod.Name, container))
 	} else {
-		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role))
+		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
 	}
 	return detail.String(), outOfMemory(container, state)
 }
@@ -661,7 +661,7 @@ const containerLinesHeader = "the container's own last lines, no role's:"
 // role's line or the launcher's. Dropping it costs the read's oldest line. A read the byte bound cut
 // already starts after a newline the log holds (readLog), on a whole line, so nothing more is
 // dropped from it.
-func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role) string {
+func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role, built []claim.Role) string {
 	if container != runtime.IssuePodContainer {
 		return r.logTail(ctx, pod, container)
 	}
@@ -676,7 +676,10 @@ func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim
 	if quote == "" {
 		quote = fmt.Sprintf("(none of the container's last %d lines is %s's)", tail, role)
 	}
-	if own := containerLines(text, logTailLines, r.issueRoles); own != "" {
+	// The prefixes are the runtime's roles and the slots the pod was built with, an agent of the
+	// issue's plan among them, whose lines are its own and no line of the launcher's.
+	slots := append(slices.Clone(r.issueRoles), built...)
+	if own := containerLines(text, logTailLines, slots); own != "" {
 		quote += "\n" + containerLinesHeader + "\n" + own
 	}
 	if bounded {

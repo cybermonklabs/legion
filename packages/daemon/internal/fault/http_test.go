@@ -135,6 +135,62 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	checkFault(t, fault.Dispatch(fault.DispatchStatusAt, unknown), fault.DispatchBoundary, fault.DispatchStatusAt, fault.Transient, fault.UnknownCode, unknown)
 }
 
+func TestDispatchChildStatusRefusalRequiresConflictAndRecognizedCode(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status int
+		code   string
+		class  fault.Class
+		record string
+	}{
+		{http.StatusConflict, fault.DispatchForeignChildOpen, fault.Permanent, fault.DispatchForeignChildOpen},
+		{http.StatusConflict, fault.DispatchParentStatusConflict, fault.Permanent, fault.DispatchParentStatusConflict},
+		{http.StatusBadRequest, fault.DispatchForeignChildOpen, fault.Transient, fault.UnknownCode},
+		{http.StatusBadRequest, fault.DispatchParentStatusConflict, fault.Transient, fault.UnknownCode},
+		{http.StatusConflict, fault.DispatchIssueChanged, fault.Transient, fault.UnknownCode},
+	} {
+		err := errors.Join(errors.New("write refused"), &dispatch.Error{Status: row.status, Code: row.code})
+		checkFault(t, fault.Dispatch(fault.DispatchChildStatusRefusal, err), fault.DispatchBoundary, fault.DispatchChildStatusRefusal, row.class, row.record, err)
+	}
+}
+
+func TestDispatchKeyedAnswerClassifiesOnlyAnswersForTheRequestKey(t *testing.T) {
+	t.Parallel()
+	keys := fault.DispatchKeyedCodes{
+		Reused:    dispatch.IdempotencyKeyReused,
+		InFlight:  dispatch.IdempotencyKeyInFlight,
+		Committed: dispatch.IdempotencyKeyCommitted,
+	}
+	for _, row := range []struct {
+		status           int
+		code             string
+		echoed, replayed bool
+		want             fault.DispatchKeyedVerdict
+	}{
+		{0, keys.Committed, true, true, fault.DispatchKeyUnsettled},
+		{http.StatusOK, "", false, true, fault.DispatchKeyUnsettled},
+		{http.StatusOK, "", true, true, fault.DispatchKeyLanded},
+		{http.StatusTemporaryRedirect, keys.Committed, true, true, fault.DispatchKeyUnsettled},
+		{http.StatusUnauthorized, keys.Committed, true, true, fault.DispatchKeyUnsettled},
+		{http.StatusRequestTimeout, "", true, true, fault.DispatchKeyUnsettled},
+		{http.StatusTooManyRequests, "", true, true, fault.DispatchKeyUnsettled},
+		{http.StatusBadGateway, "", true, true, fault.DispatchKeyUnsettled},
+		{http.StatusConflict, keys.InFlight, true, true, fault.DispatchKeyUnsettled},
+		{http.StatusConflict, keys.Committed, false, true, fault.DispatchKeyUnsettled},
+		{http.StatusConflict, keys.Committed, true, true, fault.DispatchKeyCommitted},
+		{http.StatusUnprocessableEntity, keys.Reused, true, false, fault.DispatchKeyRefused},
+		{http.StatusBadRequest, keys.InFlight, true, false, fault.DispatchKeyUnsettled},
+		{http.StatusBadRequest, keys.InFlight, true, true, fault.DispatchKeyRefused},
+		{http.StatusForbidden, "", true, false, fault.DispatchKeyRefused},
+		{http.StatusContinue, "", true, false, fault.DispatchKeyUnsettled},
+		{http.StatusContinue, "", true, true, fault.DispatchKeyRefused},
+	} {
+		if got := fault.DispatchKeyedAnswer(row.status, row.code, row.echoed, row.replayed, keys); got != row.want {
+			t.Errorf("DispatchKeyedAnswer(%d, %q, echoed %t, replayed %t) = %d, want %d", row.status, row.code, row.echoed, row.replayed, got, row.want)
+		}
+	}
+}
+
 func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

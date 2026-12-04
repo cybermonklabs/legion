@@ -84,6 +84,7 @@ packages/daemon:
       - internal/ghroute/ghroutetest
       - internal/ghconfig
       - internal/dispatch
+      - internal/issuelock
       - internal/prompts
       - internal/termsafe
       - internal/bootprobe
@@ -365,7 +366,7 @@ packages/envoy:
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
-      - internal/dispatch/docs/crafted
+      - internal/dispatch/docs/docspeer
       - internal/dispatch/docs/docstest
       - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
@@ -373,6 +374,7 @@ packages/envoy:
       - internal/dispatch/graphcensus/censustest
       - internal/dispatch/graphstore/graphstoretest
       - internal/dispatch/pmdoc/pmdoctest
+      - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
@@ -499,6 +501,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - modelreplay/fixturelock
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
@@ -535,7 +538,6 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
-      - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,
@@ -590,7 +592,5 @@ packages/envoy:
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
-    # The formal-models lane runs the fixture replay with its pinned Quint.
-    modelreplay/fixturelock: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go
