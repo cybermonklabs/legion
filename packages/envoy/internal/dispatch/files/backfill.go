@@ -108,7 +108,6 @@ func nextVersion(ctx context.Context, pool Querier, after *fileVersion, where st
 	return &version, body, nil
 }
 
-// PassReport counts what one pass did and names each row it could not do.
 type PassReport struct {
 	// Done is the rows the pass moved, restored or verified.
 	Done int

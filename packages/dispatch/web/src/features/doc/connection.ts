@@ -156,6 +156,24 @@ export async function dropPendingEdits(artifactId: string, through?: number): Pr
   }
 }
 
+/**
+ * The count of each document's deletes that this tab's editor last read with the document's text
+ * (`ArtifactText.delete_count`), by artifact id, which the editor records as its admission read
+ * answers (`ProofDocument`). It is what the document's deleted page drops the kept edits through
+ * (`DeletedDocument`): no read that page learns the delete from answers a count.
+ */
+const readDeleteCounts = new Map<string, number>();
+
+/** Records `count` as the count of the document `artifactId`'s deletes this tab last read. */
+export function recordDeleteCount(artifactId: string, count: number): void {
+  readDeleteCounts.set(artifactId, count);
+}
+
+/** The count of the document `artifactId`'s deletes this tab last read, or undefined: none read. */
+export function lastReadDeleteCount(artifactId: string): number | undefined {
+  return readDeleteCounts.get(artifactId);
+}
+
 // Hocuspocus and Yjs load with the first document that connects, not with the issue route: the
 // same lazy boundary `createEditor` puts around the editor itself. The connect they resolve to is
 // synchronous, so a host has one place to react to the connection.

@@ -747,10 +747,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// count from before them. Such an instance is dropped here, and nothing is sent of it: ygo
 	// answers every caller waiting for the room with this error, and no socket gets the room's
 	// state. The page that is refused reconnects, and the next load reads the count as it stands.
-	// The read takes no lock of the document: a delete that commits after it is a delete of a room
-	// this process has published by then, which its announcement closes, and the one door to the
-	// room (residentRoomAt) and the join's own checks (admitDeleteFence, closeSocketBehindRoom)
-	// judge the rooms that outlive one.
+	// The read takes no lock of the document, so a delete, and its restore too, can commit after it
+	// and before ygo publishes this room, which it does only once this hook has returned: the room
+	// is then published at the count from before them, behind the row. What holds of such a room is
+	// this: the one door to a resident room (residentRoom, residentRoomAt) takes it as absent, so a
+	// reader that takes document state from a room reads the stored document, and a socket in it is
+	// made writable only where the room carries the count the row holds at the socket's token step,
+	// read under the document's lock (roomAtRowsCount).
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {

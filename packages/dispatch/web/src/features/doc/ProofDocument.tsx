@@ -63,7 +63,7 @@ import { AskBlockCard } from "./AskBlockCard";
 import type { AnchoredBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
 import type { ConnectionState, DocumentConnection } from "./connection";
-import { colorForLogin, dropPendingEdits } from "./connection";
+import { colorForLogin, dropPendingEdits, recordDeleteCount } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -968,6 +968,10 @@ export function ProofDocument({
             // A server of the build before the count answers none, and the socket sends none.
             deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
             lastDeleteCount = deleteCount ?? lastDeleteCount;
+            // The tab's record of it, which the document's deleted page drops the saved edits by.
+            if (deleteCount !== undefined) {
+              recordDeleteCount(artifact.id, deleteCount);
+            }
             return undefined;
           },
           async (error: unknown) => {
