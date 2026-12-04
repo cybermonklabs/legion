@@ -10,8 +10,9 @@ The fixtures come from live listeners: every answer the listener at
 lapsed-holder 404s, the `receipt_timeout` 504 of the older listener at
 `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt, and
 `200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` of the listener at
-`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which names the epoch of the claim of the holder it names (`holder_epoch`), and on a lapsed
-holder's 404 the moment of the grant that wrote that claim (`claimed_at`): 20 answers, each answer the route's code can give that request (the files and functions
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200 with the forward it stored, that forward's
+holder epoch (`holder_epoch`) included, and a lapsed holder's 404 with the epoch of the claim it
+names and the moment of the grant that wrote that claim (`claimed_at`): 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
@@ -81,7 +82,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `421-host` | A listener that takes no bearer, so it serves loopback and the names in `ENVOY_ALLOWED_HOSTS` alone (`capture.invalid`), sent the `Host` `192.0.2.1:19023`, a documentation address (RFC 5737), on a connection to `127.0.0.1` (the capture program's `-host`): the listener judges the request's `Host`. |
 | `413-body` | A payload of 4.5 MiB, past the 4 MiB the listener reads of a body. |
 | `200-holder` | A session registered with a consumer of its own and holding the role. |
-| `200-duplicate` | The same dedupe key again, to the same holder. |
+| `200-duplicate` | The same dedupe key again, to the same holder. The request names no session, so it may not read the stored forward, and is answered with the envelope it built itself, which carries no `holder_epoch`. |
 | `404-unclaimed` | A role nobody claimed, in a project that said it answers, whose registry names for the role a session that never registered (gone): without `"handoff": false` the publish would be handed off. |
 | `404-lapsed-unresponsive` | A holder that registered once and was read 330 s later: past the 5-minute live window, inside the 1-hour gone horizon. |
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
