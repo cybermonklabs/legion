@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -99,7 +100,7 @@ func newHoldRig(t *testing.T) *holdRig {
 		t.Fatal(err)
 	}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, holdNATSAudience)}}
-	services, err := config.ParseNATSServices(holdServices)
+	services, err := config.ParseNATSServices(holdServices, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

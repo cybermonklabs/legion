@@ -107,10 +107,14 @@ type issuer struct {
 // device-flow client's audience a person's own token carries, and the entries each lists.
 type identities struct {
 	cluster, githubIssuer, googleIssuer issuer
-	personAudience                      string
-	accounts                            []kubernetes.AccountEntry
-	reads                               []kubernetes.ReadEntry
-	workflows                           []github.WorkflowEntry
+	// clusters, where set, are the named issuers BROKER_K8S_OIDC_ISSUER and
+	// BROKER_EXCHANGE_K8S_ISSUER name in place of cluster's one, which the kubernetes provider
+	// reads itself, each for cluster's audience (namedClusters).
+	clusters       []oidc.NamedIssuer
+	personAudience string
+	accounts       []kubernetes.AccountEntry
+	reads          []kubernetes.ReadEntry
+	workflows      []github.WorkflowEntry
 	// results are the result entries: the runs of resultsWorkflow on every branch one segment
 	// below refs/heads/ write their project's results and nothing else.
 	results  []github.ResultEntry
@@ -130,10 +134,15 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: id.cluster.URL, Keys: id.cluster.Keys, ExchangeAudience: id.cluster.Audience,
-		Accounts: id.accounts, Reads: id.reads,
-	})
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads}
+	switch {
+	case id.clusters != nil:
+		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
+	case id.cluster.URL != "":
+		clusters := []oidc.NamedIssuer{{URL: id.cluster.URL}}
+		config.Issuers, config.ExchangeIssuers, config.Keys = clusters, clusters, id.cluster.Keys
+	}
+	pods, err := kubernetes.New(config)
 	if err != nil {
 		return nil, err
 	}

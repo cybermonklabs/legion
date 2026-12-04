@@ -38,11 +38,12 @@ const unreadableRetryAfter = "5"
 // a route added later to one of those classes is a row here too. "unreadable": the issuer's key
 // set fails before the first check, so the check reaches no verdict, and the route answers 503
 // with Retry-After 5 and its own body: ISSUER_UNAVAILABLE on a JSON route, issuer_unavailable on
-// the NATS writer hold's. "refused": the set reads and the token is signed by a key the issuer
-// never published, which the route refuses as it does today, 401 ACCOUNT_TOKEN_INVALID or 403
-// not_operator, with no Retry-After. The account, service and edge-listener rows run on
-// newTestServer with a token of its Kubernetes issuer, the operator rows on newHoldRig with the
-// operator's platform token.
+// the NATS writer hold's. "undiscovered": the broker names a second issuer, whose discovery
+// document it cannot read, and the token is of that issuer: the route answers it as "unreadable".
+// "refused": the set reads and the token is signed by a key the issuer never published, which the
+// route refuses as it does today, 401 ACCOUNT_TOKEN_INVALID or 403 not_operator, with no
+// Retry-After. The account, service and edge-listener rows run on newTestServer with a token of
+// its Kubernetes issuer, the operator rows on newHoldRig with the operator's platform token.
 func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	t.Parallel()
 	unreadable, refused := newTestServer(t), newTestServer(t)
@@ -50,6 +51,12 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 	unreadableHold, refusedHold := newHoldRig(t), newHoldRig(t)
 	unreadableHold.issuer.FailKeys(http.StatusServiceUnavailable)
 	forger := neverPublished(t)
+	second := oidctest.New(t)
+	secondKey := second.PublishKey(t, "second-key")
+	second.FailDiscovery(http.StatusServiceUnavailable)
+	both := []string{"first", "second"}
+	undiscovered, undiscoveredHold := newTestServerWith(t, withNamedIssuers(t, second, both)), newHoldRig(t)
+	undiscoveredHold.withNamedIssuers(t, second, both)
 
 	routes := api.KeySetRoutes()
 	if len(routes) == 0 {
@@ -64,6 +71,13 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 			case api.KeySetOperator:
 				t.Run("unreadable", func(t *testing.T) {
 					answeredHoldIssuerUnavailable(t, what, bearerCall(t, unreadableHold.url, route.Method, path, unreadableHold.token(holdOperatorAccount)))
+				})
+				t.Run("undiscovered", func(t *testing.T) {
+					claims := second.Claims(holdOperatorAccount, holdNATSAudience)
+					now := time.Now()
+					claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
+					answeredHoldIssuerUnavailable(t, what+" with the operator's token of an issuer whose discovery document is not read",
+						bearerCall(t, undiscoveredHold.url, route.Method, path, second.Mint(t, secondKey, claims)))
 				})
 				t.Run("refused", func(t *testing.T) {
 					claims := refusedHold.issuer.Claims(holdOperatorAccount, holdNATSAudience)
@@ -82,6 +96,10 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 				}
 				t.Run("unreadable", func(t *testing.T) {
 					answeredIssuerUnavailable(t, what, bearerCall(t, unreadable.URL, route.Method, path, unreadable.accountToken(t, account, "", time.Hour)))
+				})
+				t.Run("undiscovered", func(t *testing.T) {
+					answeredIssuerUnavailable(t, what+" with "+account+"'s token of an issuer whose discovery document is not read",
+						bearerCall(t, undiscovered.URL, route.Method, path, issuedToken(t, second, secondKey, account, "")))
 				})
 				t.Run("refused", func(t *testing.T) {
 					answeredRefusal(t, what+" with "+account+"'s token signed by a key the issuer never published",
@@ -180,6 +198,10 @@ type bodyTokenRow struct {
 	// unreadable sends the route its request with a body token the issuer signed, while the key
 	// set that token's check must read cannot be read.
 	unreadable func(t *testing.T) answered
+	// undiscovered sends it with a body token of a second issuer the broker names, whose
+	// discovery document it cannot read (undiscoveredServer); nil for a row whose token is of no
+	// issuer the broker names.
+	undiscovered func(t *testing.T) answered
 	// refused sends it with the body's token signed by a key the issuer never published, the set
 	// readable, on ts, the one server the refused rows share; the actor row's runs on a Google rig
 	// of its own.
@@ -194,8 +216,10 @@ type bodyTokenRow struct {
 // TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503: the routes that check a token in the
 // request body, which no authentication class of routes() marks, each with a row "unreadable",
 // where the check meets a key set that cannot be read and the route answers 503 with Retry-After 5
-// (ISSUER_UNAVAILABLE, or on the token endpoint OAuth's temporarily_unavailable carrying it), and a
-// row "refused", where a token signed by a key the issuer never published is refused as today.
+// (ISSUER_UNAVAILABLE, or on the token endpoint OAuth's temporarily_unavailable carrying it), a
+// row "undiscovered", where the body's token is of a second issuer the broker names and whose
+// discovery document it cannot read, answered as "unreadable", and a row "refused", where a token
+// signed by a key the issuer never published is refused as today.
 //
 // The token login's and the token exchange's sets fail from the start. The pod enrolment, its
 // renewal and the pod-session registration first read the set through a check of their own
@@ -206,9 +230,11 @@ type bodyTokenRow struct {
 // alone, the registration's bearer would fail first, and the row would prove only the service
 // class. The token exchange's actor row runs on a provider with a Google issuer
 // (ciphertest.WithGoogleIssuer) whose set fails from the start: the library checks the actor
-// token before the subject, so the actor's check is the one that answers. Every other refused row
-// runs on one server, as TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused
-// rows do: each sets up what it sends itself, and the set stays readable.
+// token before the subject, so the actor's check is the one that answers. The actor's token is
+// Google's, whose issuer the broker reads at boot and names no Kubernetes issuer for, so that row
+// has no "undiscovered" call. Every other refused row runs on one server, as
+// TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503's refused rows do: each sets up what
+// it sends itself, and the set stays readable.
 func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
 	shared := newTestServer(t)
@@ -224,6 +250,10 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.tokenLoginCall(t, ts.tokenSignedBy(t, neverPublished(t), daemonAccount, uuid.NewString(), podAudience))
 			},
 			status: http.StatusUnauthorized, code: "TOKEN_INVALID",
+			undiscovered: func(t *testing.T) answered {
+				ts, second, key := undiscoveredServer(t)
+				return ts.tokenLoginCall(t, issuerToken(t, second, key, daemonAccount, uuid.NewString(), podAudience))
+			},
 		},
 		{
 			name: "pod enrolment",
@@ -237,6 +267,15 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.enrolPodCall(t, launcherKey, credentialID, neverPublished(t))
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
+			undiscovered: func(t *testing.T) answered {
+				ts, second, key := undiscoveredServer(t)
+				credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
+				podUID := uuid.NewString()
+				return ts.launcherCall(t, launcherKey, credentialID, http.MethodPost, "/v1/enrollments", map[string]any{
+					"kind": "pod", "runtime_id": podUID, "thumbprint": thumbprintOf(t, newSigningKey(t)),
+					"pod_token": issuerToken(t, second, key, workerAccount, podUID, podAudience),
+				})
+			},
 		},
 		{
 			name: "renewal with a pod token",
@@ -250,6 +289,12 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.renewCall(t, pod, podUID, neverPublished(t))
 			},
 			status: http.StatusForbidden, code: "POD_IDENTITY_MISMATCH",
+			undiscovered: func(t *testing.T) answered {
+				ts, second, key := undiscoveredServer(t)
+				podUID, pod := ts.enrolDaemonPod(t)
+				return send(t, http.DefaultClient, ts.sessionCall(t, pod.key, pod.id, http.MethodPost, "/v1/enrollments/"+pod.id+"/renew",
+					map[string]any{"pod_token": issuerToken(t, second, key, workerAccount, podUID, podAudience)}, nil))
+			},
 		},
 		{
 			name: "pod token in the body of a pod-session registration",
@@ -263,6 +308,10 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.registrationCall(t, registrar, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeRolesAccount, "pod-uid-forged", podAudience))
 			},
 			status: http.StatusUnauthorized, code: "POD_TOKEN_INVALID",
+			undiscovered: func(t *testing.T) answered {
+				ts, second, key := undiscoveredServer(t)
+				return ts.registrationCall(t, ts.accountToken(t, daemonAccount, "", time.Hour), issuerToken(t, second, key, ciphertest.ExchangeRolesAccount, "pod-uid-undiscovered", podAudience))
+			},
 		},
 		{
 			name: "token exchange subject token",
@@ -275,6 +324,10 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				return ts.exchangeCall(t, ts.tokenSignedBy(t, neverPublished(t), ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
 			},
 			oauthRoute: true, status: http.StatusBadRequest, code: "invalid_request",
+			undiscovered: func(t *testing.T) answered {
+				ts, second, key := undiscoveredServer(t)
+				return ts.exchangeCall(t, issuerToken(t, second, key, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience))
+			},
 		},
 		{
 			name: "token exchange actor token",
@@ -299,6 +352,17 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 				}
 				answeredIssuerUnavailable(t, row.name, got)
 			})
+			if row.undiscovered != nil {
+				t.Run("undiscovered", func(t *testing.T) {
+					got := row.undiscovered(t)
+					what := row.name + " of an issuer whose discovery document is not read"
+					if row.oauthRoute {
+						answeredTemporarilyUnavailable(t, what, got)
+						return
+					}
+					answeredIssuerUnavailable(t, what, got)
+				})
+			}
 			t.Run("refused", func(t *testing.T) {
 				got := row.refused(t, shared)
 				what := row.name + " signed by a key the issuer never published"
@@ -310,6 +374,31 @@ func TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503(t *testing.T) {
 			})
 		})
 	}
+}
+
+// undiscoveredServer is a test server that names its own issuer first and a second issuer second,
+// at its routes (withNamedIssuers, every entry naming both) and at its token exchange
+// (ciphertest.WithSecondCluster), the second's discovery document failing from the start; and the
+// second issuer with the key it signs with.
+func undiscoveredServer(t *testing.T) (*testServer, *oidctest.Issuer, *oidctest.Key) {
+	t.Helper()
+	second := oidctest.New(t)
+	key := second.PublishKey(t, "second-key")
+	second.FailDiscovery(http.StatusServiceUnavailable)
+	ts := newProfiledTestServer(t, "", withNamedIssuers(t, second, []string{"first", "second"}), ciphertest.WithSecondCluster(second))
+	return ts, second, key
+}
+
+// issuerToken is account's projected token of issuer at audience, signed by key, issued a few
+// seconds ago and living an hour, bound to podUID ("" for none).
+func issuerToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID, audience string) string {
+	t.Helper()
+	claims := issuer.Claims(account, audience)
+	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	if podUID != "" {
+		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
+	}
+	return issuer.Mint(t, key, claims)
 }
 
 // TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp: the wait an answer through an

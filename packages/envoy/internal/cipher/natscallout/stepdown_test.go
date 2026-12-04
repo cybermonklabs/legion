@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -123,7 +124,7 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 // entry picked by the token's account alone, whatever user the connection sent (the step-down
 // connection's /connz, which names jsread/<account>, the account's first entry).
 func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
-	listed, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount + " stepdown/-/*=" + stepdownAccount)
+	listed, err := config.ParseNATSServices("jsread/-/*="+stepdownAccount+" stepdown/-/*="+stepdownAccount, boot.Settings{})
 	require.NoError(t, err)
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -204,7 +205,7 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 
 	t.Run("control: the stepdown entry left out of BROKER_NATS_SERVICES", func(t *testing.T) {
 		first.Close()
-		jsreadAlone, err := config.ParseNATSServices("jsread/-/*=" + stepdownAccount)
+		jsreadAlone, err := config.ParseNATSServices("jsread/-/*="+stepdownAccount, boot.Settings{})
 		require.NoError(t, err)
 		registry := metrics.New()
 		second := startReplica(t, cluster.URLs(), keys, jsreadAlone, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)

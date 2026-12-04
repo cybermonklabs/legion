@@ -28,7 +28,7 @@ func audiences(t *testing.T) audienceRig {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	p, err := kubernetes.New(kubernetes.Config{
-		Issuer: issuer.URL(), Keys: keys,
+		Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, Keys: keys,
 		Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person}},
 	})
 	if err != nil {

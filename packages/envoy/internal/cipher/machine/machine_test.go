@@ -366,7 +366,7 @@ const daemonTokenAccount = "system:serviceaccount:legion-system:legion-daemon-te
 // token for it issued at issued and expiring at expires.
 func withTokenAccount(svc *Service, issued, expires time.Time) {
 	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: daemonTokenAccount, IssuedAt: issued, Expiry: expires}}
-	svc.Enroll.ServiceLogins = map[string]string{daemonTokenAccount: "legion-daemon"}
+	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{daemonTokenAccount: {Service: "legion-daemon"}}
 }
 
 // TestATokenLoginsCredentialEnrollsOnlyPods pins that a credential a service's token login issued

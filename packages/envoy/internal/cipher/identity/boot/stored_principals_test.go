@@ -301,7 +301,7 @@ func subjectStaysValid(t *testing.T, row recordedRow) {
 	// A Kubernetes token login's subject is the account itself, held to BROKER_SERVICE_LOGINS; a
 	// machine's and a sign-in's are held to the fleet its entry lists (the policy above).
 	if c.Kind == "kubernetes" {
-		svc.ServiceLogins = map[string]string{c.Account: c.Service}
+		svc.ServiceLogins = map[string]enroll.ServiceLogin{c.Account: {Service: c.Service}}
 	}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{
 		Subject: row.Value, Service: c.Service, Operator: c.Person, Host: "example-host", PodUID: c.PodUID,
@@ -418,7 +418,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 		t.Fatal(err)
 	}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: issuer.URL(), Keys: keys,
+		Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, Keys: keys,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
 	})
 	if err != nil {
@@ -429,7 +429,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
 	svc := enrolltest.NewService(t, registry, registry.Policy(), pods.PodVerifier([]string{storedPodAudience}))
-	svc.ServiceLogins = map[string]string{c.LauncherAccount: c.Service}
+	svc.ServiceLogins = map[string]enroll.ServiceLogin{c.LauncherAccount: {Service: c.Service}}
 	svc.ServicesByAccount = map[string]string{c.Account: c.Service}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{
 		Subject: c.LauncherAccount, Service: c.Service, Host: "legion/" + c.LauncherAccount,
