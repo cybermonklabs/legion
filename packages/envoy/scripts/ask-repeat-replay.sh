@@ -48,12 +48,25 @@
 #
 # The file holds the project's text: it is written with mode 600, and nothing of it is committed.
 # Only GET requests are made. The default sends one at a time. With --parts 4, four issue workers
-# share a limit of four requests in flight from the start. The first 500 requests establish a
-# latency baseline. The guard logs its baseline, drops, returns and final request median to stderr.
-# HTTP 429, HTTP 5xx or a median above twice the baseline drops the limit to one for ten minutes.
-# Three drops in a rolling hour keep it at one. Capture stderr to keep the guard log.
+# share a limit of four requests in flight from the start, through one load guard process
+# (lib/dispatch_replay_guard.py serve) that admits, makes and times every GET, so a request starts
+# no process. The first 500 requests of a run establish a latency baseline. The guard logs its
+# baseline, drops, returns and final request median to stderr. HTTP 429, HTTP 5xx or a median above
+# twice the baseline drops the limit to one for ten minutes. Three drops in a rolling hour keep it
+# at one. Capture stderr to keep the guard log.
 # stdout gets counts, the requests made and their median time, bytes and the sha256 only. The run
 # fails, naming the record and the field, on any field it cannot read: it drops nothing.
+#
+# A run keeps its progress beside the output, in <output>.work/ (mode 700; never the token): the
+# arguments it was given (args), the issue listing (issues.tsv), every request of every run
+# (requests.tsv) and, for each issue exported, its records and what it added to each count
+# (issue-<index>.jsonl and issue-<index>.counts; the .jsonl is renamed into place last, so it alone
+# marks the issue done). A run that fails or is interrupted keeps the directory and names it on
+# stderr, and the same command run again resumes it: it reads the listing kept there, skips each
+# issue already exported and says on stdout how many. A run with other arguments is refused; a run
+# without --to ends at the time it starts, so it never resumes another. The end record and stdout
+# count the requests of every run; the guard's baseline and its windows, those of the run in
+# progress. A run that succeeds writes the output and removes the directory.
 set -euo pipefail
 
 usage() {
@@ -64,6 +77,8 @@ usage: DISPATCH_URL=<url> DISPATCH_TOKEN_FILE=<file> ask-repeat-replay.sh <proje
   --from  the window's start, inclusive: the asks the replay tries (default 1970-01-01T00:00:00Z)
   --to    the window's end, exclusive (default the time the export starts)
   --parts  number of issue workers (default 1); 4 uses the load guard and logs to stderr
+
+A run that stops keeps its progress in <output.jsonl>.work/, and the same command resumes it.
 EOF
   exit 2
 }
@@ -114,8 +129,9 @@ readonly scripts_dir
 . "${scripts_dir}/lib/dispatch-blocks.sh"
 
 # dispatch_export_open checks DISPATCH_URL, DISPATCH_TOKEN_FILE, curl and jq, sets umask 077 (so
-# every file below, the output among them, is mode 600), base and workdir, takes the EXIT trap that
-# removes workdir, and writes the token header curl reads.
+# every file below, the output and those of <output>.work/ among them, is mode 600), base and
+# workdir, takes the EXIT trap that removes workdir (cleanup_parts takes it over), and writes the
+# token header curl and the load guard read.
 dispatch_export_open ask-repeat-replay
 readonly base
 fail() {
@@ -169,16 +185,15 @@ hidden() {
   hidden_count=$((hidden_count + 1))
 }
 
-# list_issues writes each issue of the project made before the window's end as "<key>\t<created_at>",
-# reading the listing one page at a time, and counts in issues_after those made at or after it.
+# list_issues writes the project's issue listing to $work/issues.tsv, once for the run, reading it
+# one page at a time: each issue as "<key>\t<created_at>\t<made at or after the window's end>".
 list_issues() {
   # shellcheck disable=SC2016 # The $ names belong to jq.
-  list_issue_rows "$project" "$workdir/listed.tsv" \
+  list_issue_rows "$project" "$work/issues.tsv.tmp" \
     "$times"'.issues[] | (.created_at | t) as $made | "\(.key)\t\($made)\t\($made >= $to)"' \
     --arg to "$window_to"
-  [[ -s "$workdir/listed.tsv" ]] || fail "project $project has no issues"
-  awk -F'\t' '$3 == "false" { print $1 "\t" $2 }' "$workdir/listed.tsv" >"$workdir/issues.tsv"
-  issues_after="$(awk -F'\t' '$3 != "false"' "$workdir/listed.tsv" | wc -l)"
+  [[ -s "$work/issues.tsv.tmp" ]] || fail "project $project has no issues"
+  mv "$work/issues.tsv.tmp" "$work/issues.tsv"
 }
 
 # parent_project KEY prints the project the issue KEY is in, read once.
@@ -503,15 +518,13 @@ readonly -a counters=(issue_count ask_count ask_event_count post_count document_
                      hidden_count versions_cut versions_refused withheld_unverified withheld_unestablished
                      versions_read versions_unread posts_body_skipped posts_history_skipped asks_after posts_after)
 for counter in "${counters[@]}"; do printf -v "$counter" '%d' 0; done
-issues_after=0
 records_file="$workdir/output.jsonl"
-: >"$workdir/parents.tsv"
 jq -nc --arg project "$project" --arg from "$window_from" --arg to "$window_to" \
   '{record: "corpus", format: "packages/envoy/internal/dispatch/askreplay/records.go",
     project: $project, from: $from, to: $to}' >"$records_file"
 
 worker_pids=()
-guard_finished=0
+work_kept=0
 stop_workers() {
   local pid
   for pid in "${worker_pids[@]}"; do
@@ -524,20 +537,38 @@ stop_workers() {
 }
 
 cleanup_parts() {
+  local status=$?
   stop_workers
-  if ((guard_finished == 0)); then
-    dispatch_guard_finish || true
+  dispatch_guard_finish || true
+  if ((status != 0 && work_kept)); then
+    printf 'ask-repeat-replay: stopped; %s keeps the issues exported so far, and the same command resumes the run\n' \
+      "$work" >&2
   fi
   rm -rf "$workdir"
 }
 
+trap cleanup_parts EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The run's progress (the header says what each file holds). A run without --to reads the time it
+# started as its end, so its arguments match no earlier run's.
+readonly work="$output.work" run_args="$project --from $from --to $to --parts $parts"
+resumed=0
+if [[ -e "$work" ]]; then
+  kept_args=""
+  [[ ! -f "$work/args" ]] || kept_args="$(<"$work/args")"
+  [[ "$kept_args" == "$run_args" ]] ||
+    fail "$work holds the run of \"$kept_args\", not of \"$run_args\": run that command to resume it, or remove the directory to start again (a run without --to ends at the time it starts, so it never resumes an earlier run)"
+  resumed=1
+else
+  mkdir -m 700 "$work"
+  printf '%s\n' "$run_args" >"$work/args"
+fi
+work_kept=1
+dispatch_requests_log "$work/requests.tsv"
 if ((parts == 4)); then
   dispatch_guard_open
-  trap cleanup_parts EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-else
-  dispatch_requests_log "$workdir/requests.tsv"
 fi
 
 export_issue() {
@@ -592,21 +623,27 @@ export_issue() {
   export_ask_blocks
 }
 
+# export_part PART exports each issue of the listing whose index is PART modulo parts and that no
+# run has exported yet, into its own records and counts in $work.
 export_part() {
   local part="$1" run_dir="$workdir"
   local workdir="$run_dir/part-$part"
-  local key made counter index=0 records_file
+  local key made counter index=0 records_file done_file
   mkdir "$workdir"
   : >"$workdir/parents.tsv"
   while IFS=$'\t' read -r key made; do
-    if ((index % parts == part)); then
-      records_file="$run_dir/issue-$index.jsonl"
+    done_file="$work/issue-$index.jsonl"
+    if ((index % parts == part)) && [[ ! -f "$done_file" ]]; then
+      records_file="$done_file.tmp"
       : >"$records_file"
+      for counter in "${counters[@]}"; do printf -v "$counter" '%d' 0; done
       export_issue "$key" "$made"
+      for counter in "${counters[@]}"; do printf '%d\n' "${!counter}"; done >"$work/issue-$index.counts.tmp"
+      mv "$work/issue-$index.counts.tmp" "$work/issue-$index.counts"
+      mv "$records_file" "$done_file"
     fi
     index=$((index + 1))
   done <"$run_dir/issues.tsv"
-  for counter in "${counters[@]}"; do printf '%d\n' "${!counter}"; done >"$workdir/counts"
 }
 
 export_parts() {
@@ -624,28 +661,34 @@ export_parts() {
     wait "${worker_pids[part]}" || status=$?
     ((status == 0)) || fail "issue part $((part + 1)) exited $status"
     worker_pids[part]=""
-    mapfile -t counts <"$workdir/part-$part/counts"
+  done
+  # Each issue's counts, and its records in the listing's order, not the order the parts finished
+  # in, whichever run exported it.
+  for ((index = 0; index < issue_total; index++)); do
+    mapfile -t counts <"$work/issue-$index.counts"
     for i in "${!counters[@]}"; do
       counter="${counters[i]}"
       printf -v "$counter" '%d' "$((${!counter} + counts[i]))"
     done
-  done
-  # The file number is the listing position, not the worker's completion order.
-  index=0
-  while IFS= read -r _; do
-    printf '%s\0' "$workdir/issue-$index.jsonl"
-    index=$((index + 1))
-  done <"$workdir/issues.tsv" | xargs -0 -r cat >>"$records_file"
+    printf '%s\0' "$work/issue-$index.jsonl"
+  done >"$workdir/issue-files"
+  xargs -0 -r cat <"$workdir/issue-files" >>"$records_file"
 }
 
-list_issues
-if ((parts == 1)); then
-  while IFS=$'\t' read -r key made; do
-    export_issue "$key" "$made"
-  done <"$workdir/issues.tsv"
-else
-  export_parts
+[[ -f "$work/issues.tsv" ]] || list_issues
+# The issues made before the window's end, numbered by their place in the listing; issues_after
+# counts the others.
+awk -F'\t' '$3 == "false" { print $1 "\t" $2 }' "$work/issues.tsv" >"$workdir/issues.tsv"
+issues_after="$(awk -F'\t' '$3 != "false"' "$work/issues.tsv" | wc -l)"
+issue_total="$(wc -l <"$workdir/issues.tsv")"
+if ((resumed)); then
+  exported=0
+  for ((index = 0; index < issue_total; index++)); do
+    [[ ! -f "$work/issue-$index.jsonl" ]] || exported=$((exported + 1))
+  done
+  printf 'resumed: %d of %d issues already exported in %s\n' "$exported" "$issue_total" "$work"
 fi
+export_parts
 
 # The project's own documents, each with its own event log, asks and comments.
 get "/projects/$(uri "$project")/artifacts" | jq -c '.[] | select(.issue_key == null)' >"$workdir/project-documents.jsonl"
@@ -664,10 +707,7 @@ while IFS= read -r document; do
   export_ask_blocks
 done <"$workdir/project-documents.jsonl"
 
-if ((parts == 4)); then
-  guard_finished=1
-  dispatch_guard_finish
-fi
+dispatch_guard_finish
 read -r requests request_median < <(dispatch_requests_measure)
 
 # shellcheck disable=SC2016 # the $ names are jq's
@@ -686,6 +726,8 @@ jq -nc --argjson issues "$issue_count" --argjson asks "$ask_count" --argjson ask
     requests: $requests, request_median_seconds: $median}' >>"$records_file"
 mv "$records_file" "$output"
 chmod 600 "$output"
+work_kept=0
+rm -rf "$work"
 
 printf 'project: %s\n' "$project"
 printf 'window: %s to %s\n' "$window_from" "$window_to"

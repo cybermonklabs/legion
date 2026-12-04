@@ -35,41 +35,83 @@ dispatch_export_open() {
   base="${DISPATCH_URL%/}/api/v1"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   _dispatch_export_auth="$workdir/auth"
-  _dispatch_guard_dir=""
+  _dispatch_guard_port=""
+  _dispatch_guard_server=""
+  _dispatch_guard_pid=""
+  _dispatch_guard_fd=""
   _dispatch_requests_log=""
   trap 'rm -rf "$workdir"' EXIT
   printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$_dispatch_export_auth"
 }
 
-# The split replay keeps curl's response body in the caller's workdir, but all parts share this
-# guard and the token header. The guard logs to the export's stderr even when a caller captures
-# get's stderr to inspect an HTTP refusal.
+# dispatch_guard_open starts the split replay's load guard, one process
+# (dispatch_replay_guard.py serve) that admits, makes and logs every GET the export sends while it
+# is open, so that no request starts a process, and waits until it listens. Call
+# dispatch_requests_log first: the guard logs its requests to that file. The guard logs to the
+# stderr this function has, the export's, even when a caller captures get's stderr to inspect an
+# HTTP refusal. All parts share the guard and the token header; each keeps the response bodies in
+# its own workdir.
 dispatch_guard_open() {
-  _dispatch_guard_dir="$workdir/guard"
-  _dispatch_guard_helper="$(dirname "${BASH_SOURCE[0]}")/dispatch_replay_guard.py"
-  exec {_dispatch_guard_log_fd}>&2
-  python3 "$_dispatch_guard_helper" init "$_dispatch_guard_dir" 3>&"$_dispatch_guard_log_fd"
+  local _open_dir="$workdir/guard" _open_tries _open_status=0
+  mkdir "$_open_dir"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/dispatch_replay_guard.py" serve "$_open_dir" \
+    "$_dispatch_requests_log" "$base" "$_dispatch_export_auth" </dev/null &
+  _dispatch_guard_server="$!"
+  for ((_open_tries = 0; _open_tries < 100; _open_tries++)); do
+    if [[ -s "$_open_dir/port" ]]; then
+      _dispatch_guard_port="$(<"$_open_dir/port")"
+      return 0
+    fi
+    if ! kill -0 "$_dispatch_guard_server" 2>/dev/null; then
+      wait "$_dispatch_guard_server" || _open_status=$?
+      _dispatch_guard_server=""
+      printf 'replay load guard: it exited %d before it listened\n' "$_open_status" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+  kill -TERM "$_dispatch_guard_server" 2>/dev/null || true
+  wait "$_dispatch_guard_server" 2>/dev/null || true
+  _dispatch_guard_server=""
+  printf 'replay load guard: it did not listen within 5 s\n' >&2
+  return 1
 }
 
+# dispatch_guard_finish has the guard log its request count and median and exit, and fails with the
+# first error any request met; it does nothing where no guard runs, as after an earlier finish.
+# A guard that does not answer within a minute is stopped.
 dispatch_guard_finish() {
-  python3 "$_dispatch_guard_helper" finish "$_dispatch_guard_dir" 3>&"$_dispatch_guard_log_fd"
+  local _finish_fd _finish_answer="" _finish_status=0
+  [[ -n "$_dispatch_guard_server" ]] || return 0
+  if kill -0 "$_dispatch_guard_server" 2>/dev/null &&
+    exec {_finish_fd}<>"/dev/tcp/127.0.0.1/$_dispatch_guard_port"; then
+    printf 'finish\n' >&"$_finish_fd"
+    IFS= read -r -t 60 -u "$_finish_fd" _finish_answer || true
+    exec {_finish_fd}>&-
+  fi
+  [[ -n "$_finish_answer" ]] || kill -TERM "$_dispatch_guard_server" 2>/dev/null || true
+  wait "$_dispatch_guard_server" || _finish_status=$?
+  _dispatch_guard_server=""
+  case "$_finish_answer" in
+    ok$'\t'*) return "$_finish_status" ;;
+    error$'\t'*) printf 'replay load guard: %s\n' "${_finish_answer#error$'\t'}" >&2 ;;
+    *) printf 'replay load guard: no answer to finish; it exited %d\n' "$_finish_status" >&2 ;;
+  esac
+  return 1
 }
 
-# dispatch_requests_log FILE has every GET a caller without the load guard sends written to FILE,
-# one line each, "<time>\t<status>\t<seconds>\t<path>", the columns the guard's own log of its
-# attempts holds, so dispatch_requests_measure reads either. A GET curl retried is one line.
+# dispatch_requests_log FILE has every GET written to FILE, one line each,
+# "<time>\t<status>\t<seconds>\t<path>", appended to what it holds: by the guard, one line for each
+# attempt, where it is open, and else here, one line for each GET, which curl may have retried.
 dispatch_requests_log() {
   _dispatch_requests_log="$1"
-  : >"$_dispatch_requests_log"
+  : >>"$_dispatch_requests_log"
 }
 
-# dispatch_requests_measure prints how many requests were made and their median time in seconds,
-# "<count> <median>" (the median null where none was made), from the guard's log where it was
-# opened and else from dispatch_requests_log's.
+# dispatch_requests_measure prints how many requests dispatch_requests_log's file holds and their
+# median time in seconds, "<count> <median>" (the median null where it holds none).
 dispatch_requests_measure() {
-  local log="$_dispatch_requests_log"
-  [[ -z "$_dispatch_guard_dir" ]] || log="$_dispatch_guard_dir/requests.tsv"
-  LC_ALL=C sort -t $'\t' -k3,3g "$log" | LC_ALL=C awk -F'\t' '{ seconds[NR] = $3 }
+  LC_ALL=C sort -t $'\t' -k3,3g "$_dispatch_requests_log" | LC_ALL=C awk -F'\t' '{ seconds[NR] = $3 }
     END {
       if (NR == 0) print 0, "null"
       else if (NR % 2) printf "%d %.6f\n", NR, seconds[(NR + 1) / 2]
@@ -84,17 +126,41 @@ dispatch_requests_measure() {
 # Every non-2xx is named on stderr. A 404 returns 4 and every other status returns 1, because a
 # caller reading an issue to find out whether it exists expects a 404 and counts it itself, while
 # a caller that expects none still stops on it: both returns are nonzero under `set -e` and
-# `pipefail`.
+# `pipefail`. A request the guard refuses returns 1 too, with the guard's reason.
 #
 # An optional second argument names a variable that receives the HTTP status. It stays empty if
 # curl fails, since the response file can still hold an earlier request's body.
 get() {
   local _get_status _get_answer
   if (($# > 1)); then printf -v "$2" '%s' ''; fi
-  if [[ -n "$_dispatch_guard_dir" ]]; then
-    _get_status="$(python3 "$_dispatch_guard_helper" get "$_dispatch_guard_dir" "$1" \
-      -H "@$_dispatch_export_auth" -o "$workdir/body" "${base}$1" \
-      3>&"$_dispatch_guard_log_fd")" || return 1
+  if [[ -n "$_dispatch_guard_port" ]]; then
+    # A request is one line, so a tab or a newline in a path would put the answers out of step.
+    if [[ "$1" == *[$'\t\n']* ]]; then
+      printf 'GET %q: a path holds no tab and no newline\n' "$1" >&2
+      return 1
+    fi
+    # Each process opens its own connection to the guard the first time it sends a request, so a
+    # worker's subshell never reads an answer its parent's request is owed.
+    if [[ "$_dispatch_guard_pid" != "$BASHPID" ]]; then
+      [[ -z "$_dispatch_guard_fd" ]] || exec {_dispatch_guard_fd}>&-
+      _dispatch_guard_fd=""
+      exec {_dispatch_guard_fd}<>"/dev/tcp/127.0.0.1/$_dispatch_guard_port" || return 1
+      _dispatch_guard_pid="$BASHPID"
+    fi
+    _get_answer=""
+    printf 'get\t%s\t%s\n' "$1" "$workdir/body" >&"$_dispatch_guard_fd"
+    IFS= read -r -u "$_dispatch_guard_fd" _get_answer || true
+    case "$_get_answer" in
+      [0-9][0-9][0-9]) _get_status="$_get_answer" ;;
+      error$'\t'*)
+        printf 'replay load guard: %s\n' "${_get_answer#error$'\t'}" >&2
+        return 1
+        ;;
+      *)
+        printf 'replay load guard: no answer to GET %s\n' "$1" >&2
+        return 1
+        ;;
+    esac
   else
     _get_answer="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
       --retry-connrefused --max-time 120 \

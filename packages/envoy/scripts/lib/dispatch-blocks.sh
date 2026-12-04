@@ -178,10 +178,12 @@ read_version_text() {
 # of the version read checked against its own digest (its sha256), and leaves that read in
 # $workdir/version.json.
 stored_version() {
+  local sum
   get "/artifacts/$(uri "$id")/versions/$number" >"$workdir/version.json"
   jq -ej '.markdown | select(type == "string")' "$workdir/version.json" >"$1" ||
     fail "version $number of $ref does not hold a markdown string"
-  [[ "$(blocks sha256 "$1")" == "$(jq -r .sha256 "$workdir/version.json")" ]] ||
+  sum="$(sha256sum <"$1")"
+  [[ "${sum%% *}" == "$(jq -r .sha256 "$workdir/version.json")" ]] ||
     fail "version $number of $ref does not match its own sha256"
 }
 
