@@ -596,10 +596,13 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
     // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written.
+    // the read mark is written. The threads that still wait are read here, and not at the row's
+    // start: Conversation, opened at each width above, marks read each thread whose newest reply
+    // stood on the screen for a second (`outline-thread-read.tsx`), and opening a thread already
+    // read sends no mark to wait for (Job e2e-rows-cg847 at cbe49f5b: two such marks before it).
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
-    for (const row of waiting.rows) {
+    for (const row of (await waitingPages(key, seed.project)).rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
       const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);

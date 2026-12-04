@@ -553,13 +553,6 @@ export function controlTargets(
           for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
             if (seen.has(control)) continue;
             seen.add(control);
-            // The heading line's press while the next group's first line pushes the line up under
-            // the view row (part 5, `headingAt`): the line is leaving the screen, its box moved
-            // up by a transform and its top clipped by the row it hangs from, so the top of its
-            // 44 px square stands over the row and no hit area of the press is the page's to give
-            // there. Read at rest, with no push, it is a control like any other.
-            const line = control.closest<HTMLElement>("[data-heading-line]");
-            if (line !== null && line.style.transform !== "") continue;
             // A link that stands on its own is a target in its own right wherever it stands: in
             // a chart row opened in place, which is a line of a list, the statements it serves
             // are links of their own (part 4's last row), and not the line's second target.
@@ -580,6 +573,25 @@ export function controlTargets(
                 requestAnimationFrame(() => drawn.resolve());
                 await drawn.promise;
               }
+            }
+            // The heading line's press while the next group's first line pushes the line up under
+            // the view row (part 5, `headingAt`): the line is leaving the screen, its box moved
+            // up by a transform and its top clipped by the row it hangs from, so the top of its
+            // 44 px square stands over the row and no hit area of the press is the page's to give
+            // there. Read at rest, with no push, it is a control like any other. The push is read
+            // here, after the scroll, and not before it: the line reads the heads' places in the
+            // frame after a scroll and draws its push in a render after that, so the scroll this
+            // read made can start a push the line did not have before it. At 1280×800 by touch a
+            // push read before the scroll let A1 read the press 3 px under the view row (Job
+            // e2e-rows-6dvtc at cbe49f5b).
+            const line = control.closest<HTMLElement>("[data-heading-line]");
+            if (line !== null) {
+              for (let frame = 0; frame < 2; frame += 1) {
+                const drawn = Promise.withResolvers<void>();
+                requestAnimationFrame(() => drawn.resolve());
+                await drawn.promise;
+              }
+              if (!line.isConnected || line.style.transform !== "") continue;
             }
             const box = control.getBoundingClientRect();
             if (box.width === 0 || box.height === 0) continue;
