@@ -664,9 +664,11 @@ type inventoryLists struct {
 // conflict, and names every problem of the inventory, each once: each claim conflict with both of
 // its notes; each package of the walk that no module holds; each package of a wire family that
 // neither its own module nor dispatch-lib claims; each directory and Go file that the lint cannot
-// read, test files among them; each outside path that is held and shared, or neither; and each Go
-// file of internal/cistore and internal/contracts that is a module's file claim and in the shared
-// list, or neither. It returns the set for its caller's OrderProblems.
+// read, test files among them; a shared-packages.txt that cannot be read, and each of its lines
+// that has no tab and reason, an empty path or no reason, or a path that is listed more than once,
+// does not exist or cannot be read; each outside path that is held and shared, or neither; and
+// each Go file of internal/cistore and internal/contracts that is a module's file claim and in the
+// shared list, or neither. It returns the set for its caller's OrderProblems.
 func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []Problem) {
 	t.Helper()
 	model, err := readArchitectureNotes(repo)
@@ -757,36 +759,34 @@ func sharedPackages(repo fs.FS) (map[string]bool, []Problem) {
 	if err != nil {
 		return shared, []Problem{{sharedPackagesFile, fmt.Sprintf("%s: %v", sharedPackagesFile, err)}}
 	}
-	if len(data) == 0 {
-		return shared, nil
-	}
 	var problems []Problem
-	text := strings.TrimSuffix(string(data), "\n")
-	for i, raw := range strings.Split(text, "\n") {
-		lineNum := i + 1
-		line := strings.TrimSuffix(raw, "\r")
+	lineNum := 0
+	for raw := range strings.Lines(string(data)) {
+		lineNum++
+		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+		at := fmt.Sprintf("%s:%d", sharedPackagesFile, lineNum)
 		p, reason, ok := strings.Cut(line, "\t")
 		if !ok {
-			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s:%d: %q has no tab and reason", sharedPackagesFile, lineNum, line)})
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s: %q has no tab and reason", at, line)})
 			continue
 		}
 		if strings.TrimSpace(p) == "" {
-			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s:%d: empty path in %q", sharedPackagesFile, lineNum, line)})
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s: empty path in %q", at, line)})
 			continue
 		}
 		if strings.TrimSpace(reason) == "" {
-			problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s has no reason", sharedPackagesFile, lineNum, p)})
+			problems = append(problems, Problem{p, fmt.Sprintf("%s: %s has no reason", at, p)})
 			continue
 		}
 		if shared[p] {
-			problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s is listed more than once", sharedPackagesFile, lineNum, p)})
+			problems = append(problems, Problem{p, fmt.Sprintf("%s: %s is listed more than once", at, p)})
 			continue
 		}
 		if _, err := fs.Stat(repo, p); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s does not exist", sharedPackagesFile, lineNum, p)})
+				problems = append(problems, Problem{p, fmt.Sprintf("%s: %s does not exist", at, p)})
 			} else {
-				problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s: %v", sharedPackagesFile, lineNum, p, err)})
+				problems = append(problems, Problem{p, fmt.Sprintf("%s: %s: %v", at, p, err)})
 			}
 			continue
 		}

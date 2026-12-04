@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"gopkg.in/yaml.v3"
 )
 
@@ -38,19 +39,17 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parents := map[string]string{}
-	prose := map[string]string{}
+	byID := map[string]notes.Component{}
 	for _, note := range model.Components {
-		parents[note.ID] = note.Parent
-		prose[note.ID] = note.Prose
+		byID[note.ID] = note
 	}
 	var problems []string
 	for _, id := range moduleNoteIDs {
-		switch parent, ok := parents[id]; {
+		switch note, ok := byID[id]; {
 		case !ok:
 			problems = append(problems, "the module note "+id+".md is absent")
-		case parent != "dispatch-server":
-			problems = append(problems, id+".md has the parent "+parent+", not dispatch-server")
+		case note.Parent != "dispatch-server":
+			problems = append(problems, id+".md has the parent "+note.Parent+", not dispatch-server")
 		default:
 			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
 			if err != nil {
@@ -61,7 +60,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 					problems = append(problems, id+".md sets the key "+key+"; a module note uses only title, parent, depends_on and paths")
 				}
 			}
-			if strings.TrimSpace(prose[id]) != "" {
+			if strings.TrimSpace(note.Prose) != "" {
 				problems = append(problems, id+".md has a body; a module note has front matter only")
 			}
 		}
@@ -72,11 +71,11 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(notesUnderModules)) {
-		switch parent, ok := parents[id]; {
+		switch note, ok := byID[id]; {
 		case !ok:
 			problems = append(problems, id+".md is absent")
-		case parent != notesUnderModules[id]:
-			problems = append(problems, id+".md has the parent "+parent+", not "+notesUnderModules[id])
+		case note.Parent != notesUnderModules[id]:
+			problems = append(problems, id+".md has the parent "+note.Parent+", not "+notesUnderModules[id])
 		}
 	}
 	if len(problems) > 0 {
@@ -247,7 +246,7 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 // OrderProblems refuses.
 func claimRulesOfTheOrder(t *testing.T) {
 	api := dispatchDir + "/api"
-	notes := func(apiClaims []string, gammaClaims ...string) map[string]string {
+	noteFiles := func(apiClaims []string, gammaClaims ...string) map[string]string {
 		files := map[string]string{
 			ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
 			ArchitectureDir + "/dispatch-api.md":    noteText("dispatch-server", nil, append([]string{api}, apiClaims...)...),
@@ -260,7 +259,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 	}
 
 	t.Run("a package that holds a file claim of another module is the directory's module", func(t *testing.T) {
-		files := notes(nil, api+"/claimed.go")
+		files := noteFiles(nil, api+"/claimed.go")
 		files[api+"/claimed.go"] = "package api\n"
 		set := loadFixture(t, files)
 		if got := set.PackageModule(api); got != "api" {
@@ -272,14 +271,14 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 
 	t.Run("a claim of an absent path that holds ** is an OrderProblems line", func(t *testing.T) {
-		problems := loadFixture(t, notes([]string{api + "/zz**.go"})).OrderProblems()
+		problems := loadFixture(t, noteFiles([]string{api + "/zz**.go"})).OrderProblems()
 		if !hasProblem(problems, api+"/zz**.go", "holds **") {
 			t.Errorf("OrderProblems() = %v, want the claim %s/zz**.go named", problems, api)
 		}
 	})
 
 	t.Run("a claim zz*.go is a glob that matches an existing zzone.go", func(t *testing.T) {
-		files := notes(nil, api+"/zz*.go")
+		files := noteFiles(nil, api+"/zz*.go")
 		files[api+"/zzone.go"] = "package api\n"
 		set := loadFixture(t, files)
 		for name, want := range map[string]string{api + "/zzone.go": "gamma", api + "/api.go": "api"} {
@@ -290,7 +289,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 
 	t.Run("an existing non-test file zz?.go is an OrderProblems line", func(t *testing.T) {
-		files := notes(nil)
+		files := noteFiles(nil)
 		files[api+"/zz?.go"] = "package api\n"
 		problems := loadFixture(t, files).OrderProblems()
 		if !hasProblem(problems, api+"/zz?.go", "holds * or ?") {
@@ -300,7 +299,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 
 	t.Run("a directory claim zz+dir is an OrderProblems line and a file claim zz+file.go is not", func(t *testing.T) {
 		dir := dispatchDir + "/zz+dir"
-		files := notes([]string{dir}, api+"/zz+file.go")
+		files := noteFiles([]string{dir}, api+"/zz+file.go")
 		files[dir+"/dir.go"] = "package dir\n"
 		files[api+"/zz+file.go"] = "package api\n"
 		problems := loadFixture(t, files).OrderProblems()
@@ -313,7 +312,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 
 	t.Run("a claim zz_{key}.go of an absent file is a literal claim that matches no file", func(t *testing.T) {
-		files := notes(nil, api+"/zz_{key}.go")
+		files := noteFiles(nil, api+"/zz_{key}.go")
 		files[api+"/zz_key.go"] = "package api\n"
 		set := loadFixture(t, files)
 		if problems := set.OrderProblems(); len(problems) > 0 {
