@@ -54,6 +54,7 @@ import {
   listIssues,
   seedAgentStreamConversations,
 } from "./api";
+import { evaluateWithBoxClip } from "./box-clip";
 import { expectTimeout } from "./expect-timeout";
 import {
   discardPending,
@@ -160,7 +161,7 @@ async function expectStuckInPlace(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          await page.evaluate(readFootEnds, FOOT_NAMES);
+          await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           problems = await page.evaluate(() => {
             const stuck = [
               ...(document.getElementById("main-content")?.querySelectorAll("*") ?? []),
@@ -816,7 +817,7 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
     await expect
       .poll(
         async () => {
-          const ends = await page.evaluate(readFootEnds, FOOT_NAMES);
+          const ends = await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES);
           const read = await page.evaluate(async ({ clearance, mark }) => {
             const once = () => {
               const column = document.querySelector<HTMLElement>(
@@ -900,7 +901,11 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
 /** Reads the code block of `CODE_SPEC` on `page` through the probe (`readSidewaysBox`). Where
  *  `toBanner`, scrolls the document first so the block's middle stands at the banner's. */
 function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
-  return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
+  return evaluateWithBoxClip(page, readSidewaysBox, {
+    after: AFTER_CODE,
+    code: CODE_LINES[0],
+    toBanner,
+  });
 }
 
 // Two steps, each read as a settled state.
@@ -950,7 +955,8 @@ test("a float over a sticky column leaves body without end room and the Navigati
             await readSideways(page, true);
             // At rest: the foot's layers, the document's height, the scroll and every mark hold
             // one state for half a second, and the block is read after that.
-            rest = (await page.evaluate(sampleFootRest, { ms: 500, names: FOOT_NAMES })).length;
+            rest = (await evaluateWithBoxClip(page, sampleFootRest, { ms: 500, names: FOOT_NAMES }))
+              .length;
             shown = await readSideways(page, false);
             return { ...shown, rest };
           },
@@ -1437,7 +1443,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
     }
   }, PENDING_CHANGES);
   await expect
-    .poll(async () => (await page.evaluate(readFootElements)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootElements)).problems, {
       message: `pending-list ${at}: each control a fixed box lies over is covered, and no other`,
     })
     .toEqual([
@@ -1449,7 +1455,7 @@ test("a list that scrolls inside Pending changes is not read against the floats,
   // The second control: a tall `main`, read at the end of the document's scroll.
   await page.setContent(ownScrollerPage(true));
   await expect
-    .poll(async () => (await page.evaluate(readFootEnds, FOOT_NAMES)).problems, {
+    .poll(async () => (await evaluateWithBoxClip(page, readFootEnds, FOOT_NAMES)).problems, {
       message: `pending-list ${at}: the last paragraph of a tall main is the one cover`,
     })
     .toEqual({
