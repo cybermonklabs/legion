@@ -33,6 +33,31 @@ export function layRowsOut(rowSelector: string, first: number): () => void {
   return () => rect.mockRestore();
 }
 
+/** Lays rows out as `layRowsOut` does, and moves them by each vertical `window.scrollBy`, which
+ *  the page asks for as (0, dy) through readers-place.ts's `moveTheBox`. `scrolls` gives each
+ *  call's arguments as a plain array; `restore` restores the scroll method, then the row boxes. */
+export function layRowsOutWithScroll(
+  rowSelector: string,
+  initialFirst: number
+): { restore: () => void; scrolls: () => unknown[][] } {
+  let first = initialFirst;
+  let laidOut = layRowsOut(rowSelector, first);
+  const scroll = spyOn(window, "scrollBy").mockImplementation(
+    (_x?: number | ScrollToOptions, y?: number) => {
+      first += (y ?? 0) / ROW_PX;
+      laidOut();
+      laidOut = layRowsOut(rowSelector, first);
+    }
+  );
+  return {
+    restore: () => {
+      scroll.mockRestore();
+      laidOut();
+    },
+    scrolls: () => scroll.mock.calls.map((call): unknown[] => [...call]),
+  };
+}
+
 /** Draws `chrome` over the window's top `px`, as a list's sticky head is drawn over the rows that
  *  scroll under it, for `document.elementFromPoint`, which happy-dom answers with no element. A
  *  point above `px` names `chrome`; when `below` is given, a point at or past `below.at` names
