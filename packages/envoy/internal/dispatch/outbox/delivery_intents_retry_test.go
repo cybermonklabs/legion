@@ -182,8 +182,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 		rig := newRelayRig(t, listener, true)
 		timers := clocktest.New(time.Time{})
 		_, atRest := rig.runRelay(t, timers)
-		message := createdID(t, "the message to "+session, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
-			map[string]any{"body": "s-retry, a message retried beside its first attempt.", "delivery": "steer"}))
+		message := rig.directMessage(t, session, "s-retry, a message retried beside its first attempt.")
 		first := requireCommittedIntents(t, rig.database, message, 1)[0]
 		if key := message + ":steer"; first.DedupeID != key {
 			t.Fatalf("the message's intent carries the dedupe id %q, want the attempt's own key %q (plan v9, D2)", first.DedupeID, key)

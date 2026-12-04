@@ -2,9 +2,7 @@ package outbox
 
 import (
 	"fmt"
-	"net/http"
-	"slices"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,29 +31,17 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	messages := make([]string, 2)
 	intents := make([]model.DeliveryIntent, len(messages))
 	for index := range intents {
-		messages[index] = createdID(t, fmt.Sprintf("the message %d to %s", index+1, session),
-			dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
-				map[string]any{"body": fmt.Sprintf("s-behind, direct message %d.", index+1), "delivery": "steer"}))
+		messages[index] = rig.directMessage(t, session, fmt.Sprintf("s-behind, direct message %d.", index+1))
 		intents[index] = requireCommittedIntents(t, rig.database, messages[index], 1)[0]
 	}
 	timers := clocktest.New(time.Time{})
 	// Each pass that ends with an intent backed off arms its timer to that back-off
 	// (nextIntentPass), which is how the test reads that a pass has ended. The outbox is built
 	// here rather than through the rig, so the seam is set before Run starts.
-	var armsMu sync.Mutex
-	arms := 0
-	armed := func() int {
-		armsMu.Lock()
-		defer armsMu.Unlock()
-		return arms
-	}
+	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) {
-		armsMu.Lock()
-		defer armsMu.Unlock()
-		arms++
-	}
+	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, intents[0].ID, 1)
@@ -76,10 +62,10 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	// The pass that relayed the first intent has ended, and with it every relay it started. One
 	// pass more is woken then, and read as ended once it armed its timer: the passes of one outbox
 	// run one at a time, so it began after the first intent was backed off.
-	waitFor(t, "the pass that backed the first message's intent off to end", func() bool { return armed() > 0 })
-	passes := armed()
+	waitFor(t, "the pass that backed the first message's intent off to end", func() bool { return arms.Load() > 0 })
+	passes := arms.Load()
 	outbox.signalIntents()
-	waitFor(t, "the pass the wake ran to end", func() bool { return armed() > passes })
+	waitFor(t, "the pass the wake ran to end", func() bool { return arms.Load() > passes })
 	if first := intentByID(t, rig.database, intents[0].ID); first.State != model.IntentPending || first.NextAttemptAt == nil {
 		t.Fatalf("the first message's intent reads %+v after the pass, want it still pending and backed off", first)
 	}
@@ -102,14 +88,5 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 		}
 		return true
 	})
-	want := make([]string, len(intents))
-	for index, intent := range intents {
-		if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
-			t.Fatalf("message %d's intent settled as %+v, want sent", index+1, settled)
-		}
-		want[index] = sendOf(intent.DedupeID)
-	}
-	if got := sendsOnLane(listener.lanes.of(session)); !slices.Equal(got, want) {
-		t.Fatalf("%s's subject holds the sends %v, want %v: the two, in the order of their writes, each once", session, got, want)
-	}
+	rig.requireSentInOrder(t, session, intents)
 }

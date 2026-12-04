@@ -57,7 +57,12 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	// A write of this build: the comment commits its mention's intent, the batch publishes the
 	// event and the pass is woken by both.
 	comment := rig.mention(t, "A mention of this build, which leaves no attempt to adopt.", nil, "session:"+session)
-	intents := requireCommittedIntents(t, rig.database, comment, 1)
+	// The outbox runs already, so its relay may have settled the intent before this read: it is
+	// read as it is, not required pending (requireCommittedIntents).
+	intents := intentsOfPost(t, rig.database, comment)
+	if len(intents) != 1 {
+		t.Fatalf("the mention committed %d delivery intents (%+v), want 1", len(intents), intents)
+	}
 	awaitIntentSettled(t, rig.database, intents[0].ID)
 	atRest("the holder resting once the mention had been sent")
 

@@ -182,6 +182,31 @@ func (rig *relayRig) mention(t *testing.T, body string, input map[string]any, ta
 	return createdID(t, "the comment "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", sent))
 }
 
+// directMessage posts alice's direct message of body to session, delivered steer, and answers
+// the message's id.
+func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
+	t.Helper()
+	return createdID(t, "the message "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
+		map[string]any{"body": body, "delivery": "steer"}))
+}
+
+// requireSentInOrder fails t unless each of intents settled sent and session's subject holds
+// their listener sends in the order of intents, each once (sendsOnLane).
+func (rig *relayRig) requireSentInOrder(t *testing.T, session string, intents []model.DeliveryIntent) {
+	t.Helper()
+	want := make([]string, len(intents))
+	for index, intent := range intents {
+		if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
+			t.Fatalf("intent %d settled as %+v, want sent", index+1, settled)
+		}
+		want[index] = sendOf(intent.DedupeID)
+	}
+	if got := sendsOnLane(rig.listener.lanes.of(session)); !slices.Equal(got, want) {
+		t.Fatalf("%s's subject holds the sends %v, want %v: the %d, in the order of their writes, each once",
+			session, got, want, len(intents))
+	}
+}
+
 // dispatchAs serves alice's request of method on path with body as JSON through handler, as a
 // person's browser sends it, and answers the response.
 func dispatchAs(t *testing.T, handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -492,6 +517,18 @@ func countOfCopies(lane []subjectCopy, what string) int {
 		}
 	}
 	return count
+}
+
+// sendsOnLane is what lane holds of the listener's sends (sendOf), in the order they were stored,
+// leaving out every event copy the outbox published there.
+func sendsOnLane(lane []subjectCopy) []string {
+	var sends []string
+	for _, stored := range lane {
+		if strings.HasPrefix(stored.what, sendOf("")) {
+			sends = append(sends, stored.what)
+		}
+	}
+	return sends
 }
 
 // lanePublisher is the outbox's NATS client as a stream that captures what NATS's does and
@@ -840,10 +877,7 @@ func (l *standInListener) hold(t *testing.T, idempotencyKey string) (release fun
 func (l *standInListener) gateOf(idempotencyKey string) <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if gate, held := l.held[idempotencyKey]; held {
-		return gate
-	}
-	return nil
+	return l.held[idempotencyKey]
 }
 
 // answer sets how the stand-in answers every send to session from now on.

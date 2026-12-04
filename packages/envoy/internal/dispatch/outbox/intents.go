@@ -217,11 +217,11 @@ type eventIntent struct {
 }
 
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
-// checks the hold's deadline first, runs Deps.Intents.Relay in a goroutine answering on a
-// buffered channel (as roleForward.forward does), with turn - the intent's turn on its chain
-// (model.SendTurn), nil where no turn applies - on Relay's context, invokes afterIntentSend from
-// the fence callback (after the listener answered and before the settle writes), and invokes
-// afterIntentSettle once Relay returns a settled outcome and before recordBatch runs. Every path
+// checks the hold's deadline first, then relays the intent with turn - its turn on its chain
+// (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
+// buffered channel (as roleForward.forward does). afterIntentSend fires from the fence callback
+// (after the listener answered and before the settle writes), and afterIntentSettle once Relay
+// returns a settled outcome, before the answer is sent and so before recordBatch runs. Every path
 // that runs no Relay releases turn as not sent, so the intents behind it on its chain send
 // nothing; a relay its turn stopped (model.ErrSendTurnStopped) made no send, and answers the
 // retryable failure an intent that did not settle answers.
@@ -248,12 +248,7 @@ func relayIntentDestination(
 			answer <- bus.ErrWindowDeadline
 			return
 		}
-		// Give each concurrent intent goroutine its own transaction-tracking mark so two intents
-		// settling side by side in the same batch, on two chains or on one, never trip
-		// ErrNestedAcquire.
-		workerCtx := model.WithSendTurn(store.ForConcurrentWorker(ctx), turn)
-		outcome, err := deps.Intents.Relay(workerCtx, intent, intentFence(deps, holder, intent))
-		releaseTurn(turn, outcome, err)
+		outcome, err := relayWithTurn(ctx, deps, holder, intent, turn)
 		if err != nil {
 			switch {
 			case errors.Is(err, errIntentFenced):
@@ -266,9 +261,6 @@ func relayIntentDestination(
 			return
 		}
 		if outcome.Settled {
-			if deps.afterIntentSettle != nil {
-				deps.afterIntentSettle(intent)
-			}
 			answer <- nil
 			return
 		}
@@ -283,13 +275,27 @@ func relayIntentDestination(
 	return answer
 }
 
-// releaseTurn releases turn once Relay returned outcome and err, as the relay's own release does
-// (api's relayIntent): as sent where it settled the intent, as not sent otherwise. Where Relay
-// reached the API's relay, that relay released the turn already and this does nothing; it is for
-// a Relay that returned without reaching it - cmd/dispatch's, before the API server registered -
-// whose turn would otherwise hold every relay behind it until its context ends.
-func releaseTurn(turn *model.SendTurn, outcome model.IntentOutcome, err error) {
-	turn.Release(err == nil && outcome.Settled)
+// relayWithTurn runs deps.Intents.Relay for intent, with the fence of holder's hold (intentFence)
+// and, on Relay's context, turn - the intent's turn on its chain or lane (model.SendTurn) - and a
+// transaction-tracking mark of its own (store.ForConcurrentWorker), so relays settling side by
+// side, on two chains or on one, never trip ErrNestedAcquire. Once Relay returns it releases turn:
+// as sent where Relay settled the intent, as not sent otherwise, which stops every turn behind
+// it. A relay that sent hands its turn on itself before its settle (api's relayIntent), and this
+// release then does nothing; every other turn is released here, a Relay's that returned without
+// reaching the API's relay among them - cmd/dispatch's, before the API server registered - whose
+// turn would otherwise hold every relay behind it until its context ends. It then fires
+// afterIntentSettle, when set, for a settled intent, before its caller answers.
+func relayWithTurn(
+	ctx context.Context, deps Deps, holder uuid.UUID, intent model.DeliveryIntent, turn *model.SendTurn,
+) (model.IntentOutcome, error) {
+	relayCtx := model.WithSendTurn(store.ForConcurrentWorker(ctx), turn)
+	outcome, err := deps.Intents.Relay(relayCtx, intent, intentFence(deps, holder, intent))
+	settled := err == nil && outcome.Settled
+	turn.Release(settled)
+	if settled && deps.afterIntentSettle != nil {
+		deps.afterIntentSettle(intent)
+	}
+	return outcome, err
 }
 
 // intentFence builds the settle-transaction fence passed to Deps.Intents.Relay: it fires
@@ -1019,10 +1025,10 @@ func (o *Outbox) relayDueIntents(
 // still due, and none of the lane's later intents while it waits out a back-off
 // (loadDuePassIntents, earlierBackedOffIntentSQL). An intent already relaying behind one that did
 // not settle is stopped by its turn before its send and leaves its intent pending, with no try
-// counted. The answers are read in the lane's order and each is counted as it was when the lane
-// relayed one intent at a time, a relay its turn stopped counting nothing, and every relay the
-// lane started has answered before it returns. deps carries the kill seams the relay's fence
-// fires.
+// counted. The answers are read in the lane's order: a settled intent sets settledAny, a relay
+// error or a failed copy-rule read sets failed, a refused fence or a passed deadline sets fenced,
+// and a relay its turn stopped counts nothing; every relay the lane started has answered before
+// it returns. deps carries the kill seams the relay's fence fires.
 func (o *Outbox) relayIntentLane(
 	ctx context.Context, hold fence, deps Deps, lane intentLane, relayOnly bool,
 ) (failed, fenced, settledAny bool) {
@@ -1110,20 +1116,13 @@ type laneAnswer struct {
 	err     error
 }
 
-// relayLaneIntent relays intent on a goroutine of its own, with turn, its turn on its lane, on
-// Relay's context and a transaction-tracking mark of its own (store.ForConcurrentWorker), so the
-// relays one lane runs side by side never trip ErrNestedAcquire; it fires afterIntentSettle once
-// the relay settled the intent, and answers on a buffered channel, which relayIntentLane reads in
-// the lane's order.
+// relayLaneIntent relays intent with turn, its turn on its lane, on a goroutine of its own
+// (relayWithTurn), and answers on a buffered channel, which relayIntentLane reads in the lane's
+// order.
 func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.DeliveryIntent, turn *model.SendTurn) <-chan laneAnswer {
 	answer := make(chan laneAnswer, 1)
 	go func() {
-		relayCtx := model.WithSendTurn(store.ForConcurrentWorker(ctx), turn)
-		outcome, err := o.deps.Intents.Relay(relayCtx, intent, intentFence(deps, o.instance, intent))
-		releaseTurn(turn, outcome, err)
-		if err == nil && outcome.Settled && deps.afterIntentSettle != nil {
-			deps.afterIntentSettle(intent)
-		}
+		outcome, err := relayWithTurn(ctx, deps, o.instance, intent, turn)
 		answer <- laneAnswer{intent: intent, outcome: outcome, err: err}
 	}()
 	return answer

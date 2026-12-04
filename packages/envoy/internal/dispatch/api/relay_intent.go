@@ -46,22 +46,20 @@ const intentMaxRetryAge = 24 * time.Hour
 // transaction held, and hands it on once the listener answered a send it will not try again,
 // before its settle, so the chain's sends go one after another while the rest of each relay
 // overlaps them: its claim, its post's load, its resolve and its prepare before its turn, and its
-// settle after it. A relay its turn stops takes back the session its prepare pinned or the
-// resolution it recorded on the attempt (unpinStoppedMessageIntent,
+// settle after it. Every other release is the outbox's, once relayIntent returns (relayWithTurn
+// in internal/dispatch/outbox): settled with no send of its own (a deleted post, an attempt
+// already settled, a superseded mode, a lost claim), the turn is handed on; retried, failed or
+// left to another sender, it stops every turn behind it, as the outbox holds the rest of a chain
+// behind a send that did not settle. A relay its turn stops takes back the session its prepare
+// pinned or the resolution it recorded on the attempt (unpinStoppedMessageIntent,
 // undoStoppedMentionResolution) and keeps its claim and the intent's first-try stamp, so its next
 // try reaches whom it would have reached had it never started.
 func (s *server) relayIntent(
 	ctx context.Context,
 	intent model.DeliveryIntent,
 	fence func(context.Context, pgx.Tx) error,
-) (outcome model.IntentOutcome, err error) {
+) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
-	// Every relay releases its turn as it returns: settled, with a send or with none (a deleted
-	// post, an attempt already settled, a superseded mode, a lost claim), it hands the turn on;
-	// retried, failed or left to another sender, it stops every turn behind it, as the outbox
-	// holds the rest of a chain behind a send that did not settle.
-	turn := model.SendTurnOf(ctx)
-	defer func() { turn.Release(err == nil && outcome.Settled) }()
 	if intent.PostKind == model.IntentPostComment {
 		return s.relayCommentIntent(ctx, intent, fence)
 	}
@@ -363,20 +361,17 @@ func intentStateForOutcome(outcome sendOutcome) string {
 //     400, etc.): settled at once.
 //
 // now is the relay's clock (relayNow): the database's, which wrote first_tried_at and created_at,
-// unless a test replaced the server's.
+// unless a test replaced the server's. It is read for no outcome but those intentMayRetry passes.
 func (s *server) intentShouldRetry(
 	intent model.DeliveryIntent, attemptCreatedAt time.Time, outcome sendOutcome, now time.Time,
 ) bool {
-	if outcome.failure == "" {
+	if !intentMayRetry(outcome) {
 		return false
 	}
-	nextDelay := retry.Delay(intent.AttemptCount + 1)
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
-	if !retryableDeliveryFailure(outcome.failure) {
-		return false
-	}
+	nextDelay := retry.Delay(intent.AttemptCount + 1)
 	if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
 		window := cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow)
 		firstTried := now
@@ -387,6 +382,15 @@ func (s *server) intentShouldRetry(
 	}
 	// Transport failure: unreachable/outage, receipt timeout, maybe_stored, account token.
 	return now.Sub(intent.CreatedAt)+nextDelay <= intentMaxRetryAge
+}
+
+// intentMayRetry reports whether outcome is one intentShouldRetry may retry, and so the one kind
+// it reads now for: a send the listener refused for a role no session holds live
+// (sendOutcome.roleNotKept), or a failure a try may outlast (retryableDeliveryFailure). A send
+// that landed, and every failure the listener answered, settles at once, and the relay reads no
+// clock for it: in production relayNow is a round trip to the database.
+func intentMayRetry(outcome sendOutcome) bool {
+	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
 // recordIntentRetry records a retryable failure on delivery_intents (attempt_count, last_error,
@@ -525,12 +529,13 @@ func (s *server) relayCommentIntent(
 	// Wait for this intent's turn on its chain (model.SendTurn), with no transaction held: each
 	// intent before it has handed its turn on. A relay its turn stops puts back the resolution it
 	// recorded above, so its next try resolves the mention as if it had never started.
-	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
-		if errors.Is(err, model.ErrSendTurnStopped) {
-			if undoErr := s.undoStoppedMentionResolution(ctx, intent, attempt, recorded); undoErr != nil {
-				return model.IntentOutcome{}, undoErr
-			}
+	switch err := model.SendTurnOf(ctx).Await(ctx); {
+	case errors.Is(err, model.ErrSendTurnStopped):
+		if undoErr := s.undoStoppedMentionResolution(ctx, intent, attempt, recorded); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
 		}
+		return model.IntentOutcome{}, err
+	case err != nil:
 		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(ctx, target, target.Target, comment.Body, intent.DedupeID, nil, wanted, frame, false)
@@ -538,9 +543,9 @@ func (s *server) relayCommentIntent(
 	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
 	ctx = model.WithIntentSendAnswered(ctx)
 
-	// The clock is read only where the outcome may be retried: intentShouldRetry answers no for
-	// a send that landed, and in production relayNow is a round trip to the database.
-	if outcome.failure != "" {
+	// The clock is read only where the outcome may be retried (intentMayRetry): intentShouldRetry
+	// answers no for every other, and in production relayNow is a round trip to the database.
+	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
 		if err != nil {
 			return model.IntentOutcome{}, err
@@ -768,11 +773,18 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 // It writes only while the attempt is pending, still holds what the record wrote and carries the
 // intent's own claim - the one the record left, or the outbox's renewal of it while the relay
 // waited for its turn (intentClaimHeldHere) - read under the row's lock (lockCommentAttemptTx);
-// an attempt another sender took or settled meanwhile is left as it is. A failure is logged and
-// returned as the relay's error, the turn having stopped the intents behind it already.
+// an attempt another sender took or settled meanwhile is left as it is. A record that wrote back
+// what the claim read - a resumed attempt's, resolved from what its row holds - leaves nothing to
+// put back, and the undo writes nothing, as unpinStoppedMessageIntent writes nothing for an
+// attempt pinned before its relay. A failure is logged and returned as the relay's error, the
+// turn having stopped the intents behind it already.
 func (s *server) undoStoppedMentionResolution(
 	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
 ) error {
+	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
+		equalStringPointers(read.ResolveError, recorded.ResolveError) {
+		return nil
+	}
 	err := func() error {
 		tx, err := s.begin(ctx)
 		if err != nil {
@@ -915,12 +927,13 @@ func (s *server) relayMessageIntent(
 	// intent before it has handed its turn on. A relay its turn stops takes back the session its
 	// prepare pinned, so its next try reaches whom it would have reached had it never started: a
 	// role's holder at that try, not the holder this one found.
-	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
-		if errors.Is(err, model.ErrSendTurnStopped) {
-			if undoErr := s.unpinStoppedMessageIntent(ctx, intent, attempt.SessionID, pending); undoErr != nil {
-				return model.IntentOutcome{}, undoErr
-			}
+	switch err := model.SendTurnOf(ctx).Await(ctx); {
+	case errors.Is(err, model.ErrSendTurnStopped):
+		if undoErr := s.unpinStoppedMessageIntent(ctx, intent, attempt.SessionID, pending); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
 		}
+		return model.IntentOutcome{}, err
+	case err != nil:
 		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(
@@ -932,7 +945,7 @@ func (s *server) relayMessageIntent(
 	ctx = model.WithIntentSendAnswered(ctx)
 
 	// The clock is read only where the outcome may be retried (relayCommentIntent says why).
-	if outcome.failure != "" {
+	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
 		if err != nil {
 			return model.IntentOutcome{}, err
@@ -944,6 +957,7 @@ func (s *server) relayMessageIntent(
 	// A message to a session the listener has no record of, past the listener's take-over
 	// window, is queued by Dispatch itself through Deps.AgentPublisher, after re-checking the
 	// claim (Decision 1, queueForUnknownSession).
+	claimLost := false
 	if s.mayQueueForUnknownSession(message, pending, isConnectedOnly, outcome.failure) {
 		renewed, stillHeld, err := s.renewMessageIntentClaim(ctx, message, pending, intent.ID)
 		if err != nil {
@@ -953,11 +967,18 @@ func (s *server) relayMessageIntent(
 			pending = renewed
 			outcome = s.queueForUnknownSession(ctx, message, pending, intent.DedupeID, wanted, outcome.failure)
 		}
+		claimLost = !stillHeld
 	}
 
 	// The send, or the queue for a session the listener has no record of, is answered and not
-	// tried again: hand the turn on, so the next intent's send goes while this one settles.
-	model.SendTurnOf(ctx).Release(true)
+	// tried again: hand the turn on, so the next intent's send goes while this one settles. A
+	// queue the lost claim skipped reached nobody, and the message is another sender's to deliver
+	// now: handing the turn on here would let the next intent's send reach the session before it.
+	// Its turn is left to the outbox's release once the relay returns (relayWithTurn in
+	// internal/dispatch/outbox), as sent only where the settle below settled the intent.
+	if !claimLost {
+		model.SendTurnOf(ctx).Release(true)
+	}
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	return s.settleRelayIntent(ctx, relaySettleInput{
 		intent:        intent,

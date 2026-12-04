@@ -330,11 +330,12 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // of the batch is still sending: a chain waiting for a role forward's acknowledgement then holds
 // back its own owner's later events alone. An owner with a send that failed for the connection, one
 // with a send the hold's deadline fenced, one with a send the batch's stop left unmade or lost (a
-// refused send whose stand-in it left unmade among them), and every owner of a batch whose
-// context has ended wait for the batch's end instead, where the connection check below decides
-// what their sends came to: each of those is an owner an early settle would release or leave
-// unrecorded, so it is settled once, there. Whichever way an owner settles, every lane the read
-// took is given back before the batch returns.
+// refused send whose stand-in it left unmade among them), one with an intent's send launched ahead
+// whose relay has not answered yet (sendChains reads it before it returns), and every owner of a
+// batch whose context has ended wait for the batch's end instead, where the connection check below
+// decides what their sends came to: each of those is an owner an early settle would release or
+// leave unrecorded, so it is settled once, there. Whichever way an owner settles, every lane the
+// read took is given back before the batch returns.
 //
 // What an owner's own settle came to is the batch's too: its published events are counted, and
 // an event it released reports the batch blocked, so the scan stops after it (Outbox.scan,
@@ -455,20 +456,27 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
 	// finished, leaving to the batch's end every owner whose sends the connection, the hold's
-	// deadline or the batch's stop decides (publishBatch). What it writes is what the batch's
-	// final settle writes for the owners left to it, so what it came to reaches the batch's
-	// result the same way: its published events are counted, and a release of one of its events
-	// blocks the batch (releasedEarly), an event released here having moved no further than one
-	// released at the batch's end. Such an owner keeps its lane to the batch's end too, where
-	// the lanes go back with no wake: the scan stops after a blocked batch, and the wake an
-	// owner settled early gives would have it read the released events again at once.
+	// deadline or the batch's stop decides (publishBatch), and every owner with an intent's relay
+	// launched ahead whose answer is still unread (chainSend.launchedAhead). A chain held behind a
+	// send that did not settle stops such a relay before its listener send, but the relay may still
+	// be claiming, resolving, preparing or taking back what it wrote: a batch that read the owner
+	// once its lane went back could relay the same pending intent beside it, both carrying the
+	// intent's own claim, and the stale relay's undo could clear what the new one wrote. sendChains
+	// reads every such answer before it returns, and the batch's end settles the owner after it.
+	// What it writes is what the batch's final settle writes for the owners left to it, so what it
+	// came to reaches the batch's result the same way: its published events are counted, and a
+	// release of one of its events blocks the batch (releasedEarly), an event released here having
+	// moved no further than one released at the batch's end. Such an owner keeps its lane to the
+	// batch's end too, where the lanes go back with no wake: the scan stops after a blocked batch,
+	// and the wake an owner settled early gives would have it read the released events again at
+	// once.
 	settleOwner := func(owner string) {
 		if ctx.Err() != nil {
 			return
 		}
 		for _, event := range byOwner[owner] {
 			for _, send := range event.sends {
-				if send.connection || send.fenced || send.state == unsent || send.state == lost {
+				if send.connection || send.fenced || send.state == unsent || send.state == lost || send.launchedAhead {
 					return
 				}
 			}

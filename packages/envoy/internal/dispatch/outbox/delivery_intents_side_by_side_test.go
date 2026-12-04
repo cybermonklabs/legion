@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -39,9 +38,7 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 		{
 			name: "direct messages, which the intent pass relays on the session's lane",
 			post: func(t *testing.T, rig *relayRig, number int) string {
-				return createdID(t, fmt.Sprintf("the message %d to %s", number, session),
-					dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
-						map[string]any{"body": fmt.Sprintf("s-side, direct message %d.", number), "delivery": "steer"}))
+				return rig.directMessage(t, session, fmt.Sprintf("s-side, direct message %d.", number))
 			},
 		},
 		{
@@ -93,18 +90,10 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 			}
 
 			release()
-			for index, intent := range intents {
-				if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentSent {
-					t.Fatalf("intent %d settled as %+v, want sent", index+1, settled)
-				}
+			for _, intent := range intents {
+				awaitIntentSettled(t, rig.database, intent.ID)
 			}
-			want := make([]string, len(intents))
-			for index, intent := range intents {
-				want[index] = sendOf(intent.DedupeID)
-			}
-			if got := sendsOnLane(listener.lanes.of(session)); !slices.Equal(got, want) {
-				t.Fatalf("%s's subject holds the sends %v, want %v: the six, in the order of their writes, each once", session, got, want)
-			}
+			rig.requireSentInOrder(t, session, intents)
 		})
 	}
 }
@@ -211,16 +200,7 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 				}
 				return true
 			})
-			want := make([]string, len(intents))
-			for index, intent := range intents {
-				if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
-					t.Fatalf("post %d's intent settled as %+v, want sent", index+1, settled)
-				}
-				want[index] = sendOf(intent.DedupeID)
-			}
-			if got := sendsOnLane(listener.lanes.of(session)); !slices.Equal(got, want) {
-				t.Fatalf("%s's subject holds the sends %v, want %v: the three, in order, each once", session, got, want)
-			}
+			rig.requireSentInOrder(t, session, intents)
 		})
 	}
 }
@@ -321,16 +301,4 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	if got, want := sendsOnLane(listener.lanes.of(session)), []string{sendOf(intents[0].DedupeID)}; !slices.Equal(got, want) {
 		t.Fatalf("%s's subject holds the sends %v, want %v: message 1's, once", session, got, want)
 	}
-}
-
-// sendsOnLane is what lane holds of the listener's sends (sendOf), in the order they were stored,
-// leaving out every event copy the outbox published there.
-func sendsOnLane(lane []subjectCopy) []string {
-	var sends []string
-	for _, stored := range lane {
-		if strings.HasPrefix(stored.what, sendOf("")) {
-			sends = append(sends, stored.what)
-		}
-	}
-	return sends
 }
