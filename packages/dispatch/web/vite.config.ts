@@ -11,6 +11,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { contractsFreshPlugin } from "../../contracts/scripts/contracts-stamp";
 import { precompressAssets } from "./src/precompressed-assets";
 
 /**
@@ -117,7 +118,15 @@ const precompressedAssets: Plugin = {
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, precompressedAssets],
+  plugins: [
+    // Fails the build before it reads a module when packages/contracts/generated is missing or
+    // stale, naming `bun run contracts` and each path that differs (docs/contracts.md).
+    contractsFreshPlugin(fileURLToPath(new URL("../../..", import.meta.url))),
+    react(),
+    tailwindcss(),
+    notices.page,
+    precompressedAssets,
+  ],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },

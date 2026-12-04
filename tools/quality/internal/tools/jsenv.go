@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -81,10 +82,31 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGeneratedAPI is the file the root package.json's postinstall generates
+// prepareJSGeneratedAPI is the file an older tree's root package.json postinstall generates
 // (packages/contracts/scripts/gen-api.ts) and deletes when that generation fails, so that every type
-// check that reads the Dispatch API types fails naming it.
-const prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
+// check that reads the Dispatch API types fails naming it. A tree whose root package.json has the
+// `contracts` script generates nothing on install: `bun run contracts` writes every generated file
+// and then prepareJSStamp.
+const (
+	prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
+	prepareJSStamp        = "packages/contracts/generated/stamp.json"
+)
+
+// rootHasContractsScript reports whether the package.json at root names a `contracts` script.
+func rootHasContractsScript(root string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(root, "package.json"))
+	if err != nil {
+		return false, err
+	}
+	var manifest struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return false, &run.Unreadable{Reason: fmt.Sprintf("the package.json in %s is not JSON: %v", root, err)}
+	}
+	_, ok := manifest.Scripts["contracts"]
+	return ok, nil
+}
 
 // prepareJSRoot is the state of one root's preparation: done once its answer is known.
 type prepareJSRoot struct {
@@ -107,8 +129,10 @@ func jsPackageAt(root string) bool {
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile`; then, where packages/contracts/package.json exists, the check that the
-// install's postinstall left packages/contracts/src/dispatch-api.generated.ts, and `bun run --cwd
+// --frozen-lockfile`; then, where packages/contracts/package.json exists, the generated files: in a
+// tree whose root package.json has the `contracts` script, `bun run contracts` and the check that
+// it wrote packages/contracts/generated/stamp.json, and in an older tree, the check that the
+// install's postinstall left packages/contracts/src/dispatch-api.generated.ts; then `bun run --cwd
 // packages/contracts build`. A failed step is *run.Unreadable. Every later call for the root returns
 // the first call's answer, but a call that its context ended is run again by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
@@ -146,7 +170,22 @@ func prepareJSRun(ctx context.Context, root string) error {
 		}
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
+	contracts, err := rootHasContractsScript(root)
+	if err != nil {
+		return err
+	}
+	if contracts {
+		out, err = command(ctx, root, nil, "bun", "run", "contracts")
+		if err != nil {
+			return err
+		}
+		if out.Exit != 0 {
+			return &run.Unreadable{Reason: fmt.Sprintf("bun run contracts exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSStamp))); err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun run contracts in %s", prepareJSStamp, root)}
+		}
+	} else if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 	}
 	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")

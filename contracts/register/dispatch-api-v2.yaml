@@ -23,17 +23,17 @@ steps:
   - id: dispatch-api-v2-types
     kind: generator
     generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}
-    run: "bun packages/contracts/scripts/gen-api.ts --module v2 --document {out}/packages/contracts/schemas/dispatch-openapi-v2.json --out-root {out}"
+    run: "bun packages/contracts/scripts/gen-api.ts --module dispatch-api-v2 --document {out}/packages/contracts/schemas/dispatch-openapi-v2.json --out-root {out}"
     list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
     inputs:
       ts_closure: packages/contracts/scripts/gen-api.ts
       paths: [packages/contracts/schemas/dispatch-openapi-v2.json]
     outputs:
-      - path: packages/contracts/src/dispatch-api-v2.generated.ts
+      - path: packages/contracts/generated/dispatch-api-v2/types.ts
+      - path: packages/contracts/generated/dispatch-api-v2/index.ts
 writers:
   - {path: packages/envoy/cmd/dispatch, releases: [legion-envoy-v]}
 readers:
-  - {path: packages/contracts/src/dispatch-api-v2.ts, releases: []}
   - {path: docs/site/generators/dispatch-api.ts, releases: []}
   - {repository: deployment, path: .github/scripts, releases: []}
   - {repository: deployment, path: agent-analysis, releases: []}

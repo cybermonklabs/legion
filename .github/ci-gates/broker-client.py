@@ -1,5 +1,5 @@
 # The broker_client filter's gate: what job broker-client reads.
-GATE = gate("broker_client", "broker-client", reads=reads(
+GATE = gate("broker_client", "broker-client", runs=contract_runs(at("broker-client", CONTRACTS_WRITE)), reads=reads(
     ("packages/cipher-client/**", f"{at('broker-client', 'Typecheck the broker client')} and test in "
                                   "packages/cipher-client; its modules import one another, node:, bun:, the "
                                   "third-party packages its manifest names and @legion/contracts"),
@@ -13,5 +13,5 @@ GATE = gate("broker_client", "broker-client", reads=reads(
     (f"{ENVOY}/internal/cipherclient/testdata/renewal.json", "packages/cipher-client/src/__tests__/renewal.test.ts reads the Go package's renewal corpus by relative path (RENEWAL_CORPUS), which cipherclient's renewal test replays too, so both clients renew at the moment it names"),
     (f"{ENVOY}/internal/cipherclient/testdata/github-actions-token.json", "packages/cipher-client/src/__tests__/github-actions-identity.test.ts reads GitHub's answers as a real run captured them by relative path (FIXTURE) and serves them from its stub GitHub; the Go client's githubactions_test.go reads the same file"),
     (f"{ENVOY}/internal/cipherclient/testdata/machine-identities.json", "packages/cipher-client/src/__tests__/machine-identities.test.ts reads the one list of machine identities by relative path (CORPUS) and holds machineIdentity to it, as the Go suite's machine_identities_test.go holds the Go client to the same file"),
-) + dispatch_api_types(at("broker-client", "Typecheck the broker client")) + bun_job("broker-client")
-  + bun_test_run("broker-client", "Test the broker client"))
+) + contract_outputs(at("broker-client", CONTRACTS_WRITE)) + setup_go("broker-client", f"{ENVOY}/go.mod")
+  + bun_job("broker-client") + bun_test_run("broker-client", "Test the broker client"))

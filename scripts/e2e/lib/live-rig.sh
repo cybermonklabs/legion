@@ -29,7 +29,9 @@
 #                   repository of the run's own under its work directory (live_rig_fetch) and
 #                   checked out there detached, in a directory of its own. The listener is built as
 #                   its image's Dockerfile builds it (testenvoy.PinnedBuild): `bun install` and
-#                   `bun run gen:go`, which must leave its tracked files as they are, then
+#                   the pinned revision's own generation of the Go contracts (`bun run contracts`
+#                   where its root package.json has that script, else `bun run gen:go` in its
+#                   packages/contracts), which must leave its tracked files as they are, then
 #                   `CGO_ENABLED=0 go build` of ./cmd/listener in packages/envoy, stamped with its
 #                   commit, whose build information must then name that commit and an unmodified
 #                   tree (vcs.revision, vcs.modified), as testenvoy.CheckPinned holds the driver's
@@ -221,7 +223,7 @@ live_rig_cleanup() {
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
-  local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
+  local line waited release revision image grants_release grants_revision ldflags generation live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -306,12 +308,21 @@ live_rig_proof() {
     fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
   note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
   # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
-  # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
-  # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
+  # contracts' packages, then the Go contracts written again from their schemas by that revision's
+  # own generation: `bun run contracts` at the root where its package.json has it, and the
+  # generator script its packages/contracts had before that. A caller's GOWORK names another
+  # tree's workspace, so each go command of a pinned tree finds that tree's own.
   (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
     >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-  (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
-    fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
+  if jq -e '.scripts.contracts' "$work/listener-src/package.json" >/dev/null 2>&1; then
+    generation="bun run contracts"
+    (cd "$work/listener-src" && env -u GOWORK bun run contracts) >>"$evidence/listener-build.log" 2>&1 ||
+      fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
+  else
+    generation="bun run gen:go"
+    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
+      fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
+  fi
   changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
     fail "could not read the status of the tree of $revision"
   [ -z "$changed" ] ||
@@ -325,7 +336,7 @@ live_rig_proof() {
     awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
     fail "could not read the build information of $work/envoy-listener"
   build_info=${build_info% }
-  note "built $work/envoy-listener in packages/envoy of $revision, as testenvoy.PinnedBuild says, after bun run gen:go left its tracked files as they were: $build_info"
+  note "built $work/envoy-listener in packages/envoy of $revision, as testenvoy.PinnedBuild says, after $generation left its tracked files as they were: $build_info"
   {
     printf 'listener: %s %s\n' "$release" "$revision"
     printf 'image: %s\n' "$image"

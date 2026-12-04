@@ -173,6 +173,10 @@ jobs:
       - name: Check that no CI file of this repository compares the spec files
         run: go run ./cmd/spec-check guard --root ../..
         working-directory: packages/envoy
+      # After the go steps above, which build and test the committed tree: the pmdoc generator
+      # scripts' typecheck below compiles the block schema's generated types.
+      - name: Write the generated contract files
+        run: bun run contracts
       - name: Check pmdoc fixtures are up to date
         run: bun run check
         working-directory: packages/envoy/internal/dispatch/pmdoc/gen

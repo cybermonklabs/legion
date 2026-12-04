@@ -2215,7 +2215,7 @@ describe("dispatchToolSpecs", () => {
 });
 
 /** The Go the server's catalogue (GET /api/v1/going/catalogue) and every Go host read the tools
- *  from, as `bun run gen:go` writes it. */
+ *  from, as `bun run contracts` writes it. */
 const generatedTools = readFileSync(
   resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
   "utf8"

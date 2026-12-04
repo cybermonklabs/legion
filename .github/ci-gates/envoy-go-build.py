@@ -22,7 +22,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     # listener clients among them, and internal/wirecheck's), built from the list
     # `.github/go-legs.yaml#elsewhere` names them in, which keeps them out of the unit legs.
     step_run("envoy-go-build", LISTENERWIRE_STEP, LISTENERWIRE_TEXT, ENVOY, LISTENERWIRE_PKGS),
-], exact=[
+] + contract_runs(at("envoy-go-build", CONTRACTS_WRITE)), exact=[
     # The guard that no CI file runs the comparison of the spec files with the approved spec:
     # `go run` again, so pinned whole, and the Run stands for the command it builds.
     pinned_step("envoy-go-build", "Check that no CI file of this repository compares the spec files", ENVOY,
@@ -124,6 +124,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
              "spec-check guard reads every file under it")
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
-  + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
+  + contract_outputs(at("envoy-go-build", CONTRACTS_WRITE))
   + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
   + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build"))

@@ -5,7 +5,7 @@ import type {
   DeliveryTimelineWithMeasures,
   LegionBoardResponse,
   LegionIssueResponse,
-} from "./dispatch-api.generated";
+} from "../generated/dispatch-api-v1/index";
 import type { DispatchEvent } from "./dispatch-api-events";
 
 /**

@@ -14,14 +14,17 @@ const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
 );
-const blockSchemaTypes = resolve(import.meta.dir, "../src/block-schema.generated.ts");
+const blockSchemaTypes = [
+  resolve(import.meta.dir, "../generated/block-schema/types.ts"),
+  resolve(import.meta.dir, "../generated/block-schema/index.ts"),
+];
 const dashboardPagesCopy = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/text/dashboard-pages.json"
 );
 const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
-  resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
+  resolve(import.meta.dir, "../generated/dispatch-frame/schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
 const daemonKeyedOutput = resolve(
@@ -34,7 +37,7 @@ const generated = [
   envelopeOutput,
   dispatchToolsOutput,
   blockSchemaOutput,
-  blockSchemaTypes,
+  ...blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   daemonKeyedOutput,
@@ -79,8 +82,8 @@ function filesUnder(root: string, dir = ""): string[] {
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner. The
-  // render goes to a scratch root, never over the committed files, so a constant changed in
-  // TypeScript without regenerating fails here instead of being rewritten in place.
+  // render goes to a scratch root, never over the tree's files, so a constant changed in
+  // TypeScript without `bun run contracts` fails here instead of being rewritten in place.
   test("the committed Go contract is what the generator emits, without a question schema", async () => {
     const root = mkdtempSync(join(tmpdir(), "gen-go-out-"));
     scratch.push(root);

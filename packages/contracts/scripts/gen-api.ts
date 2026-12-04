@@ -1,28 +1,22 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-
+import { compile, type JSONSchema } from "json-schema-to-typescript";
 import openapiTS, { astToString, type OpenAPI3 } from "openapi-typescript";
 
-// Renders the Dispatch API's TypeScript types from the OpenAPI documents the Go route table emits
-// (MODULES: schemas/dispatch-openapi.json for /api/v1 and schemas/dispatch-openapi-v2.json for
-// /api/v2, which `bun run contracts:check` at the repository root holds to the table), one module per
-// document. Neither module is committed (.gitignore). The root package.json runs this script as
-// its postinstall, so every `bun install` renders both from the documents in the tree, and the
-// `typecheck` script of every package whose program compiles one runs this script first, so
-// `bun run typecheck` reads the documents the tree holds now. A `tsc` run by other means, or an
-// editor, reads the render of the last install or `bun run gen:api` (in packages/contracts), so
-// run one of those after a pull or a branch switch that changes a document. So two branches
-// that each add a route never edit one generated file.
+// Renders the TypeScript types of a contract document into packages/contracts/generated/<id>/:
+// `types.ts`, and `index.ts`, what `@legion/contracts/generated/<id>` reaches through the
+// package's one `./generated/*` export (docs/contracts.md). An OpenAPI document (MODULES: the
+// Dispatch API's two versions, which the Go route table emits) renders through openapi-typescript,
+// with one alias per schema; a JSON Schema document renders through json-schema-to-typescript.
+// `bun run contracts` at the repository root runs this script once for each register step that
+// names it (contracts/register/), with the module, the document that step reads and the output
+// root, and no commit holds a module (.gitignore).
 //
-// Only type checks read the modules: dispatch-api.ts and dispatch-api-v2.ts each re-export theirs
-// with `export type *` and every other import of one is an `import type`, so Bun erases each of
-// them, and no bundle and no `bun` run ever loads one. A type check in a tree that never ran
-// `bun install` fails naming the module (TS2307) rather than reading types the tree does not
-// hold. When this script fails inside the postinstall, the postinstall removes both modules (and
-// fails the install if it cannot) and the install goes on: the jobs that never type-check the
-// Dispatch API do not depend on the documents, and every type check that does fails naming the
-// module rather than reading the render before.
+// Only type checks read the modules: every import of one is an `import type` or an
+// `export type *`, so Bun erases each of them, and no bundle and no `bun` run ever loads one. A
+// type check with a module missing fails naming it (TS2307) rather than reading types the tree
+// does not hold.
 
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -59,33 +53,45 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   Suggestion: true,
 };
 
-// The two documents `envoy-dispatch openapi` writes, one per version of the API, and the module
-// each renders into. Each is a module of its own because the two documents share schema names
-// (`Issue`, `Actor`, ...): `/api/v1`'s is re-exported by the `dispatch-api.ts` barrel with the
-// hand-written split, and `/api/v2`'s by `dispatch-api-v2.ts`, under the subpath export
-// `@legion/contracts/dispatch-api-v2`, so no `export type *` of one name meets another (TS2308).
-// Only `/api/v1`'s module has a split beside it, so only it leaves the split's names out and
-// renders `SplitOwnedSchemaName`.
+// Each module this script renders, by the id of its register entry, and the document it reads,
+// relative to packages/contracts. The two OpenAPI documents share schema names (`Issue`,
+// `Actor`, ...), so each is a module of its own: `/api/v1`'s is re-exported by the
+// `dispatch-api.ts` barrel with the hand-written split, so only it leaves the split's names out
+// and renders `SplitOwnedSchemaName`, and `/api/v2`'s is imported as
+// `@legion/contracts/generated/dispatch-api-v2`, so no `export type *` of one name meets another
+// (TS2308).
 const MODULES = [
   {
-    version: "v1",
+    id: "dispatch-api-v1",
+    from: "openapi",
     document: "schemas/dispatch-openapi.json",
-    output: "src/dispatch-api.generated.ts",
     split: true,
   },
   {
-    version: "v2",
+    id: "dispatch-api-v2",
+    from: "openapi",
     document: "schemas/dispatch-openapi-v2.json",
-    output: "src/dispatch-api-v2.generated.ts",
     split: false,
+  },
+  { id: "envelope", from: "json-schema", document: "schemas/envelope.schema.json", name: "Envelope" },
+  {
+    id: "dispatch-frame",
+    from: "json-schema",
+    document: "generated/dispatch-frame/schema.json",
+    name: "DispatchFrame",
   },
 ] as const;
 
-type OpenAPIDocument = OpenAPI3;
+type Module = (typeof MODULES)[number];
+
+const INDEX = `// Code generated by scripts/gen-api.ts. DO NOT EDIT.
+
+export type * from "./types";
+`;
 
 // One exported alias per schema, sorted by name, so a consumer imports `Issue` rather than
 // indexing `components["schemas"]["Issue"]`.
-function renderAliases(document: OpenAPIDocument, split: boolean) {
+function renderAliases(document: OpenAPI3, split: boolean) {
   const names = Object.keys(document.components?.schemas ?? {}).sort();
   const unspellable = names.filter((name) => !IDENTIFIER.test(name));
   if (unspellable.length > 0) {
@@ -102,7 +108,7 @@ function renderAliases(document: OpenAPIDocument, split: boolean) {
 // The split's list as a union, for the assertion in `dispatch-api-owned.ts`. A name of the list
 // the document does not declare is left out here as it is left out of the aliases, so the union
 // always names shapes this module's `components` holds.
-function renderOwnedUnion(document: OpenAPIDocument) {
+function renderOwnedUnion(document: OpenAPI3) {
   const owned = Object.keys(document.components?.schemas ?? {})
     .sort()
     .filter((name) => OWNED_BY_THE_SPLIT[name] === true);
@@ -110,8 +116,29 @@ function renderOwnedUnion(document: OpenAPIDocument) {
   return `/** Every schema name whose exported type the hand-written split owns, which\n * \`dispatch-api-owned.ts\` holds to the shape this module declares for it. */\nexport type SplitOwnedSchemaName = ${union};`;
 }
 
-// A flag that is missing its value, or an unknown one, throws here before anything is written,
-// so a mistyped call never falls back to writing both modules into the tree.
+async function renderTypes(module: Module, documentPath: string): Promise<string> {
+  const header = `// Code generated by scripts/gen-api.ts from ${module.document} by \`bun run contracts\`. DO NOT EDIT: it is not committed.`;
+  const document: unknown = JSON.parse(readFileSync(documentPath, "utf8"));
+  if (module.from === "json-schema") {
+    // The root type takes the module's name where the document gives it no title:
+    // json-schema-to-typescript would otherwise name it after the document's `$id` URL.
+    const schema = document as JSONSchema;
+    return compile({ ...schema, title: schema.title ?? module.name }, module.name, {
+      bannerComment: header,
+      cwd: dirname(documentPath),
+      unreachableDefinitions: true,
+    });
+  }
+  const openapi = document as OpenAPI3;
+  const owned = module.split ? `\n${renderOwnedUnion(openapi)}\n` : "";
+  return `${header}
+
+${astToString(await openapiTS(openapi))}
+${renderAliases(openapi, module.split)}
+${owned}`;
+}
+
+// A flag that is missing its value, or an unknown one, throws here before anything is written.
 const { values: flags } = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -124,47 +151,43 @@ const { values: flags } = parseArgs({
   allowPositionals: false,
 });
 
-// `--list-outputs` prints every module this script can write, repository-relative, so
+const outputsOf = (module: Module) =>
+  [`generated/${module.id}/types.ts`, `generated/${module.id}/index.ts`] as const;
+
+// `--list-outputs` prints every file this script can write, repository-relative, so
 // `bun run contracts:check` finds one no register entry names.
 if (flags["list-outputs"]) {
-  console.log(MODULES.map((module) => `packages/contracts/${module.output}`).join("\n"));
+  console.log(
+    MODULES.flatMap((module) => outputsOf(module).map((path) => `packages/contracts/${path}`)).join(
+      "\n"
+    )
+  );
   process.exit(0);
 }
 
-// The register's steps (scripts/contracts.ts) run one module at a time: `--module v1|v2` picks
-// it, `--document <path>` reads that document instead of the tree's (the one the step before
-// emitted), and `--out-root <dir>` writes the module at its repository-relative path under it.
-const selected = flags.module;
-const documentPath = flags.document;
-const outRoot = flags["out-root"];
-if (selected !== undefined && !MODULES.some((module) => module.version === selected)) {
-  throw new Error(`gen-api renders no module ${selected}: the modules are v1 and v2`);
-}
-if (documentPath !== undefined && selected === undefined) {
-  throw new Error("gen-api --document names one document: name its module with --module v1 or v2");
+// A register step renders one module: `--module <id>` picks it, `--document <path>` reads the
+// document that step reads (in the tree, or the one a step before it wrote), and
+// `--out-root <dir>` writes the module at its repository-relative path under that directory.
+const module = MODULES.find((candidate) => candidate.id === flags.module);
+if (module === undefined || flags.document === undefined || flags["out-root"] === undefined) {
+  throw new Error(
+    `gen-api renders one module: name it with --module (${MODULES.map(({ id }) => id).join(", ")}), its document with --document and the output root with --out-root`
+  );
 }
 
-// A module that already holds its render is left alone, so an install that changed nothing
-// leaves the file's time where it was and a type checker watching it has nothing to redo.
-for (const module of MODULES.filter(
-  (module) => selected === undefined || module.version === selected
-)) {
-  const document = (await Bun.file(
-    documentPath ?? resolve(import.meta.dir, "..", module.document)
-  ).json()) as OpenAPIDocument;
-  const owned = module.split ? `\n${renderOwnedUnion(document)}\n` : "";
-  const source = `// Code generated by scripts/gen-api.ts from ${module.document} on every \`bun install\`. DO NOT EDIT: it is not committed.
-
-${astToString(await openapiTS(document))}
-${renderAliases(document, module.split)}
-${owned}`;
-  const output =
-    outRoot === undefined
-      ? resolve(import.meta.dir, "..", module.output)
-      : resolve(outRoot, "packages/contracts", module.output);
-  const outputFile = Bun.file(output);
-  if (!(await outputFile.exists()) || (await outputFile.text()) !== source) {
-    mkdirSync(dirname(output), { recursive: true });
-    await Bun.write(output, source);
-  }
+// A file that already holds its render is left alone, so a run that changed nothing leaves the
+// file's time where it was and a type checker watching it has nothing to redo. Each changed file
+// is written to a temporary name and renamed into place, so no reader sees half a file.
+const rendered = {
+  [outputsOf(module)[0]]: await renderTypes(module, resolve(flags.document)),
+  [outputsOf(module)[1]]: INDEX,
+};
+for (const [path, source] of Object.entries(rendered)) {
+  const output = resolve(flags["out-root"], "packages/contracts", path);
+  const file = Bun.file(output);
+  if ((await file.exists()) && (await file.text()) === source) continue;
+  mkdirSync(dirname(output), { recursive: true });
+  const temporary = `${output}.${process.pid}.tmp`;
+  await Bun.write(temporary, source);
+  renameSync(temporary, output);
 }

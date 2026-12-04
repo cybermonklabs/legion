@@ -165,10 +165,10 @@
     "test:jj, the `test` script's second command: jj-attribution.test.ts runs alone at --timeout 520000, inside the pi-shared job's room for one hang: its timeout-minutes 11 (660 s) less the longest run of the job this head defines, 77 s, so 583 s. That record is every pi-shared job that concluded success, whatever its run's conclusion, and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z, in ci.yaml's merge-group runs, its runs on main and the pull-request runs of branch legion/INFRA-6555 (pull request #6254), read with `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`. The longest is job 143059232791 of merge-group run 46763650293, 2026-12-01T22:51:18Z to 22:52:35Z, whose run was cancelled after the job ended: such a job counts. A pull-request run of another branch runs that branch's workflow and tests, so it is no run of this job. test:main's 210000 is inside the same room. The worst reading on record at the calibrated load, the 96 rung, of a row this command runs is the templates row, 80 098 ms (Job infra-6555-t-psj2-ttszp of the cluster's builds namespace, two CPUs and 8 GiB, 104 busy loops, row A 36.9 s, at d89ca47c), so 520000 is 6.5 times it; over 25 runs at 9f993f52 at that rung it read at most 61 802 ms (Jobs infra-6555-psjm1 to -psjm4 and -psjmb, 90 to 113 busy loops, row A 31.5 to 36.4 s). At the heavier 240 rung the same row read 336 481 ms (Job infra-1580-r31psj-p27px, 340 busy loops, row A 36.3 s, at 339a24dd) and the file 442 299 ms at 06d187e7 (Job infra-1580-t27-j3-99kcl); six times those is past the room."
   ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun run --cwd ../.. contracts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:jj",
-    "test:main": "bun test --timeout 210000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
-    "test:jj": "bun test --timeout 520000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
+    "test:main": "bun run --cwd ../.. contracts && bun test --timeout 210000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
+    "test:jj": "bun run --cwd ../.. contracts && bun test --timeout 520000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {

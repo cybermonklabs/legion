@@ -43,7 +43,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
              ENVOY, ["./cmd/dispatch", "./internal/testnats/cmd/calloutd", "./cmd/cipherd", "./cmd/dev-oidc-issuer",
                      "./cmd/dev-proxy-stands", "./cmd/cipher", "./cmd/ci-report", "./cmd/spec-check"], mode="build"),
     ceiling_run(STALL),
-], exact=[
+] + contract_runs(at(STALL, CONTRACTS_WRITE)), exact=[
     pinned_step(STALL, "Build natsd and the listener the Envoy stacks start", ENVOY,
                 'go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener', [
                     (ENVOY, ["./internal/testnats/cmd/natsd", "./cmd/listener"],
@@ -65,6 +65,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
      f"{at(STALL, HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each suite it runs, on that suite's log"),
     (".github/actions/harness-times-upload/**", at(STALL, "Upload the harness case times")),
 ) + ceiling_reads(STALL) + service_settings_reads(STALL) + setup_go(STALL, f"{ENVOY}/go.mod") + bun_job(STALL)
+  + contract_outputs(at(STALL, CONTRACTS_WRITE))
   + bun_test_run(STALL, "Stall test of envoy-client's NATS connection options"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_session_stall held packages/envoy/** by hand before the filters were computed: it selected 1962 file(s) no other read of this gate declares", but=('**/*_test.go',)),

@@ -349,8 +349,8 @@ def setup_bun(job, workflow=""):
 
 
 def bun_job(job, workflow=""):
-    """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
-    packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
+    """setup_bun and a frozen `bun install`. No .npmrc anywhere, and every Bun configuration file,
+    the root bunfig.toml and each package's, holds `[test]` alone and so changes no install: an
     install runs at the repository root, and Bun reads bunfig.toml from the working directory."""
     install = at(job, "bun install --frozen-lockfile", workflow)
     return setup_bun(job, workflow) + reads(
@@ -451,17 +451,21 @@ CONTRACTS_REGISTER = "contracts/register"
 
 
 def contracts_package_reads():
-    """What job contracts reads: the package, the three root files its type check includes, the
-    tables and generated files its tests read, its install and test runner, and packages/envoy's
-    go.mod and go.work: its setup-go reads the go.mod's `go` line, and the generator its tests run
-    formats with the gofmt of the toolchain those two files select
-    (`packages/contracts/scripts/gen-go.ts#moduleGofmt`)."""
+    """What job contracts reads: the package, the root files its type check compiles, the
+    tables and generated files its tests read, its install and test runner, packages/envoy's
+    go.mod and go.work (its setup-go reads the go.mod's `go` line, and the generator its tests run
+    formats with the gofmt of the toolchain those two files select,
+    `packages/contracts/scripts/gen-go.ts#moduleGofmt`), and what its scripts' `bun run contracts`
+    reads (contract_outputs)."""
     typecheck = at("contracts", "Typecheck contracts")
     return reads(
         ("packages/contracts/**", f"{typecheck}, test (src/, scripts/) and build in packages/contracts"),
         ("scripts/contracts.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
         ("scripts/contracts.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
         ("scripts/contracts-step-problems.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
+        ("scripts/contracts-fixture.ts", f"{typecheck} compiles it: the command's tests and "
+                                         "packages/contracts/scripts/stamp-preload.test.ts import it, and the package's "
+                                         "tests run it"),
         ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),
         (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-href-references.json", "`packages/contracts/src/dispatch-href.test.ts#the Go reader's table is the same table`"),
         (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-text-references.json", "`packages/contracts/src/dispatch-text-references.test.ts#the Go reader's text table is the same table`"),
@@ -480,7 +484,7 @@ def contracts_package_reads():
         (TEST_FIXTURES_SRC, "packages/contracts/src/*.test.ts import @legion/test-fixtures"),
     ) + bun_job("contracts") + bun_test_run("contracts", "Test contracts") + setup_go(
         "contracts", f"{ENVOY}/go.mod", CONTRACTS_FILE
-    )
+    ) + contract_outputs(at("contracts", CONTRACTS_WRITE))
 
 
 def contracts_register_reads():
@@ -491,9 +495,13 @@ def contracts_register_reads():
     check job. A directory is read whole. Read from the register files themselves, so an entry or
     a path added later needs no edit here."""
     named = {}
-    for path in sorted((REPO / CONTRACTS_REGISTER).glob("*.yaml")):
-        entry = load_repository_yaml(path) or {}
-        where = f"{CONTRACTS_REGISTER}/{path.name}"
+    entries = [(f"{CONTRACTS_REGISTER}/{path.name}", load_repository_yaml(path) or {})
+               for path in sorted((REPO / CONTRACTS_REGISTER).glob("*.yaml"))]
+    # An input another step writes fails nothing when it is missing, since that step writes it
+    # first, and one under packages/contracts/generated is in no commit, so neither is read here.
+    produced = {output.get("path") for _, entry in entries for step in entry.get("steps") or []
+                for output in step.get("outputs") or []}
+    for where, entry in entries:
         source = entry.get("source") or {}
         places = [(place, "source path") for place in source.get("paths") or []]
         symbol = str(source.get("symbol") or "").split("#")[0]
@@ -503,7 +511,8 @@ def contracts_register_reads():
             places += [(place.get("path"), role.removesuffix("s")) for place in entry.get(role) or []
                        if isinstance(place, dict) and "repository" not in place]
         for step in entry.get("steps") or []:
-            places += [(place, f"step {step.get('id')} input") for place in ((step.get("inputs") or {}).get("paths") or [])]
+            places += [(place, f"step {step.get('id')} input") for place in ((step.get("inputs") or {}).get("paths") or [])
+                       if place not in produced]
         for place, role in places:
             glob = f"{place}/**" if (REPO / str(place)).is_dir() else str(place)
             named.setdefault(glob, []).append(f"{where}'s {role} {place}")
@@ -511,6 +520,58 @@ def contracts_register_reads():
     return [Read(glob, f"{check}: `bun run contracts:check` fails when it matches nothing, as "
                        + "; ".join(names) + " names it")
             for glob, names in named.items()]
+
+
+# ---------------------------------------------------------------- the contract outputs
+# The files `bun run contracts` writes under packages/contracts/generated are in no commit: git
+# ignores the directory, and a job that reads one - a type check, a Vite build, a `bun test` whose
+# bunfig.toml names the stamp preload - runs the command first, in a step of its own after its
+# install (CONTRACTS_WRITE), and again through each package script it runs, every one of which
+# starts with it (docs/contracts.md). So what such a job reads in the outputs' place is what the
+# command reads: contract_runs names the Dispatch server's Go its emitter steps compile, and
+# contract_outputs the rest. Every gate whose job runs the command takes both, with setup_go for the
+# Go it installs.
+CONTRACTS_WRITE = "Write the generated contract files"
+CONTRACT_DOCUMENTS = (("v1", 1, "dispatch-openapi.json"), ("v2", 2, "dispatch-openapi-v2.json"))
+
+
+def contract_runs(started_by):
+    """The go commands `bun run contracts` starts, each pinned to the register file that holds its
+    text: one emitter step per OpenAPI document, so the filter takes the Dispatch server's closure
+    and its go:embed files. `started_by` cites the step that runs the command. Each text is the
+    register's whole `run:` line, key and quotes included, so the check holds the line exact (no
+    flag or variable can join it unseen) and reduces the Run to that closure; the command runs
+    the quoted string as the step's go command."""
+    return [script_run(f"{CONTRACTS_REGISTER}/dispatch-api-{version}.yaml",
+                       f'run: "go run {{overlay}} ./cmd/dispatch openapi --version {number} --out {{out}}/packages/contracts/schemas/{document}"',
+                       f"run by scripts/contracts.ts in {started_by}", ENVOY, ["./cmd/dispatch"], mode="build")
+            for version, number, document in CONTRACT_DOCUMENTS]
+
+
+def contract_outputs(step, src=True):
+    """What `step`, which runs `bun run contracts`, reads beside the Go contract_runs names: the
+    register, the command, the generator scripts, their pins and the documents and schemas they
+    read, and the root bunfig.toml, which names the stamp preload for a `bun test` at the root.
+    The workspace the emitter steps compile in - the go.work that governs packages/envoy and the
+    go.mod and go.sum of each module it binds - is no entry here: the check reads it off each Run
+    of the Dispatch server in packages/envoy (`go env GOWORK GOMOD`), which every gate that takes
+    this has, so it follows the workspace that governs the module now. With `src`,
+    packages/contracts/src whole, whose modules the generator scripts import; a gate whose filter
+    lists that tree file by file (ci_ts_programs.py, LISTED) passes src=False, and the generator
+    scripts' bundle there (ci_ts_programs.py, BUNDLES) gives its block those modules."""
+    found = reads(
+        (f"{CONTRACTS_REGISTER}/**", f"{step}: `bun run contracts` reads every register file"),
+        ("scripts/contracts.ts", f"{step}: `bun run contracts` runs it"),
+        ("packages/contracts/scripts/**", f"{step}: the generator scripts the register's steps start, and the register "
+                                          "reader, stamp and preload modules the command and the tests import"),
+        ("packages/contracts/schemas/**", f"{step}: the schemas and documents the register's steps read and write"),
+        ("packages/contracts/package.json", f"{step}: the generators' pins, which the command checks and runs"),
+        ("bunfig.toml", f"{step}: it names the stamp preload a `bun test` at the root runs, which reads the stamp "
+                        "the command writes"),
+    )
+    if src:
+        found += reads((CONTRACTS_SRC, f"{step}: the generator scripts import its modules"))
+    return found
 
 
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
@@ -574,28 +635,6 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 # every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
 # read of this job.
 E2E_LIB_TESTS = "e2e-lib-tests"
-
-
-def dispatch_api_types(step):
-    """What a typecheck that compiles packages/contracts/src/dispatch-api.generated.ts reads in its
-    place: git ignores that module, and the job's own `bun install` renders it (the root
-    package.json's postinstall runs packages/contracts/scripts/gen-api.ts over the OpenAPI
-    document), so a change to either file changes what `step` compiles, and no change carries the
-    module itself. ci_ts_listing.py's RENDERED lists the same two files in the module's place, so
-    check-ts-filters.sh holds the gate's filter to them. The same run of gen-api.ts renders the
-    /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes both modules
-    when that render fails, so that document is read too."""
-    return reads(
-        ("packages/contracts/schemas/dispatch-openapi.json",
-         f"{step} compiles packages/contracts/src/dispatch-api.generated.ts, which the job's bun install renders "
-         "from this document (package.json postinstall)"),
-        ("packages/contracts/schemas/dispatch-openapi-v2.json",
-         "the job's bun install renders packages/contracts/src/dispatch-api-v2.generated.ts from this document too "
-         "(package.json postinstall), and on one it cannot render removes "
-         f"packages/contracts/src/dispatch-api.generated.ts, which {step} compiles"),
-        ("packages/contracts/scripts/gen-api.ts",
-         f"the job's bun install runs it (package.json postinstall) to render the module {step} compiles"),
-    )
 
 
 def envoy_client_dep(why):
@@ -1060,8 +1099,10 @@ def two_builds_same_step():
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
-    test runs this tree's dispatch command with."""
+    runs against, with what that script's `bun run contracts` reads in this tree's own archive
+    (contract_outputs; the generator scripts' modules are its listed block's, BUNDLES), the checks
+    of the Postgres it runs on, and the Go and the Bun install its CLI test runs this tree's
+    dispatch command with."""
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
@@ -1075,7 +1116,8 @@ def two_builds_go_reads():
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
-    ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
+    ) + contract_outputs(at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB)), src=False) \
+      + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 
 # ---------------------------------------------------------------- reading a Go file as text
@@ -3038,8 +3080,10 @@ def browser_gate(filter, job):
         # packages/contracts/src is no read of this table's either: the filter's listed block holds
         # the modules dispatch_ui's tsc programs compile and the dispatch command's bundle loads,
         # which check-ts-filters.sh writes, and ci_ts_programs.py's LISTED says why this suite
-        # loads those and no other; each job's `Build contracts for dispatch e2e` step runs
-        # `build:dispatch`, whose entries compile nothing outside dispatch_ui's.
+        # loads those and no other; the `build:dispatch` each host job runs, and the dashboard
+        # job runs for the container legs, compiles nothing outside dispatch_ui's. That script, and
+        # the dashboard's build:web, run `bun run contracts` first (contract_outputs below, whose
+        # Go the pinned builds above already compile).
         ("packages/envoy-client/bin/dispatch.ts", "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs it through `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`"),
         (f"{FIX}/priority-ids.json", "`packages/dispatch/e2e/priorities.e2e.ts#idFixture` reads the shared list of the priority "
                                      "id rule's cases by path"),
@@ -3136,7 +3180,8 @@ def browser_gate(filter, job):
         ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
     ) + envoy_client_dep("imported by packages/envoy-client/bin/dispatch.ts, which "
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
-      + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
+      + contract_outputs(at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD), src=False)
+      + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE) + setup_go(BROWSER_DASHBOARD, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,

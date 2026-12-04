@@ -55,14 +55,8 @@ export type {
   AskUrgency,
   AskWithTrees,
   AuthenticatedUser,
-  BlockAttributeKind,
-  BlockAttributeSchema,
   BlockAttributeValue,
-  BlockContentRule,
-  BlockElementVersions,
   BlockPin,
-  BlockSchema,
-  BlockTypeSchema,
   BroadcastCreated,
   BroadcastExclusion,
   BroadcastRead,
@@ -293,6 +287,14 @@ export type {
   WorkUnderNoPriority,
   WriteSuggestion,
 } from "@legion/contracts";
+export type {
+  BlockAttributeKind,
+  BlockAttributeSchema,
+  BlockContentRule,
+  BlockElementVersions,
+  BlockSchema,
+  BlockTypeSchema,
+} from "@legion/contracts/generated/block-schema";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

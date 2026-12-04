@@ -2048,6 +2048,15 @@ def reduce_line(line: str) -> tuple:
 ENV_ALLOWED = frozenset({
     "AIRLOCK_MODEL",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
+    # The note count envoy-go-build's architecture-notes action hands its next step, which that
+    # step's script checks is a positive whole number. go reads it nowhere; without it here the
+    # Dispatch server's compile in that job's `bun run contracts` would count as unreduced.
+    "COUNT",
+    # ci-job-dispatch-ui.yaml's four arguments of packages/dispatch's `test` script, which its
+    # steps split into `bun run`s (that file's header says why). go reads none of them; without
+    # them here the Dispatch server's compile in its jobs' `bun run contracts` would count as
+    # unreduced, and dispatch_ui would match every Go file.
+    "DISPATCH_TEST_BUILD", "DISPATCH_TEST_HARNESS", "DISPATCH_TEST_SIGN_OUT", "DISPATCH_TEST_WEB",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
     # of the job that runs go-release-notices.sh, so without this name here every go command of

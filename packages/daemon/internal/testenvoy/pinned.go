@@ -47,9 +47,11 @@ const (
 // repository of the run's own, which it fetches PinnedRevision into and checks it out detached in,
 // never in a worktree of the checkout, whose git it does not write. Before the build it runs, in
 // the image's order, `bun install --frozen-lockfile --ignore-scripts --filter './' --filter
-// './packages/contracts'` at that tree's root and `bun run gen:go` in its packages/contracts, which
-// writes the Go contracts again from their schemas and must leave the tree unmodified, so that the
-// binary's vcs.modified is false (CheckPinned).
+// './packages/contracts'` at that tree's root and then that revision's own generation of the Go
+// contracts: `bun run contracts` at the root where its root package.json has that script, else the
+// generator script of its packages/contracts. The generation writes the Go contracts again from
+// their schemas and must leave the tree unmodified, so that the binary's vcs.modified is false
+// (CheckPinned).
 const PinnedBuild = `CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=` + PinnedRevision + `" -o <binary> ./cmd/listener`
 
 // PinnedListenerEnv names the binary that build wrote, which the script hands the driver.

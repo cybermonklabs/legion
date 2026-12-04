@@ -23,13 +23,14 @@ steps:
   - id: dispatch-api-v1-types
     kind: generator
     generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}
-    run: "bun packages/contracts/scripts/gen-api.ts --module v1 --document {out}/packages/contracts/schemas/dispatch-openapi.json --out-root {out}"
+    run: "bun packages/contracts/scripts/gen-api.ts --module dispatch-api-v1 --document {out}/packages/contracts/schemas/dispatch-openapi.json --out-root {out}"
     list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
     inputs:
       ts_closure: packages/contracts/scripts/gen-api.ts
       paths: [packages/contracts/schemas/dispatch-openapi.json]
     outputs:
-      - path: packages/contracts/src/dispatch-api.generated.ts
+      - path: packages/contracts/generated/dispatch-api-v1/types.ts
+      - path: packages/contracts/generated/dispatch-api-v1/index.ts
 writers:
   - {path: packages/envoy/cmd/dispatch, releases: [legion-envoy-v]}
 readers:

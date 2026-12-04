@@ -190,7 +190,12 @@
     "packages/contracts": {
       "entry": [
         // package.json's typecheck compiles it: it has no runtime, only assertions tsc checks.
-        "src/dispatch-api-owned.ts"
+        "src/dispatch-api-owned.ts",
+        // The register's steps run them (contracts/register/*.yaml, through scripts/contracts.ts).
+        "scripts/gen-go.ts",
+        "scripts/gen-api.ts",
+        // Each bunfig.toml that names it loads it before a `bun test`.
+        "scripts/stamp-preload.ts"
       ]
     },
     "packages/proof-editor": {

@@ -755,9 +755,11 @@ The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
 ## The two entries the changes job restores
 
 .github/workflows/ci-caches-changes.yaml fills, on every push to main and on ubuntu-24.04-arm, the
-runner of ci.yaml's changes job, the two entries that job restores. Rule 11 of check-ci-filters.sh
-reads its saves as it reads ci-caches.yaml's (CACHE_WORKFLOWS in ci_filter_coverage.py), and holds
-each save's key and path to ci.yaml's restore.
+runner of ci.yaml's changes job, the two entries that job restores of its own. Rule 11 of
+check-ci-filters.sh reads its saves as it reads ci-caches.yaml's (CACHE_WORKFLOWS in
+ci_filter_coverage.py), and holds each save's key and path to ci.yaml's restore. The job reads a
+third entry, go-envoy-test, which ci-caches.yaml fills, for `bun run contracts` before its
+generation (.github/ci-notes/ci.md#the-changes-job-writes-the-contract-files-before-it-computes-the-filters).
 
 It is a workflow of its own, one run per commit in a concurrency group of its own, because
 ci-caches.yaml runs one at a time and a newer push replaces its waiting run. There an entry keyed

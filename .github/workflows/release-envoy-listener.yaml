@@ -26,6 +26,14 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
+      # What the web stage's `bun run contracts` reads besides packages/contracts: the register,
+      # the command, and the workspace under which it compiles the Dispatch server.
+      - "contracts/**"
+      - "scripts/contracts.ts"
+      - "go.work"
+      - "go.work.sum"
+      - "packages/daemon/go.mod"
+      - "packages/daemon/go.sum"
       # The image's and the binaries' third-party notices, and the archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
@@ -60,10 +68,13 @@ env:
   LEGION_ENVOY_VERSION_ARGS: >-
     --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
-    --patch-path .github/agent-secrets-client-targets.json
+    --patch-path .github/agent-secrets-client-targets.json --patch-path contracts/
+    --patch-path scripts/contracts.ts --patch-path go.work --patch-path go.work.sum
+    --patch-path packages/daemon/go.mod --patch-path packages/daemon/go.sum
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
-    .github/go-release-targets.json .github/agent-secrets-client-targets.json
+    .github/go-release-targets.json .github/agent-secrets-client-targets.json contracts/
+    scripts/contracts.ts go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum
 
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -131,16 +142,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
-      - name: Generate Go contracts
-        run: bun run gen:go
-        working-directory: packages/contracts
       # The archive holds envoy-listener and its THIRD_PARTY_NOTICES. The binary carries this run's
       # commit, and the step reads it back.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
@@ -215,11 +221,6 @@ jobs:
           # The amd64 leg keeps its module cache; an arm64 entry (setup-go-Linux-arm64) would add
           # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
           cache: ${{ matrix.arch == 'amd64' }}
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Generate Go contracts
-        run: bun run gen:go
-        working-directory: packages/contracts
       # A step of its own, so a slow build fails nothing TestSmoke asserts; the publish step reuses
       # its layers.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-smoke-image-is-built-in-a-step-of-its-own

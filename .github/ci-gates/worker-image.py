@@ -69,6 +69,8 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'scripts/assemble-third-party-notices.sh',
     'scripts/daemon-contract.sh',
     'scripts/daemon-contract-order.sh',
+    'contracts/**',
+    'scripts/contracts.ts',
     '!**/node_modules/**',
     '!**/dist/**',
     '!**/build/**',

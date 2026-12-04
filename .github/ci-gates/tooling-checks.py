@@ -1,9 +1,10 @@
 # The test job's other half, which a pull request runs (ci-job-test.yaml's tooling-checks
 # job): the Claude Code plugin build, the changelog fold, the guides' layout, and the lint and
-# typecheck of the script directories that are no workspace. No go command runs here. The
-# typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is declared
-# here is what a step reads outside any program.
-GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
+# typecheck of the script directories that are no workspace. Its one go command is the Dispatch
+# server's compile in `bun run contracts`, which its typechecks and its `bun test` steps need
+# first. The typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is
+# declared here is what a step reads outside any program.
+GATE = gate("tooling_checks", TOOLING_JOB, runs=contract_runs(at(TOOLING_JOB, CONTRACTS_WRITE)), reads=CLAUDE_ENVOY_BUILD + reads(
     (CONTRACTS_SRC, f"`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload` ({at(TOOLING_JOB, 'Typecheck the Dispatch census script')}); "
                     f"`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
     (TEST_FIXTURES_SRC, f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} and "
@@ -50,6 +51,6 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/*/.changie.yaml", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders each listed package's fragments with that package's own changie configuration"),
     ("packages/*/.changes/unreleased/**", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders every fragment a listed package holds"),
 ) + envoy_client_dep("`scripts/dispatch/ask-census.ts#DispatchClient` (tsc -p scripts/dispatch)")
-  + dispatch_api_types(at(TOOLING_JOB, "Typecheck the Dispatch census script"))
+  + contract_outputs(at(TOOLING_JOB, CONTRACTS_WRITE)) + setup_go(TOOLING_JOB, f"{ENVOY}/go.mod")
   + biome(at(TOOLING_JOB, "Lint the Dispatch census script")) + bun_job(TOOLING_JOB)
   + bun_test_run(TOOLING_JOB, BUILD_INPUTS_STEP))

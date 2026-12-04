@@ -49,26 +49,33 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     ("packages/claude-envoy/package.json", "`packages/envoy/docker/Dockerfile#COPY packages/claude-envoy/package.json`"),
     ("packages/test-fixtures/package.json", "`packages/envoy/docker/Dockerfile#COPY packages/test-fixtures/package.json`"),
     ("docs/site/package.json", "`packages/envoy/docker/Dockerfile#COPY docs/site/package.json` and `packages/envoy/docker/Dockerfile#RUN bun install --frozen-lockfile`, whose RUN reads every manifest above"),
-    ("packages/contracts/**", "`packages/envoy/docker/Dockerfile#COPY packages/contracts/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/contracts packages/contracts` and `packages/envoy/docker/Dockerfile#RUN bun run gen:go` copies the manifest and then the package, which it runs gen:go in"),
+    ("packages/contracts/**", "`packages/envoy/docker/Dockerfile#COPY packages/contracts/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/contracts packages/contracts` and `packages/envoy/docker/Dockerfile#RUN bun run build:web` copies the manifest and then the package, whose generators and sources build:web's `bun run contracts` runs"),
     ("packages/dispatch/**", "`packages/envoy/docker/Dockerfile#COPY packages/dispatch/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/dispatch packages/dispatch` and `packages/envoy/docker/Dockerfile#RUN bun run build:web` copies the manifest and then the package, which it runs build:web in"),
+    ("contracts/**", "`packages/envoy/docker/Dockerfile#COPY contracts contracts`: the register, which build:web's `bun run contracts` reads"),
+    ("scripts/contracts.ts", "`packages/envoy/docker/Dockerfile#COPY scripts/contracts.ts scripts/contracts.ts`: the command build:web runs first"),
+    ("go.work", "`packages/envoy/docker/Dockerfile#COPY go.work go.work.sum ./`, under which build:web's `bun run contracts` compiles the Dispatch server"),
+    ("go.work.sum", "`packages/envoy/docker/Dockerfile#COPY go.work go.work.sum ./`"),
+    (f"{DAEMON}/go.mod", "`packages/envoy/docker/Dockerfile#COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/`: go.work binds that module, so the web stage's go commands read its module files"),
+    (f"{DAEMON}/go.sum", "`packages/envoy/docker/Dockerfile#COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/`"),
     ("packages/proof-editor/**", "`packages/envoy/docker/Dockerfile#COPY packages/proof-editor/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/proof-editor/proof-sdk-*.tgz` and `packages/envoy/docker/Dockerfile#COPY packages/proof-editor packages/proof-editor` copies the manifest, the upstream tarball and then the package, which the SPA build aliases"),
     ("scripts/third-party-notices.ts", "`packages/envoy/docker/Dockerfile#COPY scripts/third-party-notices.ts`, which the SPA build writes its notices with"),
     ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, `packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install` and `packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` copies it and runs it twice"),
     ("scripts/assemble-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#scripts/assemble-third-party-notices.sh /usr/local/bin/` and `packages/envoy/docker/Dockerfile#assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES` copies it and runs it"),
-    # The image's Go stage copies the Envoy module whole
-    # (`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`), and the held-port image's build
-    # copies it whole with the envoy-infra module under it
-    # (`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`).
+    # The image's Go stage and its web stage each copy the Envoy module whole
+    # (`packages/envoy/docker/Dockerfile#COPY packages/envoy ./` and
+    # `packages/envoy/docker/Dockerfile#COPY packages/envoy packages/envoy`, where build:web's
+    # `bun run contracts` compiles the Dispatch server and the SPA reads the block schema
+    # manifest), and the held-port image's build copies it whole with the envoy-infra module under
+    # it (`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`).
     # Each reads every file of it but what its
     # .dockerignore drops: test files, internal/integration, internal/smoke (the smoke step
-    # compiles that one), deploy and the changelog fragments, and infra for the first. No go
+    # compiles that one), deploy and the changelog fragments, and infra for the first two. No go
     # command of this gate reaches most of those files, so rule 9 of check-ci-filters.sh reads
     # the filter's module pattern as matching unread files without these rows, while
     # check-image-trigger-paths.sh refuses the filter without it: the read is the image
-    # builds', and this is where the two checks meet. listenerwire's envelope_generated.go is
-    # among them, which the Go stage then replaces with the web stage's fresh generation
-    # (`packages/envoy/docker/Dockerfile#COPY --from=web /repo/packages/envoy/listenerwire`).
-    *[(path, "`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`, and "
+    # builds', and this is where the two checks meet.
+    *[(path, "`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`, "
+             "`packages/envoy/docker/Dockerfile#COPY packages/envoy packages/envoy`, and "
              "`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`")
       for path in files_but_tests(ENVOY, suffix="", tree=True, skip=(".changes",))
       if not path.startswith(tuple(f"{ENVOY}/{d}/" for d in ("internal/integration", "internal/smoke", "deploy")))],

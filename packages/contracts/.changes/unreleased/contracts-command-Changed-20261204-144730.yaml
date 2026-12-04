@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Generated TypeScript and JSON Schema are build outputs under `packages/contracts/generated/<id>/`,
+  which git ignores; import them through `@legion/contracts/generated/<id>`. The
+  `@legion/contracts/dispatch-api-v2` export, the `gen:go` and `gen:api` scripts and the install-time
+  generation are gone: each package's `typecheck`, `build` and `test` script runs `bun run contracts`
+  first, and a `bun test` with missing or stale outputs fails at once, naming that command.
+time: 2026-12-04T14:47:30Z
+custom:
+  Issue: contracts-command

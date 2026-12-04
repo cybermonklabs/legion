@@ -7,7 +7,7 @@
 # each bundle from, skills/, and the lockfile the frozen install reads. The job exists for
 # those reads: with the tests here, a change to the lockfile or to one skill runs them
 # instead of the daemon's whole Go suite (dispatch://INFRA-1413).
-GATE = gate("plugin_pack", PLUGIN_PACK_JOB, exact=[
+GATE = gate("plugin_pack", PLUGIN_PACK_JOB, runs=contract_runs(at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)), exact=[
     pinned_step(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP, DAEMON, PLUGIN_PACK_SCRIPT, [
         (DAEMON, [f"./{PLUGIN_PACK_PACKAGE}/"], "go test -run over the package the three tests are in", {}),
     ]),
@@ -30,7 +30,7 @@ GATE = gate("plugin_pack", PLUGIN_PACK_JOB, exact=[
                                      "`packages/daemon/internal/daemon/agentmodels_omp_test.go#stageSkills` runs it with --stage-skills"),
     ("skills/**", f"{at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP)}: `packages/daemon/internal/daemon/agentmodels_omp_test.go#stageSkills`, "
                   "whose prepack stages skills/<name>"),
-) + install_omp(PLUGIN_PACK_JOB)
+) + install_omp(PLUGIN_PACK_JOB) + contract_outputs(at(PLUGIN_PACK_JOB, PLUGIN_PACK_STEP))
   + setup_go(PLUGIN_PACK_JOB, f"{DAEMON}/go.mod") + bun_job(PLUGIN_PACK_JOB)
   + install_gotestsum(PLUGIN_PACK_JOB) + go_test_events(PLUGIN_PACK_JOB))
 GATE = with_reads(GATE, [

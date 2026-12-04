@@ -3,7 +3,7 @@
 # command runs here. The typecheck's program is check-ts-filters.sh's to list
 # (ci_ts_programs.py); what is declared here is what the program reaches beside the package
 # and what the pack reads.
-GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
+GATE = gate("pi_legion_build", "pi-legion-build", runs=contract_runs(at("pi-legion-build", CONTRACTS_WRITE)), reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion-build', 'Typecheck pi-legion')} and {at('pi-legion-build', 'Pack pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "the typecheck compiles `packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry`, which tsconfig.json includes: both import ../../pi-envoy/extensions/envoy"),
     ("packages/pi-shared/src/**", "packages/pi-legion/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts; the pack's bundle inlines it"),
@@ -32,5 +32,6 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     ("docs/site/src/content/docs/legion/troubleshooting.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
-  + dispatch_api_types(at("pi-legion-build", "Typecheck pi-legion")) + bun_job("pi-legion-build")
+  + contract_outputs(at("pi-legion-build", CONTRACTS_WRITE))
+  + setup_go("pi-legion-build", f"{ENVOY}/go.mod") + bun_job("pi-legion-build")
   + bun_test_run("pi-legion-build", "Check the skills against their guard"))

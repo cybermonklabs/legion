@@ -85,6 +85,9 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The suites below run `bun test` in packages whose bunfig.toml names the stamp preload.
+      - name: Write the generated contract files
+        run: bun run contracts
       - name: Build contracts for the stall suites
         run: bun run build
         working-directory: packages/contracts

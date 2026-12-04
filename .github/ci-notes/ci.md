@@ -416,27 +416,51 @@ register, every path the register names, the command and the Go the OpenAPI docu
 emitted from. The contracts job runs behind the contracts_package filter, which reads only what
 the package's own steps read, so a change only the check reads runs the check job alone.
 
-## dispatch_api_types: The files the Dispatch API types are rendered from
+## contract_outputs: What a job that runs `bun run contracts` reads
 
-packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
-Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
-`bun install` renders each from its document, schemas/dispatch-openapi.json and
-schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
-postinstall, which removes both when that render fails), and so does the
-`typecheck` script of each package that compiles one, so two pull requests
-that each add a route never edit one generated file; every CI typecheck runs after
-the job's install. Only a type check reads them:
-dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
-import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
-A change to what a typecheck compiles there is a change to one of those files, so the gate
-of every job whose tsc program holds the /api/v1 module declares them
-(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
-a module's document and the generator in the module's place
-(`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
-gate to them. The contracts package's own program holds the /api/v2 module, and the
-contracts gate takes the whole package. The Go the documents are
-emitted from is not named here: a change to it is judged by the contracts check job's
-`bun run contracts:check`, whose gate declares that Go and both documents.
+The files `bun run contracts` writes under packages/contracts/generated (docs/contracts.md) are in
+no commit: git ignores the directory, no install writes them, and every package script that reads
+one - each `typecheck`, `build` and `test` script of a package whose program or bundle holds a
+generated module - runs the command first, as every job that reads one does in a step of its own
+after its install ("Write the generated contract files"); a `bun test` started where a
+bunfig.toml names the stamp preload refuses missing or stale files. So no change ever carries
+one, and what a job reads in their place is what the command reads.
+`.github/scripts/ci_job_reads.py#contract_runs` names the two emitter steps' go commands, whose
+closure is the Dispatch server and its embedded files, and
+`.github/scripts/ci_job_reads.py#contract_outputs` the rest: the register, the command, the
+generator scripts and their pins, the schemas and documents, the root bunfig.toml and, unless the
+filter lists packages/contracts/src file by file, that tree, whose modules the generators import (a
+filter that lists it takes them through the gen-go.ts bundle of
+`.github/scripts/ci_ts_programs.py#BUNDLES`).
+The workspace files the emitter steps compile under are the Runs' to give: the check reads them off
+each Run with `go env GOWORK GOMOD`, so they follow whichever go.work governs packages/envoy.
+Every gate whose job runs the command takes both. The listing of a program gives, in a generated
+module's place, what the register says it is rendered from
+(`.github/scripts/ci_ts_listing.py#RENDERED`, read from the register files), so check-ts-filters.sh
+holds each gate to them, and the lint job writes the files before it lists.
+
+## The changes job writes the contract files before it computes the filters
+
+The changes job's generation lists the tsc programs and bundles its LISTED blocks are drawn from
+(`.github/scripts/ci_ts_listing.py#listed_files`), and those programs compile generated modules.
+With the files absent, a listing leaves out what they are rendered from, so the job runs
+`bun run contracts` after its install, under the Go the job installs (the daemon's go.mod pins the
+version go.work does), over the newest go-envoy-test entry of its architecture, which it restores
+read only and saves nothing to: that family's fill builds the Dispatch server's packages
+(#why-a-job-that-writes-the-contract-files-restores-go-envoy-test), and the generation's own go
+commands run over an empty module cache of their own, so the entry changes no filter.
+.github/scripts/ci-filters-generate.sh fails open, every filter `'**'`, when the root package.json
+has the script and the stamp is missing, and writes a base tree's own files before it lists that
+tree. The register, the command and the generator scripts the stamp records join the computation's
+inputs (`.github/scripts/ci_ts_listing.py#record_contract_inputs`), since they decide which
+modules the command writes and what each imports, so a change to one of them computes the base
+tree's filters again rather than reuse ones computed before it; the Go, the schemas and the other
+modules the generators read change only what a module holds, never what it imports, so a change
+to them reuses the base's. The ci-caches-changes
+fill writes the files too before it computes main's filters. Measured once, at the commit that
+added it: with the files absent and present, every program's mapped set differed only by those
+rendered-from files outside packages/contracts/src, and every LISTED block was the same and not
+empty (62 files for dispatch_ui's).
 
 ## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
@@ -1385,7 +1409,10 @@ the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test;
+and the contracts check, every job that writes the contract files under the envoy module's
+setup-go, and the changes job, read only, whose `bun run contracts` builds the Dispatch server;
+.github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -2838,10 +2865,10 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.2 to 2.5.4 can deadlock when a type-aware rule is on (#10931, fixed in 2.5.5), and
   `noFloatingPromises` is one.
 - From 2.5.14 Biome stops type inference at 200,000 types and says so in an internal warning.
-  packages/contracts/src/dispatch-api.generated.ts, which `bun install`'s postinstall writes, is
-  past it. The file is in .gitignore, but Biome still reads it as a module the checked files
-  import, so biome.json leaves it out with `!!`; the whole tree's diagnostics are the same with
-  and without it, less that warning.
+  packages/contracts/generated/dispatch-api-v1/types.ts, which `bun run contracts` writes, is
+  past it. The directory is in .gitignore, but Biome still reads a file there as a module the
+  checked files import, so biome.json leaves the directory out with `!!`; the whole tree's
+  diagnostics are the same with and without it, less that warning.
 - 2.5.15 panics ("path is expected to be under the root") on a file symlink that points outside
   the project while `vcs.useIgnoreFile` is on (biomejs/biome#12984, fixed in 2.6.9). No tracked
   file is such a link, so the panic is loud where it can happen: a change that adds one fails
@@ -4099,6 +4126,18 @@ build of the listener and natsd alone, which holds few of those packages; go-env
 on each push to main by `go test -count=1 -run '^$' ./...` over the envoy module, which builds
 every package of it, and it has an arm64 leg for this job's runner. How many seconds the restore
 saves is not measured here: the job's own runs on its pull request are the measurement.
+
+## Why a job that writes the contract files restores go-envoy-test
+
+`bun run contracts` runs `go run ./cmd/dispatch openapi` once for each OpenAPI document, so it
+compiles the Dispatch server and every package it imports, as the contracts check does
+(#why-the-contracts-check-restores-go-envoy-test). A job that had no Go before writes the files
+under setup-go of the envoy module and a read-only restore of go-envoy-test, the entry filled on
+each push to main by a build of every package of that module, so the compile finds its objects. A
+job that already restores another family under another setup-go keeps it: its own section says
+what it builds, and a second restore into the same paths fails on the read-only module files the
+first one wrote (ci-job-lint.yaml's restore says so). What the write costs each job is not
+measured here: the job's own runs on the pull request that added it are the measurement.
 
 ## The server-change soak
 

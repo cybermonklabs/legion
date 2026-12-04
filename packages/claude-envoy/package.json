@@ -31,9 +31,9 @@
     "verify-build": "bash scripts/verify-build.sh",
     "prepack": "bash scripts/pack-skills.sh",
     "postpack": "bash scripts/pack-skills.sh --restore",
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline",
-    "test:stall": "bun test --timeout=790000 --preload @legion/test-fixtures/row-deadline tests/envoy-channel-stall.test.ts",
+    "typecheck": "bun run --cwd ../.. contracts && bunx tsc --noEmit",
+    "test": "bun run --cwd ../.. contracts && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline",
+    "test:stall": "bun run --cwd ../.. contracts && bun test --timeout=790000 --preload @legion/test-fixtures/row-deadline tests/envoy-channel-stall.test.ts",
     "lint": "bunx biome check src/ hooks/ scripts/"
   },
   "devDependencies": {

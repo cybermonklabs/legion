@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # go-install-archive.sh <go.mod>: installs the Go that go.mod names (its `toolchain` line, else its
 # `go` line, as actions/setup-go's go-version-file reads it) from go.dev's archive for this machine,
-# puts its bin directory first on PATH for the job's later steps and sets GOTOOLCHAIN=local for
-# them: what actions/setup-go does with `go-download-base-url: https://go.dev/dl`, `token: ''` and
-# `cache: false`, from the same source.
+# puts its bin directory first on PATH for the job's later steps, sets GOTOOLCHAIN=local for
+# them, and writes the version as the step's `go-version` output: what actions/setup-go does with
+# `go-download-base-url: https://go.dev/dl`, `token: ''` and `cache: false`, from the same source.
 #
 # Why not setup-go: ci.yaml's changes job and ci-caches-changes.yaml's fill of its cache entries
 # read the toolchain only in that job, and setup-go spent 4.1 s of its 7 s copying the unpacked
@@ -65,3 +65,4 @@ tar -xzf "$temp/$file" -C "$dest"
 rm -f "$temp/$file" "$temp/go-releases.json"
 "$dest/go/bin/go" version
 echo "$dest/go/bin" >>"${GITHUB_PATH:?GITHUB_PATH must name the path file of the runner}"
+echo "go-version=$version" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT must name the output file of the step}"

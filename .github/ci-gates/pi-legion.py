@@ -28,7 +28,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
-], reads=reads(
+] + contract_runs(at("pi-legion", CONTRACTS_WRITE)), reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),
     ("packages/pi-shared/src/**", "packages/pi-legion/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts"),
@@ -78,6 +78,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
+  + contract_outputs(at("pi-legion", CONTRACTS_WRITE))
   + install_jj("pi-legion") + install_omp("pi-legion") + setup_go("pi-legion", f"{DAEMON}/go.mod")
   + bun_job("pi-legion") + bun_test_run("pi-legion", "Test pi-legion"))
 GATE = with_reads(GATE, [

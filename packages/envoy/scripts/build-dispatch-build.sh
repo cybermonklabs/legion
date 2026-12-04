@@ -3,8 +3,10 @@
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
 # no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the contracts'
-# Go codegen, `bun run build:web`, and `go build` of ./cmd/dispatch with `-X main.buildCommit`.
+# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the commit's own
+# generation of the contracts (`bun run contracts` where its root package.json has that script,
+# else its packages/contracts' Go codegen), `bun run build:web`, and `go build` of ./cmd/dispatch
+# with `-X main.buildCommit`.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
@@ -137,10 +139,17 @@ readonly src=$out/src
 
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
 # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-# codegen and the web app are in the order the commit's image build makes them.
+# codegen and the web app are in the order the commit's image build makes them. A commit whose root
+# package.json has the `contracts` script generates with it, and its build scripts run it first;
+# an older commit runs the Go codegen of its own packages/contracts.
 (cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
+if (cd -- "$src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 1)'); then
+  (cd -- "$src" && bun run contracts && cd packages/contracts && bun run build) ||
+    fail "the contracts build (bun run contracts, build) of $sha failed."
+else
+  (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
+    fail "the contracts build (gen:go, build) of $sha failed."
+fi
 (cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"

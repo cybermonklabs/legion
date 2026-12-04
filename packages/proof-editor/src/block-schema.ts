@@ -6,7 +6,7 @@ import type {
   BlockSchema,
   BlockSchemaElement,
   BlockTypeSchema,
-} from '@legion/contracts';
+} from '@legion/contracts/generated/block-schema';
 import { PARENT_ATTRIBUTE } from '@legion/contracts';
 import { $nodeSchema } from '@milkdown/kit/utils';
 import { DOMParser, type DOMOutputSpec, type Fragment, type Node as ProseMirrorNode, type Schema } from '@milkdown/kit/prose/model';

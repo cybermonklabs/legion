@@ -131,6 +131,10 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       - run: bun install --frozen-lockfile
+      # Under the daemon's Go and its cache, as the tests use; `bun run contracts` compiles the
+      # Dispatch server under go.work with them, at the same Go version.
+      - name: Write the generated contract files
+        run: bun run contracts
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
@@ -176,7 +180,10 @@ jobs:
     # install and contracts' build (14), the typecheck (16), the pack, the upload and the ci-ok
     # report (4), the post steps (5) and the job's own clock over its steps (5): 61 s, measured on
     # ubuntu-24.04. Ten minutes is about ten times that, room for a slow runner and a cold Bun
-    # download, and it still cuts off a hung pack long before pi-legion's 40.
+    # download, and it still cuts off a hung pack long before pi-legion's 40. The contract write
+    # before the typecheck (setup-go, the go-envoy-test restore and the Dispatch server's compile),
+    # and the typecheck's and the pack's own `bun run contracts`, are no part of those 61 s: no run
+    # has measured them yet, and their first runs are their measurement.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -186,6 +193,24 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Write the generated contract files
+        run: bun run contracts
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts

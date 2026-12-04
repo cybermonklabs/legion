@@ -114,11 +114,6 @@
       "bun": "./src/dispatch-snippet.ts",
       "default": "./dist/dispatch-snippet.js"
     },
-    "./dispatch-api-v2": {
-      "types": "./src/dispatch-api-v2.ts",
-      "bun": "./src/dispatch-api-v2.ts",
-      "default": "./dist/dispatch-api-v2.js"
-    },
     "./dispatch-tools": {
       "types": "./src/dispatch-tools.ts",
       "bun": "./src/dispatch-tools.ts",
@@ -168,6 +163,11 @@
       "types": "./src/http-status.ts",
       "bun": "./src/http-status.ts",
       "default": "./dist/http-status.js"
+    },
+    "./generated/*": {
+      "types": "./generated/*/index.ts",
+      "bun": "./generated/*/index.ts",
+      "default": "./generated/*/index.ts"
     }
   },
   "main": "dist/index.js",
@@ -176,12 +176,10 @@
     "test: --timeout 20000 is at least twice the slowest row or hook that runs under it without a guard of its own. Under 8 busy loops on 2 CPUs, no row of this package read longer than 9,109.10 ms, and the slowest hook, the row-deadline preload's afterEach, 78.17 ms. On 2 CPUs beside other agents with no load added, the slowest row without a guard of its own, legion-api.test.ts's every Go-written fixture parses to a value equal to the file, read 187.55 and 169.72 ms. No row of this package waits through @legion/test-fixtures/wait. The rows that run real programs with no time limit per command keep the guard of their own that each has: gen-api.test.ts's three rows that run the generator (openapi-typescript) and gen-go.test.ts's rows (the generator, through gofmt) their 120,000 ms, and build-entries.test.ts's two build rows (bun build) their 60,000 ms. No such row read more than 1,826.00 ms."
   ],
   "scripts": {
-    "gen:go": "bun run scripts/gen-go.ts",
-    "gen:api": "bun run scripts/gen-api.ts",
-    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts --root src --outdir dist --target bun --format esm",
-    "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts --root src --outdir dist --target bun --format esm",
-    "typecheck": "bun scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",
+    "build": "bun run --cwd ../.. contracts && bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts --root src --outdir dist --target bun --format esm",
+    "build:dispatch": "bun run --cwd ../.. contracts && bun build src/index.ts src/dispatch-snippet.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts --root src --outdir dist --target bun --format esm",
+    "typecheck": "bun run --cwd ../.. contracts && bunx tsc --noEmit",
+    "test": "bun run --cwd ../.. contracts && bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/ schemas/"
   },
   "dependencies": {
@@ -192,6 +190,7 @@
     "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
+    "json-schema-to-typescript": "16.0.0",
     "openapi-typescript": "7.13.0",
     "typescript": "^5.3.0"
   }

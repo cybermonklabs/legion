@@ -1,7 +1,15 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 
-# Dispatch SPA build + Go contract codegen. Both come from the bun workspace,
-# so they share one stage keyed off the root lockfile.
+# The Go toolchain, named once: the web stage copies its /usr/local/go to run `bun run contracts`,
+# whose emitter steps compile the Dispatch server (docs/contracts.md), and the build stage starts
+# from it. Go version must match go.mod.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
+
+# Dispatch SPA build, which writes the contract outputs first: `build:web` runs `bun run contracts`
+# and then `vite build`, whose first plugin fails the build when packages/contracts/generated is
+# missing or stale. Both come from the bun workspace, so they share one stage keyed off the root
+# lockfile.
 # Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
 # 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
@@ -43,14 +51,14 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
-# What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# What this stage installs, because the SPA build and the contract generation before it read no
+# more: packages/dispatch, packages/contracts (its devDependencies hold the pinned generators),
+# packages/proof-editor, and the root workspace, which supplies what scripts/third-party-notices.ts
+# imports (that script is imported by packages/dispatch/web/vite.config.ts). Every manifest is
+# still copied above: the lockfile resolves against all of them. Each pattern begins with ./
+# because Bun reads a pattern without one as a package name, and the three packages are named
+# @sjawhar/dispatch, @legion/contracts and @legion/proof-editor. Remove `--filter './'` and
+# `bun run build:web` below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -65,23 +73,41 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './packages/contracts' \
     --filter './packages/proof-editor'
 
+# `bun run contracts` runs go and gofmt: the toolchain stage's Go, which runs on this Debian base
+# as built. GOTOOLCHAIN=local keeps a go.mod or go.work bump from downloading another Go here, and
+# the proxy line is the build stage's, for its reason below. git is the `direct` fallback's.
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+    && go version && gofmt -l /dev/null
+# The command's go commands run in packages/envoy under go.work, which binds both modules, so the
+# module files of both come before the download, in a layer of their own that a source change
+# reuses.
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+RUN cd packages/envoy && go mod download
+
+# What `bun run contracts` reads (contracts/register names each input): the register, the
+# command, the generator scripts and their sources in packages/contracts, and the Envoy module,
+# whose ./cmd/dispatch the emitter steps compile and into which gen-go.ts writes the committed Go
+# outputs, byte for byte as the commit holds them. The SPA compiles in the document schema
+# manifest the server embeds (web/src/features/doc/schema.ts), which the module holds too.
+COPY contracts contracts
+COPY scripts/contracts.ts scripts/contracts.ts
+COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-# The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
-COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
-WORKDIR /repo/packages/contracts
-RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
-# Go version must match go.mod.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM go-toolchain AS build
 
 WORKDIR /src
 
@@ -105,12 +131,9 @@ RUN go mod download
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
 # file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. The root
 # .dockerignore leaves out what no image compiles: test files, internal/integration,
-# internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments.
+# internal/smoke, deploy, infra (the envoy-infra module) and the changelog fragments. The generated
+# Go files are the committed ones, which `bun run contracts:check` holds to their generators.
 COPY packages/envoy ./
-# The Go contracts files are generated from packages/contracts/schemas; never
-# trust the copy checked into the tree over a fresh regeneration.
-COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
-COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
 # the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's

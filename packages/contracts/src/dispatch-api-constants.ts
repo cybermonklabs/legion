@@ -26,7 +26,7 @@
 
 // `outage` and the event type registry build no schemas. Type imports are erased
 // by the compiler, so they build no edge a bundler would follow to the schemas.
-import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
+import type { CredentialPendingRow, MyReplyRow } from "../generated/dispatch-api-v1/index";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";

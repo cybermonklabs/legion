@@ -369,7 +369,9 @@ def evaluated_env(step, evaluator):
 def run_steps(job, context, filter_outputs, base, given):
     """Each step of the job in order, as the runner takes them, its outputs into
     context["steps"] under its `id`: a step given with --step-outputs has those outputs, the
-    filter, base and generate steps are modelled as the docstring above says, and any other `run:`
+    filter, base and generate steps are modelled as the docstring above says, the Go install
+    (`setup-go`) as writing nothing, since its one output, the Go version, keys the go-envoy-test
+    restore alone and decides no output, step or env this reads, and any other `run:`
     step runs. GitHub evaluates a step's `if:` and `env:` (and `with:`) when that step starts, over
     the outputs of the steps before it alone: a step that has not run yet reads as one that wrote
     nothing. So each step is read in the context as it stood when it started, and that context is
@@ -393,7 +395,7 @@ def run_steps(job, context, filter_outputs, base, given):
             outputs = dict(filter_outputs)
         elif step_id == "base":
             outputs = {"sha": base}
-        elif step_id == "generate":
+        elif step_id in ("generate", "setup-go"):
             outputs = {}
         elif "run" in step:
             outputs = run_step(step, evaluated_env(step, evaluator), context)

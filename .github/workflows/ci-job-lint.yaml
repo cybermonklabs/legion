@@ -214,6 +214,13 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # The two `bun test` steps below run at the root, whose bunfig.toml names the stamp preload,
+      # and check-ts-filters.sh lists each program with the generated modules it compiles, so the
+      # outputs are written first, after the go-notices restore above: the command's emitter steps
+      # compile the Dispatch server under go.work with this Go, whose version go.work pins too.
+      - name: Write the generated contract files
+        run: bun run contracts
+
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
       # break a name, so this job, which every change runs, holds them

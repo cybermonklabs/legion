@@ -322,6 +322,13 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # it reads the language servers' versions out of theirs.
 
 # ------------------------------------------------------------------------------------------------
+# go-toolchain: the pinned Go image alone, named once. The plugin stage copies its /usr/local/go,
+# since pi-legion's pack runs `bun run contracts` (docs/contracts.md), whose emitter steps compile
+# the Dispatch server; go-base below starts from it. It stands before the stages that copy from it.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
+
+# ------------------------------------------------------------------------------------------------
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
 # its bun from here rather than from a plugin stage, so that layer reads the Bun pin alone: no
 # change to a lockfile or to the plugins' source reruns it, and BuildKit runs no plugin stage to
@@ -341,8 +348,9 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
+# git: the `direct` fallback of the plugin stage's Go (go-base says why a Go stage needs it).
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends jq \
+RUN apt-get update && apt-get install -y --no-install-recommends jq git \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
@@ -421,6 +429,23 @@ RUN mkdir -p /out \
 # plugin: the two packed plugins and claude-envoy, built on plugin-deps from this checkout's source.
 FROM plugin-deps AS plugin
 WORKDIR /repo
+# pi-legion's pack runs its package's `build`, which runs `bun run contracts` first: the command's
+# emitter steps compile the Dispatch server in packages/envoy under go.work, and gen-go.ts writes
+# the committed Go outputs there again, byte for byte. So the stage takes the toolchain stage's
+# Go, which runs on this Debian base as built (GOTOOLCHAIN=local keeps a go.mod bump from
+# downloading another), the module files of both modules go.work binds and their download, in
+# layers a source change reuses, and then what the command reads: the register, the command, the
+# Envoy module and packages/contracts below.
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+RUN go version && gofmt -l /dev/null
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+RUN cd packages/envoy && go mod download
+COPY contracts contracts
+COPY scripts/contracts.ts scripts/contracts.ts
+COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
 COPY packages/envoy-client packages/envoy-client
@@ -579,9 +604,8 @@ RUN set -eu; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
 
 # ------------------------------------------------------------------------------------------------
-# go-base: what the Go stages below share, the golang image, its GOPROXY and git.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+# go-base: what the Go stages below share, the toolchain stage's golang image, its GOPROXY and git.
+FROM go-toolchain AS go-base
 WORKDIR /src
 
 # A `|` between proxy entries makes a go command fall through to the next source after any error,

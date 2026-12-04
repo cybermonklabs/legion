@@ -38,6 +38,17 @@ steps:
         exception: {child: closed-sets}
         sources:
           - packages/contracts/src/dispatch-api.ts
+  - id: envelope-types
+    kind: generator
+    generator: {kind: npm, package: json-schema-to-typescript, pin: packages/contracts/package.json}
+    run: "bun packages/contracts/scripts/gen-api.ts --module envelope --document {src}/packages/contracts/schemas/envelope.schema.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-api.ts
+      paths: [packages/contracts/schemas/envelope.schema.json]
+    outputs:
+      - path: packages/contracts/generated/envelope/types.ts
+      - path: packages/contracts/generated/envelope/index.ts
 writers:
   - {path: packages/envoy/cmd/listener, releases: [legion-envoy-v]}
   - {path: packages/envoy/internal/dispatch/outbox, releases: [legion-envoy-v]}

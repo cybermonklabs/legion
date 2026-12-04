@@ -15,7 +15,7 @@ GATE = gate("docs", "docs", runs=[
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD, f"started by packages/dispatch/e2e/harness-listeners.ts's dispatchServer (harness-start.ts, which "
                f"`docs/site/media/harness.ts#startHarness` imports), run by {at_docs('Take the screenshots')}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
-], reads=reads(
+] + contract_runs(at_docs(CONTRACTS_WRITE)), reads=reads(
     ("docs/site/**", f"{at_docs('Typecheck the docs site')}, screenshots (docs/site/media/shots.ts) and build (generate.ts + astro build) in docs/site"),
     ("packages/dispatch/**", f"{at_docs('Build the Dispatch dashboard the screenshots show')}; `docs/site/media/harness.ts#startHarness` boots packages/dispatch/e2e/harness-start.ts"),
     ("packages/proof-editor/src/**", "`packages/dispatch/web/vite.config.ts#@legion/proof-editor` aliases (build:web)"),
@@ -61,7 +61,7 @@ GATE = gate("docs", "docs", runs=[
              "`packages/envoy/cmd/cipher-refgen/config.go#storeDir`)")
       for path in files_but_tests(f"{ENVOY}/internal/cipher/secretstore", tree=True)],
 ) + setup_go(DOCS_JOB, f"{DAEMON}/go.mod", DOCS_SITE)
-  + dispatch_api_types(at_docs("Typecheck the docs site"))
+  + contract_outputs(at_docs(CONTRACTS_WRITE))
   + reads((SERVICE_SETTINGS, at_docs(SERVICE_SETTINGS_STEP) + " runs it"))
   + bun_job(DOCS_JOB, DOCS_SITE) + CI_SELF + DOCS_SITE_SELF, workflow=CI)
 GATE = with_reads(GATE, [

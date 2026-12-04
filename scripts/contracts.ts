@@ -38,9 +38,20 @@ import {
   SCRIPT_GENERATORS,
   type Step,
 } from "../packages/contracts/scripts/contracts-register";
-import { type Listing, writeStamp } from "../packages/contracts/scripts/contracts-stamp";
+import {
+  GENERATED,
+  type Listing,
+  writeStamp,
+} from "../packages/contracts/scripts/contracts-stamp";
 
-export type ProblemKind = "register" | "pin" | "graph" | "inventory" | "drift" | "tracking";
+export type ProblemKind =
+  | "register"
+  | "pin"
+  | "graph"
+  | "inventory"
+  | "drift"
+  | "tracking"
+  | "header";
 
 export interface Problem {
   kind: ProblemKind;
@@ -368,9 +379,27 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
   return { files, listings };
 }
 
-/** The files each step reads: its paths and the imports of its TypeScript entry, and with `go`,
- * the Go files and embedded files of its Go package with every package it imports. The Go
- * closure is read after the steps run, since a package of it may be one a step writes. */
+/** The in-repository TypeScript files a step may execute: its `ts_closure`, and each existing
+ * TypeScript file its commands name (namedTypeScript) that it does not write. A runner (`bun`,
+ * `node`, `bunx tsx`, ...) may start any of them, and stepProblems refuses one the step does not
+ * declare, so each is an entry whose imports `bun build` reads as inputs too. */
+function typeScriptEntries(root: string, step: Step): string[] {
+  const outputs = new Set(step.outputs.map((output) => output.path));
+  const entries = new Set<string>();
+  if (step.inputs.ts_closure) entries.add(step.inputs.ts_closure);
+  for (const text of [step.run, step.list ?? ""]) {
+    for (const { forms } of namedTypeScript(text, step.cwd)) {
+      const file = forms.find((form) => !outputs.has(form) && isFile(root, form));
+      if (file !== undefined) entries.add(file);
+    }
+  }
+  return [...entries].sort();
+}
+
+/** The files each step reads: its paths and the imports of each TypeScript file it names
+ * (typeScriptEntries), and with `go`, the Go files and embedded files of its Go package with
+ * every package it imports. The Go closure is read after the steps run, since a package of it
+ * may be one a step writes. */
 export function resolveInputs(
   root: string,
   steps: Step[],
@@ -385,8 +414,7 @@ export function resolveInputs(
       if (isGlob(pattern)) for (const file of expandGlob(root, pattern)) files.add(file);
       else files.add(pattern);
     }
-    const entry = step.inputs.ts_closure;
-    if (entry) {
+    for (const entry of typeScriptEntries(root, step)) {
       const closure = tsClosures.get(entry) ?? tsClosure(root, entry);
       tsClosures.set(entry, closure);
       for (const file of closure) files.add(file);
@@ -594,8 +622,21 @@ export function inventory(
   return problems;
 }
 
-/** Each committed output that differs from the scratch run's, and each output its entry marks
- * `tracked` that git does not track, which drift would otherwise pass over. */
+/** Go's mark of a generated file, which must stand on one line before the package clause. */
+const GO_GENERATED = /^\/\/ Code generated .* DO NOT EDIT\.$/;
+
+function hasGoHeader(text: string): boolean {
+  for (const line of text.split("\n")) {
+    if (GO_GENERATED.test(line)) return true;
+    if (line.startsWith("package ")) return false;
+  }
+  return false;
+}
+
+/** Each committed output that differs from the scratch run's, and the commit rule
+ * (docs/contracts.md): an output its entry marks `tracked` is tracked, with a reason and the
+ * child that ends it; any other tracked output is a Go file, with Go's one-line header before its
+ * package clause; and every other output lies under GENERATED, which git ignores. */
 export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const named = namedOutputs(entries);
   if (named.size === 0) return [];
@@ -611,15 +652,27 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const tracked = new Set(listed.stdout.split("\0").filter(Boolean));
   const problems: Problem[] = [];
   for (const entry of entries) {
+    const fail = (kind: ProblemKind, file: string, message: string) =>
+      problems.push({ kind, entry: entry.id, file, message: `${file}: ${message}` });
     for (const step of entry.steps) {
-      for (const output of step.outputs) {
-        if (output.tracked !== undefined && !tracked.has(output.path)) {
-          problems.push({
-            kind: "tracking",
-            entry: entry.id,
-            file: output.path,
-            message: `${output.path}: ${entry.id} marks it tracked, and git does not track it`,
-          });
+      for (const { path, tracked: mark } of step.outputs) {
+        if (mark !== undefined) {
+          if (!tracked.has(path)) fail("tracking", path, `${entry.id} marks it tracked, and git does not track it`);
+          if (mark.reason.trim() === "" || mark.child.trim() === "") {
+            fail("tracking", path, `${entry.id} marks it tracked with no reason or no child that ends it`);
+          }
+        } else if (path.endsWith(".go")) {
+          if (tracked.has(path) && !hasGoHeader(readFileSync(join(root, path), "utf8"))) {
+            fail("header", path, "the committed Go file has no line `// Code generated ... DO NOT EDIT.` before its package clause");
+          }
+        } else if (tracked.has(path)) {
+          fail(
+            "tracking",
+            path,
+            `git tracks it, and ${entry.id} marks it no tracked file: a generated file other than a Go file is a build output under ${GENERATED}, which git ignores`
+          );
+        } else if (!path.startsWith(GENERATED)) {
+          fail("tracking", path, `a build output outside ${GENERATED}, which git ignores`);
         }
       }
     }

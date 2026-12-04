@@ -184,12 +184,6 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_cpu_record_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
-      - name: Test third-party notices
-        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
-
-      - name: Test the semantic line-break checker
-        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
-
       - name: Test the Bun pin check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_bun_version_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
@@ -468,12 +462,6 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"architecture_check_test"')
         run: .github/scripts/harness-pool.sh start .github/actions/architecture-check/check.test.sh .github/actions/architecture-check/check.test.sh
 
-      - name: Test the Dispatch census script
-        run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
-
-      - name: Test the approval-eval statistics
-        run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
-
       # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
       # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
       # time, what reading every answer and every file at once did (stream_test); and the
@@ -491,7 +479,8 @@ jobs:
 
       # Go, but no Actions cache: the go-daemon entry holds what compiling packages/daemon
       # leaves behind, and it went to .github/workflows/ci-job-daemon-go.yaml with the steps
-      # that compiled it. What runs go here is the held-port build of the envoy listener below,
+      # that compiled it. What runs go here is `bun run contracts`'s build of the Dispatch server,
+      # the held-port build of the envoy listener below,
       # the CI-filter check's go list over a scratch module, the legion release path check's over
       # a scratch pair of modules, the build-cache prune's builds of a scratch module, the
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
@@ -508,6 +497,25 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+
+      # After setup-go: the Bun suites below run with `bun test` at the root, whose bunfig.toml
+      # names the stamp preload, so the command writes the outputs first. It compiles the Dispatch
+      # server under go.work with this Go, whose version go.work pins too, from an empty cache: no
+      # family is filled under this job's setup-go.
+      - name: Write the generated contract files
+        run: bun run contracts
+
+      - name: Test third-party notices
+        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
+
+      - name: Test the semantic line-break checker
+        run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
+
+      - name: Test the Dispatch census script
+        run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
+
+      - name: Test the approval-eval statistics
+        run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
 
       # After setup-go: its scratch repository runs go test, and bun test, at a base commit.
       - name: Test the red-at-base tool (a scratch repository)
@@ -715,6 +723,27 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The typechecks below compile generated modules, and the `bun test` steps run where a
+      # bunfig.toml names the stamp preload.
+      - name: Write the generated contract files
+        run: bun run contracts
 
       # The very command release.yaml's claude_envoy_build runs, so a pull request whose source
       # that job would refuse fails this job, and with it the required ci-ok, instead of merging

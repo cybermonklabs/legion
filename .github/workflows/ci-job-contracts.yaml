@@ -46,12 +46,24 @@ jobs:
       # `packages/contracts/scripts/gen-go.ts`, which this job's gen-go.test.ts rows run, asks
       # `go env GOROOT` in packages/envoy for the gofmt of the toolchain its go.mod selects, so
       # this job installs that toolchain rather than letting the runner's own `go` download one.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # why: .github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Write the generated contract files
+        run: bun run contracts
       # The step gate of contracts_package is read off this step's if:, the job's own if: aside.
       - name: Typecheck contracts
         if: inputs.contracts_package == 'true'
@@ -78,8 +90,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # `bun run contracts:check` runs on the checkout as it came, so a hand-edited or stale committed
-  # file fails it. The command's own tests build their own trees and read none of this one.
+  # `bun run contracts:check` runs on the checkout as it came, before anything writes into it, so a
+  # hand-edited or stale committed file fails it. Only then does the job write the outputs, which
+  # the command's tests need: they run with `bun test` at the root, whose bunfig.toml names the
+  # stamp preload. Those tests build their own trees and read none of this one.
   check:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -109,6 +123,8 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - name: Check every generated contract file
         run: bun run contracts:check
+      - name: Write the generated contract files
+        run: bun run contracts
       - name: Test the contracts command
         run: .github/scripts/bun_test_run.py contracts-command bun test scripts/contracts.test.ts scripts/contracts-step-problems.test.ts
 

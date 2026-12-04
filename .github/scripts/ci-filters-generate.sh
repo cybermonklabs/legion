@@ -82,13 +82,25 @@ every_filter() {
   fi
 }
 
+# The listings read the files `bun run contracts` writes under packages/contracts/generated
+# (docs/contracts.md), which the changes job writes in the step before this one: a tree whose root
+# package.json has that script and holds no stamp has none of them, so a program's listing would
+# leave out what they are rendered from (ci_ts_listing.RENDERED), and the filters are unknown.
 started=$(date +%s)
-timeout -k 15 "$LIMIT" .github/scripts/check-ci-filters.sh generate "$computed"
-status=$?
+no_outputs=
+if jq -e '.scripts.contracts' package.json >/dev/null 2>&1 && [ ! -s packages/contracts/generated/stamp.json ]; then
+  no_outputs=1
+  status=1
+  : >"$computed"
+else
+  timeout -k 15 "$LIMIT" .github/scripts/check-ci-filters.sh generate "$computed"
+  status=$?
+fi
 echo "the filter generation took $(($(date +%s) - started)) s and exited $status"
 if [ "$status" -ne 0 ] || [ ! -s "$computed" ]; then
   why="check-ci-filters.sh generate exited $status"
   [ "$status" -eq 124 ] && why="check-ci-filters.sh generate ran past ${LIMIT} s"
+  [ -n "$no_outputs" ] && why="packages/contracts/generated/stamp.json is missing: \`bun run contracts\` wrote no contract files for the listings to read"
   if ! every_filter "# FAIL-OPEN: the filters could not be computed ($why), so every filter matches every path and every job runs." >"$out"; then
     echo "::error file=.github/workflows/ci.yaml::the filters could not be computed ($why), and no output of ci.yaml reads steps.filter.outputs.<name>, so no file that selects every job can be written either" >&2
     exit 1
@@ -164,6 +176,23 @@ else
   if [ "$(left)" -le 15 ]; then
     force_every_filter "no time is left of the ${LIMIT} s for the base tree's filters, so which filters this change alters is unknown"
     exit 0
+  fi
+  # The base tree's listings read its own contract files, which its own command writes, as this
+  # tree's step before this one wrote this tree's; its Go compile reuses the module and build
+  # caches that write filled.
+  if jq -e '.scripts.contracts' "$scratch/base/package.json" >/dev/null 2>&1; then
+    (cd "$scratch/base" && timeout -k 5 "$(left)" bun run contracts >"$scratch/base-contracts.log" 2>&1)
+    base_contracts=$?
+    echo "the base tree's \`bun run contracts\` exited $base_contracts"
+    if [ "$base_contracts" -ne 0 ]; then
+      tail -20 "$scratch/base-contracts.log" | sed 's/^/  /'
+      force_every_filter "the base tree's contract files could not be written (bun run contracts exited $base_contracts), so the filters it computes are unknown"
+      exit 0
+    fi
+    if [ "$(left)" -le 15 ]; then
+      force_every_filter "no time is left of the ${LIMIT} s for the base tree's filters after its contract files, so which filters this change alters is unknown"
+      exit 0
+    fi
   fi
   timeout -k 15 "$(left)" "$scratch/base/.github/scripts/check-ci-filters.sh" generate "$scratch/base.yaml" >"$scratch/base.log" 2>&1
   base_status=$?

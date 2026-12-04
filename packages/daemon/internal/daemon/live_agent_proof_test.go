@@ -48,6 +48,9 @@ package daemon
 //ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:builds packages/envoy ./cmd/dispatch installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first, whose emitter steps run go run ./cmd/dispatch in packages/envoy
+//ci:reads contracts/register/** installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first, which reads every register file
+//ci:reads scripts/contracts.ts installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first
 
 import (
 	"context"

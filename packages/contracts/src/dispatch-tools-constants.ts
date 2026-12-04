@@ -27,7 +27,7 @@
 // The route table is read for a type alone, which the compiler erases, so it builds no edge a
 // bundler would follow; the API's constants module builds no schema either, and `go-blank.ts`
 // imports nothing.
-import type { paths } from "./dispatch-api.generated";
+import type { paths } from "../generated/dispatch-api-v1/index";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import { goTrimSpace } from "./go-blank";
 

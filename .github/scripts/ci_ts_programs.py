@@ -89,6 +89,18 @@ BUNDLES = [
     ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
      at("envoy-go-checks", "Scan tests of approve-check's session (bun test scripts/approve/, whose tests spawn "
                            "`bun scripts/approve/scan.ts`)")),
+    # Both jobs of dispatch_ui's file run `bun run contracts` first, whose gen-go.ts steps import
+    # modules of packages/contracts/src that neither program compiles; this bundle puts them in
+    # the filter's listed block of that tree, which every gate that takes dispatch_ui's block shares.
+    ("dispatch_ui", "packages/contracts/scripts/gen-go.ts",
+     at("dispatch-ui", "Write the generated contract files (bun run contracts, whose gen-go.ts steps run "
+                       "`bun packages/contracts/scripts/gen-go.ts`)")),
+    # dispatch-two-builds-same builds this tree as its previous build (build-dispatch-build.sh),
+    # whose `bun run contracts` runs gen-go.ts over the tree's own modules.
+    ("dispatch_two_builds_go", "packages/contracts/scripts/gen-go.ts",
+     at("dispatch-two-builds-same", "Build this tree as the previous build (build-dispatch-build.sh runs `bun run contracts` "
+                                    "in the tree's archive, whose gen-go.ts steps run `bun packages/contracts/scripts/gen-go.ts`)",
+        "dispatch-two-builds")),
 ]
 
 # The trees a filter names file by file rather than whole: the changes job's generation writes
@@ -126,8 +138,10 @@ LISTED = [
     # dispatch_browser gate declares that entry as a read. The contracts modules that command
     # loads are its bundle's, which BUNDLES pairs with dispatch_two_builds_go, so the block is
     # the union of the two sets: a module only the command loads is one the suite loads too.
-    # Its jobs' `Build contracts for dispatch e2e` step runs packages/contracts' `build:dispatch`,
-    # which bundles the entries packages/dispatch imports
+    # Its host jobs' `Build contracts for dispatch e2e` step, and the dashboard job's build the
+    # container legs read, run packages/contracts' `build:dispatch` (after `bun run contracts`,
+    # whose gen-go.ts modules dispatch_ui's bundle row adds to the block), which bundles the
+    # entries packages/dispatch imports
     # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
     # ./legion-api, whose types the SPA's sources import and whose
     # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a

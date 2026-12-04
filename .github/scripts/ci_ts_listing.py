@@ -24,25 +24,46 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ci_filter_coverage import REPO, background_priority, error
+from ci_filter_coverage import REPO, background_priority, error, load_repository_yaml
 
-# The files a program lists that no commit holds, each with the committed files it is rendered
-# from: git ignores the file and every `bun install` writes it (the root package.json's
-# postinstall), so no change ever carries it, and a filter holding it would select nothing. What
-# changes it is a change to its sources, so the listing gives those in its place: the changes job's
-# generation and check-ts-filters.sh hold a program's filter to them, and a listed block lists the
-# sources under its tree, never the file. Each entry is generated file: (source, ...), every path
-# repository-relative.
-RENDERED = {
-    "packages/contracts/src/dispatch-api.generated.ts": (
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts",
-    ),
-    "packages/contracts/src/dispatch-api-v2.generated.ts": (
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts",
-    ),
-}
+# The register (contracts/register/*.yaml, docs/contracts.md) names every file `bun run contracts`
+# writes. One it writes under packages/contracts/generated/ is in no commit: git ignores the
+# directory, and every job that reads one runs the command first, so no change ever carries it, and
+# a filter holding it would select nothing. What changes it is a change to what its step reads, so
+# the listing gives those in its place: the register file that names the step, the step's
+# generator script and its input paths, an input another step writes standing for what that step
+# reads in turn. The changes job's generation and check-ts-filters.sh hold a program's filter to
+# them, and a listed block lists the ones under its tree, never the generated file. The Go an
+# emitter step compiles is no file here: the gate of each job that runs the command names it as a
+# Run (ci_job_reads.py, contract_runs). Read from the register when this module loads, so an entry
+# or an output added later needs no edit here.
+GENERATED = "packages/contracts/generated/"
+STAMP = f"{GENERATED}stamp.json"
+
+
+def rendered() -> dict:
+    """Each output the register names under GENERATED: (what it is rendered from, ...), sorted,
+    every path repository-relative."""
+    producers: dict = {}
+    for path in sorted((REPO / "contracts/register").glob("*.yaml")):
+        entry = load_repository_yaml(path) or {}
+        for step in entry.get("steps") or []:
+            for output in step.get("outputs") or []:
+                producers[output["path"]] = (f"contracts/register/{path.name}", step)
+
+    def sources(output: str, seen: frozenset) -> set:
+        register, step = producers[output]
+        inputs = step.get("inputs") or {}
+        found = {register, *([inputs["ts_closure"]] if inputs.get("ts_closure") else [])}
+        for read in inputs.get("paths") or []:
+            found |= sources(read, seen | {output}) if read in producers and read not in seen else {read}
+        return found
+
+    return {output: tuple(sorted(sources(output, frozenset()))) for output in producers
+            if output.startswith(GENERATED)}
+
+
+RENDERED = rendered()
 
 # The compiler a program is listed with: tsc, the one every typecheck job runs, unless the run says
 # otherwise. The changes job's generation sets tsgo (check-ci-filters.sh, in generate mode);
@@ -136,11 +157,31 @@ def record_resolution(kind: str, path: str, files: list) -> None:
             RESOLVED.add(name)
 
 
+# What decides a generated module's place in a listing: which modules the register writes, and the
+# import lines the command and its generator scripts write into them (each index.ts imports its own
+# types.ts, which imports nothing). The Go, the schemas and the other modules the generators read
+# change only what a module holds, never what it imports, so they are no input of a listing.
+CONTRACT_EDGES = ("contracts/register/", "scripts/contracts.ts", "packages/contracts/scripts/")
+
+
+def record_contract_inputs() -> None:
+    """The inputs the stamp of `bun run contracts` records that decide a generated module's import
+    edges (CONTRACT_EDGES), into RESOLVED: a listing that holds a file the command wrote was
+    resolved with them, so a change to one is a change to the computation (engine_inputs), and a
+    base tree's filters computed before it are not reused. With no stamp to read, the changes job's
+    generation does not list at all (ci-filters-generate.sh), so nothing is added here."""
+    try:
+        recorded = json.loads((REPO / STAMP).read_text()).get("files") or {}
+    except (OSError, ValueError, AttributeError):
+        return
+    RESOLVED.update(path for path in recorded if path.startswith(CONTRACT_EDGES) and (REPO / path).is_file())
+
+
 def kept(paths) -> list:
     """The paths inside the repository and outside node_modules, repository-relative and sorted.
     A relative path is read against the repository root, which is where both commands run and
-    what each prints a relative path against. A file no commit holds, which every `bun install`
-    renders, stands for the committed files it is rendered from (RENDERED)."""
+    what each prints a relative path against. A file the register writes under GENERATED stands
+    for the committed files it is rendered from (RENDERED)."""
     files = set()
     for line in paths:
         if not line.strip():
@@ -154,7 +195,10 @@ def kept(paths) -> list:
             continue
         if "node_modules" in relative.parts:
             continue
-        files.update(RENDERED.get(relative.as_posix(), (relative.as_posix(),)))
+        rendered_from = RENDERED.get(relative.as_posix())
+        if rendered_from is not None:
+            record_contract_inputs()
+        files.update(rendered_from or (relative.as_posix(),))
     return sorted(files)
 
 

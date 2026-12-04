@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
+//ci:reads packages/contracts/src/dispatch-api.ts declaredShapesUnchanged reads the /api/v1 module (contractsOf: dispatch-api.ts), runtime-relative to the repository root (repositoryRoot)
 //ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
 
 import (
@@ -50,25 +50,23 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
-// in, relative to the repository root, one per version: the module every consumer of /api/v1
-// imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
-// (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
-const (
-	contractsModule   = "packages/contracts/src/dispatch-api.ts"
-	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
-)
+// contractsModule is the module the dashboard's /api/v1 wire shapes are declared in, relative to
+// the repository root: the module every consumer of /api/v1 imports. It re-exports the types
+// `bun run contracts` renders from the version's document into packages/contracts/generated/,
+// which git does not hold, so this package reads the document instead. A client of /api/v2
+// imports those types directly (`@legion/contracts/generated/dispatch-api-v2`), so no module of
+// that version stands between them.
+const contractsModule = "packages/contracts/src/dispatch-api.ts"
 
 // versionContracts is the module of one version's wire shapes and the specifier of the generated
 // module it re-exports whole.
 type versionContracts struct{ module, generated string }
 
-// contractsOf is each version's contracts module: a route is held to that of the version it is
-// mounted under, as it is held to that version's document (openAPIDocumentPathOf).
+// contractsOf is each version's contracts module, where it has one: a route is held to that of
+// the version it is mounted under, as it is held to that version's document
+// (openAPIDocumentPathOf).
 var contractsOf = map[apiVersion]versionContracts{
-	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
-	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
+	apiV1: {module: contractsModule, generated: "../generated/dispatch-api-v1/index"},
 }
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -356,29 +354,29 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // declaredShapesUnchanged walks every route the table held before this child and reads the shape
 // it answers out of what the contracts package declares for the version it is mounted under: an
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
-// /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
+// /api/v2 route out of `schemas/dispatch-openapi-v2.json`, whose rendered types a client imports.
 //
 // The chain is three links for each version. The emitter renders the version's rows of the table
 // into its document, so a committed document that differs from a fresh render is a table whose
 // shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
-// committed nowhere, so it cannot be left stale beside a table that moved, and
-// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the version's module re-exports its
-// generated module whole, which this test holds, so what a consumer imports is what the table
-// answers.
+// method of its version's document. The version's types (packages/contracts/generated/<id>/) are
+// rendered from that document by `bun run contracts` and committed nowhere, so they cannot be
+// left stale beside a table that moved, and packages/contracts/scripts/gen-api.test.ts holds the
+// generator to declaring every path and every schema of each document, field for field. And the
+// /api/v1 module re-exports its version's types whole, which this test holds, so what a consumer
+// imports is what the table answers.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
 	routes := routesBeforeThisChild(t, true)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		files := contractsOf[version]
 		documentPath := openAPIDocumentPathOf(version)
 		document := committedDocument(t, root, version)
-		module := readRepositoryFile(t, root, files.module)
-		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
-			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
-				files.module)
+		if files, wrapped := contractsOf[version]; wrapped {
+			module := readRepositoryFile(t, root, files.module)
+			if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+				t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+					files.module)
+			}
 		}
 		for _, route := range servedAt(version, routes) {
 			operations, held := document.Paths[route.Pattern]

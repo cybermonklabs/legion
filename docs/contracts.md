@@ -28,7 +28,8 @@ A TypeScript file a step's command names is its `ts_closure`, so its imports are
 | swaggest jsonschema-go, which openapi-go builds on | v0.3.78 | a `require` of `packages/envoy/go.mod` | the schemas of those documents |
 | gofmt | Go 1.27.3 | the `go` line of `packages/envoy/go.mod`: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, and refuse when that toolchain cannot run there | the formatting of every generated Go file |
 | `packages/contracts/scripts/gen-go.ts` | this repository's | the script itself | the Go copies of TypeScript constants and schemas, until the children named above end them |
-| `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types |
+| `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types, from the `/api/v1` and `/api/v2` documents |
+| `packages/contracts/scripts/gen-api.ts` with json-schema-to-typescript | 16.0.0 | an exact version in `packages/contracts/package.json` | the TypeScript types of the envelope schema and of the Dispatch frame schema |
 
 A Go library is pinned by a `require` of the module that uses it, a Go tool by a `tool` directive in `tools/go.mod`, and a TypeScript generator by an exact version in a `package.json`.
 `bun run contracts:check` fails on a generator without its pin (`scripts/contracts.ts#checkRegister`).
@@ -49,17 +50,27 @@ Each of this repository's own script generators is asked for its outputs whateve
 
 - `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read and a digest of each directory listing it read.
   It needs `go` and `bun`, and names a missing one before any step runs.
+  Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
+  A CI job that reads an output runs it in a step of its own after its install, and its filter reads what the command reads (`.github/ci-notes/ci.md`, "contract_outputs").
+  An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
 
 - `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs.
   CI's `contracts / check` job runs it on the checkout as it came.
+
+- A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
+
+## The generated layout
+
+Every generated file that is not committed is under `packages/contracts/generated/<id>/`, the register entry's id: `types.ts`, the TypeScript types, and `index.ts`, which re-exports them, beside any document a step writes there.
+A module outside `packages/contracts` imports one as `@legion/contracts/generated/<id>`, the package's one `./generated/*` export, and imports its types alone.
 
 ## The commit rule
 
 A generated Go file is committed only where `go build` or `go test` reads it, one file per source, with Go's one-line `// Code generated ... DO NOT EDIT.` header.
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
 Never edit a generated file: change its source and run `bun run contracts`.
-`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track (`scripts/contracts.ts#drift`).
-Until it also refuses a tracked output no entry marks and a split header, the rest is held by review: today the generated TypeScript stays at the `src/` paths its register entries name, `packages/contracts/src/block-schema.generated.ts` and `packages/contracts/schemas/dispatch-frame.schema.json` are still committed, four of the six committed Go outputs write that header over two or three lines, and `packages/envoy/internal/contracts/generated.go` has the nine sources `contracts/register/envelope.yaml` records.
+`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts.ts#drift`).
+It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts.ts#checkRegister`).
 
 ## The wire-package import rule
 
