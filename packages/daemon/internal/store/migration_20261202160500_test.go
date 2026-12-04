@@ -23,12 +23,11 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. Four migrations stand above this one,
-// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347,
-// 20261203085337_phase_step_key and 20261204000100_task_held. The store is migrated through the
-// outbox kinds and no migration above them, so not phase_step_key or task_held, whose own ways
-// back would run before theirs, and the ways back of the two it holds run first, the outbox kinds'
-// and then 20261203030000's, since the ways back of a rollback run newest first.
+// kinds, and a branch row. The store is migrated through the outbox kinds' 20261203030347
+// and not through the next three migrations: 20261203085337_phase_step_key,
+// 20261203093000_outbox_kind_agent_message and 20261204000100_task_held. Their ways back would
+// run before those of the two newer migrations it holds, the outbox kinds' and then
+// 20261203030000_merged_into_issue_base's, since a rollback undoes the newest migration first.
 // This way back then deletes the two branch-refused notices, which the release before does not
 // decode, keeps every other row of the outbox and every issue, drops the table and deletes the
 // migration's version row. The store is then the store the release before migrated, every

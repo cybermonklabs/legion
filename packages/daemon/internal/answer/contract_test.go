@@ -1,0 +1,389 @@
+package answer
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
+)
+
+// The gh call and the two replies every contract run's stand-in makes.
+var (
+	ghView      = toolUse{id: "call_gh_1", name: "gh", input: `{"args":["pr","view","7","--repo","acme/widgets"]}`}
+	firstReply  = toolUse{id: "call_reply_1", name: "reply", input: `{"kind":"answered","text":"FIRST: the code word is plum, and acme/widgets#7 is open at 4f2a9c1.","needs":""}`}
+	secondReply = toolUse{id: "call_reply_2", name: "reply", input: `{"kind":"answered","text":"SECOND: a reply that must never run.","needs":""}`}
+)
+
+// TestAnswerContractOnEachAPI runs the pinned Oh My Pi against a stand-in of each API INFRA's agents
+// use. The engine resumes the agent's files-store session and sends one prompt holding the system
+// prompt, the note of what changed on the issue and the question; it runs the gh call the stand-in
+// asks for and returns its output, which the stand-in's next request holds; of the two replies the
+// stand-in's next turn makes, it takes the first as the answer and never runs the second; and the
+// process has ended. A new Oh My Pi process then reads the session through RPC, which holds the
+// question, the gh call with its result, and the reply.
+func TestAnswerContractOnEachAPI(t *testing.T) {
+	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
+		t.Run(api.api, func(t *testing.T) {
+			r := newRig(t, api)
+			before := len(r.stand.requests())
+			r.stand.then(
+				step{body: api.calls(standInUsage, ghView)},
+				step{body: api.calls(standInUsage, firstReply, secondReply)},
+			)
+			reply := r.answer(r.request())
+			if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+				t.Fatalf("reply = %+v; want the first reply, answered", reply)
+			}
+			if running := processesResuming(t, r.session); len(running) > 0 {
+				t.Fatalf("Oh My Pi processes still resume the session after the answer: %v", running)
+			}
+			requests := r.stand.requests()[before:]
+			if len(requests) != 2 {
+				t.Fatalf("the stand-in got %d model requests for the answer; want 2 (the gh call's, then the replies')", len(requests))
+			}
+			first, second := requests[0].body, requests[1].body
+			for _, text := range []string{"Legion resumed your conversation for one message to you", "head 4f2a9c1", r.request().Question.Text, "the code word is plum"} {
+				if !holds(first, text) {
+					t.Errorf("the answer's first request does not hold %q:\n%.3000s", text, first)
+				}
+			}
+			if !holds(second, r.gh.output) {
+				t.Errorf("the request after the gh call does not hold its output %q:\n%.3000s", r.gh.output, second)
+			}
+			if got := r.gh.made(); len(got) != 1 || got[0].Seq != 1 || got[0].N != 1 || got[0].Args != `["pr","view","7","--repo","acme/widgets"]` {
+				t.Errorf("gh calls = %+v; want the one call, seq 1, number 1, with the stand-in's arguments", got)
+			}
+			for _, request := range requests {
+				if got := request.header.Get("Authorization"); got != "Bearer "+agentKey {
+					t.Errorf("a request's Authorization = %q; want the engine's key from answers.providers", got)
+				}
+				if api.api == anthropicMessages.api && request.header.Get("X-Api-Key") != agentKey {
+					t.Errorf("a request's X-Api-Key = %q; want the engine's key in place of the agents' own", request.header.Get("X-Api-Key"))
+				}
+			}
+			assertSessionHoldsTheAnswer(t, r.readSession(), r.request().Question.Text, r.gh.output)
+		})
+	}
+}
+
+// TestAnswerReplyOutOfFormIsAnErrorResult has the stand-in reply out of the form (an answered reply
+// with no text) and then in it: the engine answers the first as an error result naming the rule it
+// broke, which the stand-in's next request holds, and takes the second.
+func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	before := len(r.stand.requests())
+	r.stand.then(
+		step{body: anthropicMessages.calls(standInUsage, toolUse{id: "call_bad", name: "reply", input: `{"kind":"answered","text":"","needs":""}`})},
+		step{body: anthropicMessages.calls(standInUsage, firstReply)},
+	)
+	reply := r.answer(r.request())
+	if reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("reply = %+v; want the reply in form", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 || !holds(requests[1].body, "Your reply is not in the reply form, so it reaches no one: a answered reply with no text") {
+		t.Fatalf("the request after the reply out of form does not hold its refusal (%d requests)", len(requests))
+	}
+}
+
+// TestAnswerReplyOutOfFormOnTheLastCallIsMalformed gives the answer a model_calls bound of 1 and a
+// stand-in whose one reply call breaks a rule a JSON schema could state: a kind the form has not,
+// and no kind. Oh My Pi checks none of the form (replySchema) and hands each call to the engine,
+// which ends the answer as Malformed on that one model call, naming the rule the reply broke, with
+// nothing to post and that call's tokens counted; the engine leaves the call pending, and Oh My Pi
+// calls the model again only once every call of the turn has its result, so the stand-in gets no
+// second request.
+func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, rule string
+	}{
+		{name: "a kind the form has not", input: `{"kind":"maybe","text":"Perhaps.","needs":""}`, rule: `the reply's kind "maybe" is none of the form's`},
+		{name: "no kind", input: `{"text":"Perhaps.","needs":""}`, rule: "the reply has no kind or no text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: anthropicMessages.calls(standInUsage, toolUse{id: "call_bad", name: "reply", input: tc.input})})
+			reply := r.answer(r.request())
+			if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.rule) {
+				t.Fatalf("reply = %+v; want the malformed fault naming %q after the one model call, and nothing to post", reply, tc.rule)
+			}
+			if want := anthropicCallUsage; reply.Usage != want {
+				t.Errorf("reply's usage = %+v; want %+v, the one call's", reply.Usage, want)
+			}
+			if got := len(r.stand.requests()) - before; got != 1 {
+				t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
+			}
+		})
+	}
+}
+
+// TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed gives the answer a model_calls bound of 1 and
+// a stand-in whose one reply call's arguments are no JSON (stop reason tool_use). Oh My Pi refuses
+// that call itself, whatever the schema, and never hands it to the engine (host_tool_call); the
+// engine reads the refusal (run.refusedReply) and ends the answer as Malformed with Oh My Pi's
+// refusal, after the one model call it counts, with nothing to post. Oh My Pi holds no host tool
+// call then, so it can start a second model request before the engine's abort lands: the test reads
+// no count of the stand-in's requests. The stand-in answers such a request with no tokens, so the
+// answer's tokens are the refused call's alone, whichever comes first.
+func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
+	const refusal = `Oh My Pi refused the reply call on the answer's last allowed model call: Validation failed for tool "reply": Tool call arguments are not valid JSON.`
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+	r.stand.then(step{body: anthropicStream("tool_use", standInUsage, anthropicToolUseCut(firstReply))}, pastTheBound(anthropicMessages))
+	reply := r.answer(r.request())
+	if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.HasPrefix(reply.Detail, refusal) {
+		t.Fatalf("reply = %+v; want the malformed fault with Oh My Pi's refusal %q after the one model call, and nothing to post", reply, refusal)
+	}
+	if want := anthropicCallUsage; reply.Usage != want {
+		t.Errorf("reply's usage = %+v; want %+v, the refused call's", reply.Usage, want)
+	}
+}
+
+// TestAnswerProviderFailureAfterAReplyCallOnTheLastCall gives the answer a model_calls bound of 1
+// and a stand-in whose one model call fails. Oh My Pi runs no call of a failed model call and hands
+// none to the engine: where the stream fails after a complete reply call in form, it answers the
+// reply call itself as not run, with an error result it marks as its own (omprpc.Details), which is
+// no refusal of the reply (run.refusedReply). On the last allowed model call the answer ends at the
+// failed call's message_end, with the provider's fault, ProviderError, or CyberPolicy where the
+// error is OpenAI's cyber-policy refusal, after the one model call it counts, with nothing to post
+// and the failed call's tokens counted. An error Oh My Pi holds transient, such as Anthropic's
+// overloaded_error partway through a stream, it tries again by itself, and that request can reach
+// the stand-in before the engine's abort lands: the test reads no count of the stand-in's
+// requests. The stand-in answers such a request with no tokens, so the answer's tokens are the
+// failed call's alone, whichever comes first.
+func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
+	const stopped = "The stand-in stopped this response partway."
+	const flagged = "This content was flagged for possible cybersecurity risk."
+	const overloaded = "The stand-in is overloaded."
+	for _, tc := range []struct {
+		name   string
+		api    apiCase
+		body   string
+		fault  Fault
+		detail string
+		usage  Usage
+	}{
+		{name: "a provider error", api: anthropicMessages, fault: ProviderError, detail: stopped, usage: anthropicFailedCallUsage,
+			body: anthropicStreamFailed(`{"type":"invalid_request_error","message":`+quote(stopped)+`}`, standInUsage, anthropicToolUse(firstReply))},
+		{name: "an error Oh My Pi tries again", api: anthropicMessages, fault: ProviderError, detail: overloaded, usage: anthropicFailedCallUsage,
+			body: anthropicStreamFailed(`{"type":"overloaded_error","message":`+quote(overloaded)+`}`, standInUsage, anthropicText("Looking at the pull request."))},
+		{name: "OpenAI's cyber policy", api: openaiResponses, fault: CyberPolicy, detail: flagged, usage: responsesFailedCallUsage,
+			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":`+quote(flagged)+`}`, responsesFunctionCall("fc_0", firstReply))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, tc.api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+			r.stand.then(step{body: tc.body}, pastTheBound(tc.api))
+			reply := r.answer(r.request())
+			if reply.Fault != tc.fault || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.detail) {
+				t.Fatalf("reply = %+v; want the %s fault naming %q after the one model call, and nothing to post", reply, tc.fault, tc.detail)
+			}
+			if reply.Usage != tc.usage {
+				t.Errorf("reply's usage = %+v; want %+v, the failed call's", reply.Usage, tc.usage)
+			}
+		})
+	}
+}
+
+// TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults feeds the engine's frame reader the frames
+// Oh My Pi writes for a turn whose model call asks for a gh call and two replies at once, as Oh My
+// Pi starts every call of a turn together. The first reply in form is taken, but the answer is not
+// over while the turn's gh call has not ended: a reply that says a write was made does not reach
+// the asker while that write is still running, or before Oh My Pi has handed it over, and the
+// second reply is left pending, never taken. The gh call's result message, which Oh My Pi writes
+// only in the order of the turn's calls, does not end the hold; its tool_execution_end, which Oh
+// My Pi writes as the call ends, also for a call whose arguments it refused itself, ends the answer
+// with the first reply.
+func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
+	r := &run{
+		e:   &Engine{answers: config.Answers{Bounds: config.AnswerBounds{ModelCalls: 5}}},
+		log: slog.Default(), resulted: map[string]bool{},
+	}
+	frame := func(raw string) omprpc.Frame {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(raw), &head); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		return omprpc.Frame{Type: head.Type, Raw: json.RawMessage(raw)}
+	}
+	first := `{"kind":"answered","text":"FIRST: posted the comment.","needs":""}`
+	second := `{"kind":"answered","text":"SECOND: must never be taken.","needs":""}`
+	steps := []struct {
+		name, frame string
+		over        bool
+	}{
+		{"the model call starts", `{"type":"message_start","message":{"role":"assistant","content":[]}}`, false},
+		{"the model call ends with its three calls", `{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":10,"output":5},"content":[` +
+			`{"type":"toolCall","id":"call_gh","name":"gh","arguments":{"args":["pr","comment","7","--body","Done."]}},` +
+			`{"type":"toolCall","id":"call_reply_1","name":"reply","arguments":` + first + `},` +
+			`{"type":"toolCall","id":"call_reply_2","name":"reply","arguments":` + second + `}]}}`, false},
+		{"the first reply is handed over", `{"type":"host_tool_call","id":"h1","toolCallId":"call_reply_1","toolName":"reply","arguments":` + first + `}`, false},
+		{"the second reply is handed over", `{"type":"host_tool_call","id":"h2","toolCallId":"call_reply_2","toolName":"reply","arguments":` + second + `}`, false},
+		{"the gh call's result message", `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_gh","toolName":"gh","isError":false,"content":[{"type":"text","text":"posted"}]}}`, false},
+		{"the gh call's end", `{"type":"tool_execution_end","toolCallId":"call_gh","toolName":"gh","isError":false}`, true},
+	}
+	for _, step := range steps {
+		end, over := r.handle(frame(step.frame))
+		if over != step.over {
+			t.Fatalf("after %s the answer is over %v (%+v); want %v", step.name, over, end, step.over)
+		}
+		if !over {
+			continue
+		}
+		if end.fault != "" || end.form == nil || !strings.HasPrefix(end.form.text, "FIRST:") {
+			t.Fatalf("the answer ended %+v; want the first reply", end)
+		}
+	}
+}
+
+// TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds runs the pinned Oh My Pi on a model call
+// whose message holds the reply in form first and a gh call after it. Oh My Pi writes the gh call's
+// result message only after the reply's, which the engine leaves pending, so the answer waits on
+// the gh call's end instead: the gh call runs, and the answer ends with the reply after that one
+// model call, long before its time bound.
+func TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds(t *testing.T) {
+	const bound = 20 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, ghView)})
+	start := time.Now()
+	reply := r.answer(r.request())
+	if reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	if took := time.Since(start); took >= bound/2 {
+		t.Errorf("the answer took %s; want it ended at the gh call's end, not near its %s bound", took, bound)
+	}
+	if calls := r.gh.made(); len(calls) != 1 {
+		t.Errorf("gh calls = %v; want the one the turn made", calls)
+	}
+}
+
+// TestAnswerWithoutAReplyInFormPostsNothing ends runs with no reply in form: one whose replies are
+// all out of form (Malformed), and one with no reply call at all, only text (NoReply). Each run
+// returns its fault with Kind NotAnswered and no text of the model's.
+func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps func(api apiCase) []step
+		fault Fault
+	}{
+		{name: "replies out of form", fault: Malformed, steps: func(api apiCase) []step {
+			return []step{
+				{body: api.calls(standInUsage, toolUse{id: "call_bad_1", name: "reply", input: `{"kind":"not_answered","text":"I cannot say.","needs":""}`})},
+				{body: api.calls(standInUsage, toolUse{id: "call_bad_2", name: "reply", input: `{"kind":"maybe","text":"Perhaps.","needs":""}`})},
+				{body: api.text("The code word is plum.", standInUsage)},
+			}
+		}},
+		{name: "no reply", fault: NoReply, steps: func(api apiCase) []step {
+			return []step{{body: api.text("The code word is plum.", standInUsage)}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages)
+			r.stand.then(tc.steps(anthropicMessages)...)
+			reply := r.answer(r.request())
+			if reply.Fault != tc.fault || reply.Kind != NotAnswered || reply.Text != "" || reply.Needs != "" {
+				t.Fatalf("reply = %+v; want the %s fault and nothing to post", reply, tc.fault)
+			}
+		})
+	}
+}
+
+// TestAnswerCyberPolicyRefusal has an OpenAI Responses stand-in refuse the request under OpenAI's
+// cyber policy: the prompt's result carries the cyber_policy code, which the engine returns as the
+// fault the loop's session hold reads, with nothing to post.
+func TestAnswerCyberPolicyRefusal(t *testing.T) {
+	r := newRig(t, openaiResponses)
+	before := len(r.stand.requests())
+	r.stand.then(step{status: 400, body: `{"error":{"message":"This content was flagged for possible cybersecurity risk.","type":"invalid_request_error","code":"cyber_policy","param":null}}`})
+	reply := r.answer(r.request())
+	if reply.Fault != CyberPolicy || reply.Text != "" {
+		t.Fatalf("reply = %+v; want the cyber_policy fault and nothing to post", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the stand-in got %d model requests; want the one it refused, never sent again", got)
+	}
+}
+
+// assertSessionHoldsTheAnswer checks the agent's session as a new Oh My Pi reads it: the question
+// as a user message, the gh call and its result, the first reply's call, and no reply call with a
+// result that says it ran: the abort that ends the answer withdrew both.
+func assertSessionHoldsTheAnswer(t *testing.T, messages []omprpc.Message, question, ghOutput string) {
+	t.Helper()
+	calls := map[string]omprpc.Block{}
+	results := map[string]omprpc.Message{}
+	sawQuestion := false
+	for _, message := range messages {
+		switch message.Role {
+		case omprpc.RoleUser:
+			sawQuestion = sawQuestion || strings.Contains(message.Text(), question)
+		case omprpc.RoleAssistant:
+			for _, block := range message.Blocks() {
+				if block.Type == omprpc.BlockToolCall {
+					calls[callID(block.ID)] = block
+				}
+			}
+		case omprpc.RoleToolResult:
+			results[callID(message.ToolCallID)] = message
+		}
+	}
+	if !sawQuestion {
+		t.Errorf("the session holds no user message with the question")
+	}
+	if call, ok := calls[ghView.id]; !ok || call.Name != "gh" {
+		t.Errorf("the session holds no gh call %s: %v", ghView.id, calls)
+	}
+	if result, ok := results[ghView.id]; !ok || result.IsError || !strings.Contains(result.Text(), ghOutput) {
+		t.Errorf("the session's result of the gh call = %+v; want gh's output", result)
+	}
+	if call, ok := calls[firstReply.id]; !ok || call.Name != replyTool || !bytes.Contains(call.Arguments, []byte("FIRST:")) {
+		t.Errorf("the session holds no first reply call: %v", calls)
+	}
+	for _, reply := range []toolUse{firstReply, secondReply} {
+		if result, ok := results[reply.id]; ok && !result.IsError {
+			t.Errorf("the session's result of reply %s = %+v; want it never run", reply.id, result)
+		}
+	}
+}
+
+// processesResuming are the processes whose command line resumes session.
+func processesResuming(t *testing.T, session string) []int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		words := strings.Split(string(cmdline), "\x00")
+		if i := slices.Index(words, "--resume"); i >= 0 && i+1 < len(words) && words[i+1] == session {
+			found = append(found, pid)
+		}
+	}
+	return found
+}
+
+// callID is a tool call's id as the stand-in gave it: Oh My Pi keeps an OpenAI Responses call as
+// `<call id>|<item id>`.
+func callID(id string) string {
+	call, _, _ := strings.Cut(id, "|")
+	return call
+}
