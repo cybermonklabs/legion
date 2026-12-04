@@ -49,6 +49,10 @@ const (
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
 	OutboxKindRoleMessage      OutboxKind = "role_message"
+	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
+	// other tasks once the pull request of the task that merges has merged, and that of a task a
+	// later version of the plan removed (TaskPullRequestsClose).
+	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindPhaseEnded tells the worker of a parent the admission pass moved into
 	// awaiting_children that its phase ended (PhaseEnded).
 	OutboxKindPhaseEnded OutboxKind = "phase_ended"
@@ -186,7 +190,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -3375,6 +3379,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskPullRequestsClose:
+		value := TaskPullRequestsClose{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3534,6 +3544,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
+	case TaskPullRequestsClose:
+		if len(value.Numbers) == 0 || value.Comment == "" {
+			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {

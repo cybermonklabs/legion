@@ -949,8 +949,9 @@ type rateLimit struct {
 }
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
-// calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
-// call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
+// calls (an issue branch's create, a task branch's create and merges, the read, comment and close
+// of a task's pull request) the REST core's, and every call GitHub's secondary limit. A row of a
+// kind it does not name is never deferred for a limit
 // another row met, and every such kind but two calls no GitHub API. The two are the rows that
 // read one pull request, the merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
 // second read of a conflicting head (record.ConflictConfirm, conflictConfirm), which stay out of
@@ -960,8 +961,9 @@ type rateLimit struct {
 // Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
 // is no exception: a rate limit there reads as rules the daemon could not read.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
@@ -1161,6 +1163,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
 		return r.taskBranch(ctx, row, value)
+	case record.TaskPullRequestsClose:
+		return r.closeTaskPullRequests(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
