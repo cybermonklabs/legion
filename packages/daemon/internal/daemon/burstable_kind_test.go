@@ -442,6 +442,15 @@ func (firstLaunchStore) Claims(context.Context) ([]supervise.Claim, error)      
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
 }
+func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (firstLaunchStore) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (firstLaunchStore) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks
 // git for.

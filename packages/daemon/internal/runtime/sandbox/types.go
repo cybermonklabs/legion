@@ -204,6 +204,22 @@ type Store interface {
 	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
 	// project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
+	// fencing counter (D3 of dispatch://INFRA-7650). Scoped to project, so another project's record
+	// of the same key and an issue with no record read as unrecorded (Recorded false, High false,
+	// Seq 0). The read writes nothing.
+	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
+	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
+	// project, keyed by issue key (D3 and D8 of dispatch://INFRA-7650). The read writes nothing.
+	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
+	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
+	// write of this record could have produced the template's mark (D4 and D6 of
+	// dispatch://INFRA-7650): under the row's lock, it sets the counter to templateSeq + 1 when the
+	// stored counter is below templateSeq, or equal to templateSeq while the stored class differs
+	// from templateHigh; otherwise it changes nothing. It never changes the issue's priority or
+	// class, and for a missing record or another project's record it writes nothing and answers the
+	// unrecorded zero value (Recorded false, High false, Seq 0).
+	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.

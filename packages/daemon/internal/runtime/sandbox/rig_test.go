@@ -361,6 +361,11 @@ func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	if _, err := r.gitHubBundles(context.Background(), &l); err != nil {
 		t.Fatal(err)
 	}
+	if _, isController := l.kind.(controllerPod); isController && r.gatewayClassBoot.Load() <= 0 {
+		l.gatewayMark = gatewayMark{high: true, seq: testGatewayClassBoot}
+	} else if err := r.readGatewayMark(context.Background(), &l); err != nil {
+		t.Fatal(err)
+	}
 	return l
 }
 
@@ -378,7 +383,24 @@ type fakeStore struct {
 	claims    []supervise.Claim
 	agents    map[string]map[claim.Agent]claim.Role
 	planErr   error
+	// gatewayClasses holds each issue's recorded gateway class and fencing counter; an unset key
+	// reads as unrecorded (Recorded false, High false, Seq 0).
+	gatewayClasses  map[string]runtime.GatewayClass
+	gatewayClassErr error
+	gatewayRaises   []gatewayClassRaise
 }
+
+// gatewayClassRaise records one call to fakeStore.RaiseGatewayClass.
+type gatewayClassRaise struct {
+	project      string
+	issue        string
+	templateSeq  int64
+	templateHigh bool
+}
+
+// testGatewayClassBoot is the fixed daemon boot id the test rig sets on its Runtime so controller
+// launches carry a positive fencing counter.
+const testGatewayClassBoot int64 = 1
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
 type runningClaim struct{ tree, claim string }
@@ -387,7 +409,72 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
 		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
+}
+
+func (s *fakeStore) GatewayClass(_ context.Context, _, issue string) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	return s.gatewayClasses[issue], nil
+}
+
+func (s *fakeStore) GatewayClasses(_ context.Context, _ string) (map[string]runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gatewayClassErr != nil {
+		return nil, s.gatewayClassErr
+	}
+	return maps.Clone(s.gatewayClasses), nil
+}
+
+func (s *fakeStore) RaiseGatewayClass(_ context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayRaises = append(s.gatewayRaises, gatewayClassRaise{
+		project: project, issue: issue, templateSeq: templateSeq, templateHigh: templateHigh,
+	})
+	if s.gatewayClassErr != nil {
+		return runtime.GatewayClass{}, s.gatewayClassErr
+	}
+	gc, ok := s.gatewayClasses[issue]
+	if !ok || !gc.Recorded {
+		return runtime.GatewayClass{}, nil
+	}
+	if gc.Seq < templateSeq || (gc.Seq == templateSeq && gc.High != templateHigh) {
+		gc.Seq = templateSeq + 1
+		s.gatewayClasses[issue] = gc
+	}
+	return gc, nil
+}
+
+// setGatewayClass sets issue's recorded gateway class and fencing counter; an unrecorded value
+// removes any record for issue.
+func (s *fakeStore) setGatewayClass(issue string, gc runtime.GatewayClass) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !gc.Recorded {
+		delete(s.gatewayClasses, issue)
+		return
+	}
+	s.gatewayClasses[issue] = gc
+}
+
+// failGatewayClass makes every later gateway-class read or raise fail with err; nil clears it.
+func (s *fakeStore) failGatewayClass(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gatewayClassErr = err
+}
+
+// gatewayClassRaises returns every RaiseGatewayClass call recorded so far, in order.
+func (s *fakeStore) gatewayClassRaises() []gatewayClassRaise {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.gatewayRaises)
 }
 
 func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
@@ -1060,6 +1147,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.SetGatewayClassBoot(testGatewayClassBoot)
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}

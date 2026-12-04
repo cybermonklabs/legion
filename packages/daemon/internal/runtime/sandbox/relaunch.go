@@ -552,6 +552,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
 			return fail("write its launcher secrets", err)
 		}
+		if err := r.readGatewayMark(bounded, &l); err != nil {
+			return fail("read its gateway class", err)
+		}
 		template := r.podTemplate(l)
 		running, err := r.patch(bounded, s,
 			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template},
@@ -1599,6 +1602,9 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 // no annotations of its own, so this sets the one key rather than the manifest threading it. So a
 // Sandbox that this creates carries no reset mark (volumeResetAnnotation).
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	if err := r.readGatewayMark(ctx, &l); err != nil {
+		return nil, err
+	}
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
@@ -1616,6 +1622,31 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		return nil, err
 	}
 	return decodeSandbox(created)
+}
+
+// readGatewayMark resolves the gateway-class mark and fencing counter for l's pod template (D1,
+// D2 and D3 of dispatch://INFRA-7650) and stores it on l. The controller's pod is always high at
+// the running daemon's boot id (SetGatewayClassBoot), and an unset (non-positive) boot id fails
+// the launch's try rather than writing counter 0. An issue pod reads the project's record from the
+// store (Store.GatewayClass): High when the record resolves to P0, and Seq the record's fencing
+// counter (0 when this project holds no record of the issue).
+func (r *Runtime) readGatewayMark(ctx context.Context, l *launch) error {
+	if _, isController := l.kind.(controllerPod); isController {
+		boot := r.gatewayClassBoot.Load()
+		if boot <= 0 {
+			return errors.New("gateway-class boot id is not set (call SetGatewayClassBoot before launching the controller)")
+		}
+		l.gatewayMark = gatewayMark{high: true, seq: boot}
+		return nil
+	}
+	reading, cancel := call(ctx)
+	defer cancel()
+	gc, err := r.store.GatewayClass(reading, r.project, l.spec.Issue)
+	if err != nil {
+		return fmt.Errorf("read gateway class of %s: %w", l.spec.Issue, err)
+	}
+	l.gatewayMark = gatewayMark{high: gc.High, seq: gc.Seq}
+	return nil
 }
 
 // strand keeps uid as the pod the Sandbox name names as displaced while that Sandbox is away

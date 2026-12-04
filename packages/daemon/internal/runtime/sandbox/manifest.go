@@ -492,6 +492,19 @@ type launch struct {
 	// the pod itself — every replacing launch, and every caller that only builds a manifest — whose
 	// pod carries the configuration as it now reads.
 	kept *keptPod
+	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
+	// template (readGatewayMark, D2 of dispatch://INFRA-7650), rendered by podTemplate on the
+	// template's metadata alone.
+	gatewayMark gatewayMark
+}
+
+// gatewayMark is the gateway-class label and fencing counter rendered on a pod template
+// (podTemplate, D2 of dispatch://INFRA-7650): high adds labelGatewayClass=gatewayClassHigh, and
+// seq is the decimal value of gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or
+// more for a recorded issue, and the running daemon's boot id for the project controller's pod).
+type gatewayMark struct {
+	high bool
+	seq  int64
 }
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
@@ -1267,6 +1280,10 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do, and
 // its annotations carry the guest memory it asks Kata for (kataDefaultMemoryAnnotation), which no
 // gVisor pod carries.
+// Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
+// counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
+// high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
+// Secrets and the controller's volume claim template (D2 of dispatch://INFRA-7650).
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1297,14 +1314,18 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true",
-		podShapeAnnotation:     r.podShapes[l.shapeKey()],
-		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation:    "true",
+		podShapeAnnotation:        r.podShapes[l.shapeKey()],
+		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
+		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
 	}
 	labels := r.labels(l)
+	if l.gatewayMark.high {
+		labels[labelGatewayClass] = gatewayClassHigh
+	}
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
