@@ -16,11 +16,11 @@ import (
 )
 
 // issueTreeReleaseMigration is whether migration is one of the release that ships the issue tree:
-// a <timestamp>_issue_tree_<what> migration (issueTreeMigrationName), or one of #4193's that ship
-// beside them (siblingMigrationsNotOnMain): the block pointers' two, the type nodes of the lens
-// catalogue and of the interaction source, two graph_nodes index builds and the lens change's two
-// restatements of graph_edges. A new <timestamp>_issue_tree_<what> migration joins the release
-// with no edit, as one of #4193's does once siblingMigrationsNotOnMain names it.
+// a <timestamp>_issue_tree_<what> migration (issueTreeMigrationName), or one that
+// siblingMigrationsNotOnMain names, which ship beside them: the block pointers' two, the type
+// nodes of the lens catalogue and of the interaction source, two graph_nodes index builds and the
+// lens change's two restatements of graph_edges. A new <timestamp>_issue_tree_<what> migration
+// joins the release with no edit, as another does once siblingMigrationsNotOnMain names it.
 func issueTreeReleaseMigration(migration pgmigrate.Migration) bool {
 	return issueTreeMigrationName.MatchString(migration.Name) ||
 		slices.Contains(siblingMigrationsNotOnMain, strings.TrimSuffix(migration.Name, ".up.sql"))
