@@ -322,15 +322,21 @@ func versionHeldTargets(ctx context.Context, tx pgx.Tx, artifactID string) ([]re
 
 // blockPointers is each `block[]` value of the version (pmdoc.BlockPointers) as the block index
 // writes it: none when the schema declares no `block[]` attribute or the version has no blocks;
-// otherwise those of tree, and, with no tree, those the version's rendered blocks carry
-// (blockPointersOfBlocks), which reads no document and parses nothing.
+// otherwise those of tree, and those the version's rendered blocks carry
+// (blockPointersOfBlocks), which reads no document and parses nothing, where the pass holds no
+// tree or holds an agent edit's sparse one (holdsUnreadBlock). A stand-in holds none of its
+// block's content, so a walk of such a tree lists no pointer of a block the edit never read and
+// the index would retract every link those blocks hold (refs.PlanBlocks' pairs). Only the one
+// the pass takes is read.
 func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
 	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
 		return nil
 	}
-	found := blockPointersOfBlocks(blocks)
-	if tree != nil {
+	var found []pmdoc.BlockPointer
+	if tree != nil && !holdsUnreadBlock(tree) {
 		found = pmdoc.BlockPointers(tree)
+	} else {
+		found = blockPointersOfBlocks(blocks)
 	}
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {

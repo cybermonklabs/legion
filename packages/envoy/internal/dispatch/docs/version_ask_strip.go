@@ -228,7 +228,10 @@ type askBlockRead struct {
 // speculation that restores the document, one block at a time and no more.
 func (s *Service) askBlockNodes(rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
 	placed, tops := topLevelBlocksOf(rendered.offsets, wanted)
-	if rendered.tree == nil || tops != len(rendered.tree.Children) || len(placed) != len(wanted) {
+	if rendered.tree == nil {
+		return nil, fmt.Errorf("the version's ask strip holds no tree of the rendering its %d ask blocks stand in", len(wanted))
+	}
+	if tops != len(rendered.tree.Children) || len(placed) != len(wanted) {
 		return nil, fmt.Errorf("the version's ask strip placed %d of %d ask blocks among the rendering's %d top-level blocks, against the tree's %d",
 			len(placed), len(wanted), tops, len(rendered.tree.Children))
 	}
@@ -390,7 +393,7 @@ func spliceStrippedBlocks(rendered renderedTree, stripped map[int]*pmdoc.Node) (
 			currentBlockWork().renderedBlock(id, "")
 		}
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, head: rendered.head}, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, token: rendered.token, head: rendered.head}, nil
 }
 
 // strippedTree is tree with each top-level block of stripped in its place: the children are

@@ -870,8 +870,17 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 // document whole instead, counted with the cause answered beside it: the write's own where an
 // abandon's replay dropped the rendering (wholeCauseAbandonReplay), and otherwise that nothing
 // vouches for one at all (wholeCauseNoRendering).
+//
+// An operation that recorded a rendering with no layout of its own - a cold operation, which is
+// offered to no room and so renders without one (writtenRendering) - leaves the write a
+// rendering nothing can splice into, and the read point's own describes the document as it
+// stood before that operation. So a write holding a tree splices into that tree's own rendering
+// or into none at all: the read point's is taken only by the write's first operation.
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
-	if w.tree != nil && w.layout != nil {
+	if w.tree != nil {
+		if w.layout == nil {
+			return nil, wholeCauseNoRendering
+		}
 		return layoutRenderingWith(w.markdown, w.offsets, w.layout), ""
 	}
 	if w.pointRendering != nil {
