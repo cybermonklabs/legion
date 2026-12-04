@@ -4283,3 +4283,5 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})
 }
+
+// a-speed chain probe 3 of 3 for INFRA-5794 at d762c4463392 (do not merge)
