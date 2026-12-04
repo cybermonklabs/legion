@@ -402,7 +402,11 @@ func (m *Machine) seeView() {
 // uncertainty as a cut turn and puts that note in the next take's text. letGo latches
 // it before resetting the view, so a take-back after letGo can still read it.
 // A take-back before letGo reads the old view directly.
+// A close after this daemon judged the take unstarted cannot make its turn unseen.
 func (m *Machine) turnMayHaveRunUnseen() bool {
+	if m.deathJudgedUncutTake && m.deathKeptAwaitingTake() {
+		return false
+	}
 	return (m.turnUnseen || m.connSeen != viewWhole) && m.takeAwaitsTurn()
 }
 

@@ -389,7 +389,7 @@ func (m *Machine) suspendTakeAtTimeout(ctx context.Context) error {
 	case phase == waitReport:
 		err = m.reportMissed(ctx, "the held suspension's deadline")
 	case phase == waitTake:
-		m.log.Info("supervise: the held suspension's deadline came while the take awaits its turn; the agent is stopped",
+		m.log.Info("supervise: the held suspension's deadline came while the take awaits its turn; the stop runs now",
 			"task", pendingNumber(m.claim.Pending), "by", m.held.By, "deadline", m.held.Deadline)
 	case phase == waitFinish:
 		m.log.Info("supervise: the held suspension's stop runs over a take whose report came and whose finish the store refused; that report finishes the task once the agent is stopped",

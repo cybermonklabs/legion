@@ -243,14 +243,10 @@ func TestTakeTurnEndDuringCompactionClearsAskFirst(t *testing.T) {
 func TestTakeTurnEndClearsBusyPushTurn(t *testing.T) {
 	h := newBareTakeHarness(t)
 	h.manualTakes()
-	c := fixture(StateReady)
-	c.PluginContract = testTakeContract
-	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
-	h.restore(c)
-	h.helloOf(true, false)
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	h.wantState(StateWorking)
-	replaceRestoredPushRow(h)
+	h.restore(reconnectFixture(StateWorking))
+	h.m.mu.Lock()
+	h.m.busyTurn = true
+	h.m.mu.Unlock()
 
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	h.m.mu.Lock()
@@ -728,16 +724,30 @@ func TestFinishingATakeClearsTheSentAgainMark(t *testing.T) {
 }
 
 func TestTakeAwaitingItsTurnStaysUntilTheDeathRelaunchRuns(t *testing.T) {
-	for _, recover := range []bool{true, false} {
-		t.Run(map[bool]string{true: "running verdict", false: "wake lets the process go"}[recover], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		running    bool
+		close      bool
+		restart    bool
+		repeatGone bool
+		kind       runtime.DeathCauseKind
+	}{
+		{name: "running verdict", running: true},
+		{name: "wake lets the process go"},
+		{name: "close_after_death_verdict", close: true},
+		{name: "restart_in_relaunch_window", restart: true},
+		{name: "restart_before_next_gone_report", restart: true, repeatGone: true},
+		{name: "restart_with_recorded_death_cause", restart: true, kind: runtime.DeathMemoryLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := pacedTakeHarness(t, wakeRate)
-			h.manualTakes()
-			h.reach(StateReady)
 			queued, confirmed := takenEntryOne(h)
 			original := h.pending()
-			locator := h.locator()
+			locator, generation := h.locator(), h.generation()
+			death := runtime.Observation{Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
+				Detail: "the worker stopped responding", Cause: runtime.DeathCause{Kind: tc.kind}}
 
-			h.observe(runtime.Gone)
+			h.must(RuntimeObservation{Observation: death})
 			waiting := h.wantWaitingWake(WakeLaunch)
 			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
 				p := c.Pending
@@ -746,15 +756,40 @@ func TestTakeAwaitingItsTurnStaysUntilTheDeathRelaunchRuns(t *testing.T) {
 					t.Fatalf("while the relaunch waits, pending = %+v, handshake = %+v; want the original take and its confirmation", p, c.Handshake)
 				}
 			}
-			if !recover {
-				h.advance(waiting.At.Sub(h.clock.Now()))
+			if !tc.running {
+				if tc.close {
+					h.reconnectLater()
+				}
+				if tc.restart {
+					h.restart()
+					if tc.repeatGone {
+						h.must(RuntimeObservation{Observation: death})
+					} else {
+						h.must(RecordedDeath{Claim: h.token, Generation: generation})
+					}
+				} else {
+					h.advance(waiting.At.Sub(h.clock.Now()))
+				}
 				h.wantState(StateLaunching)
-				for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
-					if p := c.Pending; p == nil || p.Number != original.Number || p.taken() || p.Interrupted {
-						t.Fatalf("after relaunch, pending = %+v; want task %d back unstarted", p, original.Number)
+				cause := endDied(death)
+				for where, c := range map[string]Claim{"machine": h.claim(), "store": h.store.load(h.token)} {
+					if p := c.Pending; p == nil || p.Number != original.Number || p.taken() || p.Interrupted != tc.restart {
+						t.Fatalf("%s: pending after relaunch = %+v; want task %d back untaken, interrupted=%t", where, p, original.Number, tc.restart)
+					}
+					if e := c.EndedWork; e.TaskTurn != tc.restart ||
+						tc.restart && (!e.Tells() || !e.Died || e.Generation != generation || e.Cause != cause || e.Death != tc.kind) {
+						t.Fatalf("%s: end after relaunch = %+v; want TaskTurn=%t, with cause %q if cut", where, e, tc.restart, cause)
 					}
 				}
 				h.wantHandshake("after the wake,", EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued})
+				h.relaunched()
+				text := h.mustTake()
+				if tc.restart {
+					wantSays(t, text, saysTaskTurn, cause)
+					wantSaysNot(t, text, "recorded no cause")
+				} else {
+					wantSaysNot(t, text, saysTaskTurn, saysTurnCut)
+				}
 				return
 			}
 
@@ -776,8 +811,10 @@ func TestTakeReportBoundCutSurvivesAFalseDeath(t *testing.T) {
 		name               string
 		deathBeforeTimeout bool
 		earlier            bool
+		restart            bool
 	}{
 		{name: "report bound before death"},
+		{name: "restart between verdicts", restart: true},
 		{name: "report bound after refused death", deathBeforeTimeout: true},
 		{name: "report bound after refused death with earlier end", deathBeforeTimeout: true, earlier: true},
 	} {
@@ -793,7 +830,7 @@ func TestTakeReportBoundCutSurvivesAFalseDeath(t *testing.T) {
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 			id, locator, generation := h.pending().ID, h.locator(), h.generation()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			h.m.deps.Store = store
+			h.deps.Store, h.m.deps.Store = store, store
 			gone := RuntimeObservation{Observation: runtime.Observation{
 				Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
 			}}
@@ -815,6 +852,9 @@ func TestTakeReportBoundCutSurvivesAFalseDeath(t *testing.T) {
 			}
 			if e := h.claim().EndedWork; !e.Died || e.TookBack != "" || (e.Earlier != nil) != tc.earlier {
 				t.Fatalf("record before the running verdict = %+v; want a death without its own take-back (earlier=%t)", e, tc.earlier)
+			}
+			if tc.restart {
+				h.restart()
 			}
 
 			h.observe(runtime.Alive)

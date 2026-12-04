@@ -17,11 +17,11 @@ func (m *Machine) inTurn() bool {
 
 // busy reports whether the claim is stored working, for a turn or for compaction.
 // For a claim restored working over a handoff, and for a take claim still working over a
-// compaction a gone verdict dropped, inTurn and workingForNoTurn are both true: the stored
-// state cannot tell a turn from the handoff or the dropped compaction. heldRunsNow and
-// runParkedTakeLaunch check whether work can proceed, refuseReportHold uses it for the refusal
-// reason, and answerView, turnAnswered, anchorRestored and startedUnseen use it when reading turn
-// evidence.
+// compaction a gone verdict dropped with no turn started under it, inTurn and workingForNoTurn
+// are both true: the stored state cannot tell a turn from the handoff or the dropped compaction.
+// heldRunsNow and runParkedTakeLaunch check whether work can proceed; refuseReportHold uses it
+// for the refusal reason. answerView, turnAnswered, anchorRestored and startedUnseen use it when
+// reading turn evidence.
 func (m *Machine) busy() bool { return m.claim.State == StateWorking }
 
 func (m *Machine) workingForNoTurn() bool {

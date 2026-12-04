@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 const takeWalkSteps = 24
@@ -36,10 +37,12 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		{30, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkCompactEnd}},
 		// A start during compaction clears the restore's question.
 		{57, []takeWalkEvent{walkCompactStart, walkReplace, walkTurnStart}},
+		// A close after a gone verdict does not cut the kept take when the relaunch is retried.
+		{68, []takeWalkEvent{walkReplace, walkTakeTask, walkCloseAfterDeath}},
 		// After a restart during compaction, a start with no open turn is recorded.
 		{90, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkRestart}},
-		// A take turn that ends under a compaction is written, so a restart during that compaction
-		// reads no open turn (the model also lets a streaming answer start that turn).
+		// A turn over a numbered row that ends under a compaction is written, so a restart during
+		// that compaction reads no open turn (a streaming answer can also start that turn).
 		{116, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkStreaming, walkTurnEnd, walkRestart}},
 		// A streaming answer starts the kept take's turn after a false compaction death.
 		{126, []takeWalkEvent{walkCompactStart, walkTurnStart, walkTakeTask, walkTurnEnd, walkCompactEnd,
@@ -84,6 +87,7 @@ const (
 	walkFalseDeathCut     takeWalkEvent = "successful take-back and running verdict"
 	walkReportBound       takeWalkEvent = "missed report, false death and real death"
 	walkRealDeath         takeWalkEvent = "real death"
+	walkCloseAfterDeath   takeWalkEvent = "close the stream after a gone verdict, then retry relaunch"
 	walkTurnStart         takeWalkEvent = "turn start"
 	walkStreaming         takeWalkEvent = "streaming answer after reconnect"
 	walkTurnEnd           takeWalkEvent = "turn end"
@@ -242,6 +246,8 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			e = walkRestart
 		case e == walkCompactStart && reportSequence != 0 && extraOrder.IntN(8) == 0:
 			e = walkHeldDeadline
+		case e == walkRealDeath && accepted && !running && !taskRan && finish == nil && deathOrder.IntN(2) == 0:
+			e = walkCloseAfterDeath
 		case e == walkReport && finish != nil && !running:
 			switch extraOrder.IntN(4) {
 			case 0, 1:
@@ -391,9 +397,24 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				wantEnd(c.EndedWork, generation)
 			}
 			return
-		case walkRealDeath:
+		case walkRealDeath, walkCloseAfterDeath:
 			generation := h.generation()
-			h.must(death())
+			if e == walkCloseAfterDeath {
+				refused.failing = true
+				if err := h.handle(death()); err == nil {
+					t.Fatal("the lifecycle check did not refuse the relaunch")
+				}
+				if p := h.pending(); !p.awaitsStart() {
+					t.Fatalf("pending before the stream closes = %+v; want the original take awaiting its turn", p)
+				}
+				refused.failing = false
+				// The close's own probe finds the same dead process and retries its relaunch.
+				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				h.reconnectLater()
+				h.wantState(StateLaunching)
+			} else {
+				h.must(death())
+			}
 			if finish != nil {
 				finish(ErrCompactProcessGone)
 			}

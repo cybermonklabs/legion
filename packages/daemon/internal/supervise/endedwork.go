@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -384,6 +385,36 @@ func endDied(observation runtime.Observation) string {
 		told += note + " "
 	}
 	return told + runtimeDetail + account
+}
+
+// deathCauseForRecord formats the cause a restored claim holds without the runtime observation.
+func deathCauseForRecord(cause string) string {
+	if cause == "" {
+		return "the process died"
+	}
+	if strings.Contains(cause, runtimeDetail) {
+		return cause
+	}
+	return "the process died: " + strconv.Quote(cause)
+}
+
+// recordDeathCut records the cut that letGo makes when it cannot recover the gone verdict's
+// view of an awaiting take. The give-back has already untold any record that the take carried.
+func (m *Machine) recordDeathCut() {
+	e := &m.claim.EndedWork
+	if e.Generation == m.claim.Generation && e.Cause != "" && !e.Outlived {
+		e.TaskTurn, e.Told, e.ToldBy = true, false, ""
+		if e.At.IsZero() {
+			e.At = m.deps.Clock.Now()
+		}
+		return
+	}
+	ended := EndedWork{At: m.deps.Clock.Now(), Cause: deathCauseForRecord(m.claim.LastDeathCause),
+		Died: true, Generation: m.claim.Generation, TaskTurn: true}
+	if e.Tells() {
+		ended = e.joined(ended)
+	}
+	*e = ended
 }
 
 // endStalled is the stall backstop's cause, with the bound the claim's last step passed. It names

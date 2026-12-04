@@ -2215,6 +2215,10 @@ type Machine struct {
 	// A new take and letGo clear the mark. A running verdict clears the death's mark, but keeps
 	// a numbered task's cut if another decision took it back (reportedProcess).
 	cutTurnOf string
+	// deathJudgedUncutTake is the gone verdict's finding that the awaiting take had not
+	// started its turn. A later stream close cannot change that finding. It is memory only:
+	// a daemon that restores the charged death cannot tell whether the turn ran unseen.
+	deathJudgedUncutTake bool
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
 	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
@@ -2590,6 +2594,7 @@ func (m *Machine) build(c Claim, sameProcess bool) {
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
+	m.deathJudgedUncutTake = false
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
@@ -2658,7 +2663,8 @@ func (m *Machine) restoreTake() {
 			}
 		}
 	}
-	if !p.taken() && p.Interrupted && c.Locator != nil && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn) {
+	if !p.taken() && p.Interrupted && c.Locator != nil &&
+		!(c.EndedWork.Tells() && c.EndedWork.TaskTurn && c.EndedWork.Generation != c.Generation) {
 		m.cutTurnOf = p.ID
 	}
 	if (c.State == StateReady || c.State == StateIdle) && c.Session != "" && p.taken() && m.staleRefusesClaim() {
@@ -5448,9 +5454,17 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		if err := m.interrupted(ctx, why, observation.OutOfMemory); err != nil {
 			return err
 		}
-	} else if m.held != nil || !m.takeAwaitsTurn() || m.cutsTurn() || m.turnMayHaveRunUnseen() {
-		if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
-			return err
+	} else {
+		switch {
+		case m.held == nil && m.takeAwaitsTurn() && !m.cutsTurn() && !m.turnMayHaveRunUnseen():
+			m.deathJudgedUncutTake = true
+		case m.held == nil && m.deathKeptAwaitingTake():
+			// If a gone report beats the boot's replay, letGo still returns the take
+			// with the cut recorded in the same write.
+		default:
+			if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
+				return err
+			}
 		}
 	}
 	if m.held != nil {
@@ -6152,9 +6166,12 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.recordEnd(ctx, cause, "", false, false, false)
 	if m.deathKeptAwaitingTake() {
 		// Give back a take left with this process in the same write that lets it go.
-		m.clearTake(m.claim.Pending, "the process is let go after its death")
+		if _, cut := m.clearTake(m.claim.Pending, "the process is let go after its death"); cut {
+			m.recordDeathCut()
+		}
 		m.carryTakeBack(true)
 	}
+	m.deathJudgedUncutTake = false
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -6446,6 +6463,7 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 		judged := ended.Died && ended.Generation == m.claim.Generation
 		cleared = m.claim.DeathCharged || judged
 		m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
+		m.deathJudgedUncutTake = false
 		// A task an earlier false death took back keeps its mark where this death took nothing
 		// back: the death's record carried it (recordEnd).
 		sentAgain := ended.SentAgain

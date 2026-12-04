@@ -542,9 +542,9 @@ func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 //
 // A claim restored ready or idle owing an unconfirmed push task can carry askFirst into a
 // compaction this daemon starts. That compaction still owns the working claim, so a new take is
-// refused in-turn. The next end offers the owed task again: compactEnded if no turn is running,
-// or turnEnded for a turn that started during the compaction. If the process is judged gone,
-// the compaction loses the claim instead and its answer makes no offer.
+// refused in-turn. The task is offered once both the compaction and any turn started under it
+// have ended. If the process is judged gone, the compaction loses the claim instead and its
+// answer makes no offer.
 func takeInTurn(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestTake)
 	if m.answeredFromRecord(request) {
