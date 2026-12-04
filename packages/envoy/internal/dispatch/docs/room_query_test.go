@@ -125,22 +125,25 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 
 // A share is answered at once, appending nothing, with the updates the other process's room holds
 // and the store does not - here bob's paragraph, whose append is under way and held at the gate -
-// and an answer that large crosses in several notifications and is put back together whole.
+// and an answer that large crosses in several notifications and is put back together whole. Both
+// processes run on a fake clock nothing moves, so neither task B's 2 s bound on its answer's sends
+// (roomSyncSendTimeout) nor task A's wait for the answer can run out on a loaded machine: the
+// answer the share returns came whole. The share is asked on the shared wait's context
+// (testwait.Context), so an answer that never comes whole fails the test by name at the shared
+// wait's give-up.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesOnClock(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
 
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	waited := time.Since(started)
+	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
 	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, waited)
+		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
 	}
 	if len(answers[0].updates) <= roomSyncPayloadLimit {
 		t.Fatalf("task B shared %d bytes, which fit one notification; the test wants an answer in parts", len(answers[0].updates))
