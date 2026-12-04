@@ -958,6 +958,8 @@ var goldenSteps = []goldenStep{
 	{texts.AwaitingChildren, goldenOtherProjectChild, "architect"},
 	{texts.RetroHeld, goldenOtherProjectChild, "architect"},
 	{texts.PRBlocked, goldenOtherProjectChild, "architect"},
+	{texts.TaskStopped, ". Task %s needs it and waits; each other task goes on.", "architect"},
+	{texts.TaskStopped, ". Tasks %s need it and wait; each other task goes on.", "architect"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this

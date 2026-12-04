@@ -3886,6 +3886,58 @@
     },
     {
       "kind": "held",
+      "variant": "escalation-task",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "low",
+      "issue": "ALPHA-1100",
+      "summary": "held on ALPHA-1100",
+      "payload": {
+        "kind": "held",
+        "phase": "testing",
+        "issue": "ALPHA-1100",
+        "reason": "escalated",
+        "escalation": "emynwn ett dua ardthvf dvxby qtixut gjpqi uglh yxmejnch vthtn jgnesjxj qdzrolxo jzfr kkprakej ilwzcdc woesko yiawtdb mlvkhuo fyih kbcvpewxd lly xkzjd yufl xwjteapye lgs ckgdzlnbt oczgyerp yaiociktc lidlxux xwf xrqbr cevnxegl xqo fyiw tchn gjpl lahm njp glnu zsery igimknh txvstjpns totjk jsunscp tsvxds avoemm ysdw uioyaacn dnpuwktd haxra rfkfdh rxgqguvsl zagkh bolu vnfjv wdq kyjehgvuu kyvyevl mjyedkjp xbipjxtcb cmqbhm wkdzwtv ivyhtc jqvt epueeegil vvfpquwlj tkknjzy gzwlqyi lzrolgkrk honr hebf vnnffxwn feiwbvlu fkzgraif snqwxu szhjsntj agay ygtiqo okhcodvpw tqpehyiiw nrinoss pkxzqcvlv fnsxbmdy cno yqiewi ctcura iefodlmh eodjcxml cwqdcslns kxq uqlfs dphchcdov jljb kzkeaegu ebph cgezt wpze dpzeg a: b",
+        "hold": "escalation",
+        "task": "task-yyl",
+        "step": 2,
+        "words": {
+          "escalation": {
+            "by": "architect",
+            "at": "2026-11-18T10:30:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "held",
+      "variant": "escalation-task",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "low",
+      "issue": "BRAVO-2100",
+      "summary": "held on BRAVO-2100",
+      "payload": {
+        "kind": "held",
+        "phase": "testing",
+        "issue": "BRAVO-2100",
+        "reason": "escalated",
+        "escalation": "wdgry bkra jpd yfcglszfx rtx cwqdvfnrc ccoxz zmx ezzcem qitp gsrs rjqyl kvmal fih pgqh dppgbkf dat hxatae xutz nreqep yhcxzaknk tso hhmlkmt iwryqco ffdl eutrqvyti oqvqcxv sczxl aipjnvmla uozlep jucyq rglij ajgi odusk eorlnfdm rgxdzepzn kekybtpf pdmjh cuhpa czpqrm nnholjpl uyub aawpzn gxf xhaoubm pvhdkrmxj hibpwk zqv jzcdjzo emqujztm ccpfgou cxspe snhi fyqujfsm bguhtbu izviczbl lotv ijghbgeom fjv doz zipg dkwcquex oll grqgmgdd zohbik wkhvzjhgf wmbch iptawe enczkcd inpaswzn weg jupc isw crely qflkljstk kjepkpkge saea pactygri ziiedvebu bwyfaur tkqroxjr fdndqapp iwufgh vgdiua aphqmxa izloqsv duu ocpqlpuu wycsjkrn tqiafziu pvoftscj abhoum fpvkhfrm nqmplvvp kidvgywn yhao kgt ymkxqaqmk kxkkepae dl back\\slash",
+        "hold": "escalation",
+        "task": "task-siw",
+        "step": 3,
+        "words": {
+          "escalation": {
+            "by": "architect",
+            "at": "2027-04-07T17:45:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "held",
       "variant": "failure",
       "sample": 1,
       "reader": "architect",
@@ -4041,6 +4093,88 @@
       }
     },
     {
+      "kind": "held",
+      "variant": "failure-task",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "held on ALPHA-1100",
+      "payload": {
+        "kind": "held",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "ALPHA-1100",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "tbaofc wxevwpxnm sag vad hrwpcagn mxksncxp sct mgvfhyd shfbcwzas bzdt gder qvrmqmbej oviag",
+          "launchFailures": {
+            "count": 3,
+            "limit": 4
+          },
+          "deaths": {
+            "count": 1,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "xcgax ulfpcyfbo egqjqvsvy bsvfoclm kejby",
+          "startFailure": "filutejox sie aimb jaxjulucu l"
+        },
+        "hold": "failure",
+        "task": "task-eyc",
+        "step": 2
+      }
+    },
+    {
+      "kind": "held",
+      "variant": "failure-task",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "held on BRAVO-2100",
+      "payload": {
+        "kind": "held",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "BRAVO-2100",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "onamjxykr yhgqhp pyekqrb zlsm ngvtmomwl iqmqj ijfree zrmsqtwhl keo fiiypsjzr efs xsdotk wy",
+          "launchFailures": {
+            "count": 4,
+            "limit": 5
+          },
+          "deaths": {
+            "count": 2,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "kgntl nisu gouifpik wphxgso euoystl iiez",
+          "startFailure": "kdrmsnl bgkkgudr hieaeli kukjj"
+        },
+        "hold": "failure",
+        "task": "task-wsk",
+        "step": 3
+      }
+    },
+    {
       "kind": "pr-blocked",
       "variant": "cap",
       "sample": 1,
@@ -4106,6 +4240,42 @@
         "cap": 7,
         "counted": 7,
         "conflict_rounds": 0
+      }
+    },
+    {
+      "kind": "pr-blocked",
+      "variant": "cap-task",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "pr-blocked on ALPHA-1100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "ALPHA-1100",
+        "cap": 4,
+        "counted": 4,
+        "conflict_rounds": 1,
+        "task": "task-sax"
+      }
+    },
+    {
+      "kind": "pr-blocked",
+      "variant": "cap-task",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "pr-blocked on BRAVO-2100",
+      "payload": {
+        "kind": "pr-blocked",
+        "issue": "BRAVO-2100",
+        "cap": 5,
+        "counted": 5,
+        "conflict_rounds": 2,
+        "task": "task-egd"
       }
     },
     {
@@ -8012,6 +8182,51 @@
         "stoppedBy": "legion-bravo-bravo-2099-architect",
         "cause": "owner",
         "task": "task-rwm"
+      }
+    },
+    {
+      "kind": "task-stopped",
+      "variant": "owner-waiting",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "task-stopped on ALPHA-1100",
+      "payload": {
+        "kind": "task-stopped",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "ALPHA-1100",
+        "stoppedBy": "legion-alpha-alpha-1099-architect",
+        "cause": "owner",
+        "task": "task-vyv",
+        "waiting": [
+          "wait-yot"
+        ]
+      }
+    },
+    {
+      "kind": "task-stopped",
+      "variant": "owner-waiting",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "task-stopped on BRAVO-2100",
+      "payload": {
+        "kind": "task-stopped",
+        "role": "reviewer",
+        "phase": "reviewing",
+        "issue": "BRAVO-2100",
+        "stoppedBy": "legion-bravo-bravo-2099-architect",
+        "cause": "owner",
+        "task": "task-rwm",
+        "waiting": [
+          "wait-tve",
+          "wait-jlz"
+        ]
       }
     },
     {
@@ -16532,6 +16747,28 @@
       "issue": "BRAVO-2260",
       "summary": "hook-prompt on BRAVO-2260",
       "payload": "Legion hook hook-ggdarp on BRAVO-2260: work went back from reviewing to implementing.\n\nvdktda jtqsf bzofzcnj xmlkwhufp dybmk qozlbualp jzkfh qgiu ptaleg hqtlko flo xfqskw jdfr drp pthdch capbgf fyadx qlhulhma hkbcmbfo yxzk bzndnmy fwr gkkf axx axhzwdry ngrzakb gvjt chpqeu mjz fqwzrv lmhmu shheddx hedpj ipmcm nxxjrldru aapdsf trocteg wntpcv rovdfxgp ahsilc ljevdo rrrqmw bub hflwh krij kbmwbh bmxwghfe lwz vdmwos atsytrnfp rjfowlp pqpooj xafbjvfh vzexlxad zjcj fdwyt pkcnfro gryc tkayu \nThe work has gone back the number of times recorded below. say \"so\"\n\ncount: 4\ncounts[2]{move,count}:\n  testing-implementing,2\n  reviewing-implementing,4\npull_request: bravo-labs/bravo-yard#1202"
+    },
+    {
+      "kind": "hook-prompt",
+      "variant": "fired-task",
+      "sample": 1,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1260",
+      "summary": "hook-prompt on ALPHA-1260",
+      "payload": "Legion hook hook-hnend  on ALPHA-1260: work went back from reviewing to implementing.\n\naivzmu dtw vxgvvty tyxjnnrkd ssp rio ooprdous cnlamarcj thc zqmgpndyj nwno gjv jfldo giybodpe zptx jyjvaw qhrcw rbtsr prlrvlgaz yika embeqvu tzph nnfqekgkz pmqduxww rjg kfqhdilr jxl ifpfybffp fmwguax yztwzfl zxo nsdgii hcaka nwivmpbeu ukpbwrw vacur mvzmldz stnvil rvvz ejz xtyspxjk ixxwkbiqz mvsw kpjhspo wmmump egahhasq uvb fsfhxkwno ufqb yfkbl zobvknefj yeeccx xmnokzm egwj xkqk wksfdlg hnls ixrj g\nThe work has gone back the number of times recorded below. a, b\n\ncount: 3\ncounts[2]{move,count}:\n  testing-implementing,1\n  reviewing-implementing,3\npull_request: alpha-works/alpha-tower#1201\ntask: task-dts"
+    },
+    {
+      "kind": "hook-prompt",
+      "variant": "fired-task",
+      "sample": 2,
+      "reader": "reviewer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2260",
+      "summary": "hook-prompt on BRAVO-2260",
+      "payload": "Legion hook hook-ggdarp on BRAVO-2260: work went back from reviewing to implementing.\n\nvdktda jtqsf bzofzcnj xmlkwhufp dybmk qozlbualp jzkfh qgiu ptaleg hqtlko flo xfqskw jdfr drp pthdch capbgf fyadx qlhulhma hkbcmbfo yxzk bzndnmy fwr gkkf axx axhzwdry ngrzakb gvjt chpqeu mjz fqwzrv lmhmu shheddx hedpj ipmcm nxxjrldru aapdsf trocteg wntpcv rovdfxgp ahsilc ljevdo rrrqmw bub hflwh krij kbmwbh bmxwghfe lwz vdmwos atsytrnfp rjfowlp pqpooj xafbjvfh vzexlxad zjcj fdwyt pkcnfro gryc tkayu \nThe work has gone back the number of times recorded below. say \"so\"\n\ncount: 4\ncounts[2]{move,count}:\n  testing-implementing,2\n  reviewing-implementing,4\npull_request: bravo-labs/bravo-yard#1202\ntask: task-qhf"
     },
     {
       "kind": "update-ask",

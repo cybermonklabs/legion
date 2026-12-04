@@ -461,6 +461,8 @@ var listRules = []listRule{
 	{kind: texts.ReviewStuck, path: "not_passed", rule: listWhole},
 	{kind: texts.ReviewStuck, path: "skipped", rule: listWhole},
 	{kind: texts.ReviewStuck, path: "not_passed_statuses", rule: listWhole},
+	// The tasks of the plan that need the stopped task and wait for it while each other task goes on.
+	{kind: texts.TaskStopped, path: "waiting", rule: listKeys},
 	// The architect may give any of those versions again, and the first step deletes their rows,
 	// so no command lists them after.
 	{kind: texts.PlanNotTaken, path: "not_taken", rule: listWhole},

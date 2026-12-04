@@ -895,14 +895,14 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 
 	session := r.id("abandoned/session")
 	why := r.words("abandoned/why", 160) + " \"" + goldenHostile[r.n-1][5] + "\""
-	b.task(r, "worker", claim.RoleImplementer, issue, supervise.AbandonedSessionNote(issue, claim.RoleImplementer, session, why, false),
+	b.task(r, "worker", claim.RoleImplementer, issue, supervise.AbandonedSessionNote(issue, claim.RoleImplementer, "", session, why, false),
 		goldenWant("issue", issue, "session", session, "why", why, "branch", claim.IssueBranch(issue)))
 	// A session that was another agent's, of an earlier step (supervise's
 	// AbandonedSession.OfAnotherAgent): a worker's (sample 1) and an architect's (sample 2).
 	b.task(r, "another-agent", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue,
-		supervise.AbandonedSessionNote(issue, []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], session, why, true),
+		supervise.AbandonedSessionNote(issue, []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], "", session, why, true),
 		goldenWant("issue", issue, "session", session, "of_another_agent", true, "why", why, "branch", claim.IssueBranch(issue)))
-	b.task(r, "controller", claim.RoleController, "", supervise.AbandonedSessionNote("", claim.RoleController, session, why, false),
+	b.task(r, "controller", claim.RoleController, "", supervise.AbandonedSessionNote("", claim.RoleController, "", session, why, false),
 		goldenWant("issue", "", "session", session, "why", why))
 
 	b.task(r, "out-of-memory", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue, texts.NewOutOfMemoryNote(issue),

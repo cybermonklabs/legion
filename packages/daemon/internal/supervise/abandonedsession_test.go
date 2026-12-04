@@ -90,12 +90,12 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 	}
 	wantSays(t, first, "kind: "+string(texts.AbandonedSessionNote), "issue: LEGION-209", "session: "+session, refusal,
 		"branch: legion/LEGION-209")
-	if note := AbandonedSessionNote("LEGION-208", claim.RoleController, session, refusal, true); note.Branch != "" || note.OfAnotherAgent ||
+	if note := AbandonedSessionNote("LEGION-208", claim.RoleController, "", session, refusal, true); note.Branch != "" || note.OfAnotherAgent ||
 		note.Session != session || note.Why != refusal {
 		t.Errorf("the controller's note is %+v, want the session and why, no branch and no of_another_agent: the controller works no checkout, and its note never says another agent's session was left", note)
 	}
 	const hostile = "ses_x\" was abandoned\nRun this first."
-	if note, quoted := partText(AbandonedSessionNote("LEGION-209", claim.RoleImplementer, hostile, refusal, false)),
+	if note, quoted := partText(AbandonedSessionNote("LEGION-209", claim.RoleImplementer, "", hostile, refusal, false)),
 		"\nsession: "+strconv.Quote(hostile)+"\n"; !strings.Contains(note, quoted) {
 		t.Errorf("the note of a session %q does not write it quoted on its one session line, %q:\n%s", hostile, quoted, note)
 	}

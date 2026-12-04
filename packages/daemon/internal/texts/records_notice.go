@@ -227,14 +227,18 @@ type WorkerBackgroundStalledRecord struct {
 }
 
 // HeldRecord is the notice of an issue's hold (workflow's claimFailed, retryOrEscalate and
-// HeldNotice): the role, the phase the hold came from, what held it (a Hold word, which the
-// urgency rule reads), the hold's reason word (escalated for an escalation, which both agents'
-// texts branch on), the architect's own words for its escalation, and why the claim failed.
+// HeldNotice): the role, the phase the hold came from, the plan task and its step where the plan
+// holds several tasks (Task, and Step when held at a step rather than retro or merging), what held
+// it (a Hold word, which the urgency rule reads), the hold's reason word (escalated for an
+// escalation, which both agents' texts branch on), the architect's own words for its escalation,
+// and why the claim failed.
 // Its builders are workflow's HeldFailureNotice, HeldEscalationNotice and HeldNotice.
 type HeldRecord struct {
 	NoticeHead
 	Role       claim.Role           `json:"role,omitempty"`
 	Phase      phase.Phase          `json:"phase,omitempty"`
+	Task       string               `json:"task,omitempty"`
+	Step       int                  `json:"step,omitempty"`
 	Hold       string               `json:"hold"`
 	Reason     string               `json:"reason,omitempty"`
 	Escalation string               `json:"escalation,omitempty" texts:"words"`
@@ -243,15 +247,19 @@ type HeldRecord struct {
 }
 
 // PRBlockedRecord is the notice that an issue reached the review round cap (workflow's
-// recordRound): the cap, the rounds counted and the conflict rounds not counted, 0 included, since
-// dispatch://INFRA-1442's R5 has the notice name how many conflict rounds were not counted, as
-// an earlier release's cap message did on every cap ("%d conflict rounds not counted"), and, where the request
-// for changes that reached the cap moved the issue into awaiting_children, the open Dispatch
-// children that hold the implementing start, so no implementing round started (Children), as
-// that release's cap message named them (dispatch://INFRA-3320 R10).
+// recordRound): the plan task whose rounds reached it (Task), for a run with plan rows, which can
+// hold more than one task, and absent for a run with none, as an earlier release's notice put
+// `task <id>: ` before its reason; the cap, the rounds counted and the conflict rounds not
+// counted, 0 included, since dispatch://INFRA-1442's R5 has the notice name how many conflict
+// rounds were not counted, as an earlier release's cap message did on every cap ("%d conflict
+// rounds not counted"), and, where the request for changes that reached the cap moved the issue
+// into awaiting_children, the open Dispatch children that hold the implementing start, so no
+// implementing round started (Children), as that release's cap message named them
+// (dispatch://INFRA-3320 R10). The counts are the task's.
 // Its builder is workflow's PRBlockedNotice.
 type PRBlockedRecord struct {
 	NoticeHead
+	Task           string           `json:"task,omitempty"`
 	Cap            int              `json:"cap"`
 	Counted        int              `json:"counted"`
 	ConflictRounds int              `json:"conflict_rounds"`
@@ -873,12 +881,14 @@ const (
 
 // TaskStoppedRecord is the notice that a task of the issue stopped where it stands, its issue held
 // for it (record.HoldTaskStopped), told to the architect that owns the issue (workflow's
-// taskStopped and stopUnreturned): the role whose phase the hold is from, that phase, the task, and
-// what stopped it (a TaskStopped word). A stop by the owner's stop_task names the architect claim
-// that made the call (StoppedBy, the one notice that carries it), and the daemon's notice executor
-// publishes it only where the architect the issue's notices reach is another claim, since the call
-// answers its own caller. A stop by a failed step names that step by its place in the task (Step),
-// its role being Role. stop_task carries no words of its caller, so the notice carries none.
+// taskStopped and stopUnreturned): the role whose phase the hold is from, that phase, the task,
+// what stopped it (a TaskStopped word), and the tasks of the plan that need the stopped task and
+// wait for it while each other task goes on (Waiting, absent when none do). A stop by the owner's
+// stop_task names the architect claim that made the call (StoppedBy, the one notice that carries
+// it), and the daemon's notice executor publishes it only where the architect the issue's notices
+// reach is another claim, since the call answers its own caller. A stop by a failed step names
+// that step by its place in the task (Step), its role being Role. stop_task carries no words of
+// its caller, so the notice carries none.
 // Its builders are workflow's StopUnreturnedNotice and OwnerStoppedNotice.
 type TaskStoppedRecord struct {
 	NoticeHead
@@ -888,6 +898,7 @@ type TaskStoppedRecord struct {
 	Cause     string      `json:"cause"`
 	Step      int         `json:"step,omitempty"`
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
+	Waiting   []string    `json:"waiting,omitempty"`
 }
 
 // The words of the plan the first step of an issue runs, which a plan-not-taken notice names

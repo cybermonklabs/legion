@@ -115,6 +115,8 @@ func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 type Delivery struct {
 	ID   string
 	Task string
+	// Branch names the task's working copy. Empty means the issue's own working copy.
+	Branch string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
 	// A start delivers to whatever process the claim already has — a live worker is not
 	// relaunched — so the pane's own environment names the run it was launched for, which may be
@@ -148,7 +150,13 @@ type Delivery struct {
 	// check is that retro's report: the API routes on the run the claim's worker took
 	// (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a look's, an
 	// operator's own, a resume.
-	RetroRun    RetroRun
+	RetroRun RetroRun
+	// PlanTask is the id of the plan task whose step this task starts, from the start row that
+	// queued it (RequestDeliver.PlanTask, record.SuperviseRequest.PlanTask). The send-time read of
+	// a held task's text reads its own task by it (Deps.TaskText), so no word of the task's text is
+	// read for which task it is. A task of a run with no plan rows, an operator's own, the
+	// daemon's own and one an earlier release queued carry none.
+	PlanTask    string
 	Phase       phase.Phase
 	QueuedAt    time.Time
 	DeliveredAt time.Time
@@ -293,6 +301,15 @@ type Delivery struct {
 	// release before this one, an operator or a delivery the release before stored can be, is sent
 	// with the daemon's sentences naming no commit and no entry at its end.
 	RoundNamed bool
+}
+
+// BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
+// non-empty, or the issue's own branch (claim.IssueBranch) when d is nil or d.Branch is empty.
+func (d *Delivery) BranchOf(issue string) string {
+	if d != nil && d.Branch != "" {
+		return d.Branch
+	}
+	return claim.IssueBranch(issue)
 }
 
 // StillWorked says whether a claim in state will still work this task as the task of generation's
@@ -479,7 +496,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	again := !relaunch && c.sentAgain(d)
 	var parts []string
 	if c.Abandoned.Tells() {
-		parts = append(parts, partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent))))
+		parts = append(parts, partText(AbandonedSessionNote(c.Issue, c.Role, d.BranchOf(c.Issue), c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent))))
 		carried.abandoned = true
 	}
 	// oldTurn is whether a turn this task was taken back from is the abandoned session's, whose
@@ -772,8 +789,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
-		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
-		RoundNamed: request.RoundNamed}
+		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -2292,11 +2309,11 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
 	}
 	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, ""); err != nil {
+	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, d.Branch); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
-		"delivery", d.ID, "phase", string(d.Phase), "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
+		"delivery", d.ID, "phase", string(d.Phase), "branch", d.Branch, "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
 	return nil
 }
 
@@ -2593,9 +2610,10 @@ func (c Claim) sentAgain(d Delivery) bool {
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
-// names the session that was left behind and why, in the words the claim recorded, and the issue's
-// branch, which outlives a session. The controller is given no branch, since it works no checkout.
-// What the agent reads next, the handoff records among it, is its role prompt's.
+// names the session that was left behind and why, in the words the claim recorded, and the branch
+// of the delivery's task (d.BranchOf(c.Issue)), which outlives a session. The controller is given
+// no branch, since it works no checkout. What the agent reads next, the handoff records among it,
+// is its role prompt's.
 //
 // ofAnotherAgent is whether the session was another agent's than the one the claim records now
 // (AbandonedSession.OfAnotherAgent): the agent it is told to is new on its step, so the note says
@@ -2610,14 +2628,17 @@ func (c Claim) sentAgain(d Delivery) bool {
 // where it must (texts.Render): a newline or a quote inside it is escaped rather than read as a
 // line of the daemon's own. The abandoned session's id, which the agent's registration chose, is
 // a field of its own for the same reason.
-func AbandonedSessionNote(issue string, role claim.Role, session, why string, ofAnotherAgent bool) texts.AbandonedSessionNoteRecord {
+func AbandonedSessionNote(issue string, role claim.Role, branch, session, why string, ofAnotherAgent bool) texts.AbandonedSessionNoteRecord {
 	note := texts.AbandonedSessionNoteRecord{
 		TaskHead: texts.TaskHead{Kind: texts.AbandonedSessionNote, Issue: issue},
 		Session:  validText(session),
 		Why:      validText(why),
 	}
 	if role != claim.RoleController {
-		note.Branch = claim.IssueBranch(issue)
+		if branch == "" {
+			branch = claim.IssueBranch(issue)
+		}
+		note.Branch = branch
 		note.OfAnotherAgent = ofAnotherAgent
 	}
 	return note

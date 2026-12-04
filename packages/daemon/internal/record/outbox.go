@@ -911,10 +911,13 @@ type Notice struct {
 	Size      string  `json:"size,omitempty"`
 	PodMemory string  `json:"pod_memory,omitempty"`
 	Limit     string  `json:"limit,omitempty"`
-	// The task a task-stopped notice names, and the place in it of the failed step that stopped it
-	// (texts.TaskStoppedRecord); what stopped it is in Cause above (a texts.TaskStopped word).
-	Task string `json:"task,omitempty"`
-	Step int    `json:"step,omitempty"`
+	// The task a task-stopped, held or pr-blocked notice names, the place in it of the failed or
+	// held step (texts.TaskStoppedRecord, texts.HeldRecord), and the tasks of the plan that need a
+	// stopped task and wait for it (texts.TaskStoppedRecord.Waiting); what stopped a task is in
+	// Cause above (a texts.TaskStopped word).
+	Task    string   `json:"task,omitempty"`
+	Step    int      `json:"step,omitempty"`
+	Waiting []string `json:"waiting,omitempty"`
 	// The versions of plans that the first step did not take, and the plan it runs instead: a
 	// texts.PlanRuns word, with an owner's version, the dispatch:// link to its document, its
 	// artifact and its giver; why it took none is in Why above (a texts.PlanNotTaken word), and,
@@ -1794,6 +1797,15 @@ type SuperviseRequest struct {
 	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
+	// rows; Task is that start's text. Every other request names none: a start of a run with no
+	// plan rows, every other op, and a row the release before wrote. EnqueueStart takes out only a
+	// pending start of the same plan task, one that names none, or one of a task the plan no longer
+	// holds, so the starts of two tasks' steps stand side by side.
+	PlanTask string `json:"planTask,omitempty"`
+	// Branch is the start's task branch. Empty means the issue's own branch.
+	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -3107,6 +3119,7 @@ func (p PhaseEnded) Record(issue string) texts.PhaseEndedRecord {
 // reader which round the words were written for.
 type HookPrompt struct {
 	Hook        string         `json:"hook"`
+	Task        string         `json:"task,omitempty"`
 	Role        claim.Role     `json:"role"`
 	From        phase.Phase    `json:"from"`
 	To          phase.Phase    `json:"to"`
@@ -3119,11 +3132,12 @@ type HookPrompt struct {
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
 
 // Record is the hook prompt's record for issue (texts.HookPromptRecord): the hook, the issue, the
-// move back, the hook's words, and its facts — the hook's own count at the firing, every
-// backward-move count of the issue and the pull request where the issue has one. The counts are
-// listed in the order phase.MovePairs() gives rather than the map's own, so two readings of one
-// row read alike; a pair the map does not hold is left out, and an empty map gives an empty list,
-// which tells a reader of a row written any other way that the daemon counted nothing.
+// move back, the hook's words, and its facts — the plan task whose returns fired it (Task, absent
+// for a run with no plan rows), the hook's own count at the firing, every backward-move count of
+// the task and the pull request where it has one. The counts are listed in the order
+// phase.MovePairs() gives rather than the map's own, so two readings of one row read alike; a pair
+// the map does not hold is left out, and an empty map gives an empty list, which tells a reader of
+// a row written any other way that the daemon counted nothing.
 func (p HookPrompt) Record(issue string) texts.HookPromptRecord {
 	counts := make([]texts.MoveCount, 0, len(p.Counts))
 	for _, pair := range phase.MovePairs() {
@@ -3132,7 +3146,7 @@ func (p HookPrompt) Record(issue string) texts.HookPromptRecord {
 		}
 	}
 	return texts.HookPromptRecord{Hook: p.Hook, Issue: issue, From: p.From, To: p.To, Prompt: p.Prompt,
-		HookFacts: texts.HookFacts{Count: p.Count, Counts: counts, PullRequest: p.PullRequest}}
+		HookFacts: texts.HookFacts{Task: p.Task, Count: p.Count, Counts: counts, PullRequest: p.PullRequest}}
 }
 
 // Message is what the runner publishes for issue, the hook prompt's text (the record's Text), in
@@ -4176,6 +4190,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
+		}
+		if value.Branch != "" {
+			key, slug, ok := claim.BranchTask(value.Branch)
+			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
+				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
+			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")

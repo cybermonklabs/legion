@@ -120,7 +120,8 @@ type Config struct {
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the adoption command inherit it,
 	// OMP's with the preload a microVM pod's launcher names added (shimwire.PreloadedAgentEnv), and
-	// the adoption rewrites the workspace its LEGION_WORKSPACE names.
+	// the adoption rewrites the working copy of the step's task: the workspace its LEGION_WORKSPACE
+	// names, or a task's working copy beside it (runAdoption).
 	Env []string
 	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir), over Env, but
 	// for the agent preload's two names, which only the launcher and the shim set
@@ -130,7 +131,8 @@ type Config struct {
 	// tmux pane, which is never enrolled.
 	AgentSecrets *AgentSecrets
 	// WarmCodegraph, when set, is started once with the workspace the shim's LEGION_WORKSPACE
-	// names, on the first line the wrapped process writes: Oh My Pi's `ready` frame comes once its
+	// names, on the first line the wrapped process writes, and once with each task's working copy
+	// beside it, on the first adoption there: Oh My Pi's `ready` frame comes once its
 	// extensions are loaded and its RPC loop serves, so the index build the pod needs starts
 	// behind the launch, never on it (`legion worker-shim --warm-codegraph`,
 	// workspace.WarmCodegraphIndex). It runs in its own goroutine under a context the shim ends
@@ -170,7 +172,8 @@ type Config struct {
 	//
 	// Every child the shim starts and waits for itself starts through one guard (s.children),
 	// whether or not this is set, so the reaper never takes the exit of Oh My Pi, of the secrets
-	// keygen or renewer, of a command the daemon asked for, or of the warm-up's codegraph.
+	// keygen or renewer, of a command the daemon asked for, of the git and jj that make a task's
+	// working copy, or of the warm-up's codegraph.
 	// TestEveryChildTheShimWaitsForStartsThroughItsGuard reads every start the shim's process
 	// reaches.
 	ReapOrphans bool
@@ -271,8 +274,9 @@ type shim struct {
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
-	// daemon asked for (openWorkspace) and the warm-up's codegraph (warmCodegraph). Under
-	// Config.ReapOrphans its reaper passes each of them over until its own wait has read its exit.
+	// daemon asked for (openWorkspace), the git and jj that make a task's working copy
+	// (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under Config.ReapOrphans its
+	// reaper passes each of them over until its own wait has read its exit.
 	children *subreaper.Guard
 
 	// loop ends with the shim: every dial, connection, and backoff is bound to it.
@@ -338,14 +342,19 @@ type shim struct {
 	// Run's deferred Wait before it returns.
 	renewers sync.WaitGroup
 
-	// warmed guards cfg.WarmCodegraph: called on the child's first line and never again, not for
-	// a later frame and not when a redialled connection finds the child already running. warmUps
-	// is that one goroutine, which Run waits for (drainWarmUp) before returning. warmStarted is
-	// set once by warmCodegraph before its goroutine starts and read by drainWarmUp, which
-	// otherwise returns at once, so a shim that never warmed registers no wait on its clock.
-	warmed      sync.Once
-	warmUps     sync.WaitGroup
-	warmStarted atomic.Bool
+	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never
+	// again, not for a later frame and not when a redialled connection finds the child already
+	// running. The working copy of each task the shim adopts in is warmed once more, on its first
+	// adoption (warmCodegraphOf). warmUps is those goroutines, which Run waits for (drainWarmUp)
+	// before returning. warmMu holds warmedDirs, each directory a warm-up was started for, which
+	// drainWarmUp reads so that a shim that never warmed registers no wait on its clock, and
+	// warmsOver, which drainWarmUp sets before it waits, so no warm-up starts once that wait has
+	// begun.
+	warmed     sync.Once
+	warmUps    sync.WaitGroup
+	warmMu     sync.Mutex
+	warmedDirs map[string]bool
+	warmsOver  bool
 
 	once sync.Once
 	code int
@@ -770,10 +779,8 @@ func (s *shim) ownAnswer(response shimwire.Response, size int) {
 }
 
 // warmCodegraph starts cfg.WarmCodegraph for the workspace LEGION_WORKSPACE names, once the
-// wrapped process has written its first line (pump), under s.warm: the warm-up's build ends when
-// the child is told to stop or has exited, and Run waits for its return (drainWarmUp). The command
-// refuses --warm-codegraph without the variable (cmd/legion/worker_shim.go), so an empty value
-// here is a Config built by hand.
+// wrapped process has written its first line (pump). The command refuses --warm-codegraph without
+// the variable (cmd/legion/worker_shim.go), so an empty value here is a Config built by hand.
 func (s *shim) warmCodegraph() {
 	if s.cfg.WarmCodegraph == nil {
 		return
@@ -783,7 +790,26 @@ func (s *shim) warmCodegraph() {
 		s.log.Printf("[worker-shim] no CodeGraph warm-up: LEGION_WORKSPACE is unset")
 		return
 	}
-	s.warmStarted.Store(true)
+	s.warmCodegraphOf(dir)
+}
+
+// warmCodegraphOf starts cfg.WarmCodegraph for the working copy at dir, in a goroutine of its own
+// under s.warm, once for each directory over the shim's life: the build ends when the child is
+// told to stop or has exited, and Run waits for its return (drainWarmUp). A warm-up asked for
+// once that wait has begun is not started.
+func (s *shim) warmCodegraphOf(dir string) {
+	if s.cfg.WarmCodegraph == nil {
+		return
+	}
+	s.warmMu.Lock()
+	defer s.warmMu.Unlock()
+	if s.warmsOver || s.warmedDirs[dir] {
+		return
+	}
+	if s.warmedDirs == nil {
+		s.warmedDirs = map[string]bool{}
+	}
+	s.warmedDirs[dir] = true
 	s.warmUps.Add(1)
 	go func() {
 		defer s.warmUps.Done()
@@ -791,7 +817,7 @@ func (s *shim) warmCodegraph() {
 	}()
 }
 
-// drainWarmUp waits for the warm-up warmCodegraph started, if any, to return — its codegraph
+// drainWarmUp waits for each warm-up warmCodegraphOf started, if any, to return — its codegraph
 // child ended by s.warm's end, its lease released — before Run returns the agent's exit status,
 // so a role stopped mid-build leaves no lease its relaunch would read as a live build. The wait is
 // bounded by warmUpDrain — what the role's stop grace leaves, never under MinWarmUpDrain: a
@@ -799,7 +825,11 @@ func (s *shim) warmCodegraph() {
 // before the launcher's kill. A shim whose warm-up never started has nothing to drain and
 // registers no wait on its clock.
 func (s *shim) drainWarmUp() {
-	if !s.warmStarted.Load() {
+	s.warmMu.Lock()
+	s.warmsOver = true
+	started := len(s.warmedDirs) > 0
+	s.warmMu.Unlock()
+	if !started {
 		return
 	}
 	drained := make(chan struct{})

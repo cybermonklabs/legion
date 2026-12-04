@@ -72,7 +72,7 @@ func (h *harness) relaunchNote(ended EndedWork, task bool) string {
 // (AbandonedSessionNote).
 func (h *harness) abandonedNote() string {
 	c := h.claim()
-	return partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent)))
+	return partText(AbandonedSessionNote(c.Issue, c.Role, "", c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent)))
 }
 
 // notesIn is how many notes the prompt carries in front of its task, each of which names its

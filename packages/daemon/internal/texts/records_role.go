@@ -268,14 +268,17 @@ type HookPromptRecord struct {
 	HookFacts
 }
 
-// HookFacts is the facts of a hook prompt, below the hook's words: the hook's own count at the
-// firing, the counts of every move back the hook selects added up after the move that fired it
-// (workflow's hookCount, a whole multiple of the hook's every), every backward-move count of the
-// issue in phase.MovePairs order, and the issue's pull request where it has one.
+// HookFacts is the facts of a hook prompt, below the hook's words: the plan task whose returns
+// fired it (Task, absent for a run with no plan rows, as an earlier release put `task <id>: `
+// before the hook's words), the hook's own count at the firing, the counts of every move back the
+// hook selects added up after the move that fired it (workflow's hookCount, a whole multiple of
+// the hook's every), every backward-move count of the task in phase.MovePairs order, and the
+// task's pull request where it has one.
 type HookFacts struct {
 	Count       int         `json:"count"`
 	Counts      []MoveCount `json:"counts"`
 	PullRequest string      `json:"pull_request,omitempty"`
+	Task        string      `json:"task,omitempty"`
 }
 
 // MoveCount is one backward-move count: the move as <from>-<to> and its count.

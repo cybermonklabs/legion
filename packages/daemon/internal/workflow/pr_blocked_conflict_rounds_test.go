@@ -18,7 +18,7 @@ import (
 // conflict rounds, 0, as a field.
 func TestAPRBlockedNoticeNamesItsConflictRoundsWhenNoneWereExcused(t *testing.T) {
 	t.Parallel()
-	rec := PRBlockedNotice("LEGION-41", 3, 3, 0)
+	rec := PRBlockedNotice("LEGION-41", "", 3, 3, 0)
 	notice, err := record.NoticeOf(rec)
 	if err != nil {
 		t.Fatalf("the pr-blocked record as a notice: %v", err)
