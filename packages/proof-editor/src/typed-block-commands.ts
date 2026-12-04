@@ -171,7 +171,7 @@ function setAttributes(context: TypedBlockCommandContext, schema: BlockSchema, b
   return true;
 }
 
-function canRetype(state: EditorState, schema: BlockSchema, source: LocatedBlock, type: BlockTypeSchema): boolean {
+function canRetype(state: EditorState, source: LocatedBlock, type: BlockTypeSchema): boolean {
   try {
     const typedNode = nodeType(state, type);
     const body = source.node.type.create({ ...source.node.attrs, [BLOCK_ID_ATTR]: null }, source.node.content, source.node.marks);
@@ -221,7 +221,7 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
       const paragraph = selectedParagraph(state);
       if (paragraph === null) return items;
       for (const type of types) {
-        if (!canRetype(state, schema, paragraph, type)) continue;
+        if (!canRetype(state, paragraph, type)) continue;
         const blockId = blockIdOf(paragraph.node);
         if (blockId === null) continue;
         items.push({
