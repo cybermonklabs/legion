@@ -1,14 +1,10 @@
 /**
- * The addresses of the dashboard's pages as the shell reads them: the router's path patterns,
- * the parse and the build of an issue's and a project's path, the Inbox's path, and the tests
- * the shell and the rail make on a pathname.
+ * Helpers to parse and build dashboard page addresses and test a pathname for the shell and rail.
+ * Shared router patterns live in `app-route-paths.ts`.
  *
- * WHY A MODULE OF ITS OWN. The shell reads these addresses before it draws anything: the router,
- * the rail, the margin's column and the recent items. The grammar of `dispatch://` references and
- * the other addresses are in `routes.ts`, which imports this module, so a module that reads a
- * page's address imports these alone. This module reads three types from `routes.ts`
- * (`DocumentItem`, `InboxGroupBy`, `InboxSort`), as types only, so it imports no code of
- * `routes.ts`.
+ * The shell, rail, margin and recent items use these helpers before the dashboard draws.
+ * `routes.ts` adds `dispatch://` references and imports these helpers. This module imports only
+ * types from `routes.ts`, so the shell can read page addresses without loading that module.
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
@@ -161,9 +157,6 @@ const projectPathPattern = new RegExp(`^/projects/(${projectKeyPattern})(?:/(.*)
 const issueDocumentPathPattern = new RegExp(
   `^(?:${ISSUE_DOCUMENT_SEGMENTS.join("|")})/([^/?#\\s]+)$`
 );
-
-/** The page of an agent's artifact, the router's pattern for `AgentArtifactRoute`. */
-export const AGENT_ARTIFACT_PATH = "/agents/:sessionId/artifacts/:slug";
 
 export function isPrimaryDocumentArtifactRoute(
   route: IssueRoute,
@@ -546,12 +539,6 @@ export function routeIsInbox(pathname: string): boolean {
       matchPath(MACHINE_LOGIN_PATH, pathname) === null)
   );
 }
-
-/** The signed-in person's answers and ask replies (`AnswersPage`), linked from the Inbox page. */
-export const ANSWERS_PATH = "/answers";
-
-/** One person's page (`PersonPage`), linked from the signed-in login in the rail. */
-export const PERSON_PATH = "/people/:login";
 
 /** The page of the person this login names. */
 export function buildPersonPath(login: string): string {

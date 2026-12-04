@@ -43,7 +43,7 @@ const FIRST_SCREEN_TARGETS = {
 export type InboxPressRoute =
   (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES];
 
-export type WritePressRoute = (typeof TIMED_WRITE_ROUTES)[WritePressName]["route"];
+export type WritePressRoute = (typeof TIMED_WRITE_ROUTES)[WritePressName];
 type PressRoute = InboxPressRoute | WritePressRoute;
 const PRESS_LIMIT = 32;
 const TIMING_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -295,7 +295,7 @@ export function registerNamedWrite(key: string, press: NamedPress | undefined): 
 
 function takeNamedWrite(key: string, route: WritePressRoute): NamedWritePress | undefined {
   const press = namedWrites.get(key);
-  if (press === undefined || TIMED_WRITE_ROUTES[press.name].route !== route) return;
+  if (press === undefined || TIMED_WRITE_ROUTES[press.name] !== route) return;
   namedWrites.delete(key);
   if (!press.attempted && recent(press)) return press;
 }
@@ -743,8 +743,6 @@ export function timeNamedWrite(
   return timeRequest(
     route,
     takeNamedWrite(key, route),
-    route === TIMED_WRITE_ROUTES[TIMING_MARK.liveSend].route
-      ? liveTimings.sendTimingFor(key)
-      : undefined
+    route === TIMED_WRITE_ROUTES[TIMING_MARK.liveSend] ? liveTimings.sendTimingFor(key) : undefined
   );
 }

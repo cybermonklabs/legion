@@ -20,7 +20,7 @@ The v2 state body stays unchanged, and a v2 no-op does not log another accept.
 Both histograms have no labels and use the existing `/metrics` endpoint.
 
 For the browser's named presses, `accesslog` accepts exactly one `Dispatch-Timing: 1` request header.
-Dispatch generates a UUID for an eligible final 2xx response to a signed-in user or a 304 response to a timed GET.
+Dispatch generates a UUID for an eligible final 2xx or 304 response to a signed-in user.
 It sends the ID in `Dispatch-Timing-Id`.
 The completed, non-aborted request's log carries the same UUID as `request_id`. No caller-supplied header value becomes the ID.
 The opt-in changes neither authentication nor idempotency. The response writer adds the ID outside the keyed answer, so Dispatch neither stores it with the key nor sends it on a replay.

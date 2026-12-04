@@ -1,17 +1,5 @@
 import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
 
-import {
-  // biome-ignore lint/style/noRestrictedImports: The timing report compares a visit pattern; it does not build a link.
-  AGENT_LIVE_PATH,
-  CREDENTIALS_PATH,
-  INBOX_PATH,
-  ISSUE_PATH,
-} from "../app-route-paths";
-
-export function isInboxRumView(view: unknown): view is typeof INBOX_PATH | typeof CREDENTIALS_PATH {
-  return view === INBOX_PATH || view === CREDENTIALS_PATH;
-}
-
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
   inboxOpen: "dispatch.inbox.open",
@@ -33,18 +21,11 @@ export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
 
 export const TIMED_WRITE_ROUTES = {
-  [TIMING_MARK.liveSend]: { route: DISPATCH_TIMING_POST_ROUTES.live, view: AGENT_LIVE_PATH },
-  [TIMING_MARK.askAnswer]: { route: DISPATCH_TIMING_POST_ROUTES.askAnswer, view: ISSUE_PATH },
-  [TIMING_MARK.issueComment]: {
-    route: DISPATCH_TIMING_POST_ROUTES.issueComments,
-    view: ISSUE_PATH,
-  },
+  [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,
+  [TIMING_MARK.askAnswer]: DISPATCH_TIMING_POST_ROUTES.askAnswer,
+  [TIMING_MARK.issueComment]: DISPATCH_TIMING_POST_ROUTES.issueComments,
 } as const;
 export type WritePressName = keyof typeof TIMED_WRITE_ROUTES;
-
-export function isWritePressName(name: TimingMarkName): name is WritePressName {
-  return Object.hasOwn(TIMED_WRITE_ROUTES, name);
-}
 
 const SAVED_WRITE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 

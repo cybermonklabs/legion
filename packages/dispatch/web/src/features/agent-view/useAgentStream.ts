@@ -116,11 +116,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         const observeReplay = timing?.beginReplay();
         const conversation = applyFrames(EMPTY_CONVERSATION, frames);
         if (observeReplay !== undefined) {
-          // A valid snapshot can carry output even when the reducer keeps a different
-          // snapshot for that message. Let timing see all valid message snapshots.
+          // Timing sees every valid snapshot, even when the reducer keeps a different one.
           for (const frame of frames) {
-            if (typeof frame !== "object" || frame === null || !("kind" in frame)) continue;
-            if (frame.kind === "message" && isRenderableFrame(frame)) observeReplay(frame);
+            if (isRenderableFrame(frame)) observeReplay(frame);
           }
         }
         setHeard((previous) => ({

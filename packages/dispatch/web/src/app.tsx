@@ -46,11 +46,14 @@ import {
   SettingsPage,
 } from "./app-lazy-pages";
 import {
+  AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  ANSWERS_PATH,
   CREDENTIALS_PATH,
   INBOX_PATH,
   ISSUE_PATH,
   MACHINE_LOGIN_PATH,
+  PERSON_PATH,
 } from "./app-route-paths";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
@@ -80,13 +83,10 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
-  AGENT_ARTIFACT_PATH,
-  ANSWERS_PATH,
   buildInboxPath,
   buildPersonPath,
   buildProjectPath,
   liveViewSessionOf,
-  PERSON_PATH,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,

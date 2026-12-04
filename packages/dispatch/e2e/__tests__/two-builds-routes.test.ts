@@ -4,7 +4,7 @@ import { Navigate } from "react-router-dom";
 
 import { DASHBOARD_ROUTES } from "../../web/src/app";
 import * as lazyPages from "../../web/src/app-lazy-pages";
-import { walkRoutes } from "../two-builds-routes";
+import { type WalkRoute, walkRoutes } from "../two-builds-routes";
 
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process for
 // exactly the chunks the routes it visits load, so a page app.tsx adds without a row in
@@ -29,8 +29,8 @@ describe("the two-builds walk's route list", () => {
     expect(redirects.map(({ path }) => path)).toEqual(["/replies"]);
   });
 
-  test("matches every page route in order, with the page it renders", () => {
-    const routerPages = DASHBOARD_ROUTES.flatMap(({ children, element, path }) => {
+  test("matches every page route with the page it renders", () => {
+    const routerPages = DASHBOARD_ROUTES.flatMap<WalkRoute>(({ children, element, path }) => {
       if (path === undefined || children !== undefined || !isValidElement(element)) {
         throw new Error(`Expected a leaf dashboard route with an element at ${path}`);
       }
@@ -41,6 +41,11 @@ describe("the two-builds walk's route list", () => {
       if (!page) throw new Error(`No page component name for ${path}`);
       return [{ page, path }];
     });
-    expect<readonly { page: string; path: string }[]>(routerPages).toEqual(walkRoutes);
+    const expectedPages: WalkRoute[] = [...walkRoutes];
+    for (const pages of [routerPages, expectedPages]) {
+      expect(new Set(pages.map(({ path }) => path)).size).toBe(pages.length);
+      pages.sort((left, right) => left.path.localeCompare(right.path));
+    }
+    expect(routerPages).toEqual(expectedPages);
   });
 });

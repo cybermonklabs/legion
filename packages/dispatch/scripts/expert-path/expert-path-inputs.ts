@@ -1,10 +1,13 @@
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
+import {
+  AGENT_LIVE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  ISSUE_PATH,
+} from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
   isDisplayMissingReason,
-  isInboxRumView,
-  isWritePressName,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
   type RawTimingContext,
@@ -14,6 +17,7 @@ import {
   TIMED_WRITE_ROUTES,
   TIMING_MARK,
   type TimingMarkName,
+  type WritePressName,
 } from "../../web/src/lib/timing-contract";
 
 const REQUEST = "dispatch: request";
@@ -30,7 +34,7 @@ export const ROUTES = {
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
-  askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer].route,
+  askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
@@ -40,6 +44,20 @@ const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
 
 function isInboxPressRoute(route: unknown): route is (typeof inboxPressRoutes)[number] {
   return inboxPressRoutes.some((allowed) => route === allowed);
+}
+
+const WRITE_PRESS_VIEWS = {
+  [TIMING_MARK.liveSend]: AGENT_LIVE_PATH,
+  [TIMING_MARK.askAnswer]: ISSUE_PATH,
+  [TIMING_MARK.issueComment]: ISSUE_PATH,
+} as const satisfies Record<WritePressName, typeof AGENT_LIVE_PATH | typeof ISSUE_PATH>;
+
+export function isInboxRumView(view: unknown): view is typeof INBOX_PATH | typeof CREDENTIALS_PATH {
+  return view === INBOX_PATH || view === CREDENTIALS_PATH;
+}
+
+function isWritePressName(name: TimingMarkName): name is WritePressName {
+  return Object.hasOwn(TIMED_WRITE_ROUTES, name);
 }
 
 export interface Window {
@@ -657,11 +675,12 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const render = context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
-  const write = isWritePressName(name) ? TIMED_WRITE_ROUTES[name] : undefined;
   const namedRequest =
     name === TIMING_MARK.inboxOpen
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
-      : write !== undefined && view === write.view && requestRoute === write.route;
+      : isWritePressName(name) &&
+        view === WRITE_PRESS_VIEWS[name] &&
+        requestRoute === TIMED_WRITE_ROUTES[name];
   return {
     id,
     at,

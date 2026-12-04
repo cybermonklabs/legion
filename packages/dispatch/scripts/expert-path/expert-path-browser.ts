@@ -2,11 +2,10 @@ import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
 import {
   DISPLAY_MISSING_REASON,
   displayDurationMs,
-  isInboxRumView,
   RENDER_SOURCE,
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
-import type { Mark } from "./expert-path-inputs";
+import { isInboxRumView, type Mark } from "./expert-path-inputs";
 import {
   type ByCohort,
   byCohort,

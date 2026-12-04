@@ -16,6 +16,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
+import { ANSWERS_PATH } from "../../app-route-paths";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -40,12 +41,7 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import {
-  ANSWERS_PATH,
-  buildInboxPath,
-  INBOX_FILTER_FIELDS,
-  type InboxRoute,
-} from "../refs/page-routes";
+import { buildInboxPath, INBOX_FILTER_FIELDS, type InboxRoute } from "../refs/page-routes";
 import { type InboxShow, parseInboxSearch } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
