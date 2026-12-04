@@ -458,12 +458,36 @@ filegroup(
 )
 
 # Every workflow, for the harnesses that read each of them (ci-ok's and the workflow secret
-# check's).
+# check's) and envoy-go-build's spec-check guard step (//.github/ci/jobs:envoy-go-build_steps).
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# Every architecture note, which envoy-go-build's architecture-check step judges whole
+# (.github/actions/architecture-check/action.yml, inputs.path.default).
+# keep
+filegroup(
+    name = "dispatch_architecture",
+    srcs = glob([".dispatch/architecture/**"]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Every spec file, which envoy-go-build's spec-check step judges whole
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# keep
+filegroup(
+    name = "dispatch_spec",
+    srcs = glob(
+        [".dispatch/spec/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

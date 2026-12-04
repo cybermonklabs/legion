@@ -44,6 +44,7 @@ TREES=(
   packages/pi-shared
   packages/proof-editor
   patches
+  scripts
   skills
   tests/models
 )

@@ -827,3 +827,14 @@ go_srcs(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
     ],
 )
+
+# What .github/scripts/pg-connection-ceiling.sh builds with `go run`
+# (//.github/ci/jobs:pg_connection_ceiling): the connections command's sources, compiling nothing.
+# keep
+go_srcs(
+    name = "pg_connections_go_srcs",
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/cmd/connections",
+    ],
+)

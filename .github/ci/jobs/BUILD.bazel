@@ -355,12 +355,15 @@ filegroup(
     ],
 )
 
-# .github/scripts/pg-connection-ceiling.sh
+# .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
+# in packages/envoy, so it reads the command's Go sources and the workspace/module files).
 filegroup(
     name = "pg_connection_ceiling",
     srcs = [
         "//.github/scripts:pg-connection-ceiling.sh",
         "//.github/scripts:postgres-service-settings.sh",
+        "//:go_work",
+        "//packages/envoy:pg_connections_go_srcs",
     ],
 )
 
@@ -485,7 +488,9 @@ job_steps_test(
     ],
 )
 
-# daemon-go: .github/workflows/ci-job-daemon-go.yaml.
+# daemon-go: .github/workflows/ci-job-daemon-go.yaml. Its merge-order unit runs bazel test with
+# --workspace_status_command=bazel/go/contract-order-status.sh, which runs
+# scripts/daemon-contract-order.sh.
 job_steps_test(
     name = "daemon-go_steps",
     data = [
@@ -502,6 +507,7 @@ job_steps_test(
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
         "//packages/envoy/internal/testnats:nats.go",
+        "//scripts:daemon-contract-order.sh",
     ],
 )
 
@@ -702,8 +708,11 @@ job_steps_test(
 
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
-# reads the two committed documents from the checkout; the walk does not reach them, so they are
-# named here.
+# reads the two committed documents from the checkout; its architecture-check and spec-check steps
+# judge the actions' default directories (.dispatch/architecture and .dispatch/spec); and its
+# spec-check guard step reads every regular file under .github/workflows, .github/actions,
+# .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not reach those
+# directories or OpenAPI documents, so they are named here.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -714,12 +723,18 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         "//:.github/go-release-targets.json",
+        "//:dispatch_architecture",
+        "//:dispatch_spec",
+        "//.github/actions:tree",
+        "//.github/scripts:all_files",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//:github_workflows",
         "//packages/contracts:schemas/dispatch-openapi.json",
         "//packages/contracts:schemas/dispatch-openapi-v2.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
+        "//scripts:tree",
     ],
 )
 
@@ -962,8 +977,10 @@ job_steps_test(
 )
 
 # proof-sdk-offline: .github/workflows/ci-job-proof-sdk-offline.yaml. The job's two installs read
-# //:bun_install_inputs, and no test target of the job holds them: this one does, so a change to
-# the lock, a manifest or the proof editor's tarball runs the job.
+# //:bun_install_inputs and run the root postinstall (packages/contracts/scripts/gen-api.ts over
+# the two OpenAPI documents, //packages/contracts:api_documents), and no test target of the job
+# holds them: this one does, so a change to the lock, a manifest, the proof editor's tarball or
+# the postinstall inputs runs the job.
 job_steps_test(
     name = "proof-sdk-offline_steps",
     data = [
@@ -971,6 +988,7 @@ job_steps_test(
         ":action_setup_bun",
         "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
+        "//packages/contracts:api_documents",
     ],
 )
 
@@ -1044,7 +1062,10 @@ job_steps_test(
     ],
 )
 
-# tool-fallback: .github/workflows/ci-job-tool-fallback.yaml.
+# tool-fallback: .github/workflows/ci-job-tool-fallback.yaml. Its step "Print every row beside the
+# two call sites that read its digest" (tool-fallback-row-call-sites.sh) greps .github/actions for
+# every row's readers, including .github/actions/install-model-tools (the only reader of the
+# quint, quint-evaluator, temurin-jre and apalache rows), so this target holds that action too.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
@@ -1056,6 +1077,7 @@ job_steps_test(
         ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
+        ":action_install_model_tools",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",
@@ -1144,6 +1166,7 @@ job_steps_test(
         "//:.github/go-release-targets.json",
         "//.github/scripts:go-release-notices.sh",
         "//.github/scripts:release-build-legion.sh",
+        "//:go_work",
         "//packages/daemon/cmd/legion",
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
@@ -1162,6 +1185,7 @@ job_steps_test(
         "//:.github/workflows/release.yaml",
         "//.github/scripts:check-legion-release-paths.sh",
         "//.github/scripts:release-build-legion.sh",
+        "//:go_work",
         "//packages/daemon/cmd/legion",
     ],
 )

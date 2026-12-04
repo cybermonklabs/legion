@@ -177,6 +177,7 @@ filegroup(
         ":all_files",
         ":build_inputs",
         "//:bun_install_inputs",
+        "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy:dispatch_e2e_binaries",

@@ -32,6 +32,15 @@
 #                              and under .github/workflows, .github/actions, .github/scripts and
 #                              scripts (its spec-check guard step) is a source file of
 #                              //.github/ci/jobs:envoy-go-build_steps.
+#   step-transitive-reads      files a step's script or install reads transitively beyond the
+#                              direct path walk of every-step-file-declared are inputs of its
+#                              target: .github/actions/install-model-tools in tool-fallback_steps,
+#                              internal/dispatch/store/cmd/connections and go.work in
+#                              pg_connection_ceiling, scripts/daemon-contract-order.sh in
+#                              daemon-go_steps, packages/contracts/scripts/gen-api.ts and its
+#                              OpenAPI documents in proof-sdk-offline_steps, and go.work in
+#                              lint_go_notices_steps, lint_release_paths_steps, docs/site:build
+#                              and packages/dispatch:e2e_data.
 #   every-test-target-in-a-unit each test target of the graph is held by a unit of some job, so the
 #                              job that unit belongs to runs it when the tool reaches it, or is
 #                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
@@ -724,6 +733,84 @@ def step_directories_declared():
         if len(missing) > 5:
             problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
 
+# Transitive reads a step's script or install performs that every-step-file-declared's direct path
+# walk does not reach: (target, path, why). Each path must be a source file of deps(target).
+STEP_TRANSITIVE_READS = [
+    (
+        "//.github/ci/jobs:tool-fallback_steps",
+        ".github/actions/install-model-tools/action.yml",
+        "tool-fallback-row-call-sites.sh greps .github/actions for every row's readers (quint, quint-evaluator, temurin-jre, apalache)",
+    ),
+    (
+        "//.github/ci/jobs:pg_connection_ceiling",
+        "packages/envoy/internal/dispatch/store/cmd/connections/main.go",
+        "pg-connection-ceiling.sh runs `go run ./internal/dispatch/store/cmd/connections`",
+    ),
+    (
+        "//.github/ci/jobs:pg_connection_ceiling",
+        "go.work",
+        "pg-connection-ceiling.sh runs `go run` under the root Go workspace",
+    ),
+    (
+        "//.github/ci/jobs:daemon-go_steps",
+        "scripts/daemon-contract-order.sh",
+        "bazel/go/contract-order-status.sh runs scripts/daemon-contract-order.sh for daemon-go's merge-order unit",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/scripts/gen-api.ts",
+        "bun install runs the root package.json postinstall (packages/contracts/scripts/gen-api.ts)",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi-v2.json",
+        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:lint_go_notices_steps",
+        "go.work",
+        "go-release-notices.sh runs host `go` under the root Go workspace",
+    ),
+    (
+        "//.github/ci/jobs:lint_release_paths_steps",
+        "go.work",
+        "check-legion-release-paths.sh runs `go env GOWORK` and `go list` under the root Go workspace",
+    ),
+    (
+        "//docs/site:build",
+        "go.work",
+        "docs/site/scripts/build-binaries.sh runs host `go build` under the root Go workspace",
+    ),
+    (
+        "//packages/dispatch:e2e_data",
+        "go.work",
+        "dispatch-browser builds Go servers with host `go build` under the root Go workspace",
+    ),
+]
+
+
+def step_transitive_reads():
+    """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
+    is a source file of the target that runs it."""
+    roots = sorted({target for target, _, _ in STEP_TRANSITIVE_READS})
+    reached = closures(roots)
+    for target, path, why in STEP_TRANSITIVE_READS:
+        if reached is not None:
+            sources = reached[target]
+        else:
+            sources, error = query(f'kind("source file", deps({target}))')
+            if sources is None:
+                problems.append(f"{target}: bazel query of its sources fails: {error}")
+                continue
+        held = {path_of(label) for label in sources}
+        if path not in held:
+            problems.append(f"{target}: {path} is no source file of it ({why})")
+
 
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
@@ -732,6 +819,7 @@ CASES = {
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
     "step-directories-declared": step_directories_declared,
+    "step-transitive-reads": step_transitive_reads,
 }
 for mode in modes:
     problems.clear()
@@ -757,7 +845,7 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
 
 py_cases=()
@@ -765,6 +853,9 @@ for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
+      py_cases+=("$name")
+      ;;
+    step-transitive-reads)
       py_cases+=("$name")
       ;;
     *)
@@ -794,6 +885,21 @@ for name in "${cases[@]}"; do
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
+      echo "case: $name"
+      if [ -f "$py_dir/$name.status" ]; then
+        out=$(cat "$py_dir/$name.out")
+        status=$(cat "$py_dir/$name.status")
+      else
+        out=$py_err
+        status=${py_rc:-1}
+        [ "$status" -ne 0 ] || status=1
+      fi
+      if [ -n "$out" ]; then
+        sed 's/^/    /' <<< "$out"
+      fi
+      check "$name" "$(is "$status" 0)"
+      ;;
+    step-transitive-reads)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
         out=$(cat "$py_dir/$name.out")

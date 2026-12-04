@@ -56,6 +56,7 @@ step_test(
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:repo-paths.sh",
+        "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",

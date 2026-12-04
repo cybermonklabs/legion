@@ -105,12 +105,13 @@ jobs:
       # test; the first job runs the remaining case, bazel/test-inventory.sh (D15).
       # Its bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2, 26, 35 and
       # 108 s), once each case asks Bazel a few whole-graph queries in place of one a pattern, a
-      # job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit) and 27 s
-      # (step-directories-declared) in the same pod; 10 minutes leaves a cold runner's first load
-      # of the graph its room (the step above took 113 s of such a load in run 47006401693).
+      # job, a unit or an input, and the other three 38 s (every-test-target-in-a-unit), 27 s
+      # (step-directories-declared) and 16 s (step-transitive-reads) in the same pod; 10 minutes
+      # leaves a cold runner's first load of the graph its room (the step above took 113 s of such
+      # a load in run 47006401693).
       - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         timeout-minutes: 10
-        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
+        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
 
       - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
         run: .github/scripts/check-ci-images.sh tree
