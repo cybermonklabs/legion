@@ -30,6 +30,10 @@ import (
 // from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
+	// where is the directory the working copy line names, "" where it names none: only the
+	// standing workingCopyOf makes holds it, for the repair of a join that standingText tells in
+	// that working copy (joinToRepair).
+	where string
 }
 
 // String is the standing as one text, its working copy line, its lines, then its owners part: a
@@ -89,7 +93,12 @@ func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	if err != nil {
 		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
+	role := RoleFor(issue.Phase)
+	where := ""
+	if dir != nil {
+		where = dir(name, repo, role)
+	}
+	return Standing{workingCopy: workingCopyAt(name, repo, role, dir), where: where}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -518,21 +527,6 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	return told, nil
 }
 
-// workingCopyDir is the directory dir gives the working copy of issue's task on branch for the
-// worker of issue's phase, "" where dir is nil, the branch is of no task of issue or the record
-// holds no repository: the directory a working copy line names (workingCopyAt).
-func workingCopyDir(issue record.Issue, branch string, dir WorkspaceDir) string {
-	if dir == nil {
-		return ""
-	}
-	name, ok := workingCopyName(issue.Key, branch)
-	repo, err := issue.Repository()
-	if !ok || err != nil {
-		return ""
-	}
-	return dir(name, repo, RoleFor(issue.Phase))
-}
-
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
 // run, the directory dir gives each working copy, its phases rows and what its plan tells its
 // step (told), which only a step's text reads.
@@ -559,7 +553,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words)
 	if place.Position == 1 {
-		lines += joinToRepair(issue.Key, w.Branch, workingCopyDir(issue, w.Branch, dir), w.Needs, told)
+		lines += joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
 		lines += pullRequestBase(told.base)
