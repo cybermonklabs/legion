@@ -20,8 +20,8 @@ import (
 // holds every launch, task and admission until resume lets the held work out through the wake
 // pacing (dispatch://INFRA-3759); set-p0-bound and clear-p0-bound change how many P0 issues may
 // hold a slot outside the admission cap while the daemon runs (dispatch://INFRA-5636); signals
-// turns admission by signals on or off and sets or clears each signal's limit (S3 of
-// dispatch://INFRA-5899). The daemon acts on its own project, so none names one.
+// turns admission by signals on or off and sets or clears each signal's limit. The daemon acts on
+// its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause the daemon's project, holding every role's work but the controller's, or resume it; change its P0 bound; turn admission by signals on or off and set its limits"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),

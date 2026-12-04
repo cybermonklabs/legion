@@ -300,7 +300,7 @@ func moduleWritesOfTheDeadline(t *testing.T) {
 	}
 }
 
-// S5: each writer of the project's one signal deadline either leaves a committed deadline that is
+// Each writer of the project's one signal deadline either leaves a committed deadline that is
 // due as it stands, at its moment and under its fence, so its firing still runs its pass, or runs
 // the crossing's start itself: only a pass that may start an issue below P0 that takes a slot
 // replaces it (commitDeadline's startsBelowP0). Each row commits the deadline T of a kill that

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// Signal change log (S6 of dispatch://INFRA-5899, table signal_changes): written by
-// ChangeSignalSettingTx and admit's writeSignalChanges via AppendSignalChangesTx, and read by
-// SignalChangesTx and SignalChangesForPublishTx / PublishedSignalChangesTx.
-
 // SignalChangeKind is what an entry records the change of.
 type SignalChangeKind string
 
@@ -34,11 +30,11 @@ const (
 // published state does.
 const SignalChangesShown = 50
 
-// SignalChange is one entry of the record, with exactly S6's nine members on the wire, each null
-// where S6 says: Signal and Part null for the switch, Part null for every signal but the provider,
-// Value null for a cleared limit and for a value the daemon cannot compute, Absent the reason it
-// cannot (null otherwise), and SetBy and Reason who changed a limit or the switch and why (null in
-// every other entry). A hold and the switch are 1 or 0.
+// SignalChange is one entry of the record, with exactly nine members on the wire, each null where
+// it names nothing: Signal and Part null for the switch, Part null for every signal but the
+// provider, Value null for a cleared limit and for a value the daemon cannot compute, Absent the
+// reason it cannot (null otherwise), and SetBy and Reason who changed a limit or the switch and why
+// (null in every other entry). A hold and the switch are 1 or 0.
 type SignalChange struct {
 	ID     int64            `json:"id"`
 	At     time.Time        `json:"at"`
@@ -173,7 +169,7 @@ func SignalChangesTx(ctx context.Context, tx pgx.Tx, project string, n int) ([]S
 	return readSignalChanges(ctx, tx, project, `select `+signalChangeColumns+` from signal_changes where project = $1 order by id desc limit $2`, project, n)
 }
 
-// SignalChangesForPublishTx is the entries a state the daemon publishes carries (S6), newest first:
+// SignalChangesForPublishTx is the entries a state the daemon publishes carries, newest first:
 // every entry of project above published, the id of the newest entry the state published before
 // carried (0 for none), and never fewer than the newest SignalChangesShown. The ids of a project
 // are contiguous, so the newest SignalChangesShown are those above the newest id less that many,
@@ -185,7 +181,7 @@ func SignalChangesForPublishTx(ctx context.Context, tx pgx.Tx, project string, p
 }
 
 // PublishedSignalChangesTx is the entries the admission block project's daemon queues now carries
-// (S6, record.AdmissionBlock.SignalChanges), read through tx: every entry above the newest entry
+// (record.AdmissionBlock.SignalChanges), read through tx: every entry above the newest entry
 // the block stored before carried (state_admission_blocks, migration 20261126163320), the newest
 // its last admission event published, since the state lane publishes the blocks in the order they
 // were stored, and never fewer than the newest SignalChangesShown (SignalChangesForPublishTx). A
@@ -234,7 +230,7 @@ func readSignalChanges(ctx context.Context, tx pgx.Tx, project, query string, ar
 	return entries, nil
 }
 
-// SignalsReading is the state's `admission.signals` (S2), built by admit's LiveSignals.State:
+// SignalsReading is the state's `admission.signals`, built by admit's LiveSignals.State:
 // switch state and setter (as in SignalSettingsView), live readings of the five series
 // (SignalSeriesReading) computed from kept inputs (only Since reads the change log), and
 // ProviderReading for the past hour.

@@ -471,12 +471,11 @@ const mainsAppliedSequence = 20261121170714
 // d8bc146d6044 holds a row of each of the thirty-seven kinds its check admits,
 // project_controller_publish of 20261201022639 among them, which its daemon queues to publish a
 // project's controller and which waits while Dispatch lacks the route, and after the upgrade the
-// publication's row stands. Main's database at
-// 399b1872, the main legion/INFRA-7203 merged, holds a row of each of the forty kinds its check
-// admits, project_controller_publish of 20261201022639, close_read and close_wait_publish of
-// 20261201223437 and merge_read of 20261201223438 among them, and main's database at 0f5434c8 holds
-// a row of each of the forty-one kinds its outbox_kinds table admits, task_branch among them: on
-// both, every pending row stands through the upgrade. This branch's
+// publication's row stands. Main's database at 399b1872 holds a row of each of the forty kinds
+// its check admits, project_controller_publish of 20261201022639, close_read and
+// close_wait_publish of 20261201223437 and merge_read of 20261201223438 among them, and main's
+// database at 0f5434c8 holds a row of each of the forty-one kinds its outbox_kinds table admits,
+// task_branch among them: on both, every pending row stands through the upgrade. This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -525,9 +524,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// stackedCheckWaitsVersion is 20261130100000_stacked_check_waits.up.sql, which main landed
 	// after d8bc146d6044 numbered below controllerPublicationRevisionVersion.
 	const stackedCheckWaitsVersion = 20261130100000
-	// admitsBySignals is each migration of admission by signals (cybermonklabs/legion#5603) below
-	// the newest of main's databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at
-	// 399b1872 and at 0f5434c8, none of which main recorded; 20261203151000 stands above them all.
+	// admitsBySignals is each migration of admission by signals below the newest of main's
+	// databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at 399b1872 and at 0f5434c8,
+	// none of which main recorded; 20261203151000 stands above them all.
 	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
 		signalDeadlinesVersion, signalSettingsVersion}
 	for _, release := range []releaseDatabase{
@@ -618,8 +617,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at d8bc146d6044",
 			newest: controllerPublicationRevisionVersion,
-			// legion/INFRA-7203 numbered the slots reading's times below main's newest, and main
-			// landed stacked_check_waits after d8bc146d6044 numbered below it too.
+			// Main landed the slots reading's times and stacked_check_waits after d8bc146d6044,
+			// each numbered below its newest.
 			lacks: append([]int{slotsReadingVersion, stackedCheckWaitsVersion}, admitsBySignals...),
 			seed:  queueMainsKinds,
 			check: func(t *testing.T, store *Store) {
@@ -632,7 +631,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at 399b1872",
 			newest: mergedNewWorkVersion,
-			// legion/INFRA-7203 numbered the slots reading's times below main's newest.
+			// Main landed the slots reading's times after 399b1872, numbered below its newest.
 			lacks: append([]int{slotsReadingVersion}, admitsBySignals...),
 			seed:  queueMainsKinds,
 			check: func(t *testing.T, store *Store) {

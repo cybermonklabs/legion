@@ -1778,29 +1778,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
   A daemon that keeps admission by signals prints one more line after the `slots` line, `signals:`, which the sample above leaves out.
-  [Admission by signals](/legion/legion/admission-signals/#read-the-signals) says what that line gives, what each signal is, and how a person turns the rule on and off and sets or clears each limit.
-
-  The daemon holds the definitions of these five signals, which admission can read below P0, in `packages/daemon/internal/signals`.
-  Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
-  Lower is better for each, and a signal holds a start where its value is at or above its limit.
-
-  - `idle`: the share of the slot holders whose state is `idle` and whose idle time began at least d before the moment, where d is one hour by default (`signals.DefaultIdleAfter`).
-    The holders it counts are among the `idle` count of the `slots` line, and `legion state --json` gives each one as a slot whose `state` is `idle`, with its idle time as `since`.
-    With no holder, the share is 0.
-
-  - `queue`: the larger of two waits in the merge queue, in hours: the median wait of the project's pull requests that left the queue in the 6 hours before the moment, and the wait so far of the pull request that has been in the queue longest.
-    A wait runs from the entry of a pull request into the queue to the merge or the removal that ends it, so a removal and a new entry are two waits.
-
-  - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
-    The provider's refusals hold no start.
-
-  - `kills`: issue-pod memory kills over the preceding hour; [`kills`](/legion/legion/admission-signals/#kills) says which kills count.
-
-  - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
-    An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
-
-  A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  [What the rule does](/legion/legion/admission-signals/#what-the-rule-does) says which starts admission by signals holds while it is on (`signals.Decide`).
+  [Admission by signals](/legion/legion/admission-signals/#read-the-signals) says what that line gives, and how a person turns the rule on and off and sets or clears each limit.
+  [The five signals](/legion/legion/admission-signals/#the-five-signals) says what each signal is and how the daemon computes it: [`idle`](/legion/legion/admission-signals/#idle), [`queue`](/legion/legion/admission-signals/#queue), [`provider` `headroom`](/legion/legion/admission-signals/#provider-headroom), [`kills`](/legion/legion/admission-signals/#kills) and [`approvals`](/legion/legion/admission-signals/#approvals).
+  [The limits](/legion/legion/admission-signals/#the-limits) gives the range of each limit, and [What the rule does](/legion/legion/admission-signals/#what-the-rule-does) says which starts admission by signals holds while it is on.
 
   The `waiting line` block under it names the issues of `admission.waiting`, in the order the
   daemon promotes them.

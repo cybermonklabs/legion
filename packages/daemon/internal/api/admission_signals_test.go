@@ -188,7 +188,7 @@ func operatorChange(action, series string, limit *float64, reason string) Operat
 }
 
 // TestAdmissionSignalSettings: a person turns admission by signals on and off and sets and clears
-// each limit through the operator's route and through the controller's (S3); a fresh project is
+// each limit through the operator's route and through the controller's; a fresh project is
 // off with no limit; a caller that is neither is refused; each refusal answers the reason and
 // changes nothing, no setting, no entry and no deadline; and a limit is held to its series' range
 // (signals.CheckLimit).
@@ -450,11 +450,11 @@ var (
 )
 
 // TestAdmissionSignalState: `legion state --json` gives, for each of the five series, its value or
-// why it cannot be computed, its limit or none, whether it holds admission and since when (S2),
+// why it cannot be computed, its limit or none, whether it holds admission and since when,
 // computed at the read from what the daemon keeps of the inputs; a series that cannot be computed
 // shows no value and holds no start; a hold no committed pass dated is told from a dated one by a
 // null since; and `admission.signalChanges` is `[]` before the first change and then the newest
-// 50 newest first, each with exactly the nine members of S6 (S6).
+// 50 newest first, each with exactly the nine members of an entry (store.SignalChange).
 func TestAdmissionSignalState(t *testing.T) {
 	h := newSignalsHarness(t)
 	reading, changes := h.servedSignals()

@@ -2997,8 +2997,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	startsBelowP0 := signals.StartsBelowP0(mode, kind)
 	if a.cap <= 0 {
 		// A cap that admits nothing starts nothing, and the pass still keeps what it read of each
-		// series and hands its reading to commitDeadline (afterSignalPass), as the pass below does
-		// (S6).
+		// series and hands its reading to commitDeadline (afterSignalPass), as the pass below does.
 		if err := a.afterSignalPass(ctx, tx, gate, startsBelowP0, &moves); err != nil {
 			return 0, released, err
 		}
@@ -3446,7 +3445,7 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 // pass was given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by
 // a signal over its limit (record.PassedSignal) or by the holders the cap counts at the ceiling
 // (record.PassedCap); without one, and for a P0 entry the cap counts under a rule that starts none
-// outside it (record.BelowP0), it starts while the holders the cap counts leave a row free (S4: a
+// outside it (record.BelowP0), it starts while the holders the cap counts leave a row free (a
 // P0 issue starts as it does with the rule off). It gives no slot back: a holder is never judged
 // here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {

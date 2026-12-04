@@ -4732,6 +4732,7 @@ This release keeps what the five signals of admission by signals read, a person'
 Its seven migrations add tables, a column and an outbox kind, and change nothing that an earlier release reads:
 
 - `20261126011110_memory_kills` adds `memory_kills`, one row for each memory kill of a project's issue pods, kept once by the report's guard and sequence at the moment the launcher named it, and `signal_inputs`, the moment the daemon began to keep each input of a signal for each project, which the first boot of this release writes.
+  [`kills`](https://cybermonklabs.github.io/legion/legion/admission-signals/#kills) says what the daemon keeps in them.
 
 - `20261126020201_queue_events` adds `queue_events`, each merge-queue event of GitHub's timeline of a project's pull requests, once by GitHub's event id, `queue_progress`, how many entries and exits of each pull request the daemon has kept, and the column `signal_inputs.read_error`, why the boot's read of the merge queue failed.
   The daemon deletes a pull request's events once the newest of them is an exit six hours old, and that delete leaves its counts in `queue_progress`, against which each notified move is checked.
@@ -4740,8 +4741,7 @@ Its seven migrations add tables, a column and an outbox kind, and change nothing
 - `20261126025927_approval_asks` adds `approval_asks`, `approval_assignees` and `approval_default_assignees` for the `approvals` signal (`record.ApprovalAsk`).
 
 - `20261126042544_model_requests` adds `model_requests`, each model request a host reported, `model_request_minutes`, the uncached input tokens of each minute's counted requests, which the provider's headroom reads, and how many of them their host reported with no token count (`untold`), `signal_token_limits`, the token limit a minute each boot found configured, and `claim_turns`, each turn of each claim with the plugin contract its host registered with.
-  A request reported again under its id with a later end, as the Claude Code bridge reports one whose later block arrived after its report, moves to that end, and its tokens to that end's minute.
-  A counted request reported with no `uncachedInputTokens` leaves its minute not recorded: the provider's headroom of that minute reads as not recorded, never as the tokens of the minute's other requests.
+  [`provider` `headroom`](https://cybermonklabs.github.io/legion/legion/admission-signals/#provider-headroom) says what the daemon keeps in them.
 
 - `20261126055316_signal_deadlines` adds `signal_deadlines`, each project's one deadline of the rule with its fence.
 
@@ -10295,7 +10295,8 @@ While no connection is up the report waits, up to 32 as a role's do;
 where connections are up and none of their answers carried `noRoleKills`, the launcher drops every report of no role waiting then with a line, since an earlier daemon would tell the role whose connection carried it of a kill that was not its own.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, so a report sent twice tells the role once.
 It credits the report to the issue, the role and the pod that the connection authenticated as, and never to anything the report says.
-It keeps each report of an issue pod, of a role's process or of one of no role, for the project's kills signal, at the moment the guard named the kill, so a report sent late counts at that moment.
+It keeps each report of an issue pod, of a role's process or of one of no role, for the project's kills signal.
+[`kills`](https://cybermonklabs.github.io/legion/legion/admission-signals/#kills) says how each kill counts.
 For a process of no role it tells no role.
 For a process of a role it then queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
 The message names the process as the lines do, by its executable's base name or its `comm`, escaped and cut, and prints no argument, since an argument may hold a credential that no masking rule names, and the role that started the process already has its arguments:

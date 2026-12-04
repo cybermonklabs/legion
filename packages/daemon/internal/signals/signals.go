@@ -92,7 +92,7 @@ func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 	return set && !at.Before(due) && !startsBelowP0
 }
 
-// steps is the step of each series' value, by its name of Names() (S6 of dispatch://INFRA-5899).
+// steps is the step of each series' value, by its name of Names().
 var steps = map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
 
 // ValueMoved says whether value, the value of the series name now, moved against last, the value

@@ -426,14 +426,14 @@ func TestADueDeadlineStandsUnlessItsWriterMayStartAnIssueBelowP0ThatTakesASlot(t
 	}
 }
 
-// Each series' value moves by S6's step of it (steps, ValueMoved): 0.05 of the idle share, 0.25
+// Each series' value moves by its own step (steps, ValueMoved): 0.05 of the idle share, 0.25
 // hours of the merge queue's wait, 0.10 of the provider's headroom, and 5 of the kills and of the
 // approvals, one step for each series of Names() and none for any other.
-func TestEachSeriesStepIsS6s(t *testing.T) {
+func TestEachSeriesStepIsItsValueStep(t *testing.T) {
 	t.Parallel()
 	want := map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
 	if !maps.Equal(steps, want) {
-		t.Errorf("the steps are %v, want S6's %v", steps, want)
+		t.Errorf("the steps are %v, want %v", steps, want)
 	}
 	for _, name := range Names() {
 		if _, set := steps[name]; !set {

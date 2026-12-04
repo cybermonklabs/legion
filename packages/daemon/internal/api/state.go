@@ -754,7 +754,7 @@ type Admission struct {
 	// absent where the daemon runs no workflow.
 	Signals *SignalsReading `json:"signals,omitempty"`
 	// SignalChanges is the newest entries of the project's record of changes of admission by
-	// signals (S6), newest first, at most store.SignalChangesShown of them: `[]` before the first.
+	// signals, newest first, at most store.SignalChangesShown of them: `[]` before the first.
 	SignalChanges []SignalChange `json:"signalChanges,omitzero"`
 	// treesHidden is set on the copy the state route serves a caller whose plugin is older than
 	// the contract that added Trees (api's withoutTrees, below shaping.go's treeContract): that
@@ -793,7 +793,7 @@ type SlotsReading = record.SlotsReading
 // which admission's live signals build (admit.LiveSignals.State), declared once.
 type SignalsReading = store.SignalsReading
 
-// SignalChange aliases store.SignalChange (S6's nine-field change entry), declared once.
+// SignalChange aliases store.SignalChange (the nine-field change entry), declared once.
 type SignalChange = store.SignalChange
 
 // MarshalJSON keeps `active`, `waiting`, `trees`, `blocked`, `held` and `signalChanges` arrays on

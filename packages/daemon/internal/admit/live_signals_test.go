@@ -25,11 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// The live signals (LiveSignals) as the daemon registers them: their reader is the pass's gate
-// (UseSignals) and the admission keeps beside each pass what they read (UseLiveSignals). Every
-// input below reaches the store through the fact the daemon applies for it, through the daemon's
-// own chain of handlers, as signal_rule_test.go applies its facts; only the moments a test needs
-// before the fixed clock (a slot taken, a turn ended) are seeded.
+// The tests below drive the live signals as UseLiveSignals registers them. Every input reaches the
+// store through the fact the daemon applies for it, through the daemon's own chain of handlers, as
+// signal_rule_test.go applies its facts; only the moments a test needs before the fixed clock (a
+// slot taken, a turn ended) are seeded.
 
 // settingsOf is SignalSettings with one answer, which a test may change between facts as a
 // person's change of a setting would.
@@ -361,7 +360,7 @@ type lineRow struct {
 	prio    map[string]record.Priority
 }
 
-// The holds of the line every row of lineRows names (plan section 4, TestLiveSignalGate/line), and
+// The holds of the line every row of lineRows names (TestLiveSignalGate/line), and
 // the line's order and the cap beside them.
 var gateLineHolds = []string{"line order with spare cap", "full cap", "priority", "legion label off", "not todo", "open blocker",
 	"closed design gate", "ancestor's hold", "lingering tree", "paused project", "boot catch-up"}
@@ -446,8 +445,8 @@ func startedOf(t *testing.T, pool *pgxpool.Pool, keys []string) []string {
 
 // The gate's table has a row for each of the five series, the provider's named by its headroom,
 // for each cause for which the provider's headroom reads as not recorded (providerCoverage), and
-// for each hold of the line plan section 4 keeps with admission by signals on. It fails where one
-// lacks a row, and where a row is of no series the live daemon computes.
+// for each hold of the line that stands with admission by signals on (gateLineHolds). It fails
+// where one lacks a row, and where a row is of no series the live daemon computes.
 func TestSignalGateInventory(t *testing.T) {
 	series := map[string]bool{}
 	parts := map[string]bool{}
@@ -485,8 +484,7 @@ func TestSignalGateInventory(t *testing.T) {
 }
 
 // With admission by signals on, the live signals decide each start below P0 at an event's pass, by
-// the five series as the store keeps their inputs, and with it off nothing changes (plan section 4,
-// the table's rows of TestLiveSignalGate).
+// the five series as the store keeps their inputs, and with it off nothing changes.
 func TestLiveSignalGate(t *testing.T) {
 	// off: admission by signals off, with a limit set and the kills over it, starts the waiting root
 	// at the tick's pass as the daemon always did, and logs no hold.
@@ -610,7 +608,7 @@ func TestLiveSignalGate(t *testing.T) {
 // A request of a model the project counts that its host reported with no token count leaves the
 // tokens of its minute unknown, so the headroom of the minute after reads as not recorded, with a
 // reason that names such requests and their count, never as the tokens of the minute's other
-// requests (S2). A request of a model the project does not count leaves it as it is.
+// requests. A request of a model the project does not count leaves it as it is.
 func TestProviderHeadroomNamesTheRequestsOfNoTokenCount(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

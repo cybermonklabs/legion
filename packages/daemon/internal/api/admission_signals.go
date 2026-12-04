@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Operator and controller HTTP routes for changing signal settings (S3; see store.SignalSettings
-// and store.ChangeSignalSettingTx). Valid requests apply intake.SignalSettingChanged.
-
 // The actions of a change of admission by signals.
 const (
 	SignalsOn         = "on"

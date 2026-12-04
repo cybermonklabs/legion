@@ -2312,8 +2312,8 @@ const modelRequestEndedAt = LegionInstant.refine(
   { error: "endedAt is required" }
 );
 
-/** `claim.ModelRequest`, one model request a host made for a session of the project;
- * `claim.ModelRequest` and `record.Store.KeepModelRequests` state the fields and daemon-side rules.
+/** `claim.ModelRequest`, one model request a host made for a session of the project; its doc
+ * states the fields and points to the daemon's rules for them.
  * `id`, `session` and `model` are refused where Go's `strings.TrimSpace` empties them
  * (`modelRequestField`), and `endedAt` where the daemon's decode or zero check refuses it
  * (`modelRequestEndedAt`). */

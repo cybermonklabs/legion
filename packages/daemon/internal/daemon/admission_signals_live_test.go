@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-5899's check c-live: a person turns admission by
+// The live proof's driver for admission by signals: a person turns admission by
 // signals on and sets each limit while the daemon runs, through the built `legion` binary, and the
 // daemon keeps each change. With the rule on and the merge queue's wait over its limit, a P0 issue
 // starts as it does with the rule off and the two issues below P0 wait, the state names the
@@ -44,7 +44,7 @@
 // which adds to each read of an issue the priority and the blocked_by links the driver's last
 // event of it carried, since the daemon prepares a todo event of an unrecorded issue from
 // Dispatch's own view of it, and which refuses and records any write of an admission reading: the
-// daemon calls no route of Dispatch for one (S6), so the proof holds that none came. Envoy's
+// daemon calls no route of Dispatch for one, so the proof holds that none came. Envoy's
 // listener is the package's noticeListener. GitHub is admissionSignalsGitHub: the recorded
 // timeline, a merge queue of no entry on each branch, each repository's default branch, and each
 // issue branch the workflow creates. No agent runs: every claim is launched by the package's fake
@@ -143,7 +143,7 @@ type admissionSignalsLive struct {
 }
 
 // TestAdmissionSignalsLive drives the nine steps of the proof against one daemon, restarted once
-// over the same store, in the order c-live gives them.
+// over the same store, in their order.
 func TestAdmissionSignalsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -315,7 +315,7 @@ func admissionSignalsGitHub(t *testing.T, timeline []byte) string {
 // boot reads the project's listing again: a listing that left out the issues the run recorded
 // would be a Dispatch that no longer holds them. Any write whose route names an admission reading,
 // a signal or an eval it refuses 403 and records: the daemon calls no route of Dispatch for a
-// reading (S6), so the proof holds the record empty. Every other request is the board's own, which
+// reading, so the proof holds the record empty. Every other request is the board's own, which
 // fails the test on a call it does not model.
 type signalsDispatch struct {
 	board *liveDispatch

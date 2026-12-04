@@ -332,7 +332,7 @@ func hostToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// signalEvent is one source event of plan section 4's list: what drives it through the daemon,
+// signalEvent is one source event of signalEventSources: what drives it through the daemon,
 // the series whose live value its committed pass reads, and that value; passes is how many
 // committed passes it runs, by the pass rule and the series-moved pass rule for a report and a turn edge.
 // holds, where set, is whether the series holds admission once the event's last pass committed,
@@ -347,7 +347,7 @@ type signalEvent struct {
 	holds  *bool
 }
 
-// signalEventSources is every source event of plan section 4's list that this release takes: a
+// signalEventSources is every source event of admission by signals that this release takes: a
 // slot given or taken back is the pass's own move, which the pass that made it reads.
 var signalEventSources = []string{"queue entry", "queue removal", "queue merge", "ask opened", "ask restored", "ask asked of",
 	"ask edited", "ask handed back", "ask comment", "ask answered", "ask resolved", "issue assignee", "default assignee",
@@ -446,7 +446,7 @@ func signalEvents() []signalEvent {
 	}
 }
 
-// Each source event of plan section 4's list reaches admission's pass through the daemon's own
+// Each source event of signalEventSources reaches admission's pass through the daemon's own
 // path with no tick: the merge queue's timeline the outbox applies, each Dispatch event decoded
 // as its consumer decodes it, a kill the launcher session hands the kill holder, a host's report
 // of model requests, and a slot holder's turn edge the supervisor tells the runtime. Each commits
@@ -536,7 +536,7 @@ func (f handlerOf) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 	return f(ctx, tx, fact)
 }
 
-// signalInput is one input of plan section 2 as the daemon keeps it: the facts that bring it, the
+// signalInput is one input of the signals as the daemon keeps it: the facts that bring it, the
 // last delivered twice under its own id and once more under another id with the same content, and
 // what the store reads of it once kept, which the deliveries again leave as it stood.
 type signalInput struct {
@@ -546,7 +546,7 @@ type signalInput struct {
 	want string
 }
 
-// signalInputRows is each input row of plan section 2, each host's report at each of its two
+// signalInputRows is each input of the signals, each host's report at each of its two
 // flush points (the request ended 15 seconds before, and the turn's end).
 var signalInputRows = []string{"queue event", "ask", "issue assignee", "default assignee", "guard kill", "kernel kill of no role",
 	"Oh My Pi report mid-turn", "Oh My Pi report at the turn's end", "Claude Code report mid-turn", "Claude Code report at the turn's end"}
@@ -628,7 +628,7 @@ func signalInputs() []signalInput {
 	}
 }
 
-// Each input of plan section 2 is kept once, whichever way it arrives: delivered, delivered again
+// Each input of the signals is kept once, whichever way it arrives: delivered, delivered again
 // under its own id (a duplicate the fact's mark refuses), and brought again under another id (a
 // read of the same source by another path, which the row's own key keeps once); and each host's
 // report at each of its two flush points, the request 15 seconds after it ended and at the turn's

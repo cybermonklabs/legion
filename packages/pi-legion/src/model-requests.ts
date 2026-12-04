@@ -9,10 +9,10 @@ import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
 
 /**
- * The Oh My Pi half of the report of model requests (`POST /legion/v1/claims/model-requests`,
- * dispatch://INFRA-5899): each model request a session of this process makes — the role's own,
- * each subagent's it starts, and the controller's — is reported to the daemon with the moment it
- * ended and its uncached input tokens, which the provider's headroom counts.
+ * The Oh My Pi half of the report of model requests (`POST /legion/v1/claims/model-requests`):
+ * each model request a session of this process makes — the role's own, each subagent's it starts,
+ * and the controller's — is reported to the daemon with the moment it ended and its uncached input
+ * tokens, which the provider's headroom counts.
  *
  * **Which host event carries a request.** Measured on the host in RPC mode against an
  * Anthropic-shaped stand-in, with an extension that logged every event: each request the session's
@@ -35,8 +35,7 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  * input is `input + cacheWrite`, never `cacheRead`. Every request is reported alike, with nothing
  * of its answer.
  *
- * **When it is sent.** The rules of both hosts' reporters
- * (dispatch://INFRA-5899/artifact/reporter-rules-md@v12), as this reporter keeps them, stated here
+ * **When it is sent.** The rules of both hosts' reporters, as this reporter keeps them, stated here
  * once; the Claude Code bridge's header states them as the bridge keeps them. Every other comment
  * of this reporter's code that names when a request is sent, put back, dropped or due points here
  * and restates none of it, or defines a constant: it names what the constant is and points here.
@@ -57,21 +56,21 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  *   `MODEL_REQUEST_SEND_MARGIN_MS` (2 s) short of `MODEL_REQUEST_REPORT_BOUND_MS` (15 s), on the
  *   reporter's clock. The margin has one reason: a timer fires late, never early, and on a loaded
  *   machine (a production pod runs several roles on 2 CPUs, and roles compile there) it fires late
- *   by as much as the machine delays the process; the tester measured this reporter's timers up to
- *   0.75 s late under a Go compile (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log).
+ *   by as much as the machine delays the process; this reporter's timers were measured up to
+ *   0.75 s late under a Go compile.
  *   The margin covers that delay. One timer is armed for the earliest moment due: a request that
  *   joins moves no other request's moment, and moves the timer only where its own comes first, as
  *   a request read late does; one read after its moment leaves at once. Its report leaves at its
  *   moment whatever report is on its way, in a call of its own that waits for no answer, and more
  *   than 200 of one owner due at once leave in as many reports as they need, all at once.
- * - *A put-back request.* S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
- *   follows does. It is due `MODEL_REQUEST_REPORT_BOUND_MS` after the end of the call that put it
- *   back, and only a due put-back request starts a send. Before it is due, it may ride in its
- *   owner's one report of put-back requests in a send that something else started: a fresh
- *   request's moment, a run's end, or another put-back request that is due. So a daemon that
- *   fails, or that answers and keeps nothing, is never called in a loop: a call's end only arms
- *   the timer. Each send carries at most one report of an owner's put-back requests, the oldest by
- *   end first, and the put-back requests it leaves past that report are due
+ * - *A put-back request.* `MODEL_REQUEST_REPORT_BOUND_MS`'s bound on a fresh request's report does
+ *   not bound it: the retry rule that follows does. It is due `MODEL_REQUEST_REPORT_BOUND_MS` after
+ *   the end of the call that put it back, and only a due put-back request starts a send. Before it
+ *   is due, it may ride in its owner's one report of put-back requests in a send that something
+ *   else started: a fresh request's moment, a run's end, or another put-back request that is due.
+ *   So a daemon that fails, or that answers and keeps nothing, is never called in a loop: a call's
+ *   end only arms the timer. Each send carries at most one report of an owner's put-back requests,
+ *   the oldest by end first, and the put-back requests it leaves past that report are due
  *   `MODEL_REQUEST_LEFT_DUE_AFTER_MS` (25 s) after that send, which keeps the open calls flat
  *   through a long stall. No report of an owner's put-back requests leaves while another is on its
  *   way: until that report's call ends, the owner's put-back requests wait for it (`waits`), so no
@@ -113,8 +112,8 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
 
 /** How long after a request's end its report may wait, and after the end of the call that put a
  * request back it is due again ("When it is sent", above): a quarter of the minute the headroom
- * reads (spec, "The model requests"). The timer, due `MODEL_REQUEST_SEND_MARGIN_MS` sooner after a
- * fresh request's end, sends at most about five times a minute. */
+ * reads. The timer, due `MODEL_REQUEST_SEND_MARGIN_MS` sooner after a fresh request's end, sends
+ * at most about five times a minute. */
 export const MODEL_REQUEST_REPORT_BOUND_MS = 15_000;
 
 /** How much sooner than `MODEL_REQUEST_REPORT_BOUND_MS` after a request's end its report falls

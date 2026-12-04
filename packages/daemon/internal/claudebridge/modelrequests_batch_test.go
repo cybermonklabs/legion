@@ -815,7 +815,7 @@ func TestModelRequestsPutsBackACallThatFailsBeforeItLeaves(t *testing.T) {
 
 // A request the daemon would refuse (claim.ModelRequestProblem) is dropped where the bridge reads
 // it, with a line naming its id and the reason, so it never shares a report (modelRequests' doc):
-// the three the tester measured on the real bridge, a model of spaces, a model of U+0085 and an id
+// the three measured on the real bridge, a model of spaces, a model of U+0085 and an id
 // of spaces, and an empty model, each a request of the role's own session beside a valid one. The
 // valid one goes alone at its window; sent with them, the daemon's 400 would drop it too.
 func TestModelRequestsDropsARequestTheDaemonRefusesWhereItReadsIt(t *testing.T) {

@@ -16,8 +16,7 @@ import (
 
 // requestWindow is how long after a model request's end the bridge may hold its report, and how
 // long after the end of the call that put a request back it is due again: a quarter of the minute
-// the provider's headroom reads (dispatch://INFRA-5899, spec, "The model requests", modelRequests'
-// doc).
+// the provider's headroom reads (modelRequests' doc).
 const requestWindow = 15 * time.Second
 
 // requestSendMargin is how much sooner than requestWindow after a fresh request's end the window
@@ -78,11 +77,10 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 // sent goes again under the same id with the later end, which the daemon moves the request to
 // (record.Store.KeepModelRequests). No block is left out of its request's end.
 //
-// When a request is sent. These are the rules of both hosts' reporters
-// (dispatch://INFRA-5899/artifact/reporter-rules-md@v12), as the bridge keeps them, stated here
-// once. Every other comment of the bridge's model requests that names when a request is sent, put
-// back, dropped or due points here and restates none of it, or defines a constant: it names what
-// the constant is and points here. A test's comment describes its own row's scenario.
+// When a request is sent. These are the rules of both hosts' reporters, as the bridge keeps them,
+// stated here once. Every other comment of the bridge's model requests that names when a request
+// is sent, put back, dropped or due points here and restates none of it, or defines a constant: it
+// names what the constant is and points here. A test's comment describes its own row's scenario.
 //
 //   - Words. A fresh request is one no call put back. A put-back request is one a call put back
 //     (pendingRequest's taken, post): every request of a call that failed, and each request an
@@ -99,9 +97,8 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     (2 s) short of requestWindow (15 s), on the bridge's clock, and one the bridge reads after
 //     that moment is due at once. The margin has one reason: a timer fires late, never early, and
 //     on a loaded machine (a production pod runs several roles on 2 CPUs, and roles compile there)
-//     it fires late by as much as the machine delays the bridge's process; the tester measured Oh
-//     My Pi's timers up to 0.75 s late under a Go compile
-//     (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log). The margin covers that delay.
+//     it fires late by as much as the machine delays the bridge's process; Oh My Pi's timers were
+//     measured up to 0.75 s late under a Go compile. The margin covers that delay.
 //     One window serves the bridge, whatever session a request ran in, armed for the earliest
 //     moment due (windowDueLocked): the first request arms it, and a request whose own moment comes
 //     before the window armed arms it again (armLocked). A window that fires before it is due,
@@ -109,10 +106,10 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     request and flushes (flushLocked), as a turn's `result` does. A flush sends every fresh
 //     request pending at once, whatever report is on its way, in chunks of at most 200, each a call
 //     of its own that waits for no answer.
-//   - A put-back request. S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
-//     follows does. It is due requestWindow after the end of the call that put it back
-//     (windowDueLocked), not requestDueAfter, whose margin is a fresh request's (above), and only
-//     a due put-back request makes a flush. Before it is due, it may ride in the one chunk of
+//   - A put-back request. requestWindow's bound on a fresh request's report does not bound it: the
+//     retry rule that follows does. It is due requestWindow after the end of the call that put it
+//     back (windowDueLocked), not requestDueAfter, whose margin is a fresh request's (above), and
+//     only a due put-back request makes a flush. Before it is due, it may ride in the one chunk of
 //     put-back requests of a flush that something else made: a fresh request's moment, a turn's
 //     `result`, or another put-back request that is due. So a daemon that fails, or that answers
 //     and keeps nothing, is not called in a loop: a call's end only arms the window. Each flush

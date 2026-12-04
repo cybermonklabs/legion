@@ -21,7 +21,7 @@ type definitionFact struct {
 	apply func(t *testing.T, pool *pgxpool.Pool, lt *liveTest)
 }
 
-// definitionRow is one signal of signals.Names() as c-one-definition holds it: its facts in the
+// definitionRow is one signal of signals.Names() as the test below holds it: its facts in the
 // order of their moments, the limit whose next crossing both sides compute, the moment after the
 // last fact the row reads, and define, the signal's definition in internal/signals over the first
 // n facts given to it directly at at: its value, its next crossing of limit and whether one is due.
@@ -149,19 +149,19 @@ func definitionRows() []definitionRow {
 	return []definitionRow{idle, queue, provider, kills, approvals}
 }
 
-// c-one-definition (dispatch://INFRA-5899's Verification): each of the five signals the daemon
-// computes is its definition in internal/signals, taken as data from signals.Names(). For each
-// signal the daemon is told its row's facts one by one, as it is told them in production (the
-// fact path of each input, through the daemon's own chain of handlers), and the value the live
-// signals compute from what the daemon keeps (LiveSignals.Reading) is held to the value the
-// signal's definition computes from the same facts given to it directly: at a moment before the
-// first fact, at each fact, and after the last one. The daemon's next crossing of the row's limit
-// is held to the definition's in the same way. A signal of signals.Names() with no row fails, and
-// so does a row whose definition reads one value at every moment, which would hold nothing.
+// Each of the five signals the daemon computes is its definition in internal/signals, taken as
+// data from signals.Names(). For each signal the daemon is told its row's facts one by one, as it
+// is told them in production (the fact path of each input, through the daemon's own chain of
+// handlers), and the value the live signals compute from what the daemon keeps
+// (LiveSignals.Reading) is held to the value the signal's definition computes from the same facts
+// given to it directly: at a moment before the first fact, at each fact, and after the last one.
+// The daemon's next crossing of the row's limit is held to the definition's in the same way. A
+// signal of signals.Names() with no row fails, and so does a row whose definition reads one value
+// at every moment, which would hold nothing.
 //
-// The state half of c-one-definition, that the state shows each signal's value, its limit,
-// whether it holds admission and since when, and no value and no hold for a signal whose input is
-// missing, is api's TestAdmissionSignalState.
+// The state half, that the state shows each signal's value, its limit, whether it holds admission
+// and since when, and no value and no hold for a signal whose input is missing, is api's
+// TestAdmissionSignalState.
 func TestEachSignalTheDaemonComputesIsItsDefinitionOverTheSameFacts(t *testing.T) {
 	rows := definitionRows()
 	named := map[string]bool{}

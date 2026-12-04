@@ -67,7 +67,7 @@ func killDeadlineTest(t *testing.T, pool *pgxpool.Pool, holder string) (*liveTes
 	return lt, committed
 }
 
-// The project's one deadline (plan section 4, the table's rows of TestSignalDeadline): from the
+// The project's one deadline (the table's rows of TestSignalDeadline): from the
 // committed inputs, the earliest next crossing of the series with a limit, written with a rising
 // fence in the transaction of each fact whose pass computed another, armed once that fact commits,
 // and fired as intake.SignalDeadline, whose stale or early firing runs no pass.
@@ -379,13 +379,12 @@ func TestSignalReportPredicate(t *testing.T) {
 			t.Errorf("after the report's pass: %s, want the root started", got)
 		}
 	})
-	// paused: no pass of a paused project writes the newest entries the rule compares with, so
-	// while the project is paused, under a limit of the provider's headroom, a report whose tokens
-	// fall in the minute under way, which with the project not paused would set the deadline to
-	// 12:01:00 as moves-nothing's does, and then a slot holder's turn edge after the holder's turn
+	// paused: while the project is paused, under a limit of the provider's headroom, a report whose
+	// tokens fall in the minute under way, which with the project not paused would set the deadline
+	// to 12:01:00 as moves-nothing's does, and then a slot holder's turn edge after the holder's turn
 	// moved the idle share by its step against the last committed pass, which would run the pass,
-	// each keep no mark that would run one and read no series, and the report sets no deadline:
-	// the resume's own pass reads the series and writes the entries.
+	// each keep no mark that would run one and read no series, and the report sets no deadline
+	// (commitDeadline states the pause).
 	t.Run("paused", func(t *testing.T) {
 		pool := migratedPool(t)
 		ctx := context.Background()
@@ -576,7 +575,7 @@ func TestASignalFactKeepsNoMarkAndReadsOnlyWhatItCanMove(t *testing.T) {
 	}
 }
 
-// S5: where a signal crosses its limit with no event, the firing of the project's one deadline
+// Where a signal crosses its limit with no event, the firing of the project's one deadline
 // runs an admission pass, and the tick starts no issue below P0 that takes a slot. A tick whose
 // pass runs at the deadline's moment, before the firing applies, starts no such issue, and the
 // firing that comes after it still runs the pass that starts the root the kills held at their
@@ -601,7 +600,7 @@ func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T)
 	}
 }
 
-// S5: where a signal crosses its limit with no event, the firing of the project's one deadline
+// Where a signal crosses its limit with no event, the firing of the project's one deadline
 // runs an admission pass. A tick's pass at the deadline's moment starts no issue below P0 that
 // takes a slot and records what it read of each series, the crossing among them. A report of
 // model requests that then arrives before the firing applies finds no series moved against that

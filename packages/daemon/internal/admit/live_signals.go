@@ -15,7 +15,7 @@ import (
 )
 
 // SignalSettings is where the live signals read a project's switch of admission by signals and the
-// limit of each series (S3), in the pass's own transaction, so a change a person made is in force
+// limit of each series, in the pass's own transaction, so a change a person made is in force
 // from the next pass on.
 type SignalSettings interface {
 	SignalSwitch(ctx context.Context, tx pgx.Tx, project string) (SignalSwitch, error)

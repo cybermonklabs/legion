@@ -800,8 +800,7 @@ type openAsksResponse struct {
 	// asks, which is any authenticated one (listOpenAsks), reads that person here, also where no
 	// open ask waits on that person. Before the field, a credential without the `person` scope saw
 	// that person only as the waiting_on_person of such an ask, and as the assignee of an issue
-	// created with no assignee. This read is all such a credential gains
-	// (dispatch://INFRA-5899/comment/4021ac5d-d8ae-4a07-8cc3-6f91fe7a6af1): the routes that list
+	// created with no assignee. This read is all such a credential gains: the routes that list
 	// every project's default and move one stay a person's (project_default_assignee.go). It holds
 	// the login, or null where no project has the key, so that absent, null and a login stay three
 	// states (rawFieldSchemas). A ?author_session= read spans projects and leaves it out, which keeps

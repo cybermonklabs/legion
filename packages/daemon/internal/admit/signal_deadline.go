@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Signal deadline writing (commitDeadline), firing checks (deadlineRuns), and timer (DeadlineTimer).
-
-// SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
+// SignalHeldStartLine is the line of each start a signal held at a pass, once its fact
 // commits: the issue, the signal and part (store.SignalPart), its value and its limit.
 const SignalHeldStartLine = "admission: a signal held a start"
 
@@ -86,7 +84,7 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 	return runs, early, nil
 }
 
-// commitDeadline writes the project's one deadline of admission by signals (S5). Its doc is the
+// commitDeadline writes the project's one deadline of admission by signals. Its doc is the
 // one statement of the rules of the deadline, its timer and the pause; every other comment points
 // here.
 //
@@ -189,19 +187,15 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // writer that runs none (startsBelowP0 false), at the moment it read; commitDeadline states what
 // that writer writes. Where admission keeps no live signals, it keeps nothing. While the project is
 // paused it keeps no mark, reads no series and hands nothing to commitDeadline, whether admission
-// by signals is on or off, since no pass of a paused project writes the newest entries it compares
-// with, and the resume's own pass (intake.ProjectResumed) reads the series and writes them.
+// by signals is on or off; commitDeadline states the pause.
 //
 // While admission by signals is off, it reads the switch and, where readOff is not nil, the pause
 // and what readOff reads at the admission's clock, no more than the one series the fact moves, and
-// hands nothing to commitDeadline, since every hold is then 0. A report moves only the provider's
-// headroom, whose value entry a pass writes only where it moves a slot or the hold changes, so it
-// moves nothing the record keeps, hands in no read and reads no pause: every project starts with
-// the rule off, and reports are the most frequent fact. A turn edge moves the idle share, whose
-// value entry a pass writes while the rule is off too (passChanges), so it hands in the read of
-// the idle share alone and runs the pass where that moved. A series that moved since the last pass
-// by the clock alone is left to the next pass, as no entry is written because a clock reached a
-// time.
+// hands nothing to commitDeadline, since every hold is then 0. passChanges states which entries a
+// pass writes of each series, and so what each fact can move of the record: a report hands in no
+// read and reads no pause, since every project starts with the rule off and reports are the most
+// frequent fact, and a turn edge hands in the read of the idle share alone and runs the pass where
+// that moved. A series that moved since the last pass by the clock alone is left to the next pass.
 func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string, readOff func(at time.Time) (SeriesReading, error)) error {
 	if a.live == nil {
 		return nil
@@ -244,7 +238,7 @@ func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string
 }
 
 // afterSignalPass is what a pass that judged the line under gate keeps once it is done: the line
-// of each start a signal held (S4), and, where admission keeps the live signals, the record of
+// of each start a signal held, and, where admission keeps the live signals, the record of
 // changes of what the pass computed from the reading its gate read (writeSignalChanges), and the
 // reading of the inputs as the pass left them, its grants and releases among them, at the moment
 // its gate read the signals (gate.snapshot.At; a reading of that moment alone where the gate does

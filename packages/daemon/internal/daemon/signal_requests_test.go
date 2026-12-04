@@ -391,7 +391,7 @@ func TestSignalRequestReports(t *testing.T) {
 		// The tokens are the uncached input of the requests of the models the project counts. A
 		// request of such a model whose host learnt none leaves its minute's tokens unknown, so that
 		// minute is not held and its headroom reads as not recorded, never as the tokens of the
-		// minute's other requests (S2).
+		// minute's other requests.
 		r.wantMinutes(5, 7, map[int]signals.Minute{5: {Uncached: 1800, Limit: requestsLimit}})
 		// A request of another model is kept, counted nowhere.
 		want := []string{

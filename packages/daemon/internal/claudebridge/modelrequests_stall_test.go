@@ -21,7 +21,7 @@ type timeoutClock struct{ *windowClock }
 
 func (c timeoutClock) After(d time.Duration) <-chan time.Time { return c.window(d) }
 
-// The deep review's long stall, on the bridge: a daemon that takes each report's connection and
+// A long stall, on the bridge: a daemon that takes each report's connection and
 // never answers, so each call ends at its timeout (requestReportTimeout) on the rig's clock, while
 // the role's session ends a request every tick of 200 ms and a turn's result comes every 30 s, for
 // 3 minutes, so the put-back requests (pendingRequest) pile up past several chunks. A window or a

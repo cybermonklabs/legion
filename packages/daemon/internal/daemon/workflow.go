@@ -3555,7 +3555,7 @@ func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
 	}
 }
 
-// runSignalDeadline is the runtime of the project's one timer of admission by signals (S5): at the
+// runSignalDeadline is the runtime of the project's one timer of admission by signals: at the
 // boot it reads the deadline the store holds, retrying a failed read on the boot's backoff, each
 // failure logged at ERROR, until it succeeds, and arms the timer for it; then it applies each
 // deadline the timer fires (applySignalDeadline), and stops the timer when ctx ends, the daemon's

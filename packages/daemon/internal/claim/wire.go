@@ -274,16 +274,15 @@ func (r ModelRequestsRequest) Caller() (TurnOutcomeCaller, bool) {
 
 // ModelRequest is one model request a host made for a session of the project, and nothing else of
 // it: no prompt, no answer and no text of an error. ID is the host's own, unique within the
-// claim's launch generation and kept across the host's retries, so a request reported twice is
-// kept once. Session is the session the request ran in, Model the model the host called, and
-// EndedAt when the request ended, RFC 3339 with a zone, which places it in its UTC minute. A host
-// that learns a later end of a request it reported (the Claude Code bridge, which reads a request
-// as one stream line per content block and may report it before its last block) reports it again
-// under the same ID with that end, and the daemon moves the request to the later end's minute; an
-// earlier or equal end moves nothing. UncachedInputTokens is its fresh input plus its cache
-// writes, never its cache reads, and nil where the host did not learn it: a request of a model the
-// project counts with none leaves its minute's tokens unknown, so the headroom of that minute is
-// not recorded, never the sum of the other requests.
+// claim's launch generation and kept across the host's retries. Session is the session the request
+// ran in, Model the model the host called, and EndedAt when the request ended, RFC 3339 with a
+// zone, which places it in its UTC minute. A host that learns a later end of a request it reported
+// (the Claude Code bridge, which reads a request as one stream line per content block and may
+// report it before its last block) reports it again under the same ID with that end.
+// UncachedInputTokens is its fresh input plus its cache writes, never its cache reads, and nil
+// where the host did not learn it. record.Store.KeepModelRequests states what the daemon keeps of
+// a request reported again, and record.Store.ProviderMinutes what it reads of a minute that holds
+// a request with no token count.
 type ModelRequest struct {
 	ID                  string    `json:"id"`
 	Session             string    `json:"session"`

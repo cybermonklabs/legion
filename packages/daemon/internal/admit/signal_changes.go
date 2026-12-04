@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Recording admission-by-signals changes (S6): setting changes run via keepSignalSetting,
-// pass entries via passChanges/writeSignalChanges, and report/turn pass gating via signalsMoved.
-
 // SignalHoldLine is the line of each change of a series' hold, once the pass that changed it
 // commits: the series by its signal and part, whether it holds now, its value and its limit.
 const SignalHoldLine = "admission: a signal's hold changed"
@@ -89,13 +86,14 @@ func signalsMoved(reading LiveReading, newest map[string]store.SeriesEntries) bo
 }
 
 // passChanges is the entries a pass whose gate read reading writes against newest, the record's
-// newest entries of each series, where moved says the pass gave out or took back a slot (S6): for
+// newest entries of each series, where moved says the pass gave out or took back a slot: for
 // each series in the order of signals.Names(), its value where its hold changed (once, whatever
 // its step) or where it moved by its step (signals.ValueMoved), the provider's headroom only at a
 // pass that moved a slot or changed its hold, and then its hold where it changed. A hold is 0
 // while admission by signals is off and for a value the daemon cannot compute (SeriesReading.Holds).
 // The switch and the limits are written with their change (keepSignalSetting), so a pass writes
-// at most two entries of each of the five series, within the 16 of S6.
+// at most two entries of each of the five series, within the 16 kinds of entry (five series, three
+// kinds of each and the switch).
 func passChanges(reading LiveReading, moved bool, newest map[string]store.SeriesEntries) []store.SignalChange {
 	var entries []store.SignalChange
 	for _, series := range reading.Series {

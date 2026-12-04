@@ -3404,7 +3404,7 @@ test("the controller pauses the project with its reason and resumes it, and each
   expect(minted).toHaveLength(2);
 });
 
-// Admission by signals (dispatch://INFRA-5899, S3): the controller turns it on or off and sets or
+// Admission by signals: the controller turns it on or off and sets or
 // clears a signal's limit only on a person's cited word, which each operation requires in reason;
 // a phase worker and an architect hold none of the four. Each goes through the real daemon client,
 // so the settings the controller reads back are the golden the daemon's own test wrote, parsed by

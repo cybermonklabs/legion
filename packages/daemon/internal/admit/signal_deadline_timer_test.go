@@ -50,7 +50,7 @@ func (handTimer) C() <-chan time.Time      { return nil }
 func (handTimer) Stop() bool               { return false }
 func (handTimer) Reset(time.Duration) bool { return false }
 
-// S5: the timer of the project's one deadline fires the newest deadline armed. The callback of
+// The timer of the project's one deadline fires the newest deadline armed. The callback of
 // deadline F has checked that F is still the one armed, and before it fires F, an event arms
 // F+1, due at once, and F+1's callback runs. The fire keeps only the last deadline it is handed,
 // as the daemon's one slot does (signalDeadlineDue), so it must end with F+1: F's firing coming

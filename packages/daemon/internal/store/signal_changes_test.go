@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The entries a published state carries (S6, SignalChangesForPublishTx): every entry written since
+// The entries a published state carries (SignalChangesForPublishTx): every entry written since
 // the newest one the state published before carried, and never fewer than the newest 50, newest
 // first. The rows are the first publish of a record of fewer than 50, of one of more than 50, a
 // publish after fewer than 50 new entries, one after more than 50, and a repeat with nothing new.

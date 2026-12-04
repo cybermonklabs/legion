@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// The settings of admission by signals (S3 of dispatch://INFRA-5899): per project, the switch and
-// the limit of each of the five series, each with who set it last, when and the person's cited
-// reason, as migrations/20261126072843_signal_settings.up.sql defines them (signal_settings). A
-// project with no row is a fresh project: admission by signals off, and no limit. A person's change
-// is applied as a fact (intake.SignalSettingChanged), and admission writes it in that fact's
-// transaction (ChangeSignalSettingTx) before the fact's pass, which reads it, so a change is in
-// force at once and a restart keeps it. The project is the project's Dispatch key.
-
 // PartHeadroom is the provider's one part, its headroom: every surface of admission by signals
 // names the provider's series by the signal provider and this part.
 const PartHeadroom = "headroom"
@@ -68,6 +60,11 @@ type SignalSetting struct {
 
 // SignalSettings is a project's settings of admission by signals: the switch, nil before a person
 // first set it, and each series' limit that a person set or cleared, by its name of signals.Names().
+// The table signal_settings (migrations/20261126072843_signal_settings.up.sql) keeps them, a row of
+// each setting with who set it last, when and the person's cited reason, under the project's
+// Dispatch key. A person's change is applied as a fact (intake.SignalSettingChanged), whose
+// transaction writes it (ChangeSignalSettingTx) before the fact's pass, which reads it, so a change
+// is in force at once and a restart keeps it.
 type SignalSettings struct {
 	Switch *SignalSetting
 	Limits map[string]SignalSetting
@@ -128,7 +125,7 @@ func (c SignalSettingChange) Validate() error {
 	return nil
 }
 
-// entry is the change's entry of the record of changes (S6): the switch's, or the limit of its
+// entry is the change's entry of the record of changes: the switch's, or the limit of its
 // series, with who made it and why.
 func (c SignalSettingChange) entry() SignalChange {
 	by, reason := c.Set.By, c.Set.Reason

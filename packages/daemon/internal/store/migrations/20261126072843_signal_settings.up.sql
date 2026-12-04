@@ -1,5 +1,5 @@
 -- 20261126072843_signal_settings.up.sql — each project's settings of admission by signals, and its
--- record of the changes a reader of the signals sees (S3 and S6 of dispatch://INFRA-5899).
+-- record of the changes a reader of the signals sees.
 --
 -- Adds three tables for signal settings and change history:
 --   - signal_settings: per-project switch and series limits (store.SignalSettings,

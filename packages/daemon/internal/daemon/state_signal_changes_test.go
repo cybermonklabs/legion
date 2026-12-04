@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Each admission state event carries `admission.signalChanges` (S6 of dispatch://INFRA-5899): every
+// Each admission state event carries `admission.signalChanges`: every
 // entry of the record of changes written since the newest entry the admission event published
 // before carried, and never fewer than the newest 50, newest first (record.AdmissionBlock's
 // SignalChanges, store.PublishedSignalChangesTx). The steps write entries and end as the admission

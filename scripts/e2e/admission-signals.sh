@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live proof for admission by signals (dispatch://INFRA-5899, check c-live): builds and runs
+# Live proof for admission by signals: builds and runs
 # TestAdmissionSignalsLive (packages/daemon/internal/daemon/admission_signals_live_test.go, -tags
 # e2e) through lib/live-daemon-proof.sh.
 # scripts/e2e/README.md ("admission-signals.sh") states the invocation, prerequisites, nine proof

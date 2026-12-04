@@ -37,7 +37,7 @@ func (h *failsFirstResume) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) 
 	return intake.Result{}, errors.New("the database did not answer the resume's admission pass")
 }
 
-// S5 and decision 22 of dispatch://INFRA-3759: the resume's one admission pass lands though its
+// The resume's one admission pass (projectPause.applyResumePass) lands though its
 // first apply fails (admit's commitDeadline states why it must land). The daemon applies it
 // again, on the daemon's context, until it lands: the pass of an event commits once, and the same
 // pause's resume applies nothing a second time.

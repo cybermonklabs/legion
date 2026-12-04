@@ -79,7 +79,7 @@ func wantMinutes(t *testing.T, tx pgx.Tx, when string, from, to int, want ...str
 
 // A request of a model the project counts that its host reported with no token count leaves its
 // minute's tokens unknown, so the provider's record does not hold that minute and its headroom
-// reads as not recorded, never as the sum of the minute's other requests (S2). The record counts
+// reads as not recorded, never as the sum of the minute's other requests. The record counts
 // such requests of each minute (untold). A request of a model the project does not count holds its
 // minute whatever it reports, and the same report kept again counts nothing twice.
 func TestAMinuteWithACountedRequestOfNoTokenCountIsNotHeld(t *testing.T) {
@@ -105,7 +105,7 @@ func TestAMinuteWithACountedRequestOfNoTokenCountIsNotHeld(t *testing.T) {
 // A request reported again with a later end, as the Claude Code bridge reports one a block of
 // which came after its report, moves to that end: its tokens and its count of untold tokens leave
 // the minute of its earlier end for the minute of its later one, so it counts once, in the minute
-// of its last block (S1). A later end in the same minute moves no minute's sum, and an earlier or
+// of its last block. A later end in the same minute moves no minute's sum, and an earlier or
 // equal end, as a retry of the first report carries, moves nothing back.
 func TestARequestReportedAgainWithALaterEndMovesToThatEndsMinute(t *testing.T) {
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {

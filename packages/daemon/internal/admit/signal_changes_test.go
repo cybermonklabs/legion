@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// changeSeries is one series of signals.Names() as these tests drive it: S6's step of it, and
+// changeSeries is one series of signals.Names() as these tests drive it: the step of its value, and
 // four values a float reads exactly as the test writes them: base, the value last written;
 // atStep, base moved by exactly the step, whose difference from base a float holds just under the
 // step; below, a move of less than the step; and downBelow, atStep moved back by less than the
@@ -44,7 +44,8 @@ var changeRows = map[string]changeSeries{
 // runs over: a series with no row fails here, and so does a row of a series the live daemon does
 // not compute, and a row whose step, or whose move from base to atStep, is not its series' step to
 // a millionth: a move by it must move the series' value (signals.ValueMoved), and a move a
-// millionth short of it must not. signals' own test holds each series' step to S6.
+// millionth short of it must not. signals' own test holds each series' step
+// (TestEachSeriesStepIsItsValueStep).
 func TestSignalChangeInventory(t *testing.T) {
 	for _, name := range signals.Names() {
 		if _, held := changeRows[name]; !held {
@@ -154,8 +155,8 @@ func holdsWord(name string, holds bool) string {
 	return fmt.Sprintf("%s/%s holds %d", signal, part, flag)
 }
 
-// The entries one pass writes (passChanges, S6 and the paragraphs after it), plan section 5's
-// table, each row over every series of signals.Names() (changeRows).
+// The entries one pass writes (passChanges), each row over every series of signals.Names()
+// (changeRows).
 func TestSignalChanges(t *testing.T) {
 	limit := func(value float64) *float64 { return &value }
 	pass := func(newest map[string]store.SeriesEntries, moved bool, on bool, series ...SeriesReading) []string {
@@ -247,8 +248,9 @@ func TestSignalChanges(t *testing.T) {
 			expect(t, name+" under a limit raised above it", pass(held, false, true, seriesAt(name, below, limit(row.base+row.step), true)),
 				valueWord(name, below), holdsWord(name, false))
 		}
-		// All five series starting to hold at one pass write ten entries, within S6's 16 (five
-		// series, three kinds and the switch); the switch and the limits are their change's own.
+		// All five series starting to hold at one pass write ten entries, within the 16 kinds of
+		// entry (five series, three kinds and the switch); the switch and the limits are their
+		// change's own.
 		var all []SeriesReading
 		for _, name := range signals.Names() {
 			all = append(all, seriesAt(name, changeRows[name].base, limit(changeRows[name].base), true))

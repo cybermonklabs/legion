@@ -4550,7 +4550,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 // admissionSignals puts admission by signals on admission, read through tx as every other durable
 // fact of the state: each series as the live signals read it at now from the inputs the daemon
 // keeps, never from an entry, where the daemon runs a workflow (s.signals), and the newest entries
-// of the record of changes (S2 and S6 of dispatch://INFRA-5899).
+// of the record of changes (store.SignalChangesTx).
 func (s *source) admissionSignals(ctx context.Context, tx pgx.Tx, now time.Time, admission *api.Admission) error {
 	if s.signals != nil {
 		reading, err := s.signals(ctx, tx, now)

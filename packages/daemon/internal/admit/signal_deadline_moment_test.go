@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// S5: where a signal crosses its limit with no event, the firing of the project's one deadline
+// Where a signal crosses its limit with no event, the firing of the project's one deadline
 // runs an admission pass. An event's pass whose gate reads the signals a second before the
 // deadline T, where the kill committed at 11:25 leaves its hour, holds the root the kills hold at
 // their limit, and the pass ends a second after T. It judged nothing of the crossing at T, so T
@@ -61,7 +61,7 @@ func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
 	}
 }
 
-// S5: the firing's own pass judges no earlier than the deadline's moment. The firing of the
+// The firing's own pass judges no earlier than the deadline's moment. The firing of the
 // deadline T, where the kill committed at 11:25 leaves its hour, is found due at T
 // (deadlineRuns), and the wall clock then steps back a second across T before the pass's gate
 // reads the signals. Judged at the clock, the gate would find the kills at their limit and hold
@@ -114,7 +114,7 @@ func calledFrom(name string) bool {
 	}
 }
 
-// S5: the store keeps the deadline to the microsecond. A limit of 2.0000000001 hours on the
+// The store keeps the deadline to the microsecond. A limit of 2.0000000001 hours on the
 // queue's wait, ten decimal digits, puts the crossing of a pull request that entered the queue at
 // 10:10 at 12:10:00.00000036, between two microseconds. The deadline committed and the one armed
 // are that crossing rounded up, 12:10:00.000001, so a pass that changes nothing leaves it, its

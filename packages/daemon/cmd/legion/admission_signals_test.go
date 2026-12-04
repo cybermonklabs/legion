@@ -44,7 +44,7 @@ func (signalsLineState) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 }
 
 // TestStateSignalLine: `legion state` prints one line for admission by signals right after the
-// slots line, with each series' value, limit and hold as `legion state --json` gives them (S2):
+// slots line, with each series' value, limit and hold as `legion state --json` gives them:
 // a series the daemon cannot compute reads as not recorded with its reason, which is shown as
 // terminalText, so a line break or an ESC that GitHub's answer put in it neither breaks the line
 // nor reaches the terminal, a hold no pass dated reads as undated, and every series of

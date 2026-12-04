@@ -155,7 +155,7 @@ test("a report the daemon never answers is aborted at its timeout and goes again
   expect(calls.at(-1)?.ids).toHaveLength(25);
 });
 
-// The deep review's long stall (review round 8 of cybermonklabs/legion#5603): a daemon that takes
+// A long stall: a daemon that takes
 // each report's connection and never answers, a request every 2 s alternating the role's claim and
 // the controller's, and a run's end every 30 s, for 90 minutes on the clock. Each call is aborted
 // at its 10 s limit, so the requests calls put back pile up to hundreds of each owner, which only
