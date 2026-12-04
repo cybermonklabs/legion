@@ -193,6 +193,9 @@ var brokerModules = []string{
 	"github.com/openai/openai-go/v3",
 	"github.com/pb33f/go-yaml",
 	"github.com/pb33f/ordered-map/v2",
+	// The census's typed parse trees (internal/pgmigrate) bring in the pg_query types; the broker
+	// links them through internal/cipher/store's migrations.
+	"github.com/pganalyze/pg_query_go/v6",
 	"github.com/pkg/errors",
 	"github.com/santhosh-tekuri/jsonschema/v6",
 	"github.com/standard-webhooks/standard-webhooks/libraries",
