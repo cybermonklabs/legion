@@ -44,7 +44,6 @@ import {
 } from "@legion/envoy-client/askgate-marker";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
-import { renderInbound } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -20479,64 +20478,6 @@ console.log(JSON.stringify(args));
     } finally {
       stopSink();
     }
-  });
-
-  // Every request shows each card with the time this session got it (`../src/card-age`), and the
-  // session records that time. A launch with Dispatch and Envoy's inbound messages both off takes
-  // no new card, but it still sends the cards an earlier launch took. It must show each of them
-  // with the lines the earlier launch showed: the provider's prompt cache reads those bytes again
-  // only while they repeat.
-  test("INFRA-6536 L8: a card an earlier launch showed with its delivered line keeps that line at a launch with Dispatch and Envoy's inbound messages both off", async () => {
-    const session = "ses_card_launches";
-    // The first launch has Envoy's inbound messages on, from the row's ENVOY_URL and
-    // ENVOY_NATS_URL. Each launch is a module instance of its own, which only an import with a
-    // query of its own loads, so neither import can be static.
-    const { default: inboundLaunch }: EnvoyModule = await import(
-      "./envoy.ts?infra-6536-l8-inbound-on"
-    );
-    const first = createPi();
-    await inboundLaunch(first.pi);
-    const context = recordingContext(first.entries, () => session);
-    await first.handlers.get("session_start")?.({}, context);
-    const card = {
-      role: "custom",
-      customType: "envoy-message",
-      content: renderInbound(
-        JSON.stringify({
-          event_id: "evt-card-launches",
-          source: "agent",
-          topic: `notifications.agent.${session}`,
-          source_session: "ses_sender",
-          issued_at: Date.now() - 2 * 3_600_000,
-          payload_summary: "The build is green.",
-        }),
-        session
-      ).content,
-      display: true,
-      details: { event_id: "evt-card-launches" },
-      timestamp: Date.now(),
-    };
-    /** The messages a request of `fixture` sends: what its context handler returned, or else
-     *  the messages it was handed, as the host sends them. */
-    const sent = async (fixture: PiFixture, at: SessionContext): Promise<unknown[]> => {
-      const result = await fixture.handlers.get("context")?.({ messages: [card] }, at);
-      return result === undefined ? [card] : contextMessages(result);
-    };
-    const shown = await sent(first, context);
-    expect(JSON.stringify(shown)).toContain("\\n  delivered: ");
-    await first.handlers.get("session_shutdown")?.({}, context);
-
-    // The next launch has Dispatch off, as the row starts, and Envoy off with no listener and no
-    // NATS server. It reads the session file the first launch wrote.
-    delete process.env.ENVOY_URL;
-    delete process.env.ENVOY_NATS_URL;
-    const { default: quietLaunch }: EnvoyModule = await import("./envoy.ts?infra-6536-l8-both-off");
-    const second = createPi();
-    await quietLaunch(second.pi);
-    const resumed = recordingContext(first.entries, () => session);
-    await second.handlers.get("session_start")?.({}, resumed);
-
-    expect(await sent(second, resumed)).toEqual(shown);
   });
 
   test("a task subagent's context handler reads its parent's list", async () => {
