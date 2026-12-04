@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,6 +48,26 @@ func requireHistoryPage(t *testing.T, response *httptest.ResponseRecorder, page 
 	if cache := response.Header().Get("Cache-Control"); cache != "private, no-store" {
 		t.Errorf("Cache-Control = %q, want private, no-store", cache)
 	}
+}
+
+func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		tree, _ := readOpenAPITreeOf(t, version)
+		path := fmt.Sprintf("/api/v%d/agents/{session_id}/stream/history", version)
+		parameters, _ := openAPIAt(tree.(map[string]any), "paths", path, "get")["parameters"].([]any)
+		for _, parameter := range parameters {
+			declared, _ := parameter.(map[string]any)
+			if declared["name"] != "before" || declared["in"] != "query" {
+				continue
+			}
+			if declared["required"] != true {
+				t.Fatalf("GET %s declares before as %v, want a required query parameter", path, declared)
+			}
+			return
+		}
+		t.Fatalf("GET %s declares no before query parameter", path)
+	})
 }
 
 func TestAgentStreamHistoryRequiresTheLiveViewCredentialBeforeRequesting(t *testing.T) {
@@ -102,6 +123,10 @@ func TestAgentStreamHistoryRelaysTheRequestedPageUnchanged(t *testing.T) {
 		return agentstream.Frame(page), nil
 	}}
 	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath, nil, "alice")
+		requireHistoryRefusal(t, response, apicode.InvalidQuery)
+	}
 	target := "/api/v2" + agentHistoryPath + "?before="
 	for _, query := range []string{"", url.QueryEscape(before + "é"), "probe&before=second"} {
 		response := dispatchRequest(t, handler, http.MethodGet, target+query, nil, "alice")

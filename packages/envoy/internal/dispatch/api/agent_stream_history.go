@@ -13,7 +13,7 @@ import (
 
 type agentStreamHistoryQuery struct {
 	// Before is a required, opaque cursor of at most 256 UTF-8 bytes. Use probe to check support.
-	Before string `query:"before"`
+	Before string `query:"before" required:"true"`
 }
 
 // agentStreamHistoryResponse declares the HTTP response shape. The handler writes the original

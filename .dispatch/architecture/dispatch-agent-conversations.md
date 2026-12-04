@@ -12,6 +12,8 @@ It forwards the page with `Cache-Control: private, no-store` and writes nothing 
 The host reads from its replay ring and, if needed, from the transcript of the active conversation.
 The page uses the replay's frame-count and UTF-8 byte limits.
 The browser adds missing turns without replacing a live frame.
-It keeps the turns in the mounted view across socket reconnects and discards them when the view sleeps.
+The browser keeps the turns in the mounted view across socket reconnects and discards them when the view sleeps.
+If the session misses the first replay deadline, the relay retries on its normal watch interval.
+Live frames continue while the relay waits for the retry.
 If the host gives no answer, Dispatch returns `AGENT_HISTORY_NO_ANSWER`.
 Live conversation and Send do not depend on a history answer.

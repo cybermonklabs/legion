@@ -45,6 +45,7 @@ type Source interface {
 	// listening on its control subject returns ErrNoResponder, which is a different statement
 	// and the only thing that tells a session that cannot stream from one that has not spoken
 	// yet - every plugin release that can stream answers, and none that cannot does.
+	// A session that does not reply before the deadline returns an error matching ctx.Err().
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	// History asks for an older page without attaching a viewer. It returns the session's
 	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
@@ -84,10 +85,6 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 // Replay asks the session for its live transcript.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
 	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
-	if errors.Is(err, context.DeadlineExceeded) {
-		// A slow session leaves the viewer with a live stream and no history.
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)
 	}
@@ -119,7 +116,7 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 	answers := make(chan result, 1)
 	go func() {
-		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
+		frame, err := n.requestControl(ctx, sessionID, body, requireConnected)
 		answers <- result{frame, err}
 	}()
 	select {
@@ -132,8 +129,8 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 
 // requestControl uses a unique Core NATS reply subject limited to the requested session.
 // A session on a scoped NATS grant can answer only its own requests.
-func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
-	if err := send.Err(); err != nil {
+func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if requireConnected && !n.conn.IsConnected() {
@@ -141,7 +138,7 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 	}
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	if err := send.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	subscription, err := n.conn.ChanSubscribe(reply, replies)
@@ -149,7 +146,7 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 		return nil, err
 	}
 	defer func() { go func() { _ = subscription.Unsubscribe() }() }()
-	if err := send.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
@@ -157,15 +154,15 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 	}
 	select {
 	case answer := <-replies:
-		if err := receive.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 			return nil, ErrNoResponder
 		}
 		return answer.Data, nil
-	case <-receive.Done():
-		return nil, receive.Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

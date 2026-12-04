@@ -1390,10 +1390,10 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 // each with the type its values are read as and what holds them - an enum, an integer's bounds, a
 // list's limit bounds (the row's List) - and the value a query that leaves the key out is read as,
 // so the document says what the decoder accepts and refuses (400 INVALID_QUERY, INVALID_LIMIT,
-// INVALID_OFFSET) and what it reads an absent key as. None is required and none can be null. The
-// limit of a list whose include names members that render each listed row (`renders`) says in its
-// description the page it takes with them (holdIncludedPage), which no schema keyword states beside
-// the list's own bounds.
+// INVALID_OFFSET) and what it reads an absent key as. A required tag documents a key whose
+// presence the handler checks. None can be null. The limit of a list whose include names members
+// that render each listed row (`renders`) says in its description the page it takes with them
+// (holdIncludedPage), which no schema keyword states beside the list's own bounds.
 func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error) {
 	query, err := compileV2Query(route.Query)
 	if err != nil {
@@ -1407,6 +1407,9 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 			Name:   field.key,
 			In:     openapi31.ParameterInQuery,
 			Schema: openAPIQueryFieldSchema(field, route.List),
+		}
+		if field.required {
+			parameter.WithRequired(true)
 		}
 		if field.comma {
 			// The key repeats, and each of its values is a comma list as well (R1.9): no style
