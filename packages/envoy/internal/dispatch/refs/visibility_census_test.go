@@ -175,6 +175,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
 	"BlockIndexing.KeepRespelled": serverWork + " - a version write's read phase reads the texts recorded for the blocks its index plan names as candidates, " +
 		"to decide which keep their changed version across another renderer version's spelling",
+	"BlockIsRespelled": serverWork + " - an owed check lookup reads the text recorded for the prior row, " +
+		"to decide whether it keeps its changed version across another renderer version's spelling",
 	"BlockTextAt": nodeDetail,
 	"BlockTexts": "it reads the text of each block GET /api/v1/reference-targets has already named through TargetNames, " +
 		"which binds each block's predicate, as CurrentBlockText and CurrentItemBlockText read one, and answers nothing of any other node",

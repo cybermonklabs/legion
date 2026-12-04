@@ -70,25 +70,9 @@ func (s *Service) OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blo
 		if block.ID != blockID {
 			continue
 		}
-		// The index takes the first holder of the id, even if it is not a check.
-		if block.Type != "check" {
-			break
-		}
-		body := rendered.markdown[block.From:block.To]
-		sum := refs.BlockTextSum(body)
-		if previousVersion != 0 {
-			// An unchanged or respelled row keeps its old type. Otherwise PlanBlocks
-			// writes a check row with this version's number and this digest.
-			if sum == previousSum {
-				break
-			}
-			respelled, err := refs.BlockIsRespelled(ctx, q, artifactID, rendered.offsets, block, body, previousVersion)
-			if err != nil {
-				return "", CheckAttributes{}, err
-			}
-			if respelled {
-				break
-			}
+		sum, err := owedCheckDigest(ctx, q, artifactID, rendered, block, OwedCheckPrior{previousVersion, previousSum})
+		if err != nil || sum == "" {
+			return "", CheckAttributes{}, err
 		}
 		var attributes CheckAttributes
 		pmdoc.Walk(rendered.tree, func(node *pmdoc.Node) bool {
@@ -101,6 +85,60 @@ func (s *Service) OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blo
 		return sum, attributes, nil
 	}
 	return "", CheckAttributes{}, nil
+}
+
+// OwedCheckPrior is the index row, if any, under a missing check's id.
+type OwedCheckPrior struct {
+	Version int
+	SHA256  string
+}
+
+// OwedCheckDigests uses the same stored rendering and digest rule as OwedCheckBlock, but
+// renders it only once for all missing checks in the document.
+func (s *Service) OwedCheckDigests(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int, prior map[string]OwedCheckPrior) (map[string]string, error) {
+	rendered, err := s.readOwedVersion(ctx, q, artifactID, stored, cursor, renderer)
+	if err != nil || len(rendered.offsets) == 0 {
+		return nil, err
+	}
+	digests := make(map[string]string, len(prior))
+	for _, block := range rendered.offsets {
+		row, wanted := prior[block.ID]
+		if !wanted {
+			continue
+		}
+		if _, seen := digests[block.ID]; seen {
+			continue
+		}
+		sum, err := owedCheckDigest(ctx, q, artifactID, rendered, block, row)
+		if err != nil {
+			return nil, err
+		}
+		digests[block.ID] = sum // A later holder of the same id cannot supply a digest.
+		if len(digests) == len(prior) {
+			break
+		}
+	}
+	return digests, nil
+}
+
+func owedCheckDigest(ctx context.Context, q Queryer, artifactID string, rendered renderedTree, block pmdoc.BlockOffset, prior OwedCheckPrior) (string, error) {
+	// The index takes the first holder of the id, even if it is not a check.
+	if block.Type != "check" || block.ID == "" || len(block.ID) > text.MaxBlockIDBytes || !text.Storable(block.ID) {
+		return "", nil
+	}
+	body := rendered.markdown[block.From:block.To]
+	sum := refs.BlockTextSum(body)
+	if prior.Version != 0 {
+		// An unchanged or respelled row keeps its old type.
+		if sum == prior.SHA256 {
+			return "", nil
+		}
+		respelled, err := refs.BlockIsRespelled(ctx, q, artifactID, rendered.offsets, block, body, prior.Version)
+		if err != nil || respelled {
+			return "", err
+		}
+	}
+	return sum, nil
 }
 
 // CheckAttributesOfBlock is the CheckAttributes of check, read as the rules read them: its
