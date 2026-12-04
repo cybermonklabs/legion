@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -354,5 +355,78 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 				t.Fatalf("after the refused move %s stands in %s, want %s", root.Key, after.Phase, issue.Phase)
 			}
 		})
+	}
+}
+
+// Every entry writes the design-news record of the agent of the place the task stands at
+// (Walk.placeIn), not the first place of that phase on the line (Walk.PlaceOf). In
+// `implementer checker linter`, both the checker and the linter run as step: entering step 2
+// writes the checker's holder record for its session, and the checker's pass into step 3 writes
+// the linter's own holder record for its session and leaves the checker's record unchanged. The
+// control is reading the place with Walk.PlaceOf, which reads step 2 at step 3, overwrites the
+// checker's record with the linter's session, and writes none for the linter.
+func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	types := map[string]string{"checker": "testing", "linter": "testing"}
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, types, "implementer", "checker", "linter")
+	// seedStepsAt writes no agent; a plan's own write names each keyless step's agent after its
+	// role (record.NameAgents), which agentOf reads.
+	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
+		t.Fatalf("name the steps' agents: %v", err)
+	}
+	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	seedTold(t, pool, root.Key, record.AudienceHolder, took3)
+
+	checkerClaim, err := claim.NewToken("legion", root.Key, "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linterClaim, err := claim.NewToken("legion", root.Key, "linter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedClaimSession(t, pool, checkerClaim, "ses-checker")
+	seedClaimSession(t, pool, linterClaim, "ses-linter")
+
+	holderRow := func(agent claim.Agent) (record.DesignTold, bool) {
+		t.Helper()
+		var found record.DesignTold
+		var held bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			rows, err := record.NewStore().TreeTold(t.Context(), tx, root.Key)
+			for _, row := range rows {
+				if row.Issue == root.Key && row.Audience == record.AudienceHolder && row.Agent == agent {
+					found, held = row, true
+				}
+			}
+			return err
+		})
+		return found, held
+	}
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	checkerBefore, checkerHeld := holderRow("checker")
+	if !checkerHeld || checkerBefore.Session != "ses-checker" || !reflect.DeepEqual(checkerBefore.Versions, took3) {
+		t.Fatalf("the checker's holder record after entering step 2 = %+v (held %t), want session ses-checker at %v",
+			checkerBefore, checkerHeld, took3)
+	}
+
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+
+	if got, held := agentVersions(t, pool, root.Key, root.Key, "linter"); !held || !reflect.DeepEqual(got, took3) {
+		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", got, held, took3)
+	}
+	if linter, held := holderRow("linter"); !held || linter.Session != "ses-linter" {
+		t.Fatalf("the linter's holder record session = %q (held %t), want ses-linter", linter.Session, held)
+	}
+	checkerAfter, held := holderRow("checker")
+	if !held || !reflect.DeepEqual(checkerAfter, checkerBefore) {
+		t.Fatalf("the checker's holder record after the linter's entry = %+v (held %t), want %+v unchanged",
+			checkerAfter, held, checkerBefore)
 	}
 }
