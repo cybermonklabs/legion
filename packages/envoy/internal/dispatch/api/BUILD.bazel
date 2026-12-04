@@ -1532,8 +1532,11 @@ go_test(
         "//packages/envoy/internal/cipher/config:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/helper:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/proxy:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/cipher/secretstore/aws/awstest:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/secretstore/backends:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/secretstore/gcp:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep

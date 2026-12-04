@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "backends",
@@ -26,6 +26,11 @@ go_test(
         "second_prefix_test.go",
         "writer_contract_test.go",
     ],
+    # TestEachStoreStaysInItsPackage runs in backends_listing_test below.
+    args = [
+        "-test.skip",
+        anchored(["TestEachStoreStaysInItsPackage"]),
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -46,6 +51,24 @@ go_test(
         "@com_github_aws_smithy_go//:smithy-go",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
         "@org_golang_google_grpc//codes",
+    ],
+)
+
+# TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...` in
+# the checkout (loadListing), so it reads the module's whole tree and the root go.work. It runs as
+# a part of its own, so the store contract tests above do not start on every change under
+# packages/envoy.
+# keep
+go_test_part(
+    name = "backends_listing_test",
+    of = "backends_test",
+    args = [
+        "-test.run",
+        anchored(["TestEachStoreStaysInItsPackage"]),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/envoy:tree",
     ],
 )
 
