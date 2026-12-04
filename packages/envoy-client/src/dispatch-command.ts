@@ -29,7 +29,9 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` is null;
+ *   sends an empty list; in an array of numbers that admits null, `none` is null; an `--image`
+ *   item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` there
+ *   count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
  *   writes for such a list so every list round-trips;
@@ -171,8 +173,8 @@ export interface CommandFlagRow {
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
  *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
- *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags and `dispatch artifact`'s upload path
- *  (whether `--path` gives it or `--path-file` reads it) open as files. */
+ *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags, `dispatch artifact`'s upload path
+ *  (whether `--path` gives it or `--path-file` reads it) and `--image` pictures open as files. */
 const STDIN_PATHS: ReadonlySet<string> = new Set([
   STDIN,
   "/dev/stdin",
@@ -193,6 +195,15 @@ const OPTION_SEPARATOR = ": ";
  * `packages/envoy-client/src/dispatch-commands/documents.ts` uploads the file that path names.
  */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
+
+/**
+ * The field whose every item names a local picture file that the call opens as it sends
+ * (`localPicture` in `dispatch-picture-tools.ts`), so an item that names stdin counts as a stdin
+ * reader and `-` names the local file `-`: `imagesArgument` in
+ * `packages/contracts/src/dispatch-tools.ts` defines it, for `dispatch ask`, `comment` and
+ * `message`.
+ */
+const LOCAL_PICTURES_FIELD = "images";
 
 /** `dispatch_issue_update` → `issue-update`. */
 export function commandName(tool: string): string {
@@ -521,8 +532,8 @@ export function parseCommand(
     stdinReader = reader;
     return true;
   };
-  // The path the upload opens reads stdin when it names stdin, whichever flag gave it; `-` there
-  // names the local file `-`.
+  // A path an upload opens (`dispatch artifact`'s file, or an `--image` picture) reads stdin when
+  // it names stdin, whichever flag gave it; `-` there names the local file `-`.
   const uploadReadsStdin = (reader: string, path: string): void => {
     if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader);
   };
@@ -677,6 +688,7 @@ export function parseCommand(
       }
       case "append": {
         if (!claim(field, flag, true)) break;
+        if (field === LOCAL_PICTURES_FIELD) uploadReadsStdin(`${flag} ${value}`, value);
         const { prefix } = entry;
         // The prefix alone names nobody: `--mention-role ''` would send `role:`. A value that
         // carries the prefix itself would send it twice (`role:role:x`), which the schema refuses

@@ -1171,6 +1171,71 @@ describe("stdin read by two flags", () => {
       });
     }
   });
+
+  // With stdin redirected from a regular file, the picture `--image /dev/stdin` names is that
+  // file, so it reads stdin; `--image -` names the local file `-`.
+  test("an --image that names stdin is a reader beside another one, on ask, comment and message", () => {
+    /** A `dispatch <command> --issue DSP-1` call, then `rest`. */
+    const post = (command: string, ...rest: string[]): string[] => [
+      command,
+      "--issue",
+      "DSP-1",
+      ...rest,
+    ];
+    /** The refusal of `tool` that names `first` and `second` as two flags that read stdin. */
+    const twoReaders = (tool: string, first: string, second: string) => ({
+      kind: "refused" as const,
+      tool,
+      problems: [`${first} and ${second} both read stdin; only one flag can`],
+    });
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      const after = recordingReads();
+      expect(
+        parseCommand(post("comment", "--body-file", "-", "--image", path), after.io),
+        path
+      ).toStrictEqual(twoReaders("dispatch_comment", "--body-file -", `--image ${path}`));
+      expect(after.reads, path).toEqual(["-"]);
+
+      const before = recordingReads();
+      expect(
+        parseCommand(post("comment", "--image", path, "--body-file", "-"), before.io),
+        path
+      ).toStrictEqual(twoReaders("dispatch_comment", `--image ${path}`, "--body-file -"));
+      expect(before.reads, path).toEqual([]);
+    }
+    const textFileFlags = [
+      { command: "ask", flag: "--question-file" },
+      { command: "comment", flag: "--body-file" },
+      { command: "message", flag: "--body-file" },
+    ];
+    for (const { command, flag } of textFileFlags) {
+      expect(
+        parseCommand(post(command, flag, "-", "--image", "/dev/stdin"), recordingReads().io),
+        command
+      ).toStrictEqual(twoReaders(`dispatch_${command}`, `${flag} -`, "--image /dev/stdin"));
+    }
+    expect(
+      parseCommand(
+        post("comment", "--body", "x", "--image", "/dev/stdin", "--image", "/dev/fd/0"),
+        noFiles
+      )
+    ).toStrictEqual(twoReaders("dispatch_comment", "--image /dev/stdin", "--image /dev/fd/0"));
+
+    expect(parseCommand(post("comment", "--body", "x", "--image", "/dev/stdin"), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_comment",
+      args: { issue: "DSP-1", body: "x", images: ["/dev/stdin"] },
+      dryRun: false,
+    });
+    const { reads, io } = recordingReads();
+    expect(parseCommand(post("comment", "--body-file", "-", "--image", "-"), io)).toEqual({
+      kind: "call",
+      tool: "dispatch_comment",
+      args: { issue: "DSP-1", body: "x", images: ["-"] },
+      dryRun: false,
+    });
+    expect(reads).toEqual(["-"]);
+  });
 });
 
 describe("a file flag whose bytes are not UTF-8", () => {
