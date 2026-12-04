@@ -144,17 +144,14 @@ export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
 /**
  * One run of visible-world.ts whose walk of a bubblewrap view of the machine's whole /usr is cold:
  * the machine's first walk of those names, which its kernel does not yet cache. On a GitHub
- * ubuntu-24.04 runner that /usr holds 765,648 names. Timed alone before the test step, a cold walk
- * took 89.7 s and the same walk warm 2.1 s (run 46805705820, job 143203484147). Inside the test
- * step, beside its other files' workers, the first walk of a view row took 189.2 s (job
- * 144511298847, run 47174581662), 63.7 s (144577395284, run 47193775527), 58.6 s (144635360812,
- * run 47211235454) and 122.9 s (144807652220, run 47258844835), and it ran past 360 s in job
- * 144830743865 (run 47268768654). Four times the slowest that finished, 756.8 s, makes 760 s, as
- * RIG_STEP is four times the slowest step that finished. CI's pi-legion job walks the same view
- * once in its bubblewrap step, before the test step, so the rows there walk a warm /usr; this
- * bound is for a run on a host whose /usr is cold.
+ * ubuntu-24.04 runner that /usr holds 765,648 names, and a cold walk of it took 89.7 s, the same
+ * walk warm 2.1 s (every-job run 46805705820, pi-legion job 143203484147: the view of
+ * visible-world.test.ts's rows and the find visible-world.ts runs in it, timed before the test
+ * step). In job 143165893702 such a walk did not end within SCRIPT_RUN's 120 s. Four times that
+ * walk, 358.8 s, made 360 s, as RIG_STEP is four times the slowest step that finished: it is one
+ * reading on one runner, and a cold walk takes what that runner's disk and load give it.
  */
-export const COLD_VIEW_WALK: Wait = { part: "a cold walk of a view of /usr", boundMs: 760_000 };
+export const COLD_VIEW_WALK: Wait = { part: "a cold walk of a view of /usr", boundMs: 360_000 };
 
 /**
  * One run of label-checkouts.sh: a clone of the fixture repository for the head and one for each
