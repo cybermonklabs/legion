@@ -998,6 +998,7 @@ The two builds run one after the other, the overlay build first, under `nice -n 
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 A test that asks while its build still runs under `nice` stops that build, which runs again without `nice` from what the stopped build left in the build cache, and waits for it; a build that starts after a test asked for it runs without `nice`.
 Beside busy processes at nice 0, a build at nice 19 gets about 1.4 % of each CPU they share (CFS weights 15 and 1024): in a loaded build pod the overlay build was still running after 18 minutes, which ran the test binary past its 20-minute deadline.
+Once the tests have ended, `TestMain` stops each early build no test asked for (`cmdtest.StopUnaskedBuilds`) before it waits for them, so that wait is on no niced build that no test needs.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`

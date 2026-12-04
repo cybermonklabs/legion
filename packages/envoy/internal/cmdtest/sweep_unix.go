@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -121,16 +120,4 @@ func processOfBuildsDir(name string) (int, bool) {
 // which may not be signalled, runs too.
 func processRuns(pid int) bool {
 	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
-}
-
-// inOwnGroup makes cmd the leader of a process group of its own, which the compiler and linker
-// a go command runs join, so stopGroup stops them with it.
-func inOwnGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-}
-
-// stopGroup kills the process group inOwnGroup made cmd the leader of. SIGKILL runs none of the
-// processes' own code, which at nice 19 beside busy processes may wait long for a CPU.
-func stopGroup(cmd *exec.Cmd) {
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
