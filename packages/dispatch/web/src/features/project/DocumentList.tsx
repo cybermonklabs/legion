@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { pillShapeClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -91,7 +92,7 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
           <Link
-            className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
+            className={`${pillShapeClassName} border ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
           >
             {document.issue_key}

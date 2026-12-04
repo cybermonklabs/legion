@@ -1481,7 +1481,10 @@ test("the priorities' trigger has the height of its siblings in Details", async 
       const trigger = triggerOf(view, surface);
       if (surface === "inside") {
         expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
+        // It is the page label's pill (`pillClassName`, INFRA-7677), on its 44 px hit area.
+        expect(classOf(trigger)).toEqual(
+          expect.arrayContaining([...tokens(pillClassName("label", true, false)), "min-h-11"])
+        );
       } else {
         // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
         // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
