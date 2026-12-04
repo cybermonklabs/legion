@@ -1061,9 +1061,16 @@ second download attempt counts at its 120 s, for the reason the shard job's budg
 That 1,068 s, 18 minutes, 1080 s, is this job's first term. To it the rule adds the
 arithmetic of this job's slowest retried step, the setup-bun step at 3416 s, above the
 workspace install's 5 x 180 + 150 = 1050 s; no download attempt is a second term, for the
-reasons the shard job's budget gives. 1080 + 3416 = 4496 s -> 75 min, which stands above the
-largest step budget of this job, so no job budget fires before a step's own and every
-`if: always()` upload still runs.
+reasons the shard job's budget gives. The first sum, 1080 + 3416 = 4496 s, is not the larger.
+The second read of the binaries, 5 x 30 + 150 = 300 s for the artifact list and
+5 x 150 + 150 = 900 s for the zip, 1,200 s together, runs before the setup-bun step, and no
+measured run of this job had it, so it counts at that bound. The steps before setup-bun then take
+2 s for job setup, 355 s for the image pull, 9 s for the checkout, 120 s for the first read at
+its step's limit, 1,200 s for the second read, 1 s to place the binaries and 0 s to mark them
+executable, and setup-bun's rounded limit, 57 minutes, is 3420 s: the second sum is
+2 + 355 + 9 + 120 + 1200 + 1 + 3420 = 5107 s -> 86 min, which stands above the largest step
+budget of this job, so no job budget fires before a step's own and every `if: always()` upload
+still runs.
 
 ## The bus leg, chromium-bus
 

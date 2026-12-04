@@ -305,8 +305,8 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dab14844b466de60cc20c1955d1219884310f3061e6d105817bc4314fa611a51
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 1080 + 3416 = 4496 s -> 75 min.
-    timeout-minutes: 75
+    # 1080 + 3416 = 4496 s; the second sum, 2 + 355 + 9 + 120 + 1200 + 1 + 3420 = 5107 s -> 86 min.
+    timeout-minutes: 86
     strategy:
       fail-fast: false
       matrix:
