@@ -42,11 +42,18 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := s.openBucket(ctx, conn)
+	kv, err := s.openBucket(ctx, conn, false)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
-		s.armRepair()
+		wait := s.retryFirst
+		switch {
+		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff):
+			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
+		case errors.Is(err, nats.ErrPermissionViolation):
+			wait = bus.CopiedBucketNoGrantBackoff
+		}
+		s.armRepair(wait)
 	} else {
 		s.startWatch(kv)
 	}
@@ -57,9 +64,11 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
 // attempt and the background repair's alike.
-func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas)
-	s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
+func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn, explicit bool) (bus.KeyValue, error) {
+	kv, err := openKnownBucket(ctx, conn, s.replicas, explicit)
+	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
+		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
+	}
 	return kv, err
 }
 
@@ -68,27 +77,26 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // for, only through a test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
 // bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
-// The attempt asks for the bucket with one request first, waiting knownBucketOpenWait, and only a
-// bucket the server says it does not hold goes through bus.EnsureKeyValue's create. That function
-// sends a lookup the server leaves unanswered again until ctx ends or the start's hang guard
-// passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
-// whose grant does not carry the bucket would cost an attempt that whole wait rather than one
-// send; the one request costs a denied attempt what it costs, the wait, and a granted one an
-// answer. A create the server answers only at the bucket's first leader election (a test
-// fixture's) is waited for the same way, so an election slower than a few of these 2 s sends
-// opens the bucket on this attempt rather than leaving the store to write nothing until a retry
-// does.
+// The first read waits at most knownBucketOpenWait and learns of a grant refusal immediately
+// on a bus client's connection. Only a bucket the server says it does not hold goes through
+// bus.EnsureKeyValue, which reports a missing bucket (or creates it for a test fixture).
 //
 // The handle it returns uses the same wait as the listener's other stores, so writes and watches
 // do not give up on a cluster that is merely slow. The caller's context and loss of the
 // connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
 // shorter wait is for the attempt a start waits on, not the work that follows.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, explicit bool) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	if _, err := opening.KeyValue(bus.KnownSessionBucket); errors.Is(err, nats.ErrBucketNotFound) {
+	lookup := func() (nats.KeyValue, error) { return opening.KeyValue(bus.KnownSessionBucket) }
+	if explicit {
+		_, err = lookup()
+	} else {
+		_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, lookup)
+	}
+	if errors.Is(err, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,
 			TTL:      KnownSessionRetention,

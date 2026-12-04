@@ -375,10 +375,9 @@ type connectCallbacks struct {
 // error: a publish while reconnecting waits for the reconnect instead (ensureConnWithContext), and
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
-// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the line of each
-// error the connection reports on its own and then hands the error to callbacks.asyncErr, where the
-// client reads the server's refusal of its core subscription (onAsyncError). Every line goes
-// through lines to its logger.
+// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the error's line
+// (once per copied or kept bucket subject until the server answers) and always hands the error to
+// callbacks.asyncErr, where the client records refusals (onAsyncError).
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// connectTrying calls options for every dial attempt of its loop and only the attempt that
@@ -493,6 +492,15 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			return
 		}
 		level := slog.LevelError
+		logError := true
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			if subject, ok := RefusedPublishSubject(err); ok {
+				if owner := clientOwning(nc); owner != nil && owner.tracksBucketSubject(subject) {
+					level = slog.LevelWarn
+					logError = owner.logBucketRefusal(subject)
+				}
+			}
+		}
 		if errors.Is(err, nats.ErrConsumerNotActive) {
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
@@ -505,10 +513,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted
 		// from what the server sent, or any other, by a fixed class.
-		if sub != nil {
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
-		} else {
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+		if logError {
+			if sub != nil {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
+			} else {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+			}
 		}
 		if callbacks.asyncErr != nil {
 			callbacks.asyncErr(nc, err)

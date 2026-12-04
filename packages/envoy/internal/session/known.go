@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -49,14 +50,9 @@ const KnownSessionRefreshAge = 10 * time.Minute
 // there to give the memory back, and an hour's delay in doing that changes no answer.
 const knownSessionSweepInterval = time.Hour
 
-// knownBucketOpenWait bounds the one JetStream request that tells an attempt to open the bucket
-// whether this listener may open it, and so the whole of an attempt it may not: a bucket this
-// listener's NATS user may not open is refused by the server dropping the request, which costs the
-// wait in full (openKnownBucket). The listener's start can wait on this attempt, so the wait is
-// what a start pays for a bucket it cannot open; 2 seconds is far past a healthy open, whose
-// leader has already answered the JetStream requests of every bucket opened before this one, and
-// far below the 10 seconds every other store of the listener waits, which no start can afford for
-// a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry.
+// knownBucketOpenWait bounds the first JetStream read if the server does not answer. On a bus
+// client, a publish refusal ends the read immediately. This wait is shorter than the other stores'
+// because the listener's start waits for this attempt at a store that no delivery depends on.
 const knownBucketOpenWait = 2 * time.Second
 
 // knownBucketServeWait is the wait every bucket call made after the open gets: the handle the
@@ -68,17 +64,9 @@ const knownBucketOpenWait = 2 * time.Second
 // refuses.
 const knownBucketServeWait = 10 * time.Second
 
-// knownBucketRetryFirst and knownBucketRetryMax are the waits between the attempts the store's
-// one background repair makes (repairUntilStopped), of a bucket that did not open and of a move
-// to a recovered connection that failed: the first, then twice the one before it up to the cap,
-// until an attempt leaves nothing to repair or the store is stopped. A connection event starts the
-// waits over and makes an attempt at once (Rewatch). A listener started before its hub's grant
-// carries this bucket picks the bucket up within the cap of the grant arriving, with no restart.
-// Past the cap a denied listener asks 12 times an hour, for as long as it runs: each is one
-// dropped request and one permissions violation in the server's log, and in the listener's own
-// the `envoy nats async error` ERROR its connection writes for that violation
-// (internal/bus/connect.go) and no line of the store's, since the store logs only the first
-// failure (OpenKnownSessions) and a success after it (awaitOpened, attemptRepair).
+// knownBucketRetryFirst and knownBucketRetryMax bound the doubling delay for missing buckets,
+// unanswered opens and failed watcher moves. A permission refusal instead waits
+// bus.CopiedBucketNoGrantBackoff. A connection event can still wake the repair immediately.
 const (
 	knownBucketRetryFirst = time.Second
 	knownBucketRetryMax   = 5 * time.Minute
@@ -130,9 +118,10 @@ var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 type KnownSessionsOption func(*knownSessionsOpts)
 
 type knownSessionsOpts struct {
-	replicas int
-	log      *slog.Logger
-	now      func() time.Time
+	replicas    int
+	log         *slog.Logger
+	now         func() time.Time
+	repairClock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
 	// (withKnownSessionRetry, export_test.go).
@@ -164,6 +153,11 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 // throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
+}
+
+// WithKnownSessionRepairClock sets the clock for the store's repair timers. Nil uses real time.
+func WithKnownSessionRepairClock(c envoyclock.Clock) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairClock = c }
 }
 
 // KnownSessions is a cache-backed view of the envoy_known_sessions bucket: every session that
@@ -205,6 +199,7 @@ type KnownSessions struct {
 	replicas         int
 	retryFirst       time.Duration
 	retryMax         time.Duration
+	repairClock      envoyclock.Clock
 	watchOptions     []kvwatch.Option
 	chunkBarrierWait time.Duration
 	// bucketMissing is whether the last open found the bucket missing rather than unreadable.
@@ -289,12 +284,16 @@ type KnownSessions struct {
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
 // the background goroutines not started.
 func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
+	if opts.repairClock == nil {
+		opts.repairClock = envoyclock.Real()
+	}
 	s := &KnownSessions{
 		now:          opts.now,
 		log:          opts.log,
 		replicas:     opts.replicas,
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
+		repairClock:  opts.repairClock,
 		watchOptions: opts.watch,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -401,27 +400,37 @@ const (
 // arms a fresh one; a watch that ends before its first read completes arms one too (awaitOpened).
 // The bucket opens once, so at most one such wait runs per store, and it ends at the stop.
 //
-// The only lines it writes are the repairs (awaitOpened, attemptRepair), and none for an attempt
-// that failed: the first failure is logged where it happened (OpenKnownSessions, and the
-// listener's reconnect hook), and a line per attempt would be one every five minutes for the life
-// of a listener whose grant never arrives. The connection still logs each attempt the server
-// refuses, as one `envoy nats async error` at ERROR for the permissions violation
-// (internal/bus/connect.go); this loop writes nothing beside it.
-func (s *KnownSessions) repairUntilStopped() {
-	for wait := s.retryFirst; ; {
-		timer := time.NewTimer(wait)
+// The loop logs successful repairs. The bus logs refusals once per subject until the server
+// answers it; the store does not log each failed attempt.
+func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
+	for {
+		timer := s.repairClock.NewTimer(wait)
+		explicit := false
 		select {
 		case <-s.stopped:
 			timer.Stop()
 			s.retireRepair()
 			return
 		case <-s.wake:
-			timer.Stop()
-			wait = s.retryFirst
-		case <-timer.C:
+			explicit = true
+		case <-timer.C():
 		}
-		result, err := s.retryRepair()
-		if err != nil {
+		timer.Stop()
+		if explicit {
+			wait = s.retryFirst
+		}
+		result, err := s.retryRepair(explicit)
+		switch {
+		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff):
+			s.openMu.RLock()
+			conn := s.conn
+			s.openMu.RUnlock()
+			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
+			continue
+		case errors.Is(err, nats.ErrPermissionViolation):
+			wait = bus.CopiedBucketNoGrantBackoff
+			continue
+		case err != nil:
 			wait = min(2*wait, s.retryMax)
 			continue
 		}
@@ -441,12 +450,12 @@ func (s *KnownSessions) repairUntilStopped() {
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
 // another caller's lands between them either. The attempt runs until the store stops
 // (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
-func (s *KnownSessions) retryRepair() (repairResult, error) {
+func (s *KnownSessions) retryRepair(explicit bool) (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
-	result, err := s.attemptRepair(ctx)
+	result, err := s.attemptRepair(ctx, explicit)
 	if err == nil && result == repairNothing {
 		s.repairing = false
 	}
@@ -464,7 +473,7 @@ func (s *KnownSessions) repairOnce(ctx context.Context) (repairResult, error) {
 		return repairNothing, err
 	}
 	defer s.repairMu.Unlock()
-	return s.attemptRepair(ctx)
+	return s.attemptRepair(ctx, true)
 }
 
 // attemptRepair makes one attempt to make the store current on the connection it holds now: it
@@ -480,13 +489,13 @@ func (s *KnownSessions) repairOnce(ctx context.Context) (repairResult, error) {
 // background retry, or the next connection event's own move (Rewatch). The line is the store's
 // report that it is back, so it is written for every such repair and only for one: a move that
 // follows a connection event with nothing failed before it is the ordinary path, and says nothing.
-func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error) {
+func (s *KnownSessions) attemptRepair(ctx context.Context, explicit bool) (repairResult, error) {
 	s.openMu.RLock()
 	conn, watcher, asked, covered := s.conn, s.watcher, s.asked, s.covered
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := s.openBucket(ctx, conn)
+		kv, err := s.openBucket(ctx, conn, explicit)
 		if err != nil {
 			return repairNothing, err
 		}
@@ -523,25 +532,25 @@ func (s *KnownSessions) cover(asked uint64) {
 
 // armRepair starts the background repair unless one runs already or the store has stopped. A
 // store that stopped repairs nothing: its watcher is retired and startWatch installs none.
-func (s *KnownSessions) armRepair() {
+func (s *KnownSessions) armRepair(wait time.Duration) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
-	s.armRepairLocked()
+	s.armRepairLocked(wait)
 }
 
 // armRepairWithin is armRepair for a reconnect hook's run, whose wait for repairMu ends with ctx
 // (LockContext). A run that ends first arms nothing: its connection is gone, the run is superseded
 // and leaves the hooks due, and the run the next connection event brings asks again (Rewatch).
-func (s *KnownSessions) armRepairWithin(ctx context.Context) {
+func (s *KnownSessions) armRepairWithin(ctx context.Context, wait time.Duration) {
 	if s.repairMu.LockContext(ctx) != nil {
 		return
 	}
 	defer s.repairMu.Unlock()
-	s.armRepairLocked()
+	s.armRepairLocked(wait)
 }
 
 // armRepairLocked is armRepair's step, for a caller holding repairMu.
-func (s *KnownSessions) armRepairLocked() {
+func (s *KnownSessions) armRepairLocked(wait time.Duration) {
 	if s.repairing {
 		return
 	}
@@ -551,7 +560,7 @@ func (s *KnownSessions) armRepairLocked() {
 	default:
 	}
 	s.repairing = true
-	go s.repairUntilStopped()
+	go s.repairUntilStopped(wait)
 }
 
 // retireRepair records that no background repair runs, for the goroutine that ended at the stop.
@@ -589,7 +598,7 @@ func (s *KnownSessions) awaitOpened() {
 		// of it. The retry went on without this wait and may have retired before the watch ended,
 		// so a watch that ended arms it again, and its next attempt moves the watcher that ended
 		// (attemptRepair); after a stop it arms nothing (armRepair).
-		s.armRepair()
+		s.armRepair(s.retryFirst)
 		return
 	}
 	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
@@ -680,7 +689,7 @@ func (s *KnownSessions) BucketPresent(ctx context.Context) {
 	case s.wake <- struct{}{}:
 	default:
 	}
-	s.armRepairWithin(ctx)
+	s.armRepairWithin(ctx, s.retryFirst)
 }
 
 // logger is the logger WithKnownSessionLogger set, or the default one.
@@ -1030,7 +1039,7 @@ func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
 		case s.wake <- struct{}{}:
 		default:
 		}
-		s.armRepairWithin(ctx)
+		s.armRepairWithin(ctx, s.retryFirst)
 		return nil
 	}
 	if _, err := s.repairOnce(ctx); err != nil {
@@ -1038,7 +1047,11 @@ func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
 		// failure to repair in the background: the run is superseded, and the run the next
 		// connection event brings moves the store again.
 		if !bus.RunEnded(ctx, conn) {
-			s.armRepairWithin(ctx)
+			wait := s.retryFirst
+			if errors.Is(err, nats.ErrPermissionViolation) {
+				wait = bus.CopiedBucketNoGrantBackoff
+			}
+			s.armRepairWithin(ctx, wait)
 		}
 		return err
 	}

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -369,7 +370,7 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	if owner == nil {
 		return send()
 	}
-	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil)
+	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
 }
 
 // refusedByRecord is refusedBy for a send whose refusal denied reads out of owner's record, given
@@ -378,7 +379,7 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 // when it is not nil, takes the answer of a send a refusal answered first, once that send returns
 // it without an error: an answer that holds something, such as a watcher, is let go there rather
 // than dropped with nobody holding it. owner is not nil.
-func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T)) (T, error) {
+func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
 	signal := owner.refusalSignal()
 	sentAt := time.Now()
 	type answer struct {
@@ -397,13 +398,17 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 				// The refusal can be recorded after the send's wait ran out, nats.go handing the
 				// server's report over on another goroutine, so the record is read once more.
 				if denial := denied(sentAt); denial != nil {
+					owner.backOffBucketRefusal(denial)
 					return got.value, denial
 				}
+			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
+				owner.clearBucketRefusals(subjects)
 			}
 			return got.value, got.err
 		case <-signal:
 			signal = owner.refusalSignal()
 			if denial := denied(sentAt); denial != nil {
+				owner.backOffBucketRefusal(denial)
 				if release != nil {
 					go func() {
 						if got := <-answered; got.err == nil {

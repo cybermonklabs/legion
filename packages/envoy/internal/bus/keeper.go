@@ -18,16 +18,8 @@ import (
 // concurrent start or an operator lowered stays below the deployment's settings.
 const defaultKeepInterval = 30 * time.Second
 
-// keeperNoGrantBackoff is how long the keeper leaves a bucket alone once the server refused a
-// request of its raise for want of a grant (refusedBuckets); the first pass after it asks once
-// more. A listener whose NATS user lacks a bucket's grant - the known-session bucket on a hub whose
-// users' render predates envoy-infra 10.33.0 - is refused every ask, and an ask each pass logged a
-// permissions violation on the hub, an async error on this connection and a failed raise here,
-// twice a minute, for an answer the keeper already had. It is ten minutes, the listener's
-// noGrantBackoff for session consumers (cmd/listener), which spares those calls the same: a grant
-// an operator adds is read within it, and nothing is lost meanwhile, since the server refuses the
-// same request every time until the grant changes.
-const keeperNoGrantBackoff = 10 * time.Minute
+// keeperNoGrantBackoff also covers refused raises, not just the reads shared with other callers.
+const keeperNoGrantBackoff = CopiedBucketNoGrantBackoff
 
 // WithKeepInterval sets the keeper's period in place of defaultKeepInterval, so a test sees a
 // period pass without waiting one. The period is armed on the keeper's clock (WithKeepClock). It is
@@ -193,13 +185,19 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		if c.stopped() {
 			return
 		}
-		if !refused.asksAgain(bucket, c.now()) {
+		subject := bucketOpenSubject(bucket)
+		if !refused.asksAgain(bucket, c.now()) || c.bucketGrantWait(subject) > 0 {
 			continue
 		}
 		var info *nats.StreamInfo
 		var from int
+		var readEpisode bool
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			if info, err = readBucketStream(ctx, c.log(), js, bucket); err != nil {
+			info, err = probeCopiedBucket(ctx, c, subject, func() (*nats.StreamInfo, error) {
+				readEpisode = c.hasBucketRefusal(subject)
+				return readBucketStream(ctx, c.log(), js, bucket)
+			})
+			if err != nil {
 				return err
 			}
 			from, err = raiseStream(ctx, c.log(), js, info, replicas)
@@ -208,9 +206,12 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		if err != nil && c.stopped() {
 			return
 		}
+		if errors.Is(err, ErrCopiedBucketGrantBackoff) {
+			continue
+		}
 		if grantRefused(err) {
-			subject, _ := RefusedPublishSubject(err)
-			if refused.refuse(bucket, subject, c.now()) {
+			deniedSubject, _ := RefusedPublishSubject(err)
+			if refused.refuse(bucket, deniedSubject, c.now()) && !(deniedSubject == subject && readEpisode) {
 				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
 					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
 					slog.String("probe_again_in", keeperNoGrantBackoff.String()))
