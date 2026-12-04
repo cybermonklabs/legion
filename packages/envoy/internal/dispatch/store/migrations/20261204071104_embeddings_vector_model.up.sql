@@ -47,6 +47,11 @@
 -- passes; `embedding is not null` is answered from a row's null bitmap, so it reads no vector out
 -- of the table's TOAST. It writes one entry for each covered row that holds a vector, deduplicated
 -- by model.
+-- On the database `cmd/dispatch-seed --scale 1` seeds (1,000,718 rows of embeddings in 193,409
+-- heap pages, 285,000 of them with a vector; PostgreSQL 18.7 on 8 CPUs and 16 GiB, 2026-12-04,
+-- the readings of cybermonklabs/legion#7062), the build took 2.2 s and wrote an index of 248
+-- pages. Production's table is larger: the statement before foreignRows read 1,617,828 blocks a
+-- call there by its two sequential scans of it, so the build's two passes read about that many.
 --
 -- Why it is exempt from the census's size limit. A migration whose first line is
 -- `-- pgmigrate:non-transactional` holding exactly one non-unique

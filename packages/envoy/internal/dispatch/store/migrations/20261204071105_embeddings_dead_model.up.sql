@@ -47,6 +47,11 @@
 -- build's time is downtime. The build reads every heap page of embeddings in each of its two
 -- passes, and reads no vector out of the table's TOAST: neither its key nor its predicate names
 -- embedding. It writes one entry for each covered dead row.
+-- On the database `cmd/dispatch-seed --scale 1` seeds (1,000,718 rows of embeddings in 193,409
+-- heap pages; PostgreSQL 18.7 on 8 CPUs and 16 GiB, 2026-12-04, the readings of
+-- cybermonklabs/legion#7062), the build took 2.2 s and wrote an index of 1 page. Production's
+-- table is larger: the statement before foreignRows read 1,617,828 blocks a call there by its two
+-- sequential scans of it, so the build's two passes read about that many.
 --
 -- Why it is exempt from the census's size limit. A migration whose first line is
 -- `-- pgmigrate:non-transactional` holding exactly one non-unique
