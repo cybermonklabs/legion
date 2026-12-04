@@ -183,7 +183,7 @@ entry every job that restores go-daemon downloads, and the step builds them in a
 
 What daemon-go builds is the test binary of every package, and the race build of the five packages
 daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
-packages of `ci-job-daemon-go.yaml`'s `daemon-go/race` unit, so a package that joins or leaves the
+packages of the `daemon-go/race` unit, which `ci-job-daemon-go.yaml` runs, so a package that joins or leaves the
 detector there is the side the fill's command follows. The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile
@@ -653,7 +653,7 @@ The infra module is bound in the root `go.work` beside `packages/daemon`, `packa
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
 own, as ci.yaml's envoy-infra-build and envoy-infra-go do. Unlike the other families, its key also
 carries the hash of the workspace and module files that choose the module versions it builds
-(`go.work`, `go.work.sum`, and the `go.mod` and `go.sum` of all four modules). An entry keyed on
+(the workspace's `go.work` and `go.work.sum`, and the `go.mod` and `go.sum` of all four modules). An entry keyed on
 the Go version alone was refreshed
 only by a Go bump and went stale as those files moved: restoring the entry of 2026-11-06, eleven
 days old, the linux vet (envoy-infra-build's now) took 175, 229 and 177 s in runs 43990864191,
