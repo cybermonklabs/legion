@@ -92,6 +92,7 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 	// Not parallel: it builds the stored copies that the parallel tests clone, so it ends before they resume.
 	storedMemoryRun.Add(1)
+	storedCopyForConsumer(t, admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}).open(t)
 	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
