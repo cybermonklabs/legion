@@ -52,8 +52,12 @@ type client struct {
 // terminalRenewal is the closed set of renewal refusals `agent-secrets renew` stops on, exiting
 // exitRenewRefused (76) so the worker shim does not restart it; every other refusal keeps the retry
 // backoff. Each member is an answer no retry can change: POD_TOKEN_REQUIRED is a pod enrollment's
-// renewal that carried no token, and
-// ENROLLMENT_NOT_LIVE an enrollment that has ended, lapsed or never existed.
+// renewal that carried no token, and ENROLLMENT_NOT_LIVE an enrollment that has ended, lapsed or
+// never existed. A broker that predates ENROLLMENT_NOT_LIVE answers an ended enrollment
+// PROOF_INVALID with a message saying "not live" (its renew handler's "enrollment is not live" and
+// its proof check's "proof invalid: not live"), which no recoverable proof failure says.
+// POD_IDENTITY_MISMATCH is not a member: a real mismatch ends with the lease, after which the next
+// renewal is ENROLLMENT_NOT_LIVE.
 var terminalRenewal = struct {
 	Codes                     []string
 	LegacyCode, LegacyMessage string
