@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -109,6 +111,8 @@ var settings = []setting{
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
 		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
+	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
+		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "DISPATCH_CLOSE_PULL_REQUESTS", Default: "no pull request is closed", Required: "no",
 		Description: "Set to `on` to close attributed pull requests of done issues, issues in backlog for at least 1 hour, and priority issues with no running Legion tree or live or unresponsive session claim after more than 7 days without a GitHub update. Each delivery reconcile pass reads at most 20 pull requests afresh and records at most 5 closes. The GitHub App installation needs `pull_requests: write`; when the close step finds the grant missing, it logs it each pass, makes no write in that repository, and does not fail the pass. Leave unset in test, development and load-run Dispatch so a process with real App credentials and its own store does not close real pull requests. Any set value other than `on` refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
@@ -140,7 +144,7 @@ var settings = []setting{
 	{Name: "DISPATCH_APP_ID", Required: "no",
 		Description: "The GitHub App's numeric ID."},
 	{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
-		Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`, so its completed suite does not publish a settled head a second time. Give it the listener's value. A value that is not a positive decimal number refuses startup. Unset or blank, the pass reads `DISPATCH_REVIEWER_APP_ID` in its place; with neither set, it records no verdict check run and every App's completed suite."},
+		Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the CI reconcile pass records a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the record, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the pass reads `DISPATCH_REVIEWER_APP_ID` in its place; with neither set, it records no verdict check run and leaves out no App's suites by this setting. Set or unset, the pass records only the check suites whose App can hold a head, GitHub Actions' or one naming no App."},
 	{Name: "DISPATCH_REVIEWER_APP_ID", Required: "no",
 		Description: "The verdict App's numeric ID under its former name, read only while `DISPATCH_VERDICT_APP_ID` is unset or blank. A value that is not a positive decimal number is logged at WARN and kept as it was set, which matches no App."},
 	{Name: "DISPATCH_APP_SLUG", Required: "no",
@@ -419,7 +423,7 @@ func writeSettings(w io.Writer) error {
 
 // mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
 // lowercased, once, in the order given, and none when the value is empty. A name
-// refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
+// the conflict worker refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
 // the window's facts come through NATS.
 func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
@@ -432,9 +436,10 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	var repos []string
 	seen := map[string]bool{}
 	for _, value := range strings.Split(raw, ",") {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if _, _, err := refs.SplitGitHubRepo(value); err != nil {
-			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: %w", err)
+		entry := strings.TrimSpace(value)
+		value = strings.ToLower(entry)
+		if err := conflicts.CheckRepo(value); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}
 		if !seen[value] {
 			repos = append(repos, value)
@@ -442,4 +447,30 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 		}
 	}
 	return repos, nil
+}
+
+// mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
+// slash: required when repos names a repository, since the window's verdicts need the worker's
+// answers, and an absolute http(s) URL naming no credential whenever it is set.
+func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
+	if raw == "" {
+		if len(repos) > 0 {
+			return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker")
+		}
+		return "", nil
+	}
+	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
+}
+
+// httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.
+func httpURLSetting(setting, what, raw string) (string, error) {
+	if err := credentialURLRefusal(setting, what, raw); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
+	}
+	return strings.TrimSuffix(raw, "/"), nil
 }

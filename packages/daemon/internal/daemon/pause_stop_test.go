@@ -827,6 +827,58 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+// A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
+// step, beside the tester's own `…-tester` — runs through pauseStop on a row that carries that
+// claim (ClaimOf): both claims are queued, so the stop ends the row of the claim it names (a queued
+// claim has no process to suspend) and leaves the other's open. The stop of `…-checker` is ended
+// stopped in project_pause_stops under `…-checker`, and `…-tester`'s stop stays open. The control
+// is this line (daemon/pause.go:711) taking claim.NewToken of the role, which ends `…-tester`'s
+// stop and leaves `…-checker`'s open.
+func TestAPauseStopSuspendsTheClaimItsRowNames(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	const checker claim.Token = "legion-legion-legion-208-checker"
+	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: checker, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: "ses-checker"}); err != nil {
+		t.Fatalf("seed the keyed claim: %v", err)
+	}
+	held := r.pauseLegion()
+	sup, _ := r.supervisor()
+	// Both claims are queued: a queued claim's stop ends its row with no process to suspend, so the
+	// row the stop ends names which claim it reached.
+	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+		t.Fatalf("create the tester's own machine: %v", err)
+	}
+	keyed := r.claim(claim.RoleTester, supervise.StateQueued)
+	keyed.Token, keyed.Session = checker, "ses-checker"
+	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+		t.Fatalf("create the keyed machine: %v", err)
+	}
+	now := time.Now()
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: quietLogger(), now: func() time.Time { return now }}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue, Role: claim.RoleTester,
+		Claim: checker, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, now)
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("the pause_stop naming %s: %v", checker, err)
+	}
+	endOf := func(token claim.Token) string {
+		t.Helper()
+		var end string
+		if err := r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
+			held.ID, string(token)).Scan(&end); err != nil {
+			t.Fatalf("read the stop of %s: %v", token, err)
+		}
+		return end
+	}
+	if end := endOf(checker); store.PauseStopEnd(end) != store.PauseStopStopped {
+		t.Fatalf("the stop of %s in project_pause_stops = %q, want stopped: the stop reached the claim its row names", checker, end)
+	}
+	if end := endOf(mustClaimToken(t, pauseIssue, claim.RoleTester)); end != "" {
+		t.Fatalf("the tester's own stop ended %q, want it open: the row named the checker, not the role's own", end)
+	}
+}
+
 // pauseReadThenResumed is the store as the `pause_stop` executor meets it when the resume commits
 // right after the executor has read its pause open (PauseByID): resumed runs there, before the
 // executor asks the claim's machine to stop.

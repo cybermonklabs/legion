@@ -1393,13 +1393,14 @@ type SuperviseRequest struct {
 	Role claim.Role  `json:"role"`
 	// Claim is the claim the row names and acts on where it is not Role's own token: a start of an
 	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
-	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own;
-	// and a row of a walk over every claim of an issue names each stored claim it reaches that is
-	// not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names none stands
-	// for Role's own token (ClaimOf), so a row of a role's own claim carries no claim key, and with no
-	// plan that names a key no row carries one. validateOutboxPayload allows it a claim of the row's
-	// own issue alone. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
+	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own; a
+	// row of a walk over every claim of an issue names each stored claim it reaches that is not its
+	// role's own (workflow's claimTargets); and a pause's stop names the claim it stops
+	// (pause.StopRow); all through SuperviseClaimNamed. A row that names none stands for Role's own
+	// token (ClaimOf), so a row of a role's own claim carries no claim key, and with no plan that
+	// names a key no row carries one. validateOutboxPayload allows it a claim of the claim's issue
+	// (ClaimIssue). A release before this field refuses a row that carries it (DisallowUnknownFields),
+	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1718,6 +1719,14 @@ func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
 		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
 	}
 	return r.Claim, nil
+}
+
+// ClaimIssue is the issue the claim r acts on belongs to: the issue its payload names
+// (SuperviseRequest.Issue, set only on a pause_stop row keyed by the project, pause.StopKey), else
+// key, the row's own. validateOutboxPayload checks a named claim against it, and pauseStop reads
+// the claim from it (ClaimOf).
+func (r SuperviseRequest) ClaimIssue(key string) string {
+	return cmp.Or(r.Issue, key)
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -3685,7 +3694,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim, cmp.Or(value.Issue, issue)); err != nil {
+		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -4398,7 +4407,7 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 
 // namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
 // or is a claim of another issue, so such a row is never written; a row that names none passes. The
-// claim's project is ClaimOf's to check at the executor (SuperviseRequest.ClaimOf).
+// claim's project is the executor's to check (SuperviseRequest.ClaimOf).
 func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
@@ -4409,7 +4418,7 @@ func namedClaim(named claim.Token, issue string) error {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
 	}
 	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
-		return fmt.Errorf("a supervise row keyed by %q names the claim %q, which is not of that issue", issue, named)
+		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

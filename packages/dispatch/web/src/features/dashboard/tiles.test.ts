@@ -93,7 +93,7 @@ describe("the four tiles over the captured reads", () => {
 });
 
 // The children's bar draws a child whose work moves - started, and not done - in the progress
-// colour, by the statuses the page reads as moving (`issue-page/issue-status.ts`): one that waits
+// colour, by the statuses the page reads as moving (`components/status-glyph.ts`): one that waits
 // for review among them.
 test("the children's bar draws a child in review in the progress colour", () => {
   const children = tileViews({
