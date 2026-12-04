@@ -277,7 +277,7 @@ func liveLockProblems(migrations []migration) []string {
 			args, _ := arguments(unit.tokens, i+1)
 			for _, row := range rows {
 				modes := row.Modes
-				if sqlOnly := row.sqlOnlyModes(); sqlOnly != 0 {
+				if sqlOnly := row.sqlOnlyModes(); sqlOnly != 0 && !goStatementsCall(row.Statements, unit.name) {
 					modes = sqlOnly
 				}
 				if row.Scopes&scope == 0 || modes&mode == 0 || !matchesLockKey(unit.name, row.Key, args) {
@@ -294,6 +294,18 @@ func liveLockProblems(migrations []migration) []string {
 	}
 	slices.Sort(problems)
 	return problems
+}
+
+func goStatementsCall(statements []Statement, name string) bool {
+	for _, statement := range statements {
+		tokens := sqlTokens(statement.SQL)
+		for i, tok := range tokens {
+			if tok.is('w', name) && punctuationAt(tokens, i+1, "(") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func advisoryFunction(name string) (mode Mode, scope Scope, ok bool) {

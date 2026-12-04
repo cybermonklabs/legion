@@ -63,3 +63,4 @@ pull-request-link-read|exclusive|transaction|repo=example/acme;number=7|advisory
 merge-window-post-budget|exclusive|transaction|installation=4711|advisory|1297568340|3745095703|2|ExclusiveLock
 # captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)
 priority-members|exclusive|transaction||advisory|263301502|0|2|ExclusiveLock
+priority-members|shared|transaction||advisory|263301502|0|2|ShareLock

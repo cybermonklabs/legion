@@ -358,6 +358,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	} else if len(advances) > 0 {
+		// The recompute reads and writes only this new root, which no other transaction can see.
+		if err := markDependencyLocks(r.Context(), tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	var parentProject string
 	var parentAssignee *string

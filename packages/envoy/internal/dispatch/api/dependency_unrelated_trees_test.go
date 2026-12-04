@@ -8,7 +8,7 @@ import (
 )
 
 type unrelatedDependencyTree struct {
-	project, root, child, grandchild, sibling, next string
+	project, root, child, grandchild, sibling, next, priority string
 }
 
 type unrelatedDependencyKind struct {
@@ -38,6 +38,12 @@ func unrelatedDependencyKinds() []unrelatedDependencyKind {
 			}},
 			{"priority_clear_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
 				return dependencyPatch(version, tree.root, map[string]any{"priority": nil})
+			}},
+			{"advances_set_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.grandchild, map[string]any{"advances": []string{tree.priority}})
+			}},
+			{"advances_retract_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.sibling, map[string]any{"advances": []string{}})
 			}},
 			{"acceptance_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
 				return dependencyPatch(version, tree.root, map[string]any{"status": "retro", "refuse_open_foreign_children": true})
@@ -81,25 +87,28 @@ func unrelatedDependencyKinds() []unrelatedDependencyKind {
 	return kinds
 }
 
+func seedUnrelatedDependencyTree(t *testing.T, rig *dependencyRaceRig, project, priority string) unrelatedDependencyTree {
+	t.Helper()
+	root := seedDependencyIssue(t, rig, project, "root", "", new(3))
+	child := seedDependencyIssue(t, rig, project, "child", root, nil)
+	grandchild := seedDependencyIssue(t, rig, project, "grandchild", child, nil)
+	sibling := seedPriorityIssue(t, rig.handler, project, "sibling", "", root, []string{priority})
+	return unrelatedDependencyTree{project, root, child, grandchild, sibling, nextDependencyIssueKey(t, rig, project), priority}
+}
+
 func TestDependencyWritesOnUnrelatedTreesInTwoProjectsDoNotWaitOnEachOther(t *testing.T) {
 	t.Parallel()
 	rig := newDependencyRaceRig(t)
 	createTestProject(t, rig.handler, "ALPHA", "BETA")
-	seedTree := func(t *testing.T, project string) unrelatedDependencyTree {
-		t.Helper()
-		root := seedDependencyIssue(t, rig, project, "root", "", new(3))
-		child := seedDependencyIssue(t, rig, project, "child", root, nil)
-		grandchild := seedDependencyIssue(t, rig, project, "grandchild", child, nil)
-		sibling := seedDependencyIssue(t, rig, project, "sibling", root, nil)
-		return unrelatedDependencyTree{project, root, child, grandchild, sibling, nextDependencyIssueKey(t, rig, project)}
-	}
+	priority := createTestPriority(t, rig.handler, map[string]any{"title": "Keep unrelated writes moving"}, "alice").ID
 	kinds := unrelatedDependencyKinds()
 	for i, first := range kinds {
 		// The first entry is the v1 blocked_by PATCH. Its pairing with itself is one row.
 		for _, j := range []int{0, i} {
 			second := kinds[j]
 			t.Run(first.name+"_vs_"+second.name, func(t *testing.T) {
-				alpha, beta := seedTree(t, "ALPHA"), seedTree(t, "BETA")
+				alpha := seedUnrelatedDependencyTree(t, rig, "ALPHA", priority)
+				beta := seedUnrelatedDependencyTree(t, rig, "BETA", priority)
 				var distinct bool
 				if err := rig.database.Pool.QueryRow(t.Context(), `select hashtext($1) <> hashtext($2)`, alpha.root, beta.root).Scan(&distinct); err != nil {
 					t.Fatalf("read both roots' lock hashes: %v", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,19 +27,23 @@ func TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
 	t.Parallel()
 	rig := newDependencyRaceRig(t)
 	createTestProject(t, rig.handler, "ALPHA")
+	priority := createTestPriority(t, rig.handler, map[string]any{"title": "Keep earlier builds working"}, "alice").ID
 	check := func(t *testing.T, row unrelatedDependencyKind, fleet string, earlier bool) {
 		t.Helper()
 		execDependencySQL(t, rig, `delete from server_processes; delete from dependency_lock_earlier_mark; delete from dashboard_builds`)
-		root := seedDependencyIssue(t, rig, "ALPHA", "root", "", new(3))
-		child := seedDependencyIssue(t, rig, "ALPHA", "child", root, nil)
-		grandchild := seedDependencyIssue(t, rig, "ALPHA", "grandchild", child, nil)
-		sibling := seedDependencyIssue(t, rig, "ALPHA", "sibling", root, nil)
-		tree := unrelatedDependencyTree{"ALPHA", root, child, grandchild, sibling, nextDependencyIssueKey(t, rig, "ALPHA")}
+		tree := seedUnrelatedDependencyTree(t, rig, "ALPHA", priority)
 		prepareEarlierDependencyFleet(t, rig, fleet)
-		checkEarlierDependencyWrite(t, rig, row.write(tree), earlier)
+		write := row.write(tree)
+		if fleet == "live_earlier_process" && !earlier {
+			checkAdvancesBesideEarlierDependencyWrite(t, rig, write, tree)
+			return
+		}
+		checkEarlierDependencyWrite(t, rig, write, earlier, tree.project)
 	}
 	for _, row := range earlierDependencyRows() {
-		t.Run(row.name+"/live_earlier_process", func(t *testing.T) { check(t, row, "live_earlier_process", true) })
+		t.Run(row.name+"/live_earlier_process", func(t *testing.T) {
+			check(t, row, "live_earlier_process", !strings.HasPrefix(row.name, "advances_"))
+		})
 		t.Run(row.name+"/empty_fleet", func(t *testing.T) { check(t, row, "empty_fleet", false) })
 		if row.name != "blocked_by_v1" && row.name != "create_under_parent_v1" {
 			continue
@@ -54,6 +59,41 @@ func TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
 			t.Run(row.name+"/"+fleet.name, func(t *testing.T) { check(t, row, fleet.name, fleet.earlier) })
 		}
 	}
+	t.Run("advances_and_parent/live_earlier_process", func(t *testing.T) {
+		check(t, unrelatedDependencyKind{"advances_and_parent", func(tree unrelatedDependencyTree) dependencyWriteRequest {
+			return dependencyPatch("v1", tree.grandchild, map[string]any{"advances": []string{tree.priority}, "parent": tree.root})
+		}}, "live_earlier_process", true)
+	})
+}
+
+func checkAdvancesBesideEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dependencyWriteRequest, tree unrelatedDependencyTree) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	var running sync.WaitGroup
+	defer func() { cancel(); running.Wait() }()
+	earlier := beginDependencyTestTx(t, ctx, rig)
+	if err := lockEarlierProtocolDependencies(ctx, earlier, tree.project, nil); err != nil {
+		t.Fatal(err)
+	}
+	barrier := armDependencyWrite(t, ctx, rig, write.armedKey)
+	defer barrier.release(t, context.WithoutCancel(ctx))
+	call := startDependencyWrite(t, ctx, rig, write, &running)
+	holderPID := int32(earlier.Conn().PgConn().PID())
+	wait := awaitDependencyPark(t, ctx, rig, call, barrier, holderPID)
+	if wait.pid == 0 {
+		t.Fatalf("%s answered before reaching the barrier: %d %s", write.route, call.answer.Code, call.answer.Body)
+	}
+	if slices.Contains(wait.blockers, holderPID) {
+		t.Fatalf("%s waited on the earlier build's lock: %s (%s)", write.route,
+			dependencyLockName(dependencyLockNames(t, rig), wait.dependencyLockID, wait.kind), wait.mode)
+	}
+	want := dependencyHeldLock{"tree (" + tree.root + ")", "ExclusiveLock"}
+	if held := heldLocksAtPark(t, rig, wait.pid); !slices.Contains(held, want) {
+		t.Fatalf("%s holds %v; want %v", write.route, held, want)
+	}
+	barrier.release(t, ctx)
+	testwait.Receive(t, "the advances write to commit while the earlier locks are held", call.done)
+	requireTaken(t, "the advances write", call.answer, http.StatusOK)
 }
 
 func TestAnEarlierBuildsArrivalWhileADependencyWriteIsInFlightOrdersEveryLaterWrite(t *testing.T) {
@@ -96,10 +136,10 @@ func TestAnEarlierBuildsArrivalWhileADependencyWriteIsInFlightOrdersEveryLaterWr
 	if err := testwait.Receive(t, "the dashboard publish to commit", published); err != nil {
 		t.Fatal(err)
 	}
-	checkEarlierDependencyWrite(t, rig, dependencyPatch("v1", keys[2], map[string]any{"blocked_by": []string{keys[1]}}), true)
+	checkEarlierDependencyWrite(t, rig, dependencyPatch("v1", keys[2], map[string]any{"blocked_by": []string{keys[1]}}), true, "ALPHA")
 }
 
-func checkEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dependencyWriteRequest, earlier bool) {
+func checkEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dependencyWriteRequest, earlier bool, project string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
@@ -117,6 +157,10 @@ func checkEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dep
 		waitForDatabaseLocks(t, gate, 1)
 		if got := dependencyLockName(dependencyLockNames(t, rig), wait.dependencyLockID, wait.kind); got != "dispatch-issue-dependencies-deployment" || wait.mode != "ExclusiveLock" {
 			t.Fatalf("write waits on %s (%s); want the earlier deployment lock exclusively", got, wait.mode)
+		}
+		want := dependencyHeldLock{"dispatch-issue-dependencies (" + project + ")", "ExclusiveLock"}
+		if held := heldLocksAtPark(t, rig, wait.pid); !slices.Contains(held, want) {
+			t.Errorf("write holds %v while waiting for the deployment lock; want %v", held, want)
 		}
 		var holdsTree bool
 		if err := gate.QueryRow(ctx, `select exists (select from pg_locks where pid = $1

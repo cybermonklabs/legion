@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -69,6 +70,7 @@ type dependencyPropertyGenerator struct {
 	random           *rand.Rand
 	projects, issues []string
 	reopenChildren   []string
+	priorities       [2]string
 	version          string
 	subject, target  string
 	title            string
@@ -101,6 +103,13 @@ var dependencyPropertyOperations = []dependencyPropertyOperation{
 	}},
 	{"acceptance", dependencyAcceptance, func(g dependencyPropertyGenerator) dependencyWriteRequest {
 		return g.patch(propertyAcceptance("retro"))
+	}},
+	{"advances", dependencyAdvances, func(g dependencyPropertyGenerator) dependencyWriteRequest {
+		advances := []string{}
+		if g.random.IntN(4) != 0 {
+			advances = []string{g.priorities[g.random.IntN(len(g.priorities))]}
+		}
+		return g.patch(map[string]any{"advances": advances})
 	}},
 	{"create_under_parent_with_blocker", dependencyCreateUnderParentWithBlocker, func(g dependencyPropertyGenerator) dependencyWriteRequest {
 		return g.create(map[string]any{"parent": g.subject, "blocked_by": []string{g.target}})
@@ -142,6 +151,9 @@ func runDependencyProperty(t *testing.T, seed uint64, fault dependencyFault) []d
 	installDependencyAcceptanceWitness(t, rig)
 	g := dependencyPropertyGenerator{random: rand.New(rand.NewPCG(seed, 0)), projects: []string{"ALPHA", "BETA", "GAMMA", "DELTA"}}
 	createTestProject(t, rig.handler, g.projects...)
+	for i, title := range []string{"Keep the lights on", "Ship the daemon"} {
+		g.priorities[i] = createTestPriority(t, rig.handler, map[string]any{"title": title}, "alice").ID
+	}
 	crossing := g.seed(t, rig)
 
 	counts := map[dependencyAnswer]int{}
@@ -149,7 +161,8 @@ func runDependencyProperty(t *testing.T, seed uint64, fault dependencyFault) []d
 		t.Helper()
 		answer := dependencyAnswerOf(t, response)
 		counts[answer]++
-		if strings.Contains(response.Body.String(), "40P01") || !validDependencyPropertyAnswer(answer) {
+		revisionRefused := operation == "advances" && answer == (dependencyAnswer{http.StatusConflict, "ADVANCES_REVISION"})
+		if strings.Contains(response.Body.String(), "40P01") || !revisionRefused && !validDependencyPropertyAnswer(answer) {
 			t.Errorf("seed %d %s %s %s %v: %d %s", seed, operation, write.method, write.route, write.body, response.Code, response.Body)
 		}
 	}
@@ -218,6 +231,17 @@ func runDependencyProperty(t *testing.T, seed uint64, fault dependencyFault) []d
 		t.Errorf("seed %d logged SQLSTATE 40P01: %v", seed, lines)
 	}
 	checkDependencyAcceptanceWitness(t, rig)
+	if fault == 0 {
+		report, err := graphcensus.CensusPriorityMembers(ctx, rig.database)
+		if err != nil {
+			t.Fatalf("seed %d: census priority_members: %v", seed, err)
+		}
+		if !report.Equal() {
+			var details strings.Builder
+			report.Write(&details)
+			t.Errorf("seed %d: priority_members disagrees with the walk:\n%s", seed, details.String())
+		}
+	}
 	return dependencyPropertyCycle(t, rig)
 }
 

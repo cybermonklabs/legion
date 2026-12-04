@@ -12,6 +12,7 @@ const (
 	dependencyCreateUnderParentWithBlocker
 	dependencyCreateUnderParent
 	dependencyCreateWithBlockerOnly
+	dependencyAdvances
 	dependencyKindCount = iota
 )
 
@@ -40,6 +41,8 @@ func (kind dependencyKind) String() string {
 		return "create_under_parent"
 	case dependencyCreateWithBlockerOnly:
 		return "create_with_blocker_only"
+	case dependencyAdvances:
+		return "advances"
 	default:
 		return "unknown dependency write kind"
 	}
@@ -58,6 +61,9 @@ func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvid
 	}
 	if input.RefuseOpenForeignChildren {
 		kinds |= dependencyAcceptance
+	}
+	if input.Advances != nil {
+		kinds |= dependencyAdvances
 	}
 	return kinds
 }

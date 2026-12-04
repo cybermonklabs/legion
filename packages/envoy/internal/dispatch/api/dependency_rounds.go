@@ -1,6 +1,6 @@
 // A dependency write never waits for the fleet gate. Beside a live or arriving
-// earlier build, it takes that protocol's project locks in lock-id order, then its
-// deployment lock, before any tree lock.
+// earlier build, a write covered by the earlier protocol takes that protocol's
+// project locks in lock-id order, then its deployment lock, before any tree lock.
 // In a round it waits for tree locks in increasing lock-id order, and only tries new
 // locks it finds while walking. It never upgrades a held lock, and a missed round
 // releases all its tree locks before it can wait again. Neither protocol goes back
@@ -23,7 +23,10 @@ import (
 
 type dependencyFault uint8
 
-const faultParentTreeShared dependencyFault = 1
+const (
+	faultParentTreeShared   dependencyFault = 1
+	faultNoAdvancesTreeLock dependencyFault = 2
+)
 
 type treeLockMode uint8
 
@@ -86,10 +89,10 @@ type dependencyVerdicts struct {
 // validateBlockedBy make the final checks under the write's locks.
 //
 // It then reads the fleet outside the rounds' savepoint so a rollback cannot release
-// the arrival gate. Beside a live or arriving earlier process it takes that protocol's
-// locks first, before any root can be read or tree locked. It then runs the tree rounds.
-// Its reads are plain and its locks advisory, so none of this step assigns the
-// transaction an id.
+// the arrival gate. Beside a live or arriving earlier process, a write that
+// the earlier protocol locks takes those locks before reading any root.
+// After the tree rounds succeed, the transaction records that it holds their locks
+// so the deferred priority_members recompute can take its deployment key shared.
 func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, change dependencyChange) (dependencyVerdicts, error) {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, change.blockers, change.newParent)
 	if err != nil {
@@ -100,18 +103,27 @@ func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, ca
 		return dependencyVerdicts{}, err
 	}
 	noteDependencyLockMode(earlier)
-	if earlier {
+	if earlier && change.kinds&^dependencyAdvances != 0 {
 		if err := lockEarlierProtocolDependencies(ctx, tx, project, foreign); err != nil {
 			return dependencyVerdicts{}, err
 		}
 	}
-	return s.dependencyRounds(ctx, tx, change)
+	verdicts, err := s.dependencyRounds(ctx, tx, change)
+	if err != nil {
+		return dependencyVerdicts{}, err
+	}
+	return verdicts, markDependencyLocks(ctx, tx)
+}
+
+func markDependencyLocks(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.dependency_locks', 'tree', true)`)
+	return err
 }
 
 var lastDependencyLockMode atomic.Uint32
 
-// noteDependencyLockMode records whether the write will take the earlier protocol's
-// locks. It logs once when the process's observed mode changes, not once per write.
+// noteDependencyLockMode records whether a live or arriving earlier build was seen.
+// It logs once when the process's observed mode changes, not once per write.
 func noteDependencyLockMode(earlier bool) {
 	const (
 		treesOnly uint32 = iota + 1
@@ -169,7 +181,8 @@ func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change depende
 		return dependencyVerdicts{}, nil
 	}
 	needs := make(map[string]treeLockMode, len(change.blockers)+2)
-	if change.kinds&(dependencyBlockedBy|dependencyReparentKind|dependencyPriority|dependencyAcceptance) != 0 {
+	subjectKinds := change.kinds & (dependencyBlockedBy | dependencyReparentKind | dependencyPriority | dependencyAcceptance | dependencyAdvances)
+	if subjectKinds != 0 && (s.dependencyFault != faultNoAdvancesTreeLock || change.kinds != dependencyAdvances) {
 		needs[change.issue] = treeExclusive
 	}
 	if change.kinds&(dependencyBlockedBy|dependencyCreateUnderParentWithBlocker) != 0 {

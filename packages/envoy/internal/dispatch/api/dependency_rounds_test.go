@@ -48,6 +48,7 @@ func dependencyHeldTreeRows() []dependencyHeldTreeRow {
 		{dependencyAcceptance.String(), patch(func(dependencyRoles) map[string]any {
 			return map[string]any{"status": "retro", "refuse_open_foreign_children": true}
 		}), []string{"old"}, nil},
+		{dependencyAdvances.String(), patch(func(k dependencyRoles) map[string]any { return map[string]any{"advances": []string{k["priority"]}} }), []string{"old"}, nil},
 		{dependencyCreateUnderParentWithBlocker.String(), create(true, true), []string{"old"}, []string{"blocker", "distant"}},
 		{dependencyCreateUnderParent.String(), create(true, false), nil, []string{"old"}},
 		{dependencyCreateWithBlockerOnly.String(), create(false, true), nil, nil},
@@ -73,6 +74,7 @@ func seedDependencyHeldTrees(t *testing.T, rig *dependencyRaceRig) dependencyRol
 		}
 	}
 	keys["next"] = nextDependencyIssueKey(t, rig, "ALPHA")
+	keys["priority"] = createTestPriority(t, rig.handler, map[string]any{"title": "Hold the tree"}, "alice").ID
 	return keys
 }
 

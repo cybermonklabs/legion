@@ -409,9 +409,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	// Acceptance locks the tree it checks against creates and moves into it. Priority writes
-	// lock the tree whose resolved priorities they can change. Each unlink step of a status
-	// change or R25's fix is a reparent. All use the same rounds before rank or owner locks.
+	// Acceptance locks the tree it checks against creates and moves into it. A priority
+	// or advances write locks the tree whose inherited values it can change. Each unlink
+	// of a status change is a reparent. All use the same rounds before rank or owner locks.
 	kinds := patchDependencyKinds(input, parentProvided, priorityProvided)
 	var verdicts dependencyVerdicts
 	if kinds != 0 || input.Rank != nil {

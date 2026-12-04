@@ -59,6 +59,16 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
 			t.Fatalf("install %s's priority_members_lock: %v", name, err)
 		}
+		const shared = "20261204022000_priority_members_lock_shared"
+		p, err = os.ReadFile("../migrations/" + shared + ".up.sql")
+		must(t, err)
+		tx, err := pool.Begin(t.Context())
+		must(t, err)
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(t.Context(), string(p)); err != nil {
+			t.Fatalf("apply %s: %v", shared, err)
+		}
+		must(t, tx.Commit(t.Context()))
 	}
 	return pool
 }
@@ -336,6 +346,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &DeliveryChangeLog && statement.SQL == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
+		must(t, err)
+	case row == &PriorityMembers && statement.Mode == Shared:
+		_, err = q.Exec(ctx, `select pg_catalog.set_config('dispatch.dependency_locks', 'tree', true)`)
+		must(t, err)
+		_, err = q.Exec(ctx, `select public.priority_members_lock()`)
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

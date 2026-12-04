@@ -163,10 +163,10 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 	}
 	defer tx.Rollback(ctx)
 
-	// The one transaction-scoped advisory lock shared by the priority_members triggers and the
-	// fill's batches (advisorystore.PriorityMembers), so every recompute runs serially after every
-	// writer committed before it. Migration 20261203101732's priority_members_lock spells the key,
-	// which priority_members_recompute takes through the same function.
+	// The priority_members key (advisorystore.PriorityMembers), which priority_members_lock spells
+	// and priority_members_recompute takes through the same function. A batch carries no
+	// dispatch.dependency_locks marker, so it takes the key exclusively: it runs after every
+	// recompute that holds the key and before every one that asks after it, in either mode.
 	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
 		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
 	}
