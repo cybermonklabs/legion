@@ -103,10 +103,12 @@ func stallWithALine(t *testing.T, server *testnats.Server, url string, log *stal
 }
 
 // requireRefusedAtOnce connects once with no credential. The client's error and elapsed time
-// show it heard a refusal promptly; the debug hub's log shows who refused it.
+// show it heard a refusal promptly; the debug hub's log since the connect shows who refused it.
+// The log is read from where it stood before the connect, since the hub only appends whole lines
+// to it, so a test that refuses many clients reads each line once.
 func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, reason string) {
 	t.Helper()
-	readBefore, gaveUpBefore := hubReadRefusals(server, reason), hubGaveUps(server)
+	before := len(server.Log())
 	began := time.Now()
 	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
 	took := time.Since(began)
@@ -116,11 +118,12 @@ func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, rea
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the %s connection holding no credential was not refused (after %s)", which, took)
 	require.Less(t, took, 500*time.Millisecond, "the %s refusal was heard after %s, not within half a second", which, took)
 	read := testwait.Until(t, "the hub to read the "+which+" refusal or give up", func() (int, bool) {
-		n := hubReadRefusals(server, reason)
-		return n, n > readBefore || hubGaveUps(server) > gaveUpBefore
+		since := server.Log()[before:]
+		n := hubReadRefusalsIn(since, reason)
+		return n, n > 0 || hubGaveUpsIn(since) > 0
 	})
-	require.Equal(t, readBefore+1, read, "the hub did not read exactly one %s refusal with reason %q", which, reason)
-	require.Equal(t, gaveUpBefore, hubGaveUps(server), "the hub gave up on the %s refusal", which)
+	require.Equal(t, 1, read, "the hub did not read exactly one %s refusal with reason %q", which, reason)
+	require.Zero(t, hubGaveUpsIn(server.Log()[before:]), "the hub gave up on the %s refusal", which)
 }
 
 // requireHoldsNothing requires that, within half a second, the replica holds no request: none

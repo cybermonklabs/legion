@@ -39,15 +39,11 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 	// wait unless the decision ends first. The control can also release the verifier early.
 	blockingFor := func(wait time.Duration, released context.Context) Deps {
 		return Deps{ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
-			done := ctx.Done()
-			if released != nil {
-				verifying, cancel := context.WithCancel(ctx)
-				defer cancel()
-				stop := context.AfterFunc(released, cancel)
-				defer stop()
-				done = verifying.Done()
-			}
-			testwait.Within(done, wait)
+			verifying, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(released, cancel)
+			defer stop()
+			testwait.Within(verifying.Done(), wait)
 			if err := ctx.Err(); err != nil {
 				return identity.Caller{}, err
 			}
@@ -73,7 +69,7 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 		t.Parallel()
 		keys := testnats.NewCalloutKeys(t)
 		_, url := startDebugCalloutServer(t, keys)
-		startService(t, url, keys, blockingFor(100*time.Millisecond, nil), Decide)
+		startService(t, url, keys, blockingFor(100*time.Millisecond, context.Background()), Decide)
 		err, took := connectService(t, url)
 		require.NoError(t, err, "a connection decided in 100 ms was not admitted (%s)", took)
 	})
@@ -82,7 +78,7 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 		t.Parallel()
 		keys := testnats.NewCalloutKeys(t)
 		server, url := startDebugCalloutServer(t, keys)
-		startService(t, url, keys, blockingFor(3*time.Second, nil), Decide)
+		startService(t, url, keys, blockingFor(3*time.Second, context.Background()), Decide)
 		before := len(server.Log())
 		err, took := connectService(t, url)
 		require.ErrorIs(t, err, nats.ErrAuthorization,

@@ -42,9 +42,8 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideF
 	return service
 }
 
-// replicaOption sets one of a test replica's own settings (replicaSettings), in place of the
-// package variables a test once wrote while other tests' replicas read them: each replica reads
-// its own, so the tests that tune one run beside each other.
+// replicaOption sets one of a test replica's own settings (replicaSettings). Each replica reads
+// only its own, so the tests that tune one run beside each other.
 type replicaOption func(*replicaSettings)
 
 // withReplica is s with the deployed settings (deployed) and options applied over them, in order.
@@ -362,9 +361,8 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 
 	_, err := connectSession(t, url, first, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization)
-	testwait.Until(t, "the first unsealed refusal reported at error", func() (string, bool) {
-		lines := log.Lines("unsealed=1")
-		return lines, strings.Contains(lines, "level=ERROR")
+	testwait.Next(t, "the first unsealed refusal reported at error", log.Stream(), func(line string) bool {
+		return strings.Contains(line, "unsealed=1") && strings.Contains(line, "level=ERROR")
 	})
 	hold.arm()
 	refused := connectSessionInBackground(t, url, late)
@@ -448,7 +446,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		}}
 	}
 	stopped := startService(t, url, keys, deps(&stoppedDecided), Decide)
-	healthy := startService(t, url, keys, deps(&healthyDecided), Decide)
+	startService(t, url, keys, deps(&healthyDecided), Decide)
 
 	for _, s := range sessions[:10] {
 		nc, err := connectSession(t, url, s, nil)
@@ -469,7 +467,6 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 
 	t.Run("control: the sole replica receives but does not answer", func(t *testing.T) {
 		t.Parallel()
-		healthy.Close()
 		_, url := startQuickCalloutServer(t, keys)
 		hung, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 		require.NoError(t, err)

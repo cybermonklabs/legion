@@ -304,7 +304,8 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 	// service's own connection with theirs, and a client that comes back before the service has
 	// resubscribed is refused until it does, so the service redials at once where they wait a
 	// second, and then backs off, capped at 2 s, while the hub stays away or refuses it, as a hub
-	// does whose auth_callout does not list it yet (internal/bus).
+	// does whose auth_callout does not list it yet (internal/bus). A test's replica alone takes
+	// WithRedialWait (replicaSettings.redialWait), so no deployment sets it.
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))

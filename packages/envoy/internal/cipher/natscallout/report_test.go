@@ -47,6 +47,12 @@ func (h countingHandler) WithGroup(name string) slog.Handler {
 	return countingHandler{Handler: h.Handler.WithGroup(name), inFlight: h.inFlight, most: h.most}
 }
 
+func (t *tally) count(key string) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.counts[key]
+}
+
 // A stalled log must hold only the reporter's write. The test waits for that write to stall
 // before making fifty more refused connections. Each client must hear the refusal promptly,
 // and the hub must read the replica's answer. Waiting for the tally to count all fifty proves
@@ -68,9 +74,7 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	}
 	refusals := service.answer.refusals
 	testwait.Until(t, "all fifty refusals in the tally while the log is stalled", func() (int64, bool) {
-		refusals.mu.Lock()
-		defer refusals.mu.Unlock()
-		count := refusals.counts[labelNoCredential]
+		count := refusals.count(labelNoCredential)
 		return count, count == moreRefusals
 	})
 	require.LessOrEqual(t, handler.most.Load(), int32(1), "more than the reporter's one record was logged at once on the stalled log")
@@ -99,7 +103,7 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 			}
 		}()
 		testwait.Until(t, fmt.Sprintf("drop %d in the metric with the log stalled", attempt), func() (int, bool) {
-			drops := pastBoundsDrops(t, registry)
+			drops := droppedFor(t, registry, dropPastBounds)
 			return drops, drops == attempt
 		})
 		if attempt == 1 {
@@ -140,7 +144,7 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	})
 	hold.release()
 	testwait.Returns(t, "the replica to close and count the drops", service.Close)
-	require.Contains(t, scrape(t, registry), `broker_nats_callout_dropped_total{reason="pending_limit"} 2`, "the drops since the last tick never reached the metric")
+	require.Contains(t, scrape(t, registry), `broker_nats_callout_dropped_total{reason="`+dropLabels[dropPendingLimit]+`"} 2`, "the drops since the last tick never reached the metric")
 }
 
 // Each label keeps its own first detail until the next line: a broker-side cause counted after

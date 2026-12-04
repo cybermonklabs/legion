@@ -95,12 +95,10 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 		Metrics: NewMetrics(registry),
 		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 			asked.Add(1)
-			select {
-			case <-fake.After(introspectionTime):
-				return introspect(ctx, token)
-			case <-ctx.Done():
-				return oauthwire.Introspection{}, ctx.Err()
+			if err := fake.Sleep(ctx, introspectionTime); err != nil {
+				return oauthwire.Introspection{}, err
 			}
+			return introspect(ctx, token)
 		},
 	}
 	service := startTuned(t, url, keys, deps, Decide, replicaSlots(1))
@@ -153,6 +151,19 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	t.Fatalf("scrape did not contain broker_nats_callout_seconds_sum:\n%s", text)
 }
 
+// holdingDecision holds the decision for holder's token until release, even if its budget ends.
+func holdingDecision(holder *session) (decide decideFunc, entered <-chan struct{}, release func()) {
+	signal, gate := make(chan struct{}), make(chan struct{})
+	decide = func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if req.Token == holder.token {
+			close(signal)
+			<-gate
+		}
+		return Decide(ctx, deps, services, req)
+	}
+	return decide, signal, sync.OnceFunc(func() { close(gate) })
+}
+
 // A waiting request is refused when its budget ends, even if the holder ignores cancellation.
 // The entry signal proves the slot is held, and the waiting count and both armed deadlines prove
 // the waiter has arrived before the clock moves. The client error alone could be the hub's own
@@ -165,15 +176,8 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	deps := Deps{Clock: fake, Introspect: introspector(holder, waiter)}
-	entered, gate := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
-	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Token == holder.token {
-			close(entered)
-			<-gate
-		}
-		return Decide(ctx, deps, services, req)
-	}, replicaSlots(1))
+	decide, entered, release := holdingDecision(holder)
+	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
 	t.Cleanup(release)
 
 	held := connectSessionInBackground(t, url, holder)
@@ -223,15 +227,8 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 			return introspect(ctx, token)
 		},
 	}
-	entered, gate := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
-	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Token == holder.token {
-			close(entered)
-			<-gate
-		}
-		return Decide(ctx, deps, services, req)
-	}, replicaSlots(1))
+	decide, entered, release := holdingDecision(holder)
+	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
 	t.Cleanup(release)
 
 	held := connectSessionInBackground(t, url, holder)
@@ -248,10 +245,7 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 		n := refusedFor(t, registry, labelBudget)
 		// The metric updates first. Wait for the tally too, so the holder's later budget
 		// refusal cannot take the first detail in the report.
-		tally := service.answer.refusals
-		tally.mu.Lock()
-		counted := tally.counts[labelBudget]
-		tally.mu.Unlock()
+		counted := service.answer.refusals.count(labelBudget)
 		return n, n == 1 && (counted == 1 || strings.Contains(log.String(), "budget="))
 	})
 	release()
@@ -282,19 +276,12 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 		Log:        slog.New(slog.NewTextHandler(log, nil)),
 		Metrics:    NewMetrics(registry),
 	}
-	holding, gate := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
-	service := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Token == holder.token {
-			close(holding)
-			<-gate
-		}
-		return Decide(ctx, deps, services, req)
-	}, replicaSlots(1), replicaWaitingBound(2))
+	decide, entered, release := holdingDecision(holder)
+	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
 	t.Cleanup(release)
 
 	held := connectSessionInBackground(t, url, holder)
-	testwait.Receive(t, "holder entered the decision slot", holding)
+	testwait.Receive(t, "holder entered the decision slot", entered)
 	results := make(chan []error, 1)
 	go func() {
 		errs, _ := connectAll(t, url, waiters)
@@ -362,20 +349,17 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 	const dropLine = "dropped authorization requests"
 	countLines := func() int { return strings.Count(log.String(), dropLine) }
 	countHeld := func() int64 {
-		tally := service.answer.dropped
-		tally.mu.Lock()
-		defer tally.mu.Unlock()
-		return tally.counts["past_bounds"]
+		return service.answer.dropped.count(dropLabels[dropPastBounds])
 	}
 	first := connectSessionInBackground(t, url, dropped)
 	testwait.Until(t, "first drop counted and logged", func() ([2]int, bool) {
-		drops, lines := pastBoundsDrops(t, registry), countLines()
+		drops, lines := droppedFor(t, registry, dropPastBounds), countLines()
 		return [2]int{drops, lines}, drops == 1 && lines == 1
 	})
 	require.Contains(t, log.Lines(dropLine), "past_bounds=1")
 	second := connectSessionInBackground(t, url, dropped)
 	testwait.Until(t, "second drop counted and held for the next report", func() ([2]int64, bool) {
-		drops, held := pastBoundsDrops(t, registry), countHeld()
+		drops, held := droppedFor(t, registry, dropPastBounds), countHeld()
 		return [2]int64{int64(drops), held}, drops == 2 && held == 1
 	})
 	for _, result := range []<-chan error{first, second} {
@@ -416,14 +400,6 @@ func connectSessionInBackground(t *testing.T, url string, s *session) <-chan err
 	return result
 }
 
-// pastBoundsDrops reads the drop counter for requests the replica received past both bounds.
-func pastBoundsDrops(t *testing.T, registry *metrics.Registry) int {
-	t.Helper()
-	return countedFor(t, registry, func(line string) bool {
-		return strings.HasPrefix(line, `broker_nats_callout_dropped_total{reason="past_bounds"} `)
-	})
-}
-
 // deliveryHold is one replica's delivery hold (replicaHoldDelivery): made before the replica and
 // handed to it, so a hold reaches no other replica. Until the test arms it every delivery passes;
 // once armed, each delivery of a request reports on entered and waits there, before the request's
@@ -433,15 +409,13 @@ func pastBoundsDrops(t *testing.T, registry *metrics.Registry) int {
 // included.
 type deliveryHold struct {
 	armed   atomic.Bool
-	entered <-chan struct{}
-	reached chan<- struct{}
+	entered chan struct{}
 	gate    chan struct{}
 	once    sync.Once
 }
 
 func newDeliveryHold() *deliveryHold {
-	reached := make(chan struct{}, 64)
-	return &deliveryHold{entered: reached, reached: reached, gate: make(chan struct{})}
+	return &deliveryHold{entered: make(chan struct{}, 64), gate: make(chan struct{})}
 }
 
 // arm holds every delivery from now on, until release.
@@ -463,7 +437,7 @@ func (h *deliveryHold) hold() {
 	select {
 	case <-h.gate:
 		return
-	case h.reached <- struct{}{}:
+	case h.entered <- struct{}{}:
 	}
 	<-h.gate
 }
@@ -545,10 +519,7 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	holdOneProbe(t, url, probes, closing.sub, hold)
 
 	server.Stop(t)
-	testwait.Until(t, "both replicas reconnecting", func() ([2]nats.Status, bool) {
-		states := [2]nats.Status{closing.conn.Status(), staying.conn.Status()}
-		return states, states[0] == nats.RECONNECTING && states[1] == nats.RECONNECTING
-	})
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
 	closed := make(chan struct{})
 	go func() {
 		closing.Close()
@@ -561,26 +532,13 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	require.False(t, valid, "the closing replica drained its subscription while reconnecting instead of unsubscribing")
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	testwait.Until(t, "the closing replica reconnected", func() (nats.Status, bool) {
-		state := closing.conn.Status()
-		return state, state == nats.CONNECTED
-	})
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
 	require.NoError(t, closing.conn.FlushWithContext(testwait.Context(t)))
 	require.False(t, closing.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
 	hold.release()
 	testwait.Receive(t, "the released request entered its decision", deciding)
 
-	for _, s := range sessions {
-		var err error
-		var took time.Duration
-		testwait.Returns(t, s.id+"'s admission after the hub returned", func() {
-			began := time.Now()
-			_, err = connectSession(t, url, s, nil)
-			took = time.Since(began)
-		})
-		require.NoError(t, err, "%s was refused after the hub returned: the closing replica took its request", s.id)
-		require.Less(t, took, time.Second, "%s waited %s to be admitted", s.id, took)
-	}
+	requireEachAdmittedWithin(t, url, sessions, time.Second, "after the hub returned", "the closing replica took its request")
 	release()
 	testwait.Receive(t, "the closing replica's Close to return", closed)
 }
@@ -602,15 +560,8 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	probes := sessionsNamed(t, "ses_probe", 20)
 	sessions := sessionsNamed(t, "ses_after", 20)
 	deps := Deps{Introspect: introspector(append(append(probes, sessions...), long)...)}
-	deciding, gate := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
-	closing := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-		if req.Token == long.token {
-			close(deciding)
-			<-gate
-		}
-		return Decide(ctx, deps, services, req)
-	}, replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
+	decide, deciding, release := holdingDecision(long)
+	closing := startTuned(t, url, keys, deps, decide, replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
 	t.Cleanup(hold.release)
 	t.Cleanup(release)
 	// The closing replica is the only one in the group yet, so it takes this request.
@@ -631,16 +582,10 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 		return draining, draining
 	})
 	server.Stop(t)
-	testwait.Until(t, "both replicas reconnecting", func() ([2]nats.Status, bool) {
-		states := [2]nats.Status{closing.conn.Status(), staying.conn.Status()}
-		return states, states[0] == nats.RECONNECTING && states[1] == nats.RECONNECTING
-	})
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	testwait.Until(t, "the closing replica reconnected", func() (nats.Status, bool) {
-		state := closing.conn.Status()
-		return state, state == nats.CONNECTED
-	})
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
 	require.NoError(t, closing.conn.FlushWithContext(testwait.Context(t)))
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
@@ -648,23 +593,40 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 		return valid, !valid
 	})
 
+	requireEachAdmittedWithin(t, url, sessions, time.Second, "after the drain ended", "the hub routed its request to the closing replica")
+	awaitStatus(t, "the closing connection to close while its first decision is held", nats.CLOSED, closing.conn)
+	release()
+	testwait.Receive(t, "the closing replica's Close to return", closed)
+}
+
+// awaitStatus waits until every connection reports want.
+func awaitStatus(t *testing.T, what string, want nats.Status, conns ...*nats.Conn) {
+	t.Helper()
+	states := make([]nats.Status, len(conns))
+	testwait.Until(t, what, func() ([]nats.Status, bool) {
+		all := true
+		for i, conn := range conns {
+			states[i] = conn.Status()
+			all = all && states[i] == want
+		}
+		return states, all
+	})
+}
+
+// requireEachAdmittedWithin connects the sessions in order and checks each admission's duration.
+func requireEachAdmittedWithin(t *testing.T, url string, sessions []*session, bound time.Duration, when, why string) {
+	t.Helper()
 	for _, s := range sessions {
 		var err error
 		var took time.Duration
-		testwait.Returns(t, s.id+"'s admission after the drain ended", func() {
+		testwait.Returns(t, s.id+"'s admission "+when, func() {
 			began := time.Now()
 			_, err = connectSession(t, url, s, nil)
 			took = time.Since(began)
 		})
-		require.NoError(t, err, "%s was refused after the drain ended: the hub routed its request to the closing replica", s.id)
-		require.Less(t, took, time.Second, "%s waited %s to be admitted", s.id, took)
+		require.NoError(t, err, "%s was refused %s: %s", s.id, when, why)
+		require.Less(t, took, bound, "%s waited %s to be admitted", s.id, took)
 	}
-	testwait.Until(t, "the closing connection to close while its first decision is held", func() (nats.Status, bool) {
-		state := closing.conn.Status()
-		return state, state == nats.CLOSED
-	})
-	release()
-	testwait.Receive(t, "the closing replica's Close to return", closed)
 }
 
 // holdOneProbe connects one client at a time until the hub routes one to the closing replica.
@@ -725,10 +687,7 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	testwait.Receive(t, "the request held in delivery", hold.entered)
 
 	server.Stop(t)
-	testwait.Until(t, "the replica reconnecting", func() (nats.Status, bool) {
-		state := service.conn.Status()
-		return state, state == nats.RECONNECTING
-	})
+	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, service.conn)
 	closed := make(chan int32, 1)
 	go func() {
 		service.Close()
@@ -848,9 +807,7 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	go connect()
 	go connect()
 	testwait.Until(t, "both requests past the pending limit counted", func() (int, bool) {
-		drops := countedFor(t, registry, func(line string) bool {
-			return strings.HasPrefix(line, `broker_nats_callout_dropped_total{reason="pending_limit"} `)
-		})
+		drops := droppedFor(t, registry, dropPendingLimit)
 		return drops, drops == 2
 	})
 	hold.release()

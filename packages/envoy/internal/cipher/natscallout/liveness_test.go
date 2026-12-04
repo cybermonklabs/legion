@@ -45,8 +45,8 @@ func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	keys := testnats.NewCalloutKeys(t)
-	_, idleURL := testnats.StartWithCalloutServer(t, keys)
-	_, stalledURL := testnats.StartWithCalloutServer(t, keys)
+	idleURL := testnats.StartWithCallout(t, keys)
+	stalledURL := testnats.StartWithCallout(t, keys)
 	idle := startTuned(t, idleURL, keys, Deps{Clock: fake}, Decide, replicaLiveness(tick, bound))
 
 	entered, release := make(chan struct{}), make(chan struct{})

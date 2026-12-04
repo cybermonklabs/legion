@@ -49,28 +49,12 @@ func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 		prompt bool
 	}{{"prompt", true}, {"default", false}} {
 		t.Run(row.name, func(t *testing.T) {
-			opts := options(newCallbackLines(slog.Default(), "prompt-redial-test"), "prompt-redial-test", []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil)
-			settings := connectOpts{promptReconnect: row.prompt}.connectionSettings(nats.Name("prompt-redial-test"))
-			if err := settings(&opts); err != nil {
-				t.Fatalf("apply the settings: %v", err)
-			}
+			opts := appliedRedialSettings(t, connectOpts{promptReconnect: row.prompt}, row.prompt)
 			if !row.prompt {
-				if opts.CustomReconnectDelayCB != nil || opts.ReconnectWait != time.Second {
-					t.Fatalf("a connection without WithPromptReconnect waits %s with a custom delay set %t, want 1s and none",
-						opts.ReconnectWait, opts.CustomReconnectDelayCB != nil)
-				}
 				return
 			}
-			if opts.CustomReconnectDelayCB == nil {
-				t.Fatal("WithPromptReconnect set no redial waits")
-			}
 			for pass := 1; pass <= 12; pass++ {
-				wait := opts.CustomReconnectDelayCB(pass)
-				low := promptRedialWait(pass, func(int64) int64 { return 0 })
-				top := promptRedialWait(pass, func(n int64) int64 { return n - 1 })
-				if wait < low || wait > top {
-					t.Errorf("pass %d waits %s, outside [%s, %s]", pass, wait, low, top)
-				}
+				requireDrawnRedialWait(t, pass, opts.CustomReconnectDelayCB(pass))
 			}
 		})
 	}
@@ -95,20 +79,9 @@ func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 		{"ignore the option without prompt reconnect", []DialOption{WithRedialWait(take)}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			opts := options(newCallbackLines(slog.Default(), "prompt-redial-test"), "prompt-redial-test", []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil)
-			settings := parseConnectOptions(row.dial).connectionSettings(nats.Name("prompt-redial-test"))
-			if err := settings(&opts); err != nil {
-				t.Fatalf("apply the settings: %v", err)
-			}
+			opts := appliedRedialSettings(t, parseConnectOptions(row.dial), row.prompt)
 			if !row.prompt {
-				if opts.CustomReconnectDelayCB != nil || opts.ReconnectWait != time.Second {
-					t.Fatalf("a connection without WithPromptReconnect waits %s with a custom delay set %t, want 1s and none",
-						opts.ReconnectWait, opts.CustomReconnectDelayCB != nil)
-				}
 				return
-			}
-			if opts.CustomReconnectDelayCB == nil {
-				t.Fatal("WithPromptReconnect set no redial waits")
 			}
 			for pass := 1; pass <= 12; pass++ {
 				before := calls
@@ -120,12 +93,40 @@ func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 					}
 					wait = drawnWait
 				}
-				low := promptRedialWait(pass, func(int64) int64 { return 0 })
-				top := promptRedialWait(pass, func(n int64) int64 { return n - 1 })
-				if wait < low || wait > top {
-					t.Errorf("pass %d drew %s, outside [%s, %s]", pass, wait, low, top)
-				}
+				requireDrawnRedialWait(t, pass, wait)
 			}
 		})
+	}
+}
+
+// appliedRedialSettings is a connection's options with settings applied over the bus's own, and
+// fails the test unless they hold a redial callback exactly when prompt is set, and otherwise
+// keep the second every other connection waits.
+func appliedRedialSettings(t *testing.T, settings connectOpts, prompt bool) nats.Options {
+	t.Helper()
+	const name = "prompt-redial-test"
+	opts := options(newCallbackLines(slog.Default(), name), name, []string{"nats://127.0.0.1:4222"}, connectCallbacks{}, nil)
+	if err := settings.connectionSettings(nats.Name(name))(&opts); err != nil {
+		t.Fatalf("apply the settings: %v", err)
+	}
+	if !prompt {
+		if opts.CustomReconnectDelayCB != nil || opts.ReconnectWait != time.Second {
+			t.Fatalf("a connection without WithPromptReconnect waits %s with a custom delay set %t, want 1s and none",
+				opts.ReconnectWait, opts.CustomReconnectDelayCB != nil)
+		}
+	} else if opts.CustomReconnectDelayCB == nil {
+		t.Fatal("WithPromptReconnect set no redial waits")
+	}
+	return opts
+}
+
+// requireDrawnRedialWait fails the test unless wait lies inside the range promptRedialWait draws
+// pass's wait from.
+func requireDrawnRedialWait(t *testing.T, pass int, wait time.Duration) {
+	t.Helper()
+	low := promptRedialWait(pass, func(int64) int64 { return 0 })
+	top := promptRedialWait(pass, func(n int64) int64 { return n - 1 })
+	if wait < low || wait > top {
+		t.Errorf("pass %d drew %s, outside [%s, %s]", pass, wait, low, top)
 	}
 }

@@ -95,9 +95,9 @@ type connectOpts struct {
 
 // connectionSettings is what every connection of a client applies after envoy's own options
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
-// WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
-// WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
+// take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
+// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {

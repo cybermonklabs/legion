@@ -114,6 +114,8 @@ func promptRedialWait(pass int, draw func(n int64) int64) time.Duration {
 }
 
 // promptRedial is the nats.Option WithPromptReconnect adds to every connection of a client.
+// It draws each wait with promptRedialWait. When take (WithRedialWait) is set, it hands take
+// the pass and the drawn wait and waits what take returns.
 func promptRedial(take func(pass int, wait time.Duration) time.Duration) nats.Option {
 	return func(o *nats.Options) error {
 		o.CustomReconnectDelayCB = func(pass int) time.Duration {

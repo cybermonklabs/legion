@@ -303,8 +303,10 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 		// refused it twice in a row (reconnectingSession). The server admits every client while first
 		// runs, so it refuses none before its restart. The restart, after first has closed, puts the
 		// server's authorization timeout at controlHubTimeout (restartQuickCalloutServer), and no
-		// service runs after it. The clients retry without a wait or jitter, so the two refusals
-		// each take the hub's timeout. The control waits until every client closes without a service.
+		// service runs after it. The clients retry every 10 ms without jitter so they do not spin
+		// against the relay during the restart and interfere with tests running beside this one
+		// that hold 500 ms bounds. The two refusals each take the hub's timeout; the control waits
+		// until every client closes without a service.
 		// A closed nats.go connection never reconnects, even once a service comes back.
 		keys := testnats.NewCalloutKeys(t)
 		server, url := testnats.StartWithCalloutServer(t, keys)
@@ -316,7 +318,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 		first := startService(t, url, keys, Deps{Introspect: introspector(controls...)}, Decide)
 		conns := make([]*nats.Conn, control)
 		for index, s := range controls {
-			nc, err := reconnectingSession(t, url, s, true, nil, nats.ReconnectWait(0), nats.ReconnectJitter(0, 0))
+			nc, err := reconnectingSession(t, url, s, true, nil, nats.ReconnectWait(10*time.Millisecond), nats.ReconnectJitter(0, 0))
 			require.NoError(t, err)
 			conns[index] = nc
 		}
@@ -554,14 +556,7 @@ func hubReadRefusals(server *testnats.Server, reason string) int {
 
 // hubReadRefusalsIn is hubReadRefusals over log, a part of a server's log.
 func hubReadRefusalsIn(log, reason string) int {
-	prefix := hubReadLine + reason
-	count := 0
-	for line := range strings.Lines(log) {
-		if strings.HasPrefix(line, prefix) {
-			count++
-		}
-	}
-	return count
+	return linesWithPrefix(log, hubReadLine+reason)
 }
 
 // hubGaveUps is how many requests server's log says it gave up on (hubGaveUp), which a debug hub
@@ -571,6 +566,11 @@ func hubGaveUps(server *testnats.Server) int { return hubGaveUpsIn(server.Log())
 // hubGaveUpsIn is hubGaveUps over log, a part of a server's log.
 func hubGaveUpsIn(log string) int {
 	const prefix = "[DBG] Authorization callout response " + hubGaveUp + " on account "
+	return linesWithPrefix(log, prefix)
+}
+
+// linesWithPrefix counts log lines that begin with prefix.
+func linesWithPrefix(log, prefix string) int {
 	count := 0
 	for line := range strings.Lines(log) {
 		if strings.HasPrefix(line, prefix) {
@@ -584,7 +584,11 @@ func hubGaveUpsIn(log string) int {
 // reaches Server.Log: without it a test that reads the server's log for one reads nothing,
 // whatever the service does.
 func debugCalloutConfig(keys testnats.CalloutKeys) string {
-	return testnats.CalloutConfig(keys) + "\ndebug: true\n"
+	return withDebug(testnats.CalloutConfig(keys))
+}
+
+func withDebug(config string) string {
+	return config + "\ndebug: true\n"
 }
 
 // startDebugCalloutServer is testnats.StartWithCalloutServer with the server's debug log on: the
@@ -610,7 +614,7 @@ func startQuickCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats
 func startQuickDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
-	server.Restart(t, quickCalloutConfig(t, keys)+"\ndebug: true\n")
+	server.Restart(t, withDebug(quickCalloutConfig(t, keys)))
 	requireQuickCalloutTimeout(t, server)
 	return server, url
 }
@@ -686,6 +690,15 @@ func refusedFor(t *testing.T, registry *metrics.Registry, label string) int {
 	t.Helper()
 	return countedFor(t, registry, func(line string) bool {
 		return strings.HasPrefix(line, "broker_nats_callout_decisions_total{") && strings.Contains(line, `outcome="refused",reason="`+label+`"}`)
+	})
+}
+
+// droppedFor is how many requests registry counts dropped under the given drop reason.
+func droppedFor(t *testing.T, registry *metrics.Registry, reason int) int {
+	t.Helper()
+	prefix := `broker_nats_callout_dropped_total{reason="` + dropLabels[reason] + `"} `
+	return countedFor(t, registry, func(line string) bool {
+		return strings.HasPrefix(line, prefix)
 	})
 }
 
@@ -770,7 +783,7 @@ func readStorm(t *testing.T, server *testnats.Server, registry *metrics.Registry
 		recorded := recordedFor(t, registry)
 		return recorded, recorded >= len(errs)-storm.failed
 	})
-	storm.pastBound, storm.gaveUp = refusedFor(t, registry, labelWaitingBound), strings.Count(server.Log(), hubGaveUp)
+	storm.pastBound, storm.gaveUp = refusedFor(t, registry, labelWaitingBound), hubGaveUps(server)
 	t.Logf("%d requests: %d admitted, %d past the waiting bound, %d failed otherwise (%v), the slowest client back after %s; the hub gave up on %d",
 		len(errs), storm.admitted, storm.pastBound, storm.failed, storm.other, storm.slowest, storm.gaveUp)
 	return storm

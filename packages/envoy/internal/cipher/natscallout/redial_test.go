@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -78,9 +77,6 @@ func (r *redialRecorder) since(mark int) []redialPass {
 // the test ends, without waiting for it to connect: here the hub refuses it.
 func startRefused(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, options ...replicaOption) *Service {
 	t.Helper()
-	if deps.Log == nil {
-		deps.Log = slog.New(slog.DiscardHandler)
-	}
 	service, err := Start(t.Context(), serviceSettings(t, url, keys).withReplica(options...), deps)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
@@ -209,10 +205,7 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 		return status, status != nats.CONNECTED
 	})
 	link.Restore()
-	testwait.Until(t, "the replica reconnecting after its link was restored", func() (nats.Status, bool) {
-		status := service.conn.Status()
-		return status, status == nats.CONNECTED
-	})
+	awaitStatus(t, "the replica reconnecting after its link was restored", nats.CONNECTED, service.conn)
 	passes := recorder.since(mark)
 	require.NotEmpty(t, passes, "no backoff wait was recorded for the new outage")
 	first := passes[0]

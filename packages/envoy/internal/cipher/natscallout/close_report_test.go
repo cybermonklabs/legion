@@ -32,20 +32,35 @@ func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 		line, count                 string
+		quickHub                    bool
+		counted                     func(*testing.T, *metrics.Registry) int
 	}{
 		// Connections holding no credential, each refused in a decision slot.
-		"refusals": {maxWaiting, maxRefusing, "refused NATS connections", "no_credential=2"},
+		"refusals": {
+			waitingBound: maxWaiting, refusingBound: maxRefusing,
+			line: "refused NATS connections", count: "no_credential=2",
+			counted: func(t *testing.T, registry *metrics.Registry) int {
+				t.Helper()
+				return refusedFor(t, registry, labelNoCredential)
+			},
+		},
 		// Requests past both bounds, each dropped unanswered.
-		"drops": {0, 0, "dropped authorization requests", "past_bounds=2"},
+		"drops": {
+			line: "dropped authorization requests", count: "past_bounds=2", quickHub: true,
+			counted: func(t *testing.T, registry *metrics.Registry) int {
+				t.Helper()
+				return droppedFor(t, registry, dropPastBounds)
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
 			var url string
-			if name == "drops" {
+			if row.quickHub {
 				_, url = startQuickCalloutServer(t, keys)
 			} else {
-				_, url = testnats.StartWithCalloutServer(t, keys)
+				url = testnats.StartWithCallout(t, keys)
 			}
 			log := &logtest.Buffer{}
 			registry := metrics.New()
@@ -65,19 +80,11 @@ func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 			}
 
 			results := [3]<-chan error{connect()}
-			testwait.Until(t, "the first report line", func() (string, bool) {
-				lines := log.Lines(row.line)
-				return lines, lines != ""
-			})
+			logtest.AwaitLogged(t, log, "the first report line", row.line)
 			for i := 1; i < len(results); i++ {
 				results[i] = connect()
 				testwait.Until(t, "the request counted before sending another or closing", func() (int, bool) {
-					n := 0
-					if name == "drops" {
-						n = pastBoundsDrops(t, registry)
-					} else {
-						n = refusedFor(t, registry, labelNoCredential)
-					}
+					n := row.counted(t, registry)
 					return n, n == i+1
 				})
 			}
