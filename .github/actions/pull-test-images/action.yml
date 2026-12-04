@@ -3,8 +3,9 @@ description: >-
   Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
   if Docker loses its connection while pulling a missing image. The action reads the same
   Go image constants as the tests. It also pulls any extra images the job lists.
-  The action retries the same pull once only if Docker reports EOF or a connection reset
-  on a GET to ghcr.io. It logs the first error and warns before it retries.
+  The action retries the same pull once if a GET to ghcr.io ends with EOF or a connection reset.
+  For a ghcr.io image, it also retries once if Docker reports HTTP 503 (Service Unavailable).
+  It logs the first error and warns before it retries.
   Any other pull error or a failed retry stops the action without pulling more images.
 inputs:
   consts:
@@ -44,6 +45,8 @@ runs:
         # The "Error response from daemon:" form can include a nested token GET.
         ghcr_disconnect='^Get "https://ghcr\.io/v2/[^"]*": EOF$'
         ghcr_disconnect+='|^Error response from daemon: (.*: )?Get "https://ghcr\.io/[^"]*": (EOF|(read tcp [^"]+: )?(read: )?connection reset by peer)$'
+        # Docker can report HTTP 503 with or without the manifest URL.
+        ghcr_503='^(Error response from daemon: Get "https://ghcr\.io/v2/[^"]+/manifests/[^/"]+": )?received unexpected HTTP status: 503 Service Unavailable$'
         for image in "${images[@]}"; do
           for attempt in 1 2; do
             status=0
@@ -55,10 +58,16 @@ runs:
             if (( status == 0 )); then
               break
             fi
-            if (( attempt == 2 )) || ! grep -Eq "$ghcr_disconnect" "$pull_stderr"; then
-              printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
-              exit "$status"
+            if (( attempt == 1 )); then
+              if grep -Eq "$ghcr_disconnect" "$pull_stderr"; then
+                printf '%s\n' '::warning::The GET to ghcr.io failed with EOF or a connection reset. Retrying the same image once.'
+                continue
+              elif [[ "$image" == ghcr.io/* ]] && grep -Eq "$ghcr_503" "$pull_stderr"; then
+                printf '%s\n' '::warning::Docker reported HTTP 503 from ghcr.io. Retrying the same image once.'
+                continue
+              fi
             fi
-            printf '%s\n' '::warning::The GET to ghcr.io failed with EOF or a connection reset. Retrying the same image once.'
+            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
+            exit "$status"
           done
         done
