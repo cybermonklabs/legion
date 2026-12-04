@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
+import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import {
   ControllerP0Captured,
