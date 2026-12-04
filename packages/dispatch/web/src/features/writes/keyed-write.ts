@@ -19,12 +19,14 @@ import {
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
-  EXPIRED_RETRY_WORDS,
+  expiredRetryNote,
   notConfirmedRowText,
+  notConfirmedText,
   notSentRowText,
-  SAME_KEY_RETRY_WORDS,
+  notSentSendNote,
+  SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
-  STOPPED_WRITE_WORDS,
+  sameKeyRetryNote,
 } from "./write-words";
 
 /**
@@ -48,30 +50,6 @@ export const KEYED_SEND_ATTEMPT_MS = 15_000;
  *  something else meanwhile. */
 export const FIRST_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
-
-/**
- * What a Retry under a write's own key promises, and where that promise ends: Dispatch keeps a key
- * `IDEMPOTENCY_KEY_TTL_MS` from its first request, so a Retry later than that is a new write to
- * Dispatch, which may make it a second time. `made` is what the write does once it lands
- * (`delivered`, `saved`).
- */
-export function sameKeyRetryNote(made: string): string {
-  const { after, before, between } = SAME_KEY_RETRY_WORDS;
-  return `${before}${made}${between}${made}${after}`;
-}
-
-/**
- * What a Retry promises once Dispatch has forgotten the write's key: the key has reached the
- * `IDEMPOTENCY_KEY_TTL_MS` Dispatch keeps one for, so Dispatch holds nothing under it and a Retry
- * is a new write, done a second time if the first one landed. `made` is what the write does once
- * it lands (`delivered`, `saved`). The words say "or more" because `keyExpired` turns true at the
- * lifetime itself, not past it: at exactly that hour the key is spent and "more than" would say
- * something the code does not.
- */
-export function expiredRetryNote(made: string): string {
-  const { after, before } = EXPIRED_RETRY_WORDS;
-  return `${before}${made}${after}`;
-}
 
 /**
  * Whether Dispatch has forgotten `key` by `now`: the key was minted `IDEMPOTENCY_KEY_TTL_MS` ago
@@ -127,14 +105,14 @@ export class SendStoppedError extends Error {
 /** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`) before
  *  any request of it went out under its key (`refusalFrom`, `carried === null`), which the page
  *  does not make again on its own: the reader may no longer mean it. Nothing of it reached
- *  Dispatch, so it says it was not sent (`STOPPED_SEND_WORDS.interrupted`). One a reload
+ *  Dispatch, so it says it was not sent, in a message's words (`notSentSendNote`). One a reload
  *  interrupted after its request went out may have landed, and comes back as a plain
  *  `SendStoppedError` instead, or `SendExpiredError` once its key is spent. It stopped as a
  *  stopped write does, so it offers what a stopped write offers - a Retry under the same key, and
  *  Discard. */
 export class SendInterruptedError extends SendStoppedError {
   constructor() {
-    super(`${STOPPED_SEND_WORDS.interrupted} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`);
+    super(notSentSendNote(SEND_KIND_WORDS.message));
     this.name = "SendInterruptedError";
   }
 }
@@ -254,8 +232,7 @@ export type StoppedControl =
  * these instead.
  */
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const { after, before, between } = STOPPED_WRITE_WORDS;
-  const unconfirmed = `${before}${what}${between}${made}${after}`;
+  const unconfirmed = notConfirmedText(what, made);
   if ("anew" in control) {
     return `${unconfirmed} ${control.anew}`;
   }

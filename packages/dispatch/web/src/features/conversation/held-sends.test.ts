@@ -21,6 +21,7 @@ import {
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
   SendExpiredError,
+  SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
@@ -981,6 +982,201 @@ function heldTurn(held: HeldSend, sends: Pick<SessionSends, "discard" | "retry" 
     createElement(QueryClientProvider, { client }, createElement(PendingSendTurn, { held, sends }))
   );
 }
+
+/** What a message's send says once it ended without Dispatch's verdict after its request went
+ *  out - the reader stopped it, or a reload interrupted it then: Dispatch has not confirmed it, it
+ *  may have been delivered, and what its Retry does. */
+const MESSAGE_NOT_CONFIRMED =
+  "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+  "If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +
+  "Retry is a new write, and it can be delivered twice.";
+
+/** Answers every message to a session with `answer`, each attempt telling its request before
+ *  anything goes out, as `api.createAgentMessage` does, so the store knows its key carried one;
+ *  `keys` are the keys the attempts went under, in order. */
+function messagesAnswered(answer: () => Promise<Message>) {
+  const keys: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (sessionID, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      keys.push(bounds.key);
+      return answer();
+    }
+  );
+  return { createAgentMessage, keys };
+}
+
+/** Dispatch down: an answer that is no verdict, so the send is tried again under its key. */
+const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+
+/** No answer at all: the request is out, and the page goes before Dispatch answers it. */
+const unanswered = () => Promise.withResolvers<Message>().promise;
+
+/** Moves the fake clock past a send's deadline in half-second steps, so each retry it waits out
+ *  goes out on its way. */
+async function pastTheDeadline(): Promise<void> {
+  for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
+    jest.advanceTimersByTime(500);
+    await settle();
+  }
+}
+
+// A message past its deadline is still Dispatch's to decide and still tried under its key: its
+// turn says so and offers Stop trying, never Retry. Once the reader stops it there it may have
+// been delivered, and the turn says Dispatch has not confirmed it and what its Retry does.
+test("unknown outcome: a message past its deadline says on its turn that it is still sending, and once stopped that Dispatch has not confirmed it", async () => {
+  await onFakeClock(async () => {
+    const { createAgentMessage } = messagesAnswered(down);
+    const { held } = heldOf();
+    const sends = { discard: () => {}, retry: () => {}, stop: () => void held.stop(agentKey) };
+    try {
+      held.send(agentKey, agentSend);
+      await pastTheDeadline();
+      const late = held.get(agentKey);
+      expect(stoppable(late)).toBe(true);
+      const turn = heldTurn(late as HeldSend, sends);
+      try {
+        expect(turn.getByRole("status").textContent).toBe(
+          "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once."
+        );
+        expect(turn.queryByRole("button", { name: "Retry" })).toBeNull();
+        act(() => turn.getByRole("button", { name: "Stop trying" }).click());
+      } finally {
+        turn.unmount();
+      }
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      const stopped = heldTurn(held.get(agentKey) as HeldSend, sends);
+      try {
+        expect(stopped.getByTestId("agent-send-error").textContent).toBe(MESSAGE_NOT_CONFIRMED);
+        expect(stopped.getByRole("button", { name: "Retry" })).toBeTruthy();
+      } finally {
+        stopped.unmount();
+      }
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+// Stopped, the message may have been delivered: it is refused as stopped, in words that say so,
+// and its Retry asks Dispatch again under the key its request went out under - the one the send
+// records - which Dispatch answers with what that first request did.
+test("unknown outcome: a message the reader stopped is not confirmed, and its Retry goes under the key it went out under", async () => {
+  await onFakeClock(async () => {
+    let answer: () => Promise<Message> = down;
+    const { createAgentMessage, keys } = messagesAnswered(() => answer());
+    const { held } = heldOf();
+    try {
+      held.send(agentKey, agentSend);
+      await pastTheDeadline();
+      expect(held.stop(agentKey)).toBe(true);
+      jest.advanceTimersByTime(60_000);
+      await settle();
+      const stopped = held.get(agentKey);
+      const refusal = stopped?.status === "refused" ? stopped.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal?.message).toBe(MESSAGE_NOT_CONFIRMED);
+
+      answer = () => Promise.resolve(sentMessage);
+      const tried = keys.length;
+      retryHeld(held, agentKey);
+      await settle();
+      expect(keys.length).toBe(tried + 1);
+      expect(stopped?.request.sendKey).toBe(agentSend.sendKey);
+      expect(new Set(keys)).toEqual(new Set([agentSend.sendKey]));
+      expect(held.get(agentKey)).toBeUndefined();
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+// A reload that interrupted a message after its request went out leaves it as unknown as one the
+// reader stopped: pressed longer ago than a page makes one again on its own, it comes back
+// refused as stopped, in the same words - never as not sent - and its Retry goes under its key.
+test("unknown outcome: a message a reload interrupted after its request went out is not confirmed, and its Retry keeps its key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    let answer: () => Promise<Message> = unanswered;
+    const { createAgentMessage, keys } = messagesAnswered(() => answer());
+    try {
+      heldOf(tab).held.send(agentKey, agentSend);
+      await settle();
+      expect(tab.kept("send-1")).toMatchObject({ carried: "POST", sent: true });
+      pressedLongAgo(tab, "send-1");
+
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      const resumed = held.get(agentKey);
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+      expect(refusal?.message).toBe(MESSAGE_NOT_CONFIRMED);
+      expect(keys).toEqual(["send-1"]);
+
+      answer = () => Promise.resolve(sentMessage);
+      retryHeld(held, agentKey);
+      await settle();
+      expect(resumed?.request.sendKey).toBe("send-1");
+      expect(keys).toEqual(["send-1", "send-1"]);
+      expect(held.get(agentKey)).toBeUndefined();
+    } finally {
+      createAgentMessage.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// A message waiting its turn behind another to the same session has sent nothing when a reload
+// comes. Pressed longer ago than a page makes one again on its own, it alone comes back not sent,
+// in a message's words and with what its Retry does, on its turn too; nothing of it went out.
+test("nothing went out: a message a reload interrupted while it waited its turn says it was not sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const { createAgentMessage, keys } = messagesAnswered(unanswered);
+    const waitingKey: MutationKey = ["agent-live", "planner-session"];
+    const waiting: SentRequest = {
+      ...agentSend,
+      draft: { body: "And then this", replacement: "" },
+      sendKey: "send-waiting",
+    };
+    const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
+    try {
+      const before = heldOf(tab).held;
+      before.send(agentKey, agentSend);
+      before.send(waitingKey, waiting);
+      await settle();
+      expect(before.get(waitingKey)?.status).toBe("waiting");
+      expect(tab.kept("send-waiting")).toMatchObject({ carried: null, sent: false });
+      pressedLongAgo(tab, "send-1");
+      pressedLongAgo(tab, "send-waiting");
+
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      const resumed = held.get(waitingKey);
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendInterruptedError);
+      const notSent =
+        "Not sent: this page was closed before your message went out. Retry sends it again. If " +
+        "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, " +
+        "a Retry is a new write, and it can be delivered twice.";
+      expect(refusal?.message).toBe(notSent);
+      const turn = heldTurn(resumed as HeldSend, sends);
+      try {
+        expect(turn.getByTestId("agent-send-error").textContent).toBe(notSent);
+      } finally {
+        turn.unmount();
+      }
+      expect(keys).toEqual(["send-1"]);
+    } finally {
+      createAgentMessage.mockRestore();
+      tab.close();
+    }
+  });
+});
 
 // W51. A message the person's sign-out in another tab holds says so on its pending turn, and its
 // trying goes on once that tab's hold lifts.

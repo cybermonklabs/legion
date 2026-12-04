@@ -96,7 +96,7 @@ import {
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS } from "../writes/write-words";
+import { KEY_HOURS, notSentSendNote, SEND_KIND_WORDS } from "../writes/write-words";
 import {
   carriedIdsOf,
   type FollowedBlocks,
@@ -214,20 +214,36 @@ function draftRefusal(
   return undefined;
 }
 
-/** What the composer shows for `refusal`: the host's own words, where it has some about the mark
- *  this send names - the margin's, when the server refused the send for a mark it cannot see and
- *  the margin could not write that mark again - else the words of a refusal written for the
- *  reader (the server's missing anchor, a send they stopped, a text past a bound Dispatch holds
- *  it to, a text holding a decision block), else the page's wording around what went wrong
- *  (`COMPOSER_WORDS.refused`). */
+/** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
+ *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
+ *  of a comment among them. */
+function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+  return request.edit === undefined &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
+    ? "message"
+    : "comment";
+}
+
+/** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
+ *  where it has some about the mark this send names - the margin's, when the server refused the
+ *  send for a mark it cannot see and the margin could not write that mark again - else, for a send
+ *  a reload interrupted before any request of it went out, that it was not sent, in the words of
+ *  what it is (`sendKind`), since the refusal's own words are a message's; else the words of a
+ *  refusal written for the reader (the server's missing anchor, a send they stopped, a text past
+ *  a bound Dispatch holds it to, a text holding a decision block), else the page's wording around
+ *  what went wrong (`COMPOSER_WORDS.refused`). */
 function refusalMessage(
   refusal: Error,
+  request: SentRequest,
   anchor: ComposerAnchor | undefined,
   anchorRefusal: AnchorRefusal | undefined
 ): string {
   const anchorMissing = isAnchorMissing(refusal);
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
+  }
+  if (refusal instanceof SendInterruptedError) {
+    return notSentSendNote(SEND_KIND_WORDS[sendKind(request)]);
   }
   return anchorMissing ||
     refusal instanceof SendStoppedError ||
@@ -280,8 +296,9 @@ type OneOrMany = { readonly many: string; readonly one: string };
  * - `refused`: a send Dispatch refused, by its code, and `other` for any other code, a failure to
  *   reach Dispatch and a send it did not answer in time, each saying the words are kept;
  * - `stopped`: a send that ended without Dispatch's verdict - the reader stopped it
- *   (`unconfirmed`), a reload ended it (`interrupted`), each around how many hours Dispatch keeps
- *   a write's key (`KEY_HOURS`), its key is spent (`expired`), or the reader carried it to another
+ *   (`unconfirmed`, around how many hours Dispatch keeps a write's key, `KEY_HOURS`), a reload
+ *   ended it before any request of it went out (`interrupted`, by whether it is a comment or a
+ *   message, `sendKind`), its key is spent (`expired`), or the reader carried it to another
  *   address (`moved`, around where it went, in `addressWords`);
  * - `upload`: a file uploading into the draft that the reader stopped, as `stopped` says a send,
  *   its `unconfirmed` around those hours too, one Dispatch refused by its code, and `other` for
@@ -323,7 +340,7 @@ export interface OutlineAnswers {
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
     readonly expired: string;
-    readonly interrupted: { readonly after: string; readonly before: string };
+    readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly moved: { readonly after: string; readonly before: string };
     readonly unconfirmed: { readonly after: string; readonly before: string };
   };
@@ -352,21 +369,24 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
-/** What the issue page's box says of `refusal` in its host's words (`OutlineAnswers`): a send
- *  that ended without Dispatch's verdict by how it ended, a refusal by its code, and one sentence
- *  for every other end - never Dispatch's own words. A sentence that names how many hours
- *  Dispatch keeps a write's key is joined around them (`KEY_HOURS`), as `moved` is around where
- *  the send went. */
-function outlineRefusalMessage(refusal: Error, answers: OutlineAnswers): string {
+/** What the issue page's box says of `refusal`, which ended the send `request`, in its host's
+ *  words (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
+ *  reload interrupted before any request of it went out by what it is (`sendKind`) - a refusal by
+ *  its code, and one sentence for every other end - never Dispatch's own words. A sentence that
+ *  names how many hours Dispatch keeps a write's key is joined around them (`KEY_HOURS`), as
+ *  `moved` is around where the send went. */
+function outlineRefusalMessage(
+  refusal: Error,
+  request: SentRequest,
+  answers: OutlineAnswers
+): string {
   if (refusal instanceof SendMovedError) {
     const { after, before } = answers.stopped.moved;
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
-  if (refusal instanceof SendInterruptedError) {
-    const { after, before } = answers.stopped.interrupted;
-    return `${before}${KEY_HOURS}${after}`;
-  }
+  if (refusal instanceof SendInterruptedError)
+    return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {
     const { after, before } = answers.stopped.unconfirmed;
     return `${before}${KEY_HOURS}${after}`;
@@ -1834,15 +1854,15 @@ export function MentionComposer({
           {outlineReason}
         </p>
       )}
-      {refusal === undefined ? null : (
+      {refusal === undefined || held === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {outlined ? (
             <OutlineRefusal
               message={
                 statementTwice ??
                 (answers === undefined
-                  ? refusalMessage(refusal, anchor, anchorRefusal)
-                  : outlineRefusalMessage(refusal, answers))
+                  ? refusalMessage(refusal, held, anchor, anchorRefusal)
+                  : outlineRefusalMessage(refusal, held, answers))
               }
               onRetry={retry}
               retryLabel={outline.retry}
@@ -1850,7 +1870,7 @@ export function MentionComposer({
             />
           ) : (
             <QueryError
-              message={refusalMessage(refusal, anchor, anchorRefusal)}
+              message={refusalMessage(refusal, held, anchor, anchorRefusal)}
               onRetry={retry}
               retrying={sending}
             />

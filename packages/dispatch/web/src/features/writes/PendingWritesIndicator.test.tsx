@@ -12,15 +12,11 @@ import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import {
-  expiredRetryNote,
-  FIRST_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  sameKeyRetryNote,
-} from "./keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 /** One write the indicator shows, labelled `label`, its attempt `write`, which makes a request of
  *  `method`. */
@@ -1272,7 +1268,7 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
 
 /** The words every same-key Retry ends with, of a write that does `made` once it lands. */
 const sameKeyRetry = (made: string) =>
-  `Retry asks again under the same key, so it is ${made} at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be ${made} twice.`;
+  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
 
 // A write the reader stopped may have landed: its row says that Dispatch has not confirmed it and
 // what it may have been, in the write's own word for what it does once it lands, never that it

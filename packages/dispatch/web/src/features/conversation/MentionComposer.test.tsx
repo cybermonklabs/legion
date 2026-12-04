@@ -9,6 +9,11 @@ import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import {
+  endAsAReload,
+  newQueryClient,
+  signedInAsReader,
+} from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -49,6 +54,7 @@ import {
   SendExpiredError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
@@ -151,6 +157,10 @@ interface ComposerOptions {
   /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
+  /** The page's query client, where a row signs it in and takes up what the tab kept, as the
+   *  app's shell does (`signedInAsReader`); a client of the composer's own, signed in as nobody,
+   *  otherwise. */
+  queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   /** The host's copy of the post `replyTo` answers, as its read holds it now. */
   replyParent?: ReplyParent;
@@ -171,9 +181,11 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
 /** Renders the composer, and hands back `rerender` for a host that changes its props on the live
  *  instance - an Agents row's owner and seed when the reader picks an issue. */
 function renderComposer(options: ComposerOptions = {}) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  const queryClient =
+    options.queryClient ??
+    new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
   const composer = (props: ComposerOptions) => (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
@@ -3810,6 +3822,46 @@ test("a stopped send the reader comes back to a day later says its key has run o
     realClock();
     view.unmount();
     createAgentMessage.mockRestore();
+  }
+});
+
+// A comment a reload interrupted before any request of it went out never reached Dispatch: the
+// stubbed route never tells the page a request went out (`WriteBounds.sent`) and never answers.
+// Pressed longer ago than a page makes it again on its own, the page the reload loads draws it
+// refused, and a comment's composer says the comment was not sent and what its Retry does, in a
+// comment's words and never a message's, with Retry and Discard draft.
+test("nothing went out: a comment a reload interrupted before its request went out says the comment was not sent", async () => {
+  const createComment = spyOn(api, "createComment").mockImplementation(
+    () => new Promise<Comment>(() => {})
+  );
+  const mutationKey: MutationKey = ["conversation-composer", "CORE-1"];
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const before = renderComposer({ mutationKey, queryClient: signedInAsReader(newQueryClient()) });
+  let unmountAfter = () => {};
+  try {
+    await user.type(screen.getByLabelText("Comment"), "Agreed");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await jump(KEPT_SEND_RESUME_MS + 1);
+    endAsAReload(() => before.view.unmount());
+    const after = renderComposer({ mutationKey, queryClient: signedInAsReader(newQueryClient()) });
+    unmountAfter = () => after.view.unmount();
+    await tick(0);
+    expect(
+      screen.getByText(
+        "Not sent: this page was closed before your comment went out. Retry sends it again. If " +
+          "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 " +
+          "hours, a Retry is a new write, and it can be posted twice."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/your message/)).toBeNull();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("Agreed");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
+  } finally {
+    realClock();
+    unmountAfter();
+    createComment.mockRestore();
   }
 });
 

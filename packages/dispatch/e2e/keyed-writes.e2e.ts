@@ -2,7 +2,7 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
-import { expiredRetryNote } from "../web/src/features/writes/keyed-write";
+import { expiredRetryNote } from "../web/src/features/writes/write-words";
 import {
   baseUrl,
   createAsk,
@@ -259,7 +259,9 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     const spent = attempts.length;
     await runClockUntil(
       page,
-      expect(indicator).toContainText(`Not saved: ${issue.key} set to todo`)
+      expect(indicator).toContainText(
+        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
+      )
     );
 
     await expect(indicator).toContainText(expiredRetryNote("saved"));

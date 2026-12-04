@@ -36,7 +36,7 @@ function lapse(client: QueryClient): void {
 
 /** The words every same-key Retry ends with, of a write that does `made` once it lands. */
 const sameKeyRetry = (made: string) =>
-  `Retry asks again under the same key, so it is ${made} at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be ${made} twice.`;
+  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
 
 /** A write of alice's kept in the tab under `key`, pressed longer ago than a page makes one again
  *  on its own: labelled `label`, doing `made` once it lands, its key having carried `carried` -

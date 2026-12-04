@@ -79,8 +79,8 @@ function refreshRecipients(client: QueryClient, sessions: readonly string[]): vo
  * orders: Dispatch answers as soon as it has made the broadcast, delivers behind that answer and
  * finishes every delivery itself, so two broadcasts can reach one agent in either order. A made
  * broadcast stays in the strip, sent, until the page lets it go (`clearSent`); a failed one until
- * Retry, Restore draft or - for one a reload interrupted too long ago - Discard takes it, since
- * its row is the only copy of a message Send cleared from the composer.
+ * Retry, Restore draft or - for one that ended without Dispatch's verdict - Discard takes it,
+ * since its row is the only copy of a message Send cleared from the composer.
  */
 const broadcastSend = defineWriteKind<Broadcast>({
   keepsMade: true,

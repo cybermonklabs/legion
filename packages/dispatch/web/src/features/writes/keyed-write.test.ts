@@ -261,10 +261,9 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
       "issue again sends it as a new create.",
     "a Retry of a POST":
-      "Dispatch has not confirmed your reply: it may have been posted. Retry asks again under " +
-      "the same key, so it is posted at most once if you retry within 24 hours of the first " +
-      "try. After that Dispatch no longer knows the key: a Retry is a new write and may be " +
-      "posted twice.",
+      "Dispatch has not confirmed your reply: it may have been posted. Retry sends it again. If " +
+      "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, " +
+      "a Retry is a new write, and it can be posted twice.",
     "a Retry of a PUT":
       "Dispatch has not confirmed the snooze: it may have been saved. A Retry sends the same " +
       "change again, which is the same however often it is made.",
@@ -273,13 +272,13 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "change again, which is the same however often it is made.",
     "a named control":
       "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
-      "retries it. Retry asks again under the same key, so it is stored at most once if you " +
-      "retry within 24 hours of the first try. After that Dispatch no longer knows the key: a " +
-      "Retry is a new write and may be stored twice.",
+      "retries it. Retry sends it again. If you retry within 24 hours of the first try, " +
+      "Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be " +
+      "stored twice.",
     "a Retry under a key that ran out":
-      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. Its key is 24 " +
-      "hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be " +
-      "saved a second time if the first one was.",
+      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. The first try " +
+      "is 24 hours old or more, so a Retry is a new write. It can be saved a second time if the " +
+      "first try was.",
   });
   // The shell's indicator ends a stopped write's line with the Retry's promise alone.
   expect({
@@ -288,13 +287,12 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
     "a write whose key ran out": retryNote(true, new SendExpiredError(), "saved"),
   }).toEqual({
     "a write under its key":
-      "Retry asks again under the same key, so it is posted at most once if you retry within " +
-      "24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new " +
-      "write and may be posted twice.",
+      "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it " +
+      "only once. After 24 hours, a Retry is a new write, and it can be posted twice.",
     "a write that sends no key":
       "A Retry sends the same change again, which is the same however often it is made.",
     "a write whose key ran out":
-      "Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, " +
-      "which can be saved a second time if the first one was.",
+      "The first try is 24 hours old or more, so a Retry is a new write. It can be saved a " +
+      "second time if the first try was.",
   });
 });
