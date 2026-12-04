@@ -29,7 +29,8 @@
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
-# CI_IMAGES_MANIFEST_HEAD seam.
+# CI_IMAGES_MANIFEST_HEAD seam, and its rule 11 through its CI_IMAGES_ATTESTATION_VERIFY seam,
+# set to the stand-in gh above.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
 # CI runs it in ci.yaml's test job.
@@ -581,18 +582,25 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
 # refuses a built row answered that way. recipe_sha256 reads both paths from the repository
 # root, which is where every reader of a row runs, so the hash is taken there, and it is the
 # gate's own function rather than a second copy of the rule.
+# The attestation of that image by main's publisher, which the gate's rule 11 asks the stand-in
+# gh for, through CI_IMAGES_ATTESTATION_VERIFY, before rule 10 reads the row: `attested` holds
+# one `<subject>\t<certificate identity>` line per built row, naming the publisher on main, which
+# is the signer rule 11 holds every built row the package holds to.
+publisher = "https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main"
 os.chdir(repository)
-with open(f"{state}/labels", "w") as labels:
+with open(f"{state}/labels", "w") as labels, open(f"{state}/attested", "w") as attested:
     for row in rows:
         if "built" in row:
             recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
             labels.write(f"{row['digest']}\t{recipe}\n")
+            attested.write(f"oci://{registry}@{row['digest']}\t{publisher}\n")
 print(held_back["tag"])
 PY
 )
 
 set +e
-out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CRANE_STATE="$state" "$gate_script" package 2>&1)
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CI_IMAGES_ATTESTATION_VERIFY="$work/bin/gh" \
+  CRANE_STATE="$state" "$gate_script" package 2>&1)
 status=$?
 set -e
 check "the gate fails before the copy" "$(is "$status" 1)"
@@ -607,7 +615,8 @@ check "the copy runs" "$(is "$status" 0)"
 check "and copies that one row" "$(contains "$out" "copied $REGISTRY:$held_back ")"
 
 set +e
-out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CRANE_STATE="$state" "$gate_script" package 2>&1)
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" CI_IMAGES_ATTESTATION_VERIFY="$work/bin/gh" \
+  CRANE_STATE="$state" "$gate_script" package 2>&1)
 status=$?
 set -e
 check "the gate passes after the copy" "$(is "$status" 0)"

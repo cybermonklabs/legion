@@ -17,12 +17,19 @@
 # legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
 # answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
 # digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# So the two checks that read ghcr.io are driven by a case, and nothing is pulled. Rule 11, the
+# third read of the package mode, asks GitHub whether main's publisher attested each `built`
+# row's image, through CI_IMAGES_ATTESTATION_VERIFY: when that variable is set, the check runs
+# the command it names in place of `gh`, with gh's own `attestation verify` arguments. This
+# harness exports it as `verify.sh` below, which answers from a state of attestations and logs
+# every call it is given, so no case reaches GitHub either.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
-# files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
-# mode that owns its refusal, and one case holds each mode to its own half — the tree mode runs
-# the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
+# files of the tree, and `package` runs the three that read the network: the two that read
+# ghcr.io, and rule 11's read of GitHub's attestations through that verifier. Each case runs
+# under the mode that owns its refusal, and one case holds each mode to its own half — the tree
+# mode runs the stand-ins for the network never, and the package mode passes a tree the tree
+# mode refuses.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it in ci.yaml's test job.
@@ -90,6 +97,101 @@ printf '%s\n' "$1" >> "${SPY_LOG:?}"
 echo 200
 SH
 chmod +x "$spy_script"
+
+# The stand-in for rule 11's verifier, gh attestation verify, which the harness exports as
+# CI_IMAGES_ATTESTATION_VERIFY below. It first holds its caller to gh's shape: exactly ten
+# arguments, `attestation verify`, a subject in the package and `--repo cybermonklabs/legion`;
+# any other call it refuses loudly, with exit 2, so a call of the wrong shape is never read as an
+# image with no attestation. $VERIFY_ATTESTED is its state, one
+# `<subject>\t<certificate identity>` line per attestation GitHub holds, and every call it is
+# given is appended, one line each, to $VERIFY_CALLS. It exits 0 only where the state holds the
+# subject asked about with the `--cert-identity` asked for, and the call also asks for
+# `--source-ref refs/heads/main` and `--deny-self-hosted-runners`. Otherwise it exits 1 with what
+# gh 2.98.0 printed on stderr for that answer
+# (dispatch://INFRA-7836/artifact/gh-attestation-fixtures-md): a 404 where GitHub
+# holds no attestation of the image, and the issuer line where it holds one whose certificate
+# names another workflow or another ref, since gh names no identity there. VERIFY_RATE_LIMITED,
+# set, makes it answer gh's 403 of a rate limit instead, whatever the state holds.
+verify_script="$work/verify.sh"
+cat > "$verify_script" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${VERIFY_CALLS:?VERIFY_CALLS names the file this stand-in logs each call to}"
+call=$*
+wrong() {
+  echo "verify.sh: THIS TEST'S STAND-IN FOR gh attestation verify REFUSES ITS CALL: $1. It takes gh's ten arguments, attestation verify oci://ghcr.io/cybermonklabs/legion/ci@sha256:<64 hex> --repo cybermonklabs/legion and the three flags of the publisher's identity, and it was given: $call" >&2
+  exit 2
+}
+[ $# -eq 10 ] || wrong "it was given $# arguments, not ten"
+[ "$1 $2" = "attestation verify" ] || wrong "it starts with $1 $2, not attestation verify"
+subject=$3
+[[ $subject =~ ^oci://ghcr\.io/cybermonklabs/legion/ci@sha256:[a-f0-9]{64}$ ]] ||
+  wrong "its subject $subject is not oci://ghcr.io/cybermonklabs/legion/ci@sha256:<64 hex>"
+repo= identity= source_ref= deny=false
+shift 3
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --deny-self-hosted-runners) deny=true; shift; continue ;;
+    --repo | --cert-identity | --source-ref) [ $# -ge 2 ] || wrong "$1 has no value" ;;
+    *) wrong "it reads no argument $1" ;;
+  esac
+  case "$1" in
+    --repo) repo=$2 ;;
+    --cert-identity) identity=$2 ;;
+    --source-ref) source_ref=$2 ;;
+  esac
+  shift 2
+done
+[ "$repo" = cybermonklabs/legion ] || wrong "its --repo is ${repo:-missing}, not cybermonklabs/legion"
+state=${VERIFY_ATTESTED:?VERIFY_ATTESTED names the attestations this stand-in holds}
+[ -f "$state" ] || wrong "VERIFY_ATTESTED names $state, which is no file"
+api="https://api.github.com/repos/cybermonklabs/legion/attestations/${subject#*@}?per_page=30&predicate_type=https%3A%2F%2Fslsa.dev%2Fprovenance%2Fv1"
+if [ -n "${VERIFY_RATE_LIMITED:-}" ]; then
+  echo "Error: HTTP 403: API rate limit exceeded for installation ID <n>. If you reach out to GitHub Support for help, please include the request ID <id> and timestamp <time>. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) ($api)" >&2
+  exit 1
+fi
+if grep -qxF -- "$subject"$'\t'"$identity" "$state" && [ "$source_ref" = refs/heads/main ] && $deny; then
+  exit 0
+fi
+if awk -F'\t' -v subject="$subject" '$1 == subject { held = 1 } END { exit !held }' "$state"; then
+  printf '\n%s\n' 'Error: verifying with issuer "sigstore.dev"' >&2
+else
+  printf '\n%s\n' "Error: HTTP 404: Not Found ($api)" >&2
+fi
+exit 1
+SH
+chmod +x "$verify_script"
+
+# The identity of the one signer rule 11 accepts: the publisher, on main.
+PUBLISHER_IDENTITY=https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main
+
+# attest <state> <digest> [identity]: adds to that stand-in state an attestation of the
+# package's image at that digest, made by that identity, or by main's publisher where none is
+# given.
+attest() {
+  printf '%s\t%s\n' "oci://$REGISTRY@$2" "${3:-$PUBLISHER_IDENTITY}" >> "$1"
+}
+
+# main_publisher_call <digest>: the one call rule 11 makes of its verifier for a built row at
+# that digest, and the one pin-built makes of gh for the image it pins, written out whole here
+# rather than read from .github/scripts/ci_images.py, so a caller that drops, adds or changes an
+# argument differs from it.
+main_publisher_call() {
+  echo "attestation verify oci://ghcr.io/cybermonklabs/legion/ci@$1 --repo cybermonklabs/legion --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main --source-ref refs/heads/main --deny-self-hosted-runners"
+}
+
+# The state every case runs with, but the rule 11 cases, which each write their own: main's
+# publisher attested $BROWSER, the digest of the fixtures' built row, so a case of another rule
+# that holds that row in the package passes rule 11 and reaches the rule it is about. A case that
+# holds another built digest seeds that one too. Each run of the check empties the calls file
+# first, so what a case reads there is its own run's calls.
+attested="$work/attested"
+: > "$attested"
+attest "$attested" "$BROWSER"
+verify_calls="$work/verify-calls"
+: > "$verify_calls"
+export CI_IMAGES_ATTESTATION_VERIFY="$verify_script" VERIFY_ATTESTED="$attested" \
+  VERIFY_CALLS="$verify_calls"
 
 # fixture <name>: a tree that passes — the rows, the pins, and every file of CI's reach, each
 # naming a digest the rows hold. Echoes the fixture root. Each case names its own tree: two
@@ -276,14 +378,25 @@ YAML
 # `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
 # call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
 # LABELS the sha256 the image at a digest carries in its source label, and RECIPE_BASE the commit
-# of the fixture's own git history that the change is measured against.
+# of the fixture's own git history that the change is measured against. The verifier's
+# variables reach the check as the caller's environment holds them — VERIFY_ATTESTED, the
+# attestations the stand-in holds, VERIFY_RATE_LIMITED, and CI_IMAGES_ATTESTATION_VERIFY itself —
+# and the calls file is emptied first, so it holds this run's calls alone.
 run_check() {
   local mode=$1 root=$2
+  : > "$verify_calls"
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
     RECIPE_BASE="${RECIPE_BASE:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# row_line <root> <digest>: the line of that tree's .github/ci-images.yaml where the row holding
+# that digest starts, which is the line the check names that row by.
+row_line() {
+  awk -v digest="$2" '/^  - / { start = NR } $1 == "digest:" && $2 == digest { print start }' \
+    "$1/.github/ci-images.yaml"
 }
 
 # commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
@@ -375,6 +488,7 @@ const Image = "docker.io/pgvector/pgvector:pg17"
 YAML
 spy_log="$work/spy.log"
 : > "$spy_log"
+: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_LOG="$spy_log" \
   "$root/.github/scripts/check-ci-images.sh" tree 2>&1)
@@ -383,7 +497,9 @@ set -e
 check "the tree mode refuses the reference" "$(is "$status" 1)"
 check "naming the registry it found" "$(contains "$out" 'this string names docker.io/pgvector/pgvector')"
 check "and reads the package for no row" "$(is "$(wc -l < "$spy_log")" 0)"
+check "and asks GitHub for no attestation" "$(is "$(wc -l < "$verify_calls")" 0)"
 
+: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_LOG="$spy_log" \
   "$root/.github/scripts/check-ci-images.sh" package 2>&1)
@@ -472,6 +588,8 @@ browser_job "$root" "$BROWSER"
 run_check tree "$root"
 check "the tree mode exits 0" "$(is "$status" 0)"
 check "counts the built row with the rest" "$(contains "$out" 'holds 5 row(s);')"
+# Rule 11 is the package mode's: the tree mode asks GitHub nothing, even about a built row.
+check "and asks GitHub for no attestation of it" "$(is "$(wc -l < "$verify_calls")" 0)"
 LABELS="$BROWSER=$(recipe "$root")" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and reports it held like the others" \
@@ -600,7 +718,13 @@ base=$(commit_base "$root")
 cp "$work/browser-rollback-rows.yaml" "$root/.github/ci-images.yaml"
 browser_row "$root" "$older"
 echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
-RECIPE_BASE=$base LABELS="$older=$older_recipe" run_check package "$root"
+# Main's publisher attested the older image too, so rule 11 passes it and rule 10 is what
+# refuses the rollback: rule 11 runs first, and goes on to rule 10 only for a row it verified.
+rollback_attested="$work/built-label-recipe-rollback.attested"
+cp "$attested" "$rollback_attested"
+attest "$rollback_attested" "$older"
+VERIFY_ATTESTED=$rollback_attested RECIPE_BASE=$base LABELS="$older=$older_recipe" \
+  run_check package "$root"
 check "refuses the rollback" "$(is "$status" 1)"
 check "names the base pin that the recipe edit can retain" \
   "$(contains "$out" "A recipe edit can keep only the base pin $BROWSER.")"
@@ -704,6 +828,9 @@ assert len(named) == 1, named
 print(named[0]["run"])
 PY
 )
+# The step runs the check itself, so the verifier the harness exports reaches it, with the
+# default state that attests $BROWSER.
+: > "$verify_calls"
 set +e
 out=$(cd "$root" && CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" MIGRATION_BASE= \
   bash --noprofile --norc -eo pipefail -c "$step" 2>&1)
@@ -781,6 +908,230 @@ check "and says how to answer for the label" \
   "$(contains "$out" "Have it print that label after the status, or unset CI_IMAGES_MANIFEST_HEAD")"
 check "and holds the row to the recipe this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $(recipe "$root")")"
+
+echo "case: rule 11 — a built row main's publisher attested"
+# Rule 10's label is what whichever build made the image wrote into it, so it says which recipe
+# the bytes were built from and not who built them: a pull request's run can push an image whose
+# label carries this tree's recipe. The attestation is GitHub's word that main's publisher made
+# the image, so rule 11 asks gh for it, once for each built row the package holds, with the
+# publisher's identity on main and no self-hosted runner. Each rule 11 case holds its row in the
+# package (rule 9) with the tree's recipe in its label (rule 10), and writes its own state of
+# attestations, so rule 11 is the one rule that can refuse it.
+root=$(fixture attest-main-publisher)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+state="$work/attest-main-publisher.attested"
+attest "$state" "$BROWSER"
+VERIFY_ATTESTED=$state LABELS="$BROWSER=$(recipe "$root")" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the row it verified, at the end of its summary" \
+  "$(contains "$out" '0 built row(s) behind the recipe this change edits; 1 built row(s) verified against the main publisher$')"
+check "asking gh once, for the publisher's identity on main and no self-hosted runner" \
+  "$(is "$(cat "$verify_calls")" "$(main_publisher_call "$BROWSER")")"
+
+echo "case: rule 11 — a built row with no attestation"
+# What gh answers for an image nobody attested, and what it answered for the nats copy in the
+# package. One call and no second: the refusal is at once, never after a wait or a retry.
+root=$(fixture attest-none)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+state="$work/attest-none.attested"
+: > "$state"
+VERIFY_ATTESTED=$state LABELS="$BROWSER=$(recipe "$root")" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row's line, its image and the signer it wanted" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$BROWSER")${colon} $REGISTRY@$BROWSER (browser-60718293) has no attestation that GitHub verifies as made by $PUBLISHER_IDENTITY, with source ref refs/heads/main, on a GitHub-hosted runner, so nothing says main's publisher built it")"
+check "and what gh said" \
+  "$(contains "$out" "gh said: Error: HTTP 404: Not Found (https://api.github.com/repos/cybermonklabs/legion/attestations/$BROWSER?per_page=30")"
+check "and the tool that pins only an attested image" \
+  "$(contains "$out" "Move the row with .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile, which pins only an image that publisher attested.")"
+check "asking gh once, and not again" \
+  "$(is "$(cat "$verify_calls")" "$(main_publisher_call "$BROWSER")")"
+
+echo "case: rule 11 — a built row attested from a pull request's run"
+# The attestation the image the package's present pin names carries: browser-image.yaml signed
+# it on a pull request's merge ref, before only main's publisher signed. gh names no identity
+# when it refuses one, so its issuer line is all a refusal of the signer says.
+root=$(fixture attest-pull-request)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+state="$work/attest-pull-request.attested"
+attest "$state" "$BROWSER" \
+  https://github.com/cybermonklabs/legion/.github/workflows/browser-image.yaml@refs/pull/6470/merge
+VERIFY_ATTESTED=$state LABELS="$BROWSER=$(recipe "$root")" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and the signer it wanted" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$BROWSER")${colon} $REGISTRY@$BROWSER (browser-60718293) has no attestation that GitHub verifies as made by $PUBLISHER_IDENTITY")"
+check "and what gh said" "$(contains "$out" 'gh said: Error: verifying with issuer "sigstore.dev"')"
+
+echo "case: rule 11 — a built row attested by the publisher on another ref"
+# The publisher's own workflow, run from a ref that is not main, is not main's publisher.
+root=$(fixture attest-other-ref)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+state="$work/attest-other-ref.attested"
+attest "$state" "$BROWSER" \
+  https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/other
+VERIFY_ATTESTED=$state LABELS="$BROWSER=$(recipe "$root")" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and the signer it wanted" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$BROWSER")${colon} $REGISTRY@$BROWSER (browser-60718293) has no attestation that GitHub verifies as made by $PUBLISHER_IDENTITY")"
+check "and what gh said" "$(contains "$out" 'gh said: Error: verifying with issuer "sigstore.dev"')"
+
+echo "case: rule 11 — a verifier that cannot start, or a rate limit"
+# A read that did not happen says nothing of who built the image, so it is a refusal and never a
+# pass: a verifier that is not there, and a GitHub that answers with a rate limit, each refuse a
+# row the state attests.
+root=$(fixture attest-unread)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+state="$work/attest-unread.attested"
+attest "$state" "$BROWSER"
+no_verifier="$work/no-verifier-here"
+CI_IMAGES_ATTESTATION_VERIFY=$no_verifier VERIFY_ATTESTED=$state LABELS="$BROWSER=$published" \
+  run_check package "$root"
+check "a verifier that cannot start fails" "$(is "$status" 1)"
+check "naming the row, and the verifier that could not start" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$BROWSER")${colon} $REGISTRY@$BROWSER (browser-60718293) has no attestation .* the verifier $no_verifier could not start (")"
+VERIFY_RATE_LIMITED=1 VERIFY_ATTESTED=$state LABELS="$BROWSER=$published" run_check package "$root"
+check "a rate limit fails" "$(is "$status" 1)"
+check "naming what gh said" "$(contains "$out" 'gh said: Error: HTTP 403: API rate limit exceeded')"
+check "asking gh once, with no retry" "$(is "$(cat "$verify_calls")" "$(main_publisher_call "$BROWSER")")"
+
+echo "case: rule 11 — a change that edits the recipe"
+# Rule 10 admits the pin behind the recipe on a change that edits it, since only main publishes
+# the image of the new recipe. That pin is still an image the package holds and every job pinning
+# the row runs, so rule 11 holds it to main's publisher all the same.
+root=$(fixture attest-recipe-edited)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+state="$work/attest-recipe-edited.attested"
+: > "$state"
+VERIFY_ATTESTED=$state RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "an unattested pin behind the recipe fails" "$(is "$status" 1)"
+check "naming the row and the signer it wanted" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$BROWSER")${colon} $REGISTRY@$BROWSER (browser-60718293) has no attestation that GitHub verifies as made by $PUBLISHER_IDENTITY")"
+attest "$state" "$BROWSER"
+VERIFY_ATTESTED=$state RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the same pin, attested, passes" "$(is "$status" 0)"
+check "counted behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+check "and verified against the main publisher" \
+  "$(contains "$out" '1 built row(s) verified against the main publisher')"
+
+echo "case: rule 11 — every held built row"
+# Two built rows the package holds, one attested and one not, beside the rows it copies and a
+# built row it does not hold. Which digests rule 11 must ask about is read out of the fixture's
+# own .github/ci-images.yaml, and the digests it asked about out of the calls, and the two sets
+# are compared whole: a count would pass a run that asked twice about one row.
+root=$(fixture attest-every-held-row)
+first=sha256:4b5c6d7e8f90a1b24b5c6d7e8f90a1b24b5c6d7e8f90a1b24b5c6d7e8f90a1b2
+second=sha256:c6d7e8f90a1b2c3dc6d7e8f90a1b2c3dc6d7e8f90a1b2c3dc6d7e8f90a1b2c3d
+absent=sha256:e8f90a1b2c3d4e5fe8f90a1b2c3d4e5fe8f90a1b2c3d4e5fe8f90a1b2c3d4e5f
+browser_row "$root" "$first"
+browser_row "$root" "$second"
+browser_row "$root" "$absent"
+published=$(recipe "$root")
+state="$work/attest-every-held-row.attested"
+attest "$state" "$first"
+VERIFY_ATTESTED=$state MISSING=$absent LABELS="$first=$published $second=$published" \
+  run_check package "$root"
+row_digests=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 MISSING=$absent python3 -c '
+import os
+
+import yaml
+
+missing = os.environ["MISSING"].split()
+for row in yaml.safe_load(open(".github/ci-images.yaml"))["images"]:
+    held_built = "built" in row and row["digest"] not in missing
+    print("held-built" if held_built else "other", row["digest"])
+')
+held_built=$(awk '$1 == "held-built" { print $2 }' <<<"$row_digests" | sort -u)
+asked=$(awk '{ sub(/^oci:\/\/ghcr\.io\/cybermonklabs\/legion\/ci@/, "", $3); print $3 }' "$verify_calls" | sort -u)
+check "the fixture's file holds two built rows the package holds" \
+  "$(is "$held_built" "$(printf '%s\n' "$first" "$second" | sort)")"
+check "asks gh about every built row the package holds, and no other" "$(is "$asked" "$held_built")"
+asked_other=false
+for digest in $(awk '$1 == "other" { print $2 }' <<<"$row_digests"); do
+  if grep -qF -- "$digest" "$verify_calls"; then
+    asked_other=true
+  fi
+done
+check "nor about a row it copies, or a built row the package lacks" "$(is "$asked_other" false)"
+check "refuses the unattested row by its line and digest" \
+  "$(contains "$out" "^\.github/ci-images\.yaml${colon}$(row_line "$root" "$second")${colon} $REGISTRY@$second (browser-c6d7e8f9) has no attestation that GitHub verifies as made by $PUBLISHER_IDENTITY")"
+check "and not the attested one" \
+  "$(is "$(contains "$out" "$REGISTRY@$first ([^)]*) has no attestation")" false)"
+
+echo "case: rule 11 and pin-built ask gh the same question"
+# pin-built pins only an image main's publisher attested, and rule 11 refuses a pin of any other:
+# the two are one rule only while they ask gh one question. This case links the real
+# mirror-ci-images.sh into its fixture and runs its pin-built, with a stand-in crane whose recipe
+# tag names a new image that carries the tree's recipe, and with the logging stand-in as gh. Then
+# it runs the package mode over the tree pin-built wrote, with that same stand-in as its
+# verifier, and holds both calls to each other and to the call rule 11's first case writes out,
+# so the case fails if either caller drops or changes an argument.
+root=$(fixture attest-same-question)
+ln -s "$script_dir/mirror-ci-images.sh" "$root/.github/scripts/mirror-ci-images.sh"
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+pinned=sha256:a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
+state="$work/attest-same-question.attested"
+attest "$state" "$pinned"
+same_question_bin="$work/attest-same-question-bin"
+mkdir -p "$same_question_bin"
+ln -s "$verify_script" "$same_question_bin/gh"
+# The stand-in crane: CRANE_TAG is the recipe tag main's publisher writes, CRANE_DIGEST the
+# image it names, and CRANE_LABEL the recipe that image's config carries in its label. It
+# answers pin-built's two reads, `crane digest` of that tag and `crane config` of that image for
+# linux/amd64, and refuses any other call.
+cat > "$same_question_bin/crane" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+image="${CRANE_TAG:?}"
+image="${image%:*}@${CRANE_DIGEST:?}"
+case "$*" in
+  "digest $CRANE_TAG")
+    echo "$CRANE_DIGEST"
+    ;;
+  "config --platform linux/amd64 $image")
+    printf '{"architecture":"amd64","os":"linux","config":{"Labels":{"legion.browser-image.source-sha256":"%s"}}}\n' \
+      "${CRANE_LABEL:?}"
+    ;;
+  *)
+    echo "crane: this test's stand-in answers digest $CRANE_TAG and config --platform linux/amd64 $image, not $*" >&2
+    exit 1
+    ;;
+esac
+SH
+chmod +x "$same_question_bin/crane"
+: > "$verify_calls"
+set +e
+out=$(PATH="$same_question_bin:$PATH" GITHUB_REPOSITORY=cybermonklabs/legion VERIFY_ATTESTED=$state \
+  CRANE_TAG="$REGISTRY:browser-recipe-${published:0:12}" CRANE_DIGEST=$pinned CRANE_LABEL=$published \
+  "$root/.github/scripts/mirror-ci-images.sh" pin-built .github/docker/browser.Dockerfile 2>&1)
+status=$?
+set -e
+check "pin-built exits 0" "$(is "$status" 0)"
+check "and moves the row onto the attested image" \
+  "$(contains "$(cat "$root/.github/ci-images.yaml")" "^    digest: $pinned\$")"
+set +e
+out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$pinned=$published" \
+  CI_IMAGES_ATTESTATION_VERIFY="$verify_script" VERIFY_ATTESTED=$state \
+  "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "the package mode passes the row pin-built wrote" "$(is "$status" 0)"
+check "pin-built and rule 11 asked gh two questions in all" \
+  "$(is "$(grep -c '^attestation verify ' "$verify_calls")" 2)"
+check "the same question" "$(is "$(sed -n 1p "$verify_calls")" "$(sed -n 2p "$verify_calls")")"
+check "and the one rule 11's first case writes out" \
+  "$(is "$(sed -n 1p "$verify_calls")" "$(main_publisher_call "$pinned")")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
@@ -947,6 +1298,8 @@ MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
+check "and asks gh about no row the package does not hold" \
+  "$(is "$(contains "$(cat "$verify_calls")" "$GOLANG")" false)"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
@@ -1097,15 +1450,17 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 # "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
 # on, whenever the ci_images filter selects it, and there it reads ghcr.io itself. This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
-# (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
-# every run of this suite, which reaches no registry.
+# (CI_IMAGES_MANIFEST_HEAD and LABELS below), and against the stand-in verifier for GitHub's
+# attestations, so the mode's own reading of the rows is held in every run of this suite, which
+# reaches no registry and no GitHub.
 echo "case: the repository's own tree, in the package mode"
 
 # This tree's own `built` row carries the digest of an image this repository published, and
 # rule 10 holds that image's label to the recipe this tree holds. The row is read out of
 # .github/ci-images.yaml rather than written here, so a row that moves takes this case with
 # it, and the label the stand-in answers with is the hash the build stamps into what it
-# pushes: the row passes here for the reason it passes in CI.
+# pushes: the row passes here for the reason it passes in CI. The stand-in's state says main's
+# publisher attested that digest, which is what rule 11 asks of it in CI.
 repository=$(cd "$script_dir/../.." && pwd)
 built_digest=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import yaml
@@ -1113,14 +1468,19 @@ import yaml
 rows = yaml.safe_load(open(".github/ci-images.yaml"))["images"]
 print(next(row["digest"] for row in rows if "built" in row))
 ')
+repository_attested="$work/repository.attested"
+attest "$repository_attested" "$built_digest"
+: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$built_digest=$(recipe "$repository")" \
-  "$check_script" package 2>&1)
+  VERIFY_ATTESTED="$repository_attested" "$check_script" package 2>&1)
 status=$?
 set -e
 check "the real tree passes the package mode, with every row held" "$(is "$status" 0)"
 check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 check "and compared its built row" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+check "and verified it against the main publisher" \
+  "$(contains "$out" '1 built row(s) verified against the main publisher')"
 
 summary "check-ci-images.sh"
