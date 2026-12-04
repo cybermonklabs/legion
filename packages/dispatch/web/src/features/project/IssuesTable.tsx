@@ -358,6 +358,10 @@ export function IssuesTable({
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
+  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
+  // the table for a landing of the bar's hand-off (`MarkedList`'s `bar`, below), and where the
+  // press that answers a dialog the bar opened arms that hand-off (`armAtBar`, below).
+  const barRef = useRef<HTMLElement>(null);
   // The bar's hand-off (`useLastMarkedPlace`): the checkbox of the issue marked last while the
   // table lists it, drawing its row first where the window has not (`drawRow`, below), out of
   // sight or not. After a press that took that issue out of the view - off the list, or out of
@@ -377,6 +381,7 @@ export function IssuesTable({
   // row has gone.
   const leavingNow = useRef<((key: string) => boolean) | undefined>(undefined);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) =>
       model.layout.scrollRef.current
         ?.querySelector(`[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`)
@@ -408,9 +413,6 @@ export function IssuesTable({
     landAtPlace.land();
     return null;
   };
-  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): where the press that
-  // answers a dialog the bar opened arms the bar's hand-off (`armAtBar`, below).
-  const barRef = useRef<HTMLElement>(null);
   // A control of the table's head - a column filter, or the list it opened in a portal of its
   // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
   // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the
@@ -533,8 +535,8 @@ export function IssuesTable({
   // (`askMerge`). A press in a dialog is a press outside the group's heading line too, so the
   // confirm of a question the merge asked (`origin` "merge") arms the hand-off at those actions
   // as well, as the bar's questions arm it at the bar: the line's going, once the merge has moved
-  // the epic's last issue out, is the reader's doing, and the table's hand-off walks the focus on
-  // from where the Epic actions stood (`issues-table-rows.tsx`'s `EpicActions`).
+  // the epic's last issue out, is the reader's doing, and the table's hand-off hands the focus to
+  // the heading line now at that line's place (`issues-table-rows.tsx`'s `EpicActions`).
   const mergeActions = useRef<Element | null>(null);
   const askMerge = (from: string, into: string, actions: Element | null) => {
     mergeActions.current = actions;
@@ -601,12 +603,14 @@ export function IssuesTable({
   // focus on it, stays where it was. Everything else here needs the listing and waits for it.
   // The section is the table's frame: its toolbar, box and pager, which another table's
   // page-wide keys leave to it (`TABLE_FRAME_ATTRIBUTE`). From `sm` up its bottom padding is the
-  // room the selection bar takes at the foot of the screen: the bar's whole height and the 1rem
-  // under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes),
-  // and never less than 6rem, which it keeps with no bar or a one-line one, so the box under the
-  // bar ends above it and its last rows scroll clear of it however many lines the bar wraps onto.
-  // Below `sm` the bar stands under the header, and the section keeps no room at its end. The box
-  // takes the window less that padding (`components/table-layout.ts`).
+  // room the List's own selection bar takes at the foot of the screen: the bar's whole height and
+  // the 1rem under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
+  // publishes its band under by default, which its foot inset writes), and never less than 6rem,
+  // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
+  // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
+  // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
+  // bar stands under the header, and the section keeps no room at its end. The box takes the
+  // window less that padding (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
@@ -813,6 +817,16 @@ export function IssuesTable({
 
           <IssueTableSelection
             barRef={barRef}
+            // The selected issues' rows the table draws now, by TanStack's own row selection: a
+            // row its window has not drawn is in no page, so nothing in it can be pressed.
+            marked={() =>
+              table.getSelectedRowModel().flatRows.flatMap((row) => {
+                const drawn = model.layout.scrollRef.current?.querySelector(
+                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                );
+                return drawn === null || drawn === undefined ? [] : [drawn];
+              })
+            }
             returnFocus={returnFocus}
             table={table}
             epics={epics}
