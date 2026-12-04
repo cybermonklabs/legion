@@ -55,7 +55,6 @@
         "!tests/envoy-channel-reopen.test.ts",
         "!tests/envoy-channel-start-reopen.test.ts",
         "!tests/mod-link.test.ts",
-        "!tests/mod.test.ts",
         "!tests/open-asks-hook.test.ts",
         "!tests/process-exit.test.ts"
       ],

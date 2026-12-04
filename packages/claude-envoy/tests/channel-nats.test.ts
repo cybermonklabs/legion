@@ -637,6 +637,8 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dials += 1
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
   }
+  /** The wait between two dials, which ends only when the row ends it. */
+  const redial = Promise.withResolvers<void>()
   const failure = dialChannelNats(
     {
       natsUrls: ["nats://nats.test:4222"],
@@ -649,15 +651,15 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dial,
     stopping.signal,
     { firstDelayMs: 200, maxDelayMs: 200, budgetMs: Number.POSITIVE_INFINITY },
+    { delay: () => redial.promise },
   ).then(
     () => "dialled",
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   expect(await failure).toBe(STOPPING)
-  // The wait the stop cut short has run out by now, and it started nothing.
-  const after = Promise.withResolvers<void>()
-  setTimeout(after.resolve, 400)
-  await after.promise
+  // The wait the stop cut short ends now, and it starts nothing.
+  redial.resolve()
+  await turn()
   expect(dials).toBe(1)
 })
 
