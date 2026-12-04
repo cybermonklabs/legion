@@ -71,7 +71,7 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 		return nil, err
 	}
 	for index, tree := range typedTrees {
-		registerBlockTree(trees, &checks[index].TextTree, tree.markdown, tree.source)
+		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, tree.markdown, tree.source)
 	}
 	return checks, nil
 }

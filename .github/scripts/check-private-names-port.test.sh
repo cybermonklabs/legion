@@ -157,7 +157,7 @@ tailnet_example="example-tailnet"
 #   names a Tailscale MagicDNS host                                     | content | tailnet_host_rule
 #   ... or its Dispatch project key in its path                         | path    | repository_rule_path
 #   names the company in its path                                       | path    | company_rule_path, proper_noun_rule_path
-rules_of() { # rules_of <label>: the rule ids of the port that carry that label, space separated
+rules_of() {
   case $1 in
     'names the private deployment repository or its Dispatch project key') echo "repository_rule" ;;
     'names the company') echo "company_rule proper_noun_rule" ;;

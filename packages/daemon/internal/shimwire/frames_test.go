@@ -598,6 +598,25 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
+// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
+func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
+	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
+	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
+		frame.Branch = branch
+		if err := frame.Validate(); err != nil {
+			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
+		}
+	}
+	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
+		frame.Branch = branch
+		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
+		}
+	}
+}
+
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
 // daemon reads each as a commit id and nothing else (runtime.StartedAt).
@@ -645,6 +664,20 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
+	}
+}
+
+// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
+// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
+// has. releaseBefore is that release's line: its four members, in their order.
+func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
+	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
+	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(line) != releaseBefore {
+		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
 	}
 }
 
@@ -721,6 +754,53 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+// A start that names the credential its role's gh files must hold names how long the launcher may
+// wait for them (waitMs): the daemon gives up on the start at a deadline of its own, and a wait
+// with no bound would hold the role's launcher past it for good. A credential with no bound, or a
+// bound of no time, is refused; the same credential with a bound validates, as a start naming no
+// credential does.
+func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming no credential was refused: %v", err)
+	}
+	bounded := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &bounded
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming a credential with a bound of %d ms was refused: %v", bounded.WaitMs, err)
+	}
+	for _, wait := range []int{0, -1} {
+		unbounded := bounded
+		unbounded.WaitMs = wait
+		start.GitHubCredential = &unbounded
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "waitMs") {
+			t.Errorf("a start naming a credential with waitMs %d validated as %v, want ErrMalformedFrame naming waitMs", wait, err)
+		}
+	}
+}
+
+// A start that names the credential its role's gh files must hold names the default owner's
+// hosts.yml under the role's gh directory (hostsFile), which Validate refuses before the launcher
+// makes anything of the start: a path that is empty, absolute, climbs out of that directory or is
+// not in its clean form, and one whose last element is another file than hosts.yml, which the
+// launcher's read would not read. The owner's hosts.yml validates.
+func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	named := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &named
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming the owner's hosts.yml %q was refused: %v", named.HostsFile, err)
+	}
+	for _, hostsFile := range []string{"", "/etc/gh/acme/hosts.yml", "../hosts.yml", "acme/../../hosts.yml", "acme/config.yml", "acme/hosts.yml/", "./acme/hosts.yml", "acme//hosts.yml"} {
+		misplaced := named
+		misplaced.HostsFile = hostsFile
+		start.GitHubCredential = &misplaced
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "hostsFile") {
+			t.Errorf("a start naming the hostsFile %q validated as %v, want ErrMalformedFrame naming hostsFile", hostsFile, err)
+		}
 	}
 }
 

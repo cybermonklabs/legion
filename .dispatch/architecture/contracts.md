@@ -15,6 +15,11 @@ The words of a read at a past time, the cut, are in `src/dispatch-api-limits.ts`
 From it come `DISPATCH_EVENT_TYPES`, the types sorted, and `isEventType`, whether a string names one of them, which Dispatch's web client reads to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`), through the subpath `@legion/contracts/dispatch-api-constants`: beside the union's payload schemas, the read would bring those schemas, and zod, with it.
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
+`src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.
+It is optional there, because a Dispatch older than due dates sends no `due_date`, while the OpenAPI documents require it, null included, on `Issue` and `IssueSummary`, because the server always writes it.
+The `changed` list of an `issue.*` event names `due_date` when a write moves it, and the bus's reading of such an event, `IssueEventPayloadSchema`, does not read the field.
+`dispatch_issue` and `dispatch_issue_update` take `due_date`, a day or null, which clears it; it counts as a field an issue update names, and `bun run gen:go` writes it into `dispatch_tools_generated.go` as a nullable string.
+
 `LegionIssueResponse`, generated from the OpenAPI document into `src/dispatch-api.generated.ts`, is the body of `GET /api/v1/issues/{key}/legion`: `{issue, project, configured, state, read, runs_revision}`, with `configured` a required boolean.
 The same type, generated from the `/api/v2` document into `src/dispatch-api-v2.generated.ts`, is the `legion` member `GET /api/v2/issues/{key}` answers with `include=legion`.
 `src/dispatch-api-live.ts` names the live view of that body: the kind `legion_issue` of `DeliveryLiveView`, which names one issue and nothing else, and `LegionIssueResponse` in `DeliveryLiveBody`, the union of the bodies a delivery view's snapshot carries.

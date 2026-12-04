@@ -34,11 +34,11 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
-// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
-// A child's close or status change: it tells of the child's own run starting, leaving, coming back
-// or closing, which is not the child's own architect to judge (a leave suspends that architect and
-// a close as done retires it, in workflow's leave), and the architect above it decides what the
-// rest of the tree does. And a worker-died, a worker-stalled, a provider-errors or a
+// at its issue's parent (OwningIssue's fromParent) rather than at the issue itself.
+// A child's close or status change is for the architect above it to act on: that architect
+// decides what the rest of the tree does. A pr-merged-into-base also starts at the parent,
+// because this merge does not close the issue and the architect above the child can end it.
+// A worker-died, a worker-stalled, a provider-errors or a
 // claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
 // about that architect, so the architect above it must hear it, and the tree root's own
 // architect, which has none above it, hears its own worker-died and worker-stalled (the walk from
@@ -56,7 +56,7 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
 		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
-	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
+	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
 // OwningIssue is the key of the issue whose architect owns issue: the nearest issue at or above
@@ -133,6 +133,20 @@ func TreeByKey(members []Issue) map[string]Issue {
 		}
 	}
 	return tree
+}
+
+// ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
+// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
+// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
+// not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
+// it (`legion claims resume`), and the controller's any suspension but the operator's
+// (supervise.Claim.HeldAgainst) — and so does the workflow's
+// next start of its role for a claim the workflow suspended, which for a child's own architect is
+// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
+// the re-admission's start of a child past admitted (admit's startMidPhaseMembers).
+func ClaimEnded(state supervise.ClaimState) bool {
+	return state == "" || supervise.FailedOrRetired(state)
 }
 
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads

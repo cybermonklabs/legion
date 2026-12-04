@@ -375,6 +375,20 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
+// IssueResults and IssueResultsAt answer the issue's results with no check.
+func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+
+// IssueChildren answers that the issue has no child. No route of this package reads an issue's
+// children.
+func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
+
 // UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
 // document. No route of this package writes a document of an issue's.
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {

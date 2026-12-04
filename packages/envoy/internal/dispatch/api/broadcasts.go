@@ -94,9 +94,11 @@ type broadcast struct {
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
-// from the table's row of that text or, where there is none, from a reading of it.
+// from the table's row of that text or, where there is none, from a reading of it. A broadcast is
+// a message, so its body is read in the body mode (displayTreeReader.body), as each recipient's
+// copy of it is (shapedMessage.shape).
 func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.text(&b.BodyTree, b.Body)
+	reader.body(&b.BodyTree, b.Body)
 }
 
 // broadcastSummary is one row of the broadcast list: the send, how many sessions it reached,
@@ -570,8 +572,9 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	// One text, however many recipients: every copy holds the body the broadcast was sent with,
-	// and all of them share the one row keying on the text alone gives them.
-	s.storeDisplayTrees(ctx, sent.ID, body)
+	// and all of them share the one row keying on the text alone gives them, in the body mode
+	// every copy and the broadcast itself are read in.
+	s.storeBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -15,6 +16,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
@@ -156,6 +158,107 @@ function renderCard(thread: MyReplyRow): QueryClient {
   render(tree);
   return client;
 }
+
+/** The reading column a thread is drawn in, and where its first unread message is drawn down
+ *  it: happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
+ *  `whatScrolls` reads to find the box and the rectangles the placement measures are stated
+ *  here (`features/doc/readers-place.ts`). */
+const COLUMN_TOP = 40;
+const COLUMN_HEIGHT = 600;
+const UNREAD_BELOW = 500;
+
+function readingColumn(): HTMLElement {
+  let scrolled = 0;
+  const column = document.createElement("div");
+  column.style.overflowY = "auto";
+  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => COLUMN_HEIGHT });
+  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 4_000 });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = next;
+    },
+  });
+  document.body.append(column);
+  return column;
+}
+
+test("a thread opened at its first unread message is the page's own move", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("listComments", [
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const column = readingColumn();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === column) {
+      return {
+        bottom: COLUMN_TOP + COLUMN_HEIGHT,
+        height: COLUMN_HEIGHT,
+        top: COLUMN_TOP,
+      } as DOMRect;
+    }
+    // The first unread message is drawn `UNREAD_BELOW` down the column, and so is each wrapper
+    // the thread draws around it - one of which is what the placement measures.
+    const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+    const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
+    return { bottom: top + 100, height: 100, top } as DOMRect;
+  });
+  restores.push(rect);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  // The reads the Inbox already holds when it opens a thread in the reading pane: the body
+  // draws its messages in the commit it mounts in, which is the commit whose effect places the
+  // reader at the first unread one.
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(
+    ["comments", "CORE-1"],
+    [
+      comment("comment-1", "The retry budget is too small."),
+      comment("comment-2", "Agreed.", {
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      }),
+    ]
+  );
+
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadBody openAtFirstUnread thread={commentRow()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
+    );
+    await screen.findByTestId("inbox-thread-comment");
+
+    // The thread opening where the reader left off is the page placing what it draws, written
+    // through the one call that records it (`placeInView`, `features/doc/readers-place.ts`): it
+    // measures what the browser's own `scrollIntoView({ block: "start" })` would do and then
+    // writes it through the recorded call, so a landing correction watching the same column
+    // goes on watching (`refocus-when-settled.ts`).
+    await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
+    expect(thePageLeftItThere(column)).toBe(true);
+
+    // The reader scrolls the column themselves, and the correction stops.
+    column.scrollTop = 120;
+    expect(thePageLeftItThere(column)).toBe(false);
+  } finally {
+    cleanup();
+    column.remove();
+  }
+});
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
   spy("listAgents", [session]);
@@ -738,53 +841,76 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     reply("comment-4", "Third reply.", 3),
     reply("comment-5", "Fourth reply.", 4),
   ]);
-  // The turn each scroll into view brought to the top of the column.
-  const scrolledTo: string[] = [];
+  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
+  // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
+  // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
+  // where the page put the reader.
+  const column = readingColumn();
   restores.push(
-    spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
-      const turn = this.querySelector("[data-inbox-thread-turn]");
-      if (turn !== null) scrolledTo.push(turn.getAttribute("data-inbox-thread-turn") ?? "");
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) {
+        return {
+          bottom: COLUMN_TOP + COLUMN_HEIGHT,
+          height: COLUMN_HEIGHT,
+          top: COLUMN_TOP,
+        } as DOMRect;
+      }
+      const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+      const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
+      return { bottom: top + 100, height: 100, top } as DOMRect;
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <OrderPicker />
-        <ThreadBody
-          openAtFirstUnread
-          thread={commentRow({
-            // Read through the second reply, so the third and the fourth are unread.
-            read_through: "2026-10-12T02:30:00Z",
-            reply: {
-              author: { id: "bob", kind: "user" },
-              created_at: "2026-10-12T04:00:00Z",
-              first_line: "Fourth reply.",
-              id: "comment-5",
-              kind: "reply",
-            },
-            unread_count: 2,
-          })}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const body = await screen.findByTestId("inbox-thread-comment");
-  const turns = () =>
-    [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) =>
-      turn.getAttribute("data-inbox-thread-turn")
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <OrderPicker />
+          <ThreadBody
+            openAtFirstUnread
+            thread={commentRow({
+              // Read through the second reply, so the third and the fourth are unread.
+              read_through: "2026-10-12T02:30:00Z",
+              reply: {
+                author: { id: "bob", kind: "user" },
+                created_at: "2026-10-12T04:00:00Z",
+                first_line: "Fourth reply.",
+                id: "comment-5",
+                kind: "reply",
+              },
+              unread_count: 2,
+            })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
     );
+    const body = await screen.findByTestId("inbox-thread-comment");
+    const turns = () =>
+      [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) =>
+        turn.getAttribute("data-inbox-thread-turn")
+      );
 
-  // Oldest first when it opened: the two read replies folded, and the first unread one brought
-  // into view, once.
-  await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
-  await waitFor(() => expect(scrolledTo).toEqual(["comment-4"]));
+    // Oldest first when it opened: the two read replies folded, and the first unread one brought
+    // to the column's top.
+    await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
+    await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
+    expect(
+      body.querySelector("[data-inbox-thread-first-unread]")?.getAttribute("data-inbox-thread-turn")
+    ).toBe("comment-4");
 
-  await user.click(screen.getByRole("button", { name: "Newest first" }));
-  expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
-  await user.click(screen.getByRole("button", { name: "Oldest first" }));
-  expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
-  // Both orders came after the thread opened, and neither scrolled it.
-  expect(scrolledTo).toEqual(["comment-4"]);
+    // The reader scrolls back up to the thread's root, and then picks an order twice.
+    column.scrollTop = 0;
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
+    await user.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
+    // Both orders came after the thread opened, and neither scrolled it: the column stands where
+    // the reader left it.
+    expect(column.scrollTop).toBe(0);
+  } finally {
+    cleanup();
+    column.remove();
+  }
 });

@@ -128,10 +128,6 @@ func TestWithAResult(t *testing.T) int { return 0 }
 func TestMain(m *testing.M) {}
 `
 
-// citedTests is a test file of the planted package whose serial tests give a reason that names
-// a line, each a way a line can be named, and one whose marker is followed by a comment holding an
-// address's port and a time of day, which name no line. Each test whose name has Keeps in it keeps
-// the rule, and each whose name has Breaks in it breaks it.
 const citedTests = `package planted
 
 import "testing"
@@ -233,7 +229,6 @@ func plantedPackage(t *testing.T) string {
 	})
 }
 
-// plant writes files, by name, into a directory of its own and answers it.
 func plant(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -245,7 +240,6 @@ func plant(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// failures is a testing.TB that keeps each failure Require reports rather than failing the test.
 type failures struct {
 	testing.TB
 	reported []string

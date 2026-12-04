@@ -115,8 +115,6 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
-// The lease take must refuse the pass when the fake reaches the take's deadline. The held write
-// never reaches Postgres, so another session can take the lease without waiting for cleanup.
 func TestExclusiveBoundsATakeThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -183,9 +181,6 @@ func TestPeriodServedBoundsItsRead(t *testing.T) {
 	}
 }
 
-// PeriodServed reads the record Exclusive writes on PostgreSQL: a pass at due D serves D's period
-// and leaves the next period unserved. Negative control: a read of another record, or a period
-// boundary computed from the wrong due, answers the wrong value for one row.
 func TestPeriodServedReadsThePeriodExclusiveRecorded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -209,8 +204,6 @@ func TestPeriodServedReadsThePeriodExclusiveRecorded(t *testing.T) {
 	}
 }
 
-// deadlineReader is a duty.LeaseReader that keeps the deadline of the context its read ran under
-// and answers that no pass served the period.
 type deadlineReader struct {
 	deadline time.Time
 	bounded  bool
@@ -221,7 +214,6 @@ func (r *deadlineReader) QueryRow(ctx context.Context, _ string, _ ...any) pgx.R
 	return notServedRow{}
 }
 
-// notServedRow is the answer of a period read that found no pass.
 type notServedRow struct{}
 
 func (notServedRow) Scan(dest ...any) error {
@@ -328,8 +320,6 @@ func stallingLeasePool(t *testing.T, ctx context.Context, database *store.Store,
 	return leases, conn
 }
 
-// stallingConn withholds a write until pgx's context watcher sets a socket deadline or the
-// connection closes. Once broken, it never sends another byte.
 type stallingConn struct {
 	net.Conn
 	stall   atomic.Bool

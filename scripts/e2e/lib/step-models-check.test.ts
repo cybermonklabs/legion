@@ -301,6 +301,64 @@ describe("step-models-check.sh", () => {
     expect(run.code).toBe(2);
   });
 
+  // After its 16 words a run's line ends with ` at <start>..<end>` where its record holds a
+  // commit, each commit its first 10 hex digits or `-`, and then, for a fix, ` fix of <check>`,
+  // the rest of the line: a plain word, or one JSON string, which may hold a space (steps.ts). The
+  // comparator reads each such line as the run of its 16 words, so A1 passes with each, as it
+  // passes without them.
+  test("a run's line that ends with its commits and the check a fix fixes is a run: the comparison passes", () => {
+    for (const tail of [
+      " at a1b2c3d4e5..b2c3d4e5f6",
+      " at a1b2c3d4e5..-",
+      " fix of k-ci",
+      ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+    ]) {
+      const run = check({ [A]: [`${A1}${tail}`, A0] }, agentsFile("implementer"));
+      expect(run.stdout, tail).toContain(A1Passes);
+      expect(run.stdout, tail).not.toContain("UNKNOWN: a line");
+      expect(run.verdicts, tail).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+      expect(run.code, tail).toBe(0);
+    }
+  });
+
+  // Any other end after the 16 words is no run: a word the command never prints there, a commit
+  // with no end or of another length or case, a check that is missing, of two words or with a
+  // backslash, a JSON string that is cut, followed by more or holding an escape JSON has not, the
+  // two in the other order, either one twice, or a second space before them. The comparison is
+  // UNKNOWN, naming the line.
+  test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2", () => {
+    for (const tail of [
+      " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
+      " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
+      " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
+      ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
+      " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
+    ]) {
+      const line = `${A1}${tail}`;
+      const run = check({ [A]: [line, A0] }, agentsFile("implementer"));
+      expect(run.stdout, tail).toContain(
+        `UNKNOWN: a line of ${A} has words after the 16 that name a step's models that are neither a run's commits nor the check of a fix: ${line}\n`
+      );
+      expect(run.stdout, tail).not.toContain("PASS");
+      expect(run.verdicts, tail).toEqual(["c-real: UNKNOWN", "live-at-both-reads: UNKNOWN"]);
+      expect(run.code, tail).toBe(2);
+    }
+  });
+
   // Where the records of the issue's newest run name an experiment, dispatch steps prints the line
   // `Experiment <experiment>: variant <variant>.` right after its header (steps.ts).
   // step-records-read.sh reads it at line 2 alone, and so does the comparator.
@@ -437,6 +495,9 @@ describe("step-models-check.sh", () => {
       rating_reason: null,
       experiment: null,
       variant: null,
+      start_commit: null,
+      end_commit: null,
+      fix_check: null,
       ...fields,
     });
     const implementation = (

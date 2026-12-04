@@ -88,7 +88,7 @@ function chartPoint(data: unknown): ChartPoint | null {
 function jitterFor(id: string): number {
   let hash = 0;
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  return (hash % 100) / 100; // 0..1
+  return (hash % 100) / 100;
 }
 
 /** The delivery timeline: time runs down the left axis, newest at the top. One column holds the
@@ -254,10 +254,10 @@ export function Timeline({
           typeof dataZoomOption.endValue === "number"
             ? dataZoomOption.endValue
             : boundEnd;
-        const factor = event.deltaY < 0 ? 1 / 1.15 : 1.15; // scroll up zooms in
+        const factor = event.deltaY < 0 ? 1 / 1.15 : 1.15;
         const newStart = Math.max(boundStart, pointerTime - (pointerTime - curStart) * factor);
         const newEnd = Math.min(boundEnd, pointerTime + (curEnd - pointerTime) * factor);
-        if (newEnd - newStart < 60_000) return; // never collapse below a minute
+        if (newEnd - newStart < 60_000) return;
         instance.dispatchAction({ type: "dataZoom", startValue: newStart, endValue: newEnd });
       };
       el.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -282,7 +282,7 @@ export function Timeline({
         const start = dragStart;
         dragStart = null;
         setDragBand(null);
-        if (start === null || Math.abs(event.offsetY - start.y) < 4) return; // a click
+        if (start === null || Math.abs(event.offsetY - start.y) < 4) return;
         const range = brushWindow(
           instance.convertFromPixel({ yAxisIndex: 0 }, start.y),
           instance.convertFromPixel({ yAxisIndex: 0 }, event.offsetY)

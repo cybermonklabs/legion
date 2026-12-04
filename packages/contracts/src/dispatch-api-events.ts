@@ -43,6 +43,7 @@ import type {
   IssueDeployedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
+  IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
 } from "./dispatch-api-issues";
@@ -170,6 +171,14 @@ export type DispatchEvent =
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "project.controller_changed";
+      readonly payload: {
+        readonly previous_session: string | null;
+        readonly session: string | null;
+        readonly written_at: string;
+      };
+    })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })
@@ -281,6 +290,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
       readonly payload: IssuePullRequestAttributionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.pull_request_closed";
+      readonly payload: IssuePullRequestClosedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";

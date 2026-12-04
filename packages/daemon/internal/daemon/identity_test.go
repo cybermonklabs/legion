@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -176,10 +177,10 @@ func TestEveryLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	}
 }
 
-// A launch of a role the deployment defines carries the identity of each of Legion's roles, its
-// own App read over the deployment's roles the daemon hands its specs (specs.deployed, the plan's
-// one map): the checker, set to implement, takes its own identity for the implementer and the
-// merger, and asks the review App's once for the other four.
+// A launch of a role the deployment defines carries the identity of Legion's roles and each role
+// of the deployment, its own App read over the deployment's roles the daemon hands its specs
+// (specs.deployed, the plan's one map): the checker, set to implement, takes its own identity for
+// the implementer, the merger and itself, and asks the review App's once for the other four.
 func TestADeploymentRolesLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	t.Parallel()
 	var asked []claim.Role
@@ -194,12 +195,53 @@ func TestADeploymentRolesLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	}
 	got, err := s.roleIdentities(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-2", Role: "checker"},
 		ghrepo.MustParse("zeta/tools"), appIdentities[appauth.Implement])
-	want := map[claim.Role]runtime.GitIdentity{}
+	want := map[claim.Role]runtime.GitIdentity{"checker": appIdentities[appauth.Implement]}
 	for _, role := range claim.Roles {
 		want[role] = appIdentities[appOf(role)]
 	}
 	if err != nil || !maps.Equal(got, want) || len(asked) != 1 || appOf(asked[0]) != appauth.Review {
 		t.Errorf("the checker's role identities = %v, %v, asking %q; want each role's own App's identity, %v, asking the review App once", got, err, asked, want)
+	}
+}
+
+// A launch under a deployment that defines roles of its own carries each role of the deployment in
+// LEGION_ROLE_IDENTITIES beside Legion's six, each under the identity of the App its github_app
+// names (deploymentApps, roleIdentities).
+func TestALaunchCarriesTheIdentityOfEachRoleOfTheDeployment(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	repository := ghrepo.MustParse("zeta/tools")
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+		deployed: deploymentApps([]config.Role{
+			{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement},
+			{Name: "critic", Type: "review", GitHubApp: config.RoleAppReview},
+		}),
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repository, DefaultBranch: "main"}, nil
+		},
+		identity: func(_ context.Context, role claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
+			return appIdentities[appOf(role)], nil
+		}}
+	every := map[claim.Role]runtime.GitIdentity{
+		"checker": appIdentities[appauth.Implement],
+		"critic":  appIdentities[appauth.Review],
+	}
+	for _, role := range claim.Roles {
+		every[role] = appIdentities[appOf(role)]
+	}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer})
+	if err != nil {
+		t.Fatalf("the implementer's SpawnSpec: %v", err)
+	}
+	if got, want := spec.Env[runtime.RoleIdentitiesVariable], runtime.RoleIdentities(every); got != want {
+		t.Errorf("LEGION_ROLE_IDENTITIES = %q, want Legion's roles and the deployment's, each by its App, %q", got, want)
 	}
 }
 
