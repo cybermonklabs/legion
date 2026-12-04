@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -699,8 +700,10 @@ func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []s
 	return channel, other, nil
 }
 
-// AnyProjectPrivate answers whether any project is private, read live through q: the GitHub
-// client's question before it follows a redirect (githubapp.WithPrivateProjects).
+// AnyProjectPrivate answers whether any project is private, read live through q: whether a verdict
+// of SessionSeesProjectClause can depend on a listener list anywhere, since a list decides only
+// which private projects a session is shown, which the API asks before a write whose session it
+// judges in its transaction (api's refreshBeforeSightInTransaction).
 func AnyProjectPrivate(ctx context.Context, q Querier) (bool, error) {
 	var private bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {
@@ -910,8 +913,9 @@ func RecordListedReach(ctx context.Context, q Querier, session string, projects 
 // projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of
 // the projects table's trigger projects_made_private_reached (migration
 // 20261121173500_project_private_reached, its function replaced by
-// 20261121200500_project_private_listed), which runs at the commit of a transaction that switched
-// a project from public to private, by SetVisibility or by an SQL statement alone.
+// 20261121200500_project_private_listed and 20261201053000_project_private_announced), which runs
+// at the commit of a transaction that switched a project from public to private, by SetVisibility
+// or by an SQL statement alone.
 //
 // A switch to private hides what is written in the project from the switch on; it does not
 // withdraw what sessions read while the project was public, which every full member could read
@@ -924,6 +928,11 @@ func RecordListedReach(ctx context.Context, q Querier, session string, projects 
 // (route_roster_session_projects), whoever proved it: such a session's credential still reads the
 // project after the switch, so its transcript carries the project's private content from the
 // switch on, as route_roster's trigger keeps a private project a list names.
+//
+// It also notifies store.AccessChangedChannel, so every way of switching a project to private is
+// heard, an SQL statement alone included, and each Dispatch process forgets its reach memory
+// (api.Background.ForgetSessionReach): a session whose token listed the project while it was
+// public records it as reached from its next token.
 //
 // It takes no lock of its own. It runs as its owner (security definer), since it writes pairs of
 // sessions the writer does not see, with search_path pinned to pg_catalog, public, and names every
@@ -942,6 +951,7 @@ begin
 		and not exists (
 			select 1 from public.session_reached_projects recorded
 			where recorded.session_id = held.session and recorded.project_key = new.key);
+	perform pg_notify('` + store.AccessChangedChannel + `', '');
 	return null;
 end
 `
@@ -974,6 +984,31 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 		}
 		return nil
 	})
+}
+
+// RecordTokenProjects records projects, the project list of a broker-issued token that proved
+// session, as that session's (session_token_projects), with expires, the instant that token stops
+// being live, beside it, in a statement of its own. The token that expires last decides the list:
+// where the row holds a list already, this replaces the list and its expiry only when expires is
+// later than the expiry recorded with it, and changes nothing when expires is the same or
+// earlier, so writes that arrive in any order leave the list of the latest-expiring token. A nil
+// or empty list is recorded as one that names nothing, never as no list. Which tokens record a
+// list is the API's (recordSessionToken), and how it is read is SessionSeesProjectClause's. The
+// statement runs as q runs it: the API writes it on the system store, which no viewer narrows.
+func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string, expires time.Time) error {
+	if err := q.QueryRow(ctx, `
+		with written as (
+			insert into session_token_projects (session_id, projects, token_expires_at) values ($1, coalesce($2::text[], '{}'), $3)
+			on conflict (session_id) do update
+				set projects = excluded.projects, token_expires_at = excluded.token_expires_at, recorded_at = now()
+				where session_token_projects.token_expires_at < excluded.token_expires_at
+			returning 1
+		)
+		select count(*) from written
+	`, session, projects, expires).Scan(nil); err != nil {
+		return fmt.Errorf("record the project list of a session's token: %w", err)
+	}
+	return nil
 }
 
 // NamesPerson reports whether project key's access list names the person email, read in tx: a

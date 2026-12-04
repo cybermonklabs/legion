@@ -497,7 +497,10 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 	if err := s.attachPostMarks(ctx, pool, events); err != nil {
 		return nil, err
 	}
-	return events, nil
+	// A reader reads a receipt of a session it does not see as one of a session id that does not
+	// exist (maskDeliveryEvents); a read with no viewer, the relay's page, reads them as stored.
+	masked, _, err := s.maskDeliveryEvents(ctx, pool, events)
+	return masked, err
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's

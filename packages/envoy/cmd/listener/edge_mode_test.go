@@ -411,7 +411,7 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 // Every listener that verifies broker tokens records the registering token's projects on the
 // session's entry, sorted, and [] for a registration that lists none, so the edge's send and read
 // rules can read the target's projects. It holds with edge mode off too: the field is every
-// listener's, and the API's answers do not carry it.
+// listener's, and GET /v1/registry/<session_id> answers it.
 func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -439,8 +439,8 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 		t.Fatalf("a registration with no token records %s, want projects []", raw)
 	}
 	listed := rig.call(t, http.MethodGet, rig.personToken(sessionID, "PRIV"), "/v1/registry/"+sessionID, "")
-	if strings.Contains(listed.Body.String(), `"projects"`) {
-		t.Fatalf("GET /v1/registry/%s answers %s, which carries the entry's projects: the API's answers are unchanged", sessionID, listed.Body.String())
+	if !strings.Contains(listed.Body.String(), `"projects":["PRIV"]`) {
+		t.Fatalf("GET /v1/registry/%s answers %s, want the entry's projects [PRIV]", sessionID, listed.Body.String())
 	}
 }
 

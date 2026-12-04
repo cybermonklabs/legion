@@ -483,6 +483,7 @@ Dispatch stops serving a read-only broker token at most ten seconds after the br
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
 The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+The same heartbeat asks whether the person that credential names still reads the socket's room (`docs.Service.StillReads`, Stored documents below), as each access change this process hears does.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 A results token is the token the broker mints from a result entry's grant (`BROKER_EXCHANGE_RESULT_WORKFLOWS`) for one GitHub Actions run.
@@ -653,7 +654,9 @@ Each item below names a variable, then its purpose.
   With `DISPATCH_DEV_SIGNIN=1` and an App private key loaded, it must name `127.0.0.1`, `[::1]` or `localhost`.
   That checks the host, not what listens there: every App call hands a signed App JWT to whatever owns the port, so the key must be a throwaway.
 
-When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE`, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
+When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE` for every repository, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
+With credentials, the proxy answers a repository its caller may not see exactly as one the App is not installed on, `503 GITHUB_TOKEN_UNAVAILABLE` (or `503 GITHUB_RATE_LIMITED` while a limit holds the App), and sends GitHub nothing for it (`/api/github/rest/...` under Routes, below).
+While a project is private, or for a limited member, a proxy read is held to its repository: it follows no GitHub redirect off that repository, and such a redirect answers as a repository the App is not installed on.
 
 For a Google Cloud deployment, use `envoy-infra:gcp:Dispatch` from `packages/envoy/infra`.
 It supplies the private Cloud SQL connection, the tailnet entry point, and the pod environment this binary needs;
@@ -1596,6 +1599,11 @@ A browser that sees it runs the live socket as a stream of its HTTP/2 session in
 it prints the HTTP/2 SETTINGS the proxy sends as one JSON line, and exits 1 when they advertise extended CONNECT, 0 when they do not or the proxy negotiates no HTTP/2, and 2 when it gets no answer (`scripts/e2e/README.md`).
 Run it after any change to the proxy.
 
+The socket stays open across an access change.
+Each socket resolves what its caller sees at the upgrade, and again on every heartbeat, on each access change this process hears on its one shared listener connection (`dispatch_access_changed`, `dispatch_session_access_changed`; no connection of its own), at each relayed `project.access_changed`, `access_group.changed` and `project.created` event, and as each subscription starts.
+A change that moves what the caller sees ends each of the socket's subscriptions with an `ended` frame (reason `behind`), and the page subscribes each again on the same connection;
+only a failed read of what the caller sees closes the socket (`1011`), on which the page reconnects.
+
 ## Checking a deploy
 
 After a deploy, check through the front proxy that the live socket, the keyed write path and the two keyed sends work.
@@ -1708,7 +1716,7 @@ At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernet
 A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
-A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`isSessionSwitch`, `api/messages.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
+A switch is the live view's one-line `/model <value>` or `/effort <value>` message, and a new server sends it with `connected_only` whatever its request says when it is a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy, the shape the session runs as its own turn (`model.IsSessionSwitch`, `internal/dispatch/model/session_switch.go`), so a stopped session refuses it and its attempt records `the session is stopped`:
 stored for a stopped session, the line would change that session's model at an unknown later time.
 Every other message whose body is such a line - an issue message, a mention, a broadcast copy, a BTW, a session's message, one an agent wrote for its person - reaches the session as a card and changes no model, so a new server queues it for a stopped session like any other message.
 A tab opened before the deploy sends the switch without `connected_only`, and a new server holds it to a running session by that rule all the same, so that tab needs no reload for it.
@@ -2141,6 +2149,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the close frame goes out once the message the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   the provider reconnects on either, the new socket is admitted again, and the reconnect's sync restores what was in flight, so the second is a bound on the close code a page reads and on nothing else.
   The same close ends a document socket whose upgrade's IAP assertion has expired (Identity, above), with the same reconnect.
+  A document socket reads its room under the viewer of the person its browser signed in as: the upgrade to the room of a document that person does not see is refused `404` `document not found`, the answer a room nobody holds gets, and one whose viewer cannot be read `503`.
+  While it is open, each access change this process hears (`dispatch_access_changed`, `dispatch_session_access_changed`, on its one shared listener connection) and each heartbeat read the room again under the person's viewer, and a socket whose person no longer reads its room closes with `4412` too, with the same reconnect, whose upgrade is then refused as above;
+  a recheck whose read fails closes the socket with no close frame, which the page reads as `1006` and reconnects on.
+  A person who sees every project (a full member while no project is private) reads every room, so the room is not read again.
   A change of ygo's own update encoding is the one stored-document change no build can answer and no test here proves: a build that meets history written with an encoding it does not know cannot decode it, and the build that cannot is already serving when the new encoding arrives, so the reader-first rule above has nothing to act on.
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
@@ -3707,7 +3719,7 @@ It drops `comment_deliveries_state_check` (`0039`) and `message_deliveries_state
 no row can fail a check wider than the one it was written under.
 It adds `message_deliveries.connected_only`, a nullable `text` column with no default whose one other value is `connected_only` (its own check, also `not valid`), set on every attempt of a message whose request asked the listener for a session that is running now:
 attempt 1 records the request's `connected_only`, and every later attempt of the message inherits attempt 1's value.
-No row records the switch rule: every send of a person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy, whose body is one `/model <value>` or `/effort <value>` line asks it whatever its row holds (`isSessionSwitch`, `deliverMessageResuming`), so a switch an earlier release stored with no flag is held to a running session on its Retry, Use Aside instead or resume too, and every other message, a BTW and an agent's message for its person among them, is queued.
+No row records the switch rule: every send of a person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy, whose body is one `/model <value>` or `/effort <value>` line asks it whatever its row holds (`model.IsSessionSwitch` in `internal/dispatch/model/session_switch.go`, `deliverMessageWith`), so a switch an earlier release stored with no flag is held to a running session on its Retry, Use Aside instead or resume too, and every other message, a BTW and an agent's message for its person among them, is queued.
 The release before this one writes only `pending`, `sent` and `failed` and never names the column, so the two builds run against the widened schema at once.
 Each statement is one of the census's catalog-only `alter table` forms, so the census exempts the migration from its table size limit at any size, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
 Its census answers `0`: it refuses and rewrites no row.
@@ -6768,6 +6780,10 @@ Each item below names a path with its method and identity, then its purpose.
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  The proxy reads a repository only for a person who may see it (`dispatch_repo_visible` of the name in lower case, asked under the person's viewer): an issue of a project the person sees resolves to it (the issue's own repository, an ancestor's in the same project, or the project's default repository), or no issue of any project resolves to it and the person is a full member.
+  Any other repository answers exactly as one the App is not installed on, `503 GITHUB_TOKEN_UNAVAILABLE`, or `503 GITHUB_RATE_LIMITED` while a limit is in force on the App, and GitHub is sent nothing for it: no installation lookup, no token mint, no read.
+  While a project is private, or for a limited member, a read is held to the repository its path names: a GitHub redirect anywhere else (GitHub answers an old name of a renamed or transferred repository with one) is not followed, and answers as a repository the App is not installed on.
+  With no private project and no limited member, every repository is read, and every redirect followed, as before a project could be private.
   A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is answered as any failure is, since a client that only half-closed its side reads the answer.
 
   - A check-runs or workflow-runs answer of `200` keeps only the members the web app reads.
@@ -6777,6 +6793,7 @@ Each item below names a path with its method and identity, then its purpose.
     a body of either that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through as GitHub sent it.
 
   - Each process keeps successful answers for every signed-in person, by GitHub path and query, since every person reads the same App data, and starts with none.
+    A read held to its repository (above) shares kept answers, shared requests and the remembered repositories with no installation only with other held reads, so a held read is never answered with what a read that followed a redirect got.
     An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
     After that window, the next read sends the kept ETag in `If-None-Match`; a `304 Not Modified` renews the kept answer and costs no rate-limit point, while a `200` replaces it.
     Concurrent reads of the same path share one upstream request, and a fresh kept answer is served without asking GitHub; an answer the cache does not keep is asked of GitHub again by the next read that finds no request out.
@@ -6786,7 +6803,7 @@ Each item below names a path with its method and identity, then its purpose.
     The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
     It keeps the trimmed check-runs and workflow-runs JSON, and never keeps a refusal, a rate limit or a failed read.
     A repository whose installation lookup finds no installation is answered `503 GITHUB_TOKEN_UNAVAILABLE` for a minute with no other lookup, since each lookup spends the App's own rate limit; at most 256 such repositories are remembered.
-    The method, path and repository token checks run before any kept answer is served.
+    The method, path, repository gate and repository token checks run before any kept answer is served.
 
   - The web app keeps these GitHub answers fresh for 30 seconds, the page's default, and leaves them out of the whole-cache refresh after a reconnect whose replay is incomplete, since no Dispatch event changes GitHub's answer; a window focus reads a stale one again.
     A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
@@ -6999,7 +7016,15 @@ Each item below names a path with its method and identity, then its purpose.
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
-  it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+  it closes with 1012 on restart, 1008 when its caller stops resolving, 1013 when the hub queue fills, and 1011 when a read of what its caller sees fails.
+
+  - Each subscription is sent only what the socket's caller sees, under the viewer the socket resolves at the upgrade and again on each heartbeat, access notification, relayed `project.access_changed`, `access_group.changed` or `project.created` event and subscription start (The live socket behind a proxy, above).
+    An events subscription is sent each relayed event the caller may read: a caller who sees every project (a full member while no project is private) is sent every event with no further read, and any other caller's batches are each read once more under its viewer (`select id from events where id = any($1)`), as is every replay.
+    An agent view of a session whose conversation the caller may not read answers as a session nobody holds (`{"v":1,"responding":false}`, and nothing after it), and the session is never told the caller watches it: the session content rule (`access.SessionContentClause`), since the view relays the session's transcript, which holds whatever the session read, hides a session that acted in or reached a project the caller does not see, and one whose listener names no list unless every person tied to it sees no private project the caller does not;
+    the rule is asked again before the session's replay, before each batch of its frames and before each re-arm, and a session that turned hidden ends the view (`behind`).
+    A delivery view is shared only by subscribers who see the same projects, and is read under their viewer, so a pull request or an issue of a project the caller does not see is in none of its frames, and a view naming such a project or issue is refused as one naming a missing one (`PROJECT_NOT_FOUND`, `NOT_FOUND`).
+    Once what the caller sees moves (open, person, the projects it sees, or whether any project is private; a full member's sight of a public project as it is made does not move it), every subscription of the socket ends (`behind`), events, agent and delivery views alike, and the page subscribes each again under the new sight;
+    while any project is private, a delivery view ends so too when its caller comes to see a public project as it is made, since its key then names every project its caller sees.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
@@ -7093,6 +7118,7 @@ Each item below names a path with its method and identity, then its purpose.
   No `id`, more than 100, a value that is no session id, or one longer than 2048 bytes is `400 INVALID_QUERY` naming `id`; a parameter it does not take is read by nothing.
   2048 bytes is `text.MaxTargetBytes`, the bound on every reference's target id, and a session reference's target id is the session id itself, so no reference in text names a longer one.
   It admits exactly the callers `GET /api/v1/agents/{session_id}/messages` admits, and reads `session` as that route and every person route do: the session the request acts for, which a credential that proved another session is refused (`403 ACTOR_SESSION_MISMATCH`).
+  It answers only the sessions the caller sees, as `GET /api/v1/agents` does (`access.SessionClause`): a session the caller cannot see gets no row, as one with no record gets none.
 
 - `/api/v1/agents/{session_id}/answers?since=&max_chars=` (GET; cookie, trusted header, or bearer)
 
@@ -8066,6 +8092,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   A `reply_to` naming a comment its author deleted is `409 POST_DELETED`, the refusal every write that would add to a deleted post takes, read from the parent the create already locks and so before the named block is looked for;
   a reply written before the delete keeps its text and its place.
+  A mention of a session, or of a role whose holder the listener names, that does not see the issue's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), and nothing of the comment is written.
 
   - A reply or error callback on `POST /api/v1/comments/{id}/reply` or `POST /api/v1/messages/{id}/reply` is accepted from the session the attempt names, and, for an attempt sent for a `role:` route, from the session the role's claim names when the reply arrives while the listener's role lookup (`GET /v1/roles/<role>`) calls it live: the session that took the role from the one Dispatch sent to, which the listener hands what that session had not read.
     For an attempt sent to a `session:` route, a person's direct message or a mention of a session, it is accepted as well from a session the listener's successor read (`GET /v1/sessions/<session>/successors`) names for the attempt's session: one whose claim named that session as the one it replaces, or that replaced such a session in turn, while each last registered as the principal the attempt's session did, which the listener hands that session's unread messages, each copy keeping its delivery.
@@ -8150,6 +8177,7 @@ Each item below names a path with its method and identity, then its purpose.
   A `quote` the block's text does not hold, or an `occurrence` past its last match, is `404 TARGET_NOT_FOUND`, and a `quote` it holds more than once with no `occurrence` is `409 TARGET_AMBIGUOUS`, with no candidate ranges.
   An `in_reply_to` naming a message its author deleted is `409 POST_DELETED`, as a `reply_to` naming a deleted comment is;
   a reply written before the delete keeps its text and its place.
+  A `target` that is a session, or a role whose holder is a session, and the session a person's reply inherits from its thread's root, each refuse the message `403 SESSION_OUTSIDE_PROJECT` when that session does not see the issue's project (Session errors, below), and nothing of the message is written or sent.
 
 - `/api/v1/issues/{key}/messages?order=&limit=&before=&author=&person=` (GET; cookie, trusted header, or bearer)
 
@@ -9113,6 +9141,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 
   List or create comments and suggestions on an unlinked document.
+  A mention of a session, or of a role whose holder the listener names, that does not see the document's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), and nothing of the comment is written.
 
 - `/api/v1/artifacts/{id}/events` (GET; cookie, trusted header, or bearer)
 
@@ -9597,6 +9626,37 @@ Each item below names a status and code, then its meaning.
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
+
+## Session errors
+
+Each item below names an answer a write or a read about a session can get, then its meaning.
+
+- `403 SESSION_OUTSIDE_PROJECT`
+
+  A write would give a session work of a project, or send it one of the project's items, and that session does not see the project (`internal/dispatch/api/session_sight.go`):
+  a `route` of `session:<id>` on an issue (`PATCH /api/v1/issues/{key}`, `PATCH /api/v2/issues/{key}`);
+  a session put on an ask's followers (`PUT /api/v1/asks/{id}/followers/{session_id}`, `PUT /api/v2/asks/{id}/followers/{session_id}`);
+  a claim in a session's name (`POST /api/v1/issues/{key}/claim`, `PUT /api/v2/issues/{key}/claim`);
+  a comment's mention of a session, or of a role whose holder the listener names, on an issue or a document (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments` and their `/api/v2` successors);
+  and an issue message whose `target` is a session or a role whose holder is a session, or a person's reply that inherits its thread root's session (`POST /api/v1/issues/{key}/messages`, `POST /api/v2/issues/{key}/messages`).
+  A session sees a project when every person it is tied to sees the project and, while the project is private, its token's project list names it (`access.SessionSeesProjectClause`): the list the listener records for the session, else the list of the latest-expiring broker-issued token that proved the session, expired since or not, which Dispatch records for every such token whose introspection answer names an expiry (`session_token_projects`), one that names a service and no person included.
+  A session with neither list, such as one that never presented a broker-issued token and that the listener does not list, sees only the public projects.
+  The message names the session, the project and what proves a session's sight of it; nothing of the write is stored and nothing is sent.
+  Each such write is on an issue, an ask or a document the writer reads, read as the writer reads it, so the project it names is one the writer sees; one the writer does not see gets the route's answer for one that does not exist.
+  Only a session the writer sees (`access.SessionClause`, the rule `GET /api/v1/agents` keeps) is refused: a session the writer cannot see is refused nothing, since a refusal would show the writer that it exists, and the write is made and its sends are judged when they are made, as below.
+  Where the verdict rests on the session's token list and the stored listener record has expired, Dispatch asks the listener again first; when the listener does not answer, the write is `503 ENVOY_UNAVAILABLE`, naming the session and the project, and nothing is written.
+  With no private project and no limited member every session sees every project, so no write is refused and the listener is not asked.
+  A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, the send to a role's holder the send's resolution names (a reply that takes its thread's role target, a message to a role nobody held when it was written), and the copy Dispatch queues for a session no listener knows, go only to a session that sees the project:
+  any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
+  a send whose session's sight Dispatch could not read sends nothing and is tried again, and settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, only once its tries have run out.
+
+- `no live session` for a session the reader does not see
+
+  A delivery to a session the reader does not see (`access.SessionClause`, the rule `GET /api/v1/agents` keeps) reads as one to a session id that does not exist (`internal/dispatch/api/delivery_sight.go`):
+  on every route that reads a mention's or a message's delivery, in every event read and live-event frame, and on `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`.
+  Such a mention or message fails `no live session <id>`, or reads queued, as a send to such an id does, and names no title, mode or pin of the session, while the send and the stored attempt keep their true state.
+  A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
+  A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
 
 ## Tests
 

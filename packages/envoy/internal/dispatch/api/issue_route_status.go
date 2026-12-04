@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's route says where its messages go; whether that reaches anyone is a separate fact,
@@ -269,6 +270,38 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 		roster.reason = model.RouteReasonUnreachable
 	}
 	return roster
+}
+
+// refreshListenerRecord asks the listener again where the stored listener answer (route_roster)
+// has passed its expires_at, in this process's one fetch, and stores what it answers for every
+// process (readRouteRoster): it is Background.RefreshListenerRecord, which the outbox runs before
+// it judges a session's sight by the list of a record that had expired
+// (outbox.Deps.RefreshListenerRecord), since the sight rule reads a listener list only from a
+// stored answer that has not passed its expires_at (access.SessionSeesProjectClause). It is the
+// server's own work, which the outbox calls on its own context, so it marks that context as system
+// work (store.WithSystemWork) and its statements on the request store run on the system pool. An
+// end-to-end test process, whose reads keep no stored answer (Deps.ListenerRosterUncached), asks
+// the listener and stores its answer here all the same, as a fetch stores it. A listener that does
+// not answer is stored as the silence it is, which lists no session; a read of the stored answer
+// that fails leaves it as it was, and is logged. A server with no listener or no database
+// refreshes nothing.
+func (s *server) refreshListenerRecord(ctx context.Context) {
+	if s.deps.Envoy == nil || s.deps.Store == nil {
+		return
+	}
+	ctx = store.WithSystemWork(ctx)
+	var err error
+	if s.deps.ListenerRosterUncached {
+		var sent time.Time
+		if err = s.deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&sent); err == nil {
+			s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx))
+		}
+	} else {
+		_, err = s.readRouteRoster(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch: refresh the listener's stored answer before a session's sight is judged by it; a session whose sight depends on its list is judged later", "error", err)
+	}
 }
 
 // routeRosterQuery reads the stored answer and the database's now() in one statement, which

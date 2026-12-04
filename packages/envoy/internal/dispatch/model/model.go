@@ -309,8 +309,8 @@ type Member struct {
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
 // Credential is the request's own caller, as the going rule of row security compares a going
-// request's author with it (CallerCredential): the API's viewer middleware sets it, and every other
-// writer of a viewer leaves it nil.
+// request's author with it (CallerCredential): access.ResolveCaller sets it, for the API's viewer
+// middleware and the GitHub proxy's gate, and every other writer of a viewer leaves it nil.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -336,6 +336,13 @@ func (v Viewer) SeesProject(key string) bool {
 // deployment holds no private project, which reads what the table owner reads.
 func (v Viewer) ReadsEveryRow() bool {
 	return v.Open && !v.AnyPrivate
+}
+
+// SeesEveryProject reports whether v sees every project: the server's own (All), or a viewer that
+// reads every row (ReadsEveryRow). Such a viewer is sent what every reader was sent before a
+// project could be private, with no read of what it may see.
+func (v Viewer) SeesEveryProject() bool {
+	return v.All || v.ReadsEveryRow()
 }
 
 // CallerCredential is a request's caller as the going rule of row security compares a going

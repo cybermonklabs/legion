@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -37,7 +38,7 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, noLiveSessionPrefix) {
+	if !s.queuesForUnknownSessions() || connectedOnly || !strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix) {
 		return false
 	}
 	route, err := model.ParseRoute(messageTarget(message.Target))
@@ -59,15 +60,29 @@ func (s *server) mayQueueForUnknownSession(
 // this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
 // not a second copy.
 //
+// A session that does not see the message's project, its issue's, has nothing queued: the
+// attempt settles failed with why (withheldFromSession), as a send to it does. One whose sight
+// Dispatch could not judge has nothing queued on that read either, and its sender queues it
+// again on a take-over window of its own (retryQueueForUnknownSession).
+//
 // A publish that fails queues nothing: the attempt then settles failed with failure and the
 // publish's own error, so the person can retry it.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) sendOutcome {
+	if withheld := s.withheldFromSession(ctx, pending.resolved.attemptSessionID, message.IssueKey, nil); withheld != "" {
+		return sendOutcome{failure: withheld}
+	}
+	// The copy goes to the session's own subject, so its frame is what that session may read
+	// (encodeFrame), as a send's is.
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID)
+	if err != nil {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
+		pending.urgency, wanted, frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
@@ -83,6 +98,48 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{duplicate: true, queued: true}
 	}
 	return sendOutcome{envelopeID: &envelope.EventID, queued: true}
+}
+
+// retryQueueForUnknownSession is a sender's queue of its message for a session no store of the
+// listener's holds (deliverMessageWith, where mayQueueForUnknownSession answers so for last, the
+// last try's outcome): it answers the attempt as the claim was last renewed and the outcome the
+// sender settles with, last itself where nothing was queued.
+//
+// The last try was a listener call with nothing held, and a delete that committed during it
+// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published now would
+// store the deleted body for the session to read when it registers again. So the claim is
+// re-checked first, in a statement scoped to it, as every try's renew is (renewStep,
+// holdMessageDeliveryClaim), and a claim no longer this sender's publishes nothing: the settle
+// reads the row as it stands and appends whatever receipt that row still owes.
+//
+// A queue whose session's sight could not be judged publishes nothing and is tried again,
+// renewing the claim first as every try does. A queue that published, one that was withheld, and
+// one whose publish failed (queueFailure, which keeps the last try's "no live session" in front)
+// end the tries and settle as they stand.
+func (s *server) retryQueueForUnknownSession(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
+	wanted contracts.ExpectsReply, last sendOutcome,
+) (pendingMessageDelivery, sendOutcome, error) {
+	held := true
+	renew := renewStep(&pending, &held, func(current pendingMessageDelivery) (pendingMessageDelivery, bool, error) {
+		return s.holdMessageDeliveryClaim(ctx, message, current, current)
+	})
+	if _, err := renew(); err != nil || !held {
+		return pending, last, err
+	}
+	outcome := last
+	queue := s.newTakeoverRetry()
+	err := queue.retry(ctx,
+		func() string {
+			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, last.failure)
+			if strings.HasPrefix(outcome.failure, deliverymask.NoLiveSessionPrefix) {
+				return ""
+			}
+			return outcome.failure
+		},
+		renew,
+	)
+	return pending, outcome, err
 }
 
 // queueFailure is what an attempt records when Dispatch could not queue its message: the

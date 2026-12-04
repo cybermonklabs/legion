@@ -262,9 +262,10 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 //
 // The change position and the open P0 issues are the server's own reads, under the mark g's
 // context carries: positions in the whole change log, and a set every view's marks share, which no
-// one viewer's sight may narrow. The view's own read runs under the viewer the view holds
-// (deliveryLiveSpec.viewer), so the policies of the rows it reads decide what it holds; a view that
-// holds none reads as the server's own work.
+// one viewer's sight may narrow. The view's own read runs under the viewer its key holds
+// (deliveryLiveSpec.sighted), so the policies of the rows it reads decide what it holds, and a
+// project or an issue that viewer does not see reads as a missing one; a view of a viewer that sees
+// every project reads as the server's own work.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()

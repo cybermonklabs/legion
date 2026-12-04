@@ -9,15 +9,22 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
 	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	// Projects shadows the embedded session's list, which encoding/json serves in its place, and
+	// nothing sets it, so no row names a session's projects: a viewer of PUB would read PRIV's key,
+	// and a listed session's row would change in a deployment with no private project.
+	// The OpenAPI document declares neither field (unservedFields).
+	Projects     []string `json:"projects,omitempty"`
+	OpenAsks     int      `json:"open_asks"`
+	LastActivity *string  `json:"last_activity"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -104,6 +111,48 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
+// agentSessionSeen is the session rule every read of the agents a caller sees keeps
+// (access.SessionClause) for the session idExpr names and the request's viewer, whose settings
+// the request store sent (dispatch_viewer()): the agents list (agentSessionsSeenQuery) and the
+// known-sessions read (knownSessionsStatement). With no private project an open viewer passes
+// every session in the clause's own SQL and reads no row, so each read is as before a project
+// could be private.
+func agentSessionSeen(idExpr string) string {
+	return access.SessionClause(idExpr, "(select dispatch_viewer())")
+}
+
+// agentSessionsSeenQuery keeps, of $1 the listed sessions' ids, each one the session rule passes
+// for the request's viewer (agentSessionSeen).
+var agentSessionsSeenQuery = `
+		select listed.id
+		from unnest($1::text[]) as listed (id)
+		where ` + agentSessionSeen("listed.id")
+
+// sessionsSeenThrough is the set of sessionIDs the request's viewer may see
+// (agentSessionsSeenQuery), read through q, which sends the request's viewer (dispatch_viewer()):
+// the request store's pool, for the agents list of both versions (agentRows), or a write's own
+// transaction, which a write that judges a session's sight asks whether its writer sees that
+// session (refusalOfSeenSession).
+func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, agentSessionsSeenQuery, sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query the agents the viewer sees: %w", err)
+	}
+	defer rows.Close()
+	seen := make(map[string]bool, len(sessionIDs))
+	for rows.Next() {
+		var sessionID string
+		if err := rows.Scan(&sessionID); err != nil {
+			return nil, fmt.Errorf("scan the agents the viewer sees: %w", err)
+		}
+		seen[sessionID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate the agents the viewer sees: %w", err)
+	}
+	return seen, nil
+}
+
 // listAgents is readable by any authenticated caller: a session picks a target by the
 // capabilities it advertises. Sending to a session without an issue needs the person scope
 // (its route's OAuthScopes), since it writes to someone else's conversation. The list is
@@ -113,7 +162,10 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 // silence, a request that ends while it waits on the shared fetch answers 503 saying so, and a
 // failed read of the stored copy answers as the database's error. Once the process is shutting
 // down, a list the drain still serves asks the listener on its own request instead, since the
-// shared fetch runs on the process's lifetime and can no longer answer.
+// shared fetch runs on the process's lifetime and can no longer answer. The list holds only the
+// sessions the session rule passes for the caller's viewer (access.SessionClause): its own, and,
+// while a project is private, another only once session_projects is filled and as the rule says,
+// and every session as before while no project is private.
 //
 // The copy carries the unresponsive sessions as well as the live ones, each row with its own
 // `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
@@ -164,11 +216,36 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		return nil, false
 	}
 	if len(roster.sessions) == 0 {
-		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
+		// Nothing to look up: the session rule's read and both aggregates would bind an empty id
+		// list and return no rows.
 		return []agentResponse{}, true
 	}
-	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(roster.sessions)
+	// The roster's list is every read's, so the sessions the viewer sees are copied out of it, and
+	// the sort orders the copy. A viewer that sees every project (model.Viewer.SeesEveryProject),
+	// whom the session rule passes every session, keeps the whole list, so nothing is asked.
+	var sessions []envoy.Session
+	if viewer, _ := store.ViewerFrom(r.Context()); viewer.SeesEveryProject() {
+		sessions = slices.Clone(roster.sessions)
+	} else {
+		listed := make([]string, len(roster.sessions))
+		for index, session := range roster.sessions {
+			listed[index] = session.SessionID
+		}
+		seen, err := sessionsSeenThrough(r.Context(), s.deps.Store.Pool, listed)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+		sessions = make([]envoy.Session, 0, len(seen))
+		for _, session := range roster.sessions {
+			if seen[session.SessionID] {
+				sessions = append(sessions, session)
+			}
+		}
+	}
+	if len(sessions) == 0 {
+		return []agentResponse{}, true
+	}
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
 			return sessions[left].LastSeen > sessions[right].LastSeen

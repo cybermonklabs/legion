@@ -1729,7 +1729,7 @@ func sessionInfoFor(ctx context.Context, clk clock.Clock, registry *store.Regist
 // the topics of the interest record its route may read. The entry's state is what its last
 // registration says about the session, which every row carries so that a caller reading a list,
 // or one session's answer, can tell a session that is answering from one that has stopped without
-// comparing timestamps itself.
+// comparing timestamps itself. Its projects are the list the entry records (session.SessionEntry.Projects).
 func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.SessionInfo {
 	return listenerwire.SessionInfo{
 		SessionID:        entry.SessionID,
@@ -1750,6 +1750,7 @@ func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.Sessio
 		PluginVersion:    entry.PluginVersion,
 		Delivery:         entry.Delivery,
 		ClientInstanceID: entry.ClientInstanceID,
+		Projects:         entry.Projects,
 	}
 }
 
@@ -1893,10 +1894,10 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		titleFilter := r.URL.Query().Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		// At the edge the list holds the sessions of the token's projects alone, each with the
-		// roles and the topics of those projects alone (edgeScope), each session shown confirmed by
-		// its stored record (edgeScope.showsConfirmed), every read inside one bound, so a list the
-		// leader did not answer is this route's bus-unavailable 503 inside that bound, never a
-		// session silently dropped from the list.
+		// roles, the topics and the projects of those projects alone (edgeScope), each session
+		// shown confirmed by its stored record (edgeScope.showsConfirmed), every read inside one
+		// bound, so a list the leader did not answer is this route's bus-unavailable 503 inside
+		// that bound, never a session silently dropped from the list.
 		scope := edgeScopeOf(r, repositories)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
@@ -1914,6 +1915,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			}
 			info := listedSessionInfo(registry, entry, scope.roles(held[entry.SessionID]))
 			info.Topics = scope.topics(entry.SessionID, info.Topics)
+			info.Projects = scope.shownProjects(info.Projects)
 			result = append(result, info)
 		}
 		writeJSON(w, http.StatusOK, result)
@@ -2110,7 +2112,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
-		// has heard of, and a shown session's roles and topics are those projects' alone.
+		// has heard of, and a shown session's roles, topics and projects are those projects' alone.
 		scope := edgeScopeOf(r, d.repositories)
 		switch {
 		case errors.Is(err, bus.ErrRefused):
@@ -2147,7 +2149,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		default:
 			// At the edge a session of none of the token's projects is answered as one no listener
-			// has heard of, and a shown session's roles and topics are those projects' alone. A
+			// has heard of, and a shown session's roles, topics and projects are those projects' alone. A
 			// confirmation read that did not answer is the bus-unavailable 503, never that 404.
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
@@ -2155,6 +2157,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
+			info.Projects = scope.shownProjects(info.Projects)
 			switch {
 			case errors.Is(err, store.ErrMalformedInterest):
 				writeInterestRecordUnreadable(w, sessionID, err)

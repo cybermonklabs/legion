@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -111,7 +110,7 @@ type createAgentMessageInput struct {
 	// knows and that is not running rather than storing the message for it, and the attempt
 	// records that refusal as its failure, as it does on every later attempt of the message. The
 	// live view's model and thinking switch sets it; a switch sent without it, from a tab loaded
-	// before the field existed, is held to a running session all the same (isSessionSwitch), as a
+	// before the field existed, is held to a running session all the same (model.IsSessionSwitch), as a
 	// person's own Send or Aside (not one an agent wrote for them) whose body is one switch line.
 	// Every other send that leaves it out is queued for a stopped session, and the listener hands
 	// it the message when it runs again. An issue message takes no such field: a stopped
@@ -277,7 +276,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 
 // sendHeldMessageOn makes sure a keyed send's message is on its way before its repeat is answered,
 // in the mode it was sent in, as its author's send: the attempt it owes (owedMessageAttempts) is
-// sent bound to its number (deliverMessageResuming), so of two senders that both find it owed, one
+// sent bound to its number (deliverMessageWith), so of two senders that both find it owed, one
 // sends and the other finds the attempt taken and sends nothing. A pending attempt whose claim is
 // live is in flight and left to its sender, and an attempt that settled owes nothing. The send
 // runs on past the request, as the original's does, and a listener it cannot reach is recorded on
@@ -289,7 +288,7 @@ func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, d
 		return err
 	}
 	sending := context.WithoutCancel(ctx)
-	if _, err := s.deliverMessageResuming(sending, message, delivery, message.Author, nil, attempt); err != nil &&
+	if _, err := s.deliverMessageWith(sending, message, delivery, message.Author, nil, attempt, nil); err != nil &&
 		!errors.Is(err, errAttemptNotPending) {
 		return err
 	}
@@ -384,7 +383,9 @@ func planMessageNode(
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
-// chose for a post it may make again (postSystemMessage).
+// chose for a post it may make again (postSystemMessage). A target of an issue's message that does
+// not see the issue's project is refused 403 SESSION_OUTSIDE_PROJECT, with nothing written or sent
+// (judgeMessageTarget, refuseSessionOutsideProjectIn).
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -394,6 +395,14 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	// A target of an issue's message that does not see the issue's project is refused, 403
+	// SESSION_OUTSIDE_PROJECT, before anything of the message is written or sent: a session or a
+	// role's holder here, before the transaction, and a session a person's reply inherits from its
+	// thread's root in it (judgeMessageTarget, below).
+	judged, err := s.judgeMessageTarget(ctx, issueKey, input, delivery, actor)
+	if err != nil {
+		return model.Message{}, nil, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -448,6 +457,17 @@ func (s *server) createStoredMessage(
 			thread = messageReplyThread{
 				ReplyBody:    parent.ReplyBody,
 				ThreadTarget: messageTarget(rootTarget),
+			}
+			// The session the reply inherited is judged here, the one place it is known, as the
+			// server reads its sight (refuseSessionOutsideProjectIn), before anything of the
+			// message is written. judged.project is "" where judgeMessageTarget judges nothing: a
+			// message of no issue, or of one the writer does not see.
+			if judged.project != "" && rootTarget != nil {
+				if route, parseErr := model.ParseRoute(*rootTarget); parseErr == nil && route.Kind == "session" {
+					if err := s.refuseSessionOutsideProjectIn(ctx, tx, route.ID, judged.project, "be sent this message"); err != nil {
+						return model.Message{}, nil, err
+					}
+				}
 			}
 		} else {
 			thread, err = parent.thread(ctx, tx)
@@ -569,8 +589,8 @@ func (s *server) createStoredMessage(
 		// messages such a release stored. It records who asked for it, the urgency they chose and
 		// the request's own connected_only (connectedOnly, the agents route's alone), which every
 		// later attempt of the message inherits (insertMessageDeliveryAttempt). No attempt row
-		// records the switch rule (isSessionSwitch): each send judges it from the message and the
-		// mode it is sent in (deliverMessageResuming), so this request's own send of a switch asks
+		// records the switch rule (model.IsSessionSwitch): each send judges it from the message and the
+		// mode it is sent in (deliverMessageWith), so this request's own send of a switch asks
 		// for a running session while a later Use BTW instead, which changes no model, inherits
 		// nothing of it. The target is read here and not at validation, since a person's reply
 		// that names none takes its thread root's above.
@@ -602,7 +622,9 @@ func (s *server) createStoredMessage(
 		// owning attempt 1 - a repeat of a keyed send that found this message committed
 		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
 		// message is stored, so it is answered with the attempts as that sender has left them.
-		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
+		// The first send takes as its own the role's resolution the check above made before the
+		// transaction (judgeMessageTarget), so the message asks the listener for its holder once.
+		attempt, err := s.deliverMessageWith(sending, message, delivery, actor, &thread, 1, judged.resolved)
 		switch {
 		case errors.Is(err, errAttemptNotPending):
 			if err := s.hydrateWrittenMessage(sending, s.deps.Store.Pool, &message); err != nil {
@@ -612,6 +634,9 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		default:
 			message.Deliveries = []model.MessageDelivery{attempt}
+			// An attempt to a session the writer does not see reads as one to a session id that
+			// does not exist (maskMessageDeliveryAnswer).
+			s.maskMessageDeliveryAnswer(sending, s.deps.Store.Pool, &message)
 		}
 	}
 	return message, advice, nil
@@ -652,51 +677,6 @@ func validateCreateMessage(input *createMessageInput) (string, error) {
 		return "", errorf(apicode.MessageInput, "urgency must be one of low, med, high, blocking")
 	}
 	return delivery, nil
-}
-
-// isSessionSwitchCommand reports whether body is a model or thinking switch line, the line the
-// live view's switch writes: the whole body, trimmed, is one `/model <value>` or `/effort <value>`
-// line, its value not empty and holding no whitespace (switchMessageInput in
-// packages/dispatch/web/src/features/agent-view/use-session-switch.ts, and switchCommand there
-// in the release before it). A body that only mentions /model in its prose is not one. The body
-// alone decides nothing: isSessionSwitch judges whether a send of it would switch the session.
-func isSessionSwitchCommand(body string) bool {
-	command := strings.TrimSpace(body)
-	value, found := strings.CutPrefix(command, "/model ")
-	if !found {
-		value, found = strings.CutPrefix(command, "/effort ")
-	}
-	return found && value != "" && !strings.ContainsFunc(value, unicode.IsSpace)
-}
-
-// isSessionSwitch reports whether a send of message in mode delivery is a model or thinking switch
-// the session runs as its own turn: a message a person wrote themselves (an author of kind "user"
-// with no act, the agent an author records when it wrote for its person) on no issue, no
-// broadcast's copy, sent as Send (steer) or Aside, whose body is one switch line
-// (isSessionSwitchCommand). It mirrors isUserTurnCandidate in
-// packages/pi-shared/src/accept-user-turn.ts and the accept route's own checks (acceptDeliveryAs,
-// the accept of both versions, which refuses a message an agent wrote for its person as
-// ACCEPT_WRITTEN_BY_AGENT), which admit only that shape to run as the session's own turn. Every
-// other message reaches the session as a card and changes no model - an issue message, a mention, a
-// broadcast copy, a BTW, a session's message and a message an agent wrote for its person among
-// them, whatever its body - so a stopped session's listener stores it like any other message (spec
-// R6).
-//
-// A send that is one asks the listener for a session that is running now whatever its request
-// said, at every attempt and every send, each judged in the mode that attempt is sent in and never
-// stored on a row (deliverMessageResuming): a switch an earlier release stored with no flag on its
-// rows included, and a Retry or a Use Aside instead of a switch included, while a Use BTW instead
-// of it is queued. This rule decides a switch, not the client's connected_only, which a send to a
-// session may still set to ask the same (createAgentMessageInput.ConnectedOnly). A tab loaded
-// before connected_only existed sends the switch without the field, and a switch stored for a
-// stopped session would change that session's model or thinking level at an unknown later time,
-// long after the person chose it. The spec keeps the switch out of the queued path (its non-goal,
-// dispatch://INFRA-626/spec), and plan D9 and its switch rule table refuse it for a stopped session
-// with nothing stored (dispatch://INFRA-626/artifact/plan-md).
-func isSessionSwitch(message model.Message, delivery string) bool {
-	return message.IssueKey == nil && message.BroadcastID == nil &&
-		message.Author.Kind == "user" && message.Author.Act == nil &&
-		(delivery == "aside" || delivery == "steer") && isSessionSwitchCommand(message.Body)
 }
 
 func validMessageUrgency(value string) bool {
@@ -1068,6 +1048,9 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	if err != nil {
 		return nil, err
 	}
+	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(roots)...); err != nil {
+		return nil, err
+	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
 	if err != nil {
 		return nil, err
@@ -1078,7 +1061,6 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := make([]messageRead, len(roots))
 	for index, root := range roots {
-		root.Deliveries = deliveries[root.ID]
 		reads[index].Message.Message = root
 		reads[index].Message.shape(reader)
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
@@ -1384,10 +1366,12 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if err != nil {
 		return nil, err
 	}
+	replies := []*model.Message{}
 	for _, chain := range chains {
-		for index := range chain {
-			chain[index].Deliveries = deliveries[chain[index].ID]
-		}
+		replies = append(replies, pointersOf(chain)...)
+	}
+	if err := s.attachMessageDeliveries(ctx, q, deliveries, replies...); err != nil {
+		return nil, err
 	}
 	return chains, nil
 }

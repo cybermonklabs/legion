@@ -135,6 +135,8 @@ type rlsServerConfig struct {
 	// agentStream is the live agent conversation relay (Deps.AgentStream); nil is the deployment
 	// with none.
 	agentStream agentstream.Source
+	// envoyURL points the listener client at a fake listener; empty leaves it unconfigured.
+	envoyURL string
 	// requestTracer, when set, sees every statement of the request store and of nothing else: the
 	// request store is opened from a traced store on database (storetest.TracedStore), and the
 	// system store stays database itself.
@@ -234,6 +236,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.Embedder = config.embedder
 	input.StreamHeartbeat = config.streamHeartbeat
 	input.AgentStream = config.agentStream
+	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.SearchHedgeAfter = config.searchHedgeAfter
@@ -311,10 +314,21 @@ func (s *rlsServer) bearer(t *testing.T, token, method, target string, body any)
 	return s.serve(t, brokerRequest(t, method, target, body, "Bearer "+token, ""))
 }
 
-// awaitWork waits until no work the server's earlier requests left running is left: the boot mark,
-// every read stage, the term statistics refreshes of every project and every detached run.
+// awaitWork waits until no work the server's earlier requests left running is left: every comment
+// mention send, the boot mark, every read stage, the term statistics refreshes of every project
+// and every detached run.
 func (s *rlsServer) awaitWork(t *testing.T) {
 	t.Helper()
+	// A comment's request queues its mention sends before it answers, and the mention sender makes
+	// them after (comment_create.go), so a row that reads the listener after a write waits until the
+	// sender holds no send, queued, parked or in flight: a "nothing sent" check then counts every
+	// send the write could cause. The settles those sends write are awaited below with the rest.
+	if mentions := s.served.mentions; mentions != nil {
+		waitUntil(t, "the mention sender to hold no send", func() bool {
+			queued, inFlight := queuedAndInFlight(mentions)
+			return queued+inFlight == 0
+		})
+	}
 	rows, err := s.database.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list the projects whose statistics may be refreshing: %v", err)
@@ -336,6 +350,16 @@ func (s *rlsServer) awaitWork(t *testing.T) {
 		s.served.detached.wait()
 	}()
 	testwait.Receive(t, "the server's background work to end", idle)
+}
+
+// text is the one text a statement answers, read on the server's database.
+func (s *rlsServer) text(t *testing.T, sql string, args ...any) string {
+	t.Helper()
+	var text string
+	if err := s.database.Pool.QueryRow(context.Background(), sql, args...).Scan(&text); err != nil {
+		t.Fatalf("read %q: %v", sql, err)
+	}
+	return text
 }
 
 // rlsWorld is the world TestDispatchRLSReadsWritesAndSearch reads: the system store, the server
@@ -362,8 +386,9 @@ func seedRLSPeople(t *testing.T, database *store.Store) {
 		on conflict (email) do update set member_kind = excluded.member_kind;
 		insert into access_groups (name, owner) values ('crew', 'alice');
 		insert into access_group_members (group_name, person) values ('crew', 'lena');
-		-- The session ties are filled, as the later slice's backfill leaves them: an open viewer
-		-- reads a session that wrote in no project it does not see (access.SessionClause).
+		-- The session ties are filled, as the backfill cmd/dispatch runs at start
+		-- (access.FillSessionProjects) leaves them: an open viewer reads a session that wrote in
+		-- no project it does not see (access.SessionClause).
 		insert into session_projects_filled default values;
 	`); err != nil {
 		t.Fatalf("seed the world's people: %v", err)
@@ -405,7 +430,8 @@ func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, 
 }
 
 // newRLSWorld builds the world: the people, the server, the four projects and their content,
-// written while every project is public, then the access lists, then HUSH and VEIL made private.
+// written while every project is public, then the access lists, then HUSH and VEIL made private,
+// then the projects each session acted in filled as Dispatch fills them at start.
 func newRLSWorld(t *testing.T) *rlsWorld {
 	t.Helper()
 	database := storetest.Open(t)
@@ -443,6 +469,17 @@ func newRLSWorld(t *testing.T) *rlsWorld {
 	listOnProject(t, database, rlsList, "person", rlsListed)
 	makeRLSPrivate(t, database, world.deps.Events, rlsHush)
 	makeRLSPrivate(t, database, world.deps.Events, rlsVeil)
+	// seedRLSPeople wrote session_projects_filled's row, the stand-in a world had before the
+	// backfill existed. This world's sessions act under the shared token that names them in the
+	// body, an act whose append records no pair (events' queueSessionProject records proven
+	// sessions alone), so that row placed no session in any project, and while HUSH is private
+	// SessionClause passed bob no session but his own. The backfill Dispatch runs at start records
+	// each such act's pair, every one of them stored before its line (access.FillSessionProjects),
+	// and writes the row again.
+	if _, err := database.Pool.Exec(context.Background(), `delete from session_projects_filled`); err != nil {
+		t.Fatalf("take back the stand-in filled row: %v", err)
+	}
+	actsFill(t, database)
 	awaitSettledDocuments(t, database)
 	processAllPending(t, database, world.embedder)
 	world.awaitWork(t)

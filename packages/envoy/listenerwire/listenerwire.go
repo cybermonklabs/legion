@@ -214,7 +214,7 @@ type SendRequest struct {
 	MessageBody
 	TargetSession string `json:"target_session,omitempty"`
 	// ConnectedOnly asks for a stopped target to be refused rather than written to: Dispatch sets
-	// it on every send of a model or thinking switch (isSessionSwitch in internal/dispatch/api),
+	// it on every send of a model or thinking switch (model.IsSessionSwitch in internal/dispatch/model),
 	// because a switch that applied at an unknown later time is worse for its sender than no
 	// switch at all, and on every send of a message whose agents-route request set it. Absent,
 	// which is every other sender and every older client, nothing changes.
@@ -483,6 +483,16 @@ type SessionInfo struct {
 	Roles          []string `json:"roles"`
 	UpdatedAt      int64    `json:"updated_at"`
 	LastSeen       int64    `json:"last_seen"`
+	// Projects is the sorted list of the projects the token that registered the session lists
+	// (the listener's session.SessionEntry.Projects), which Dispatch reads to bound what the
+	// session may be shown and serves to no caller: [] for a registration whose token lists none
+	// or that presented no broker token. An edge listener answers only the projects of the
+	// caller's own token. Nil, and so absent under omitzero, for a session whose entry records
+	// no list (one an earlier build wrote) and from a listener that predates the field. Under
+	// omitzero nil drops the key and [] keeps it, so the two stay apart on the wire: a list the
+	// listener did not send is one Dispatch does not know, which it must not read as a
+	// credential that names no project (access.SessionClause).
+	Projects []string `json:"projects,omitzero"`
 	// The plugin the session registered through and its build; absent for a session whose plugin
 	// predates the fields.
 	Plugin        string `json:"plugin,omitempty"`

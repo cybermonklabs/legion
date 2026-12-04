@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -38,12 +39,12 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keptOrSkipped, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
-//     event's own actor (the listener's echo skip), or the role token is one no claim can name,
-//     which is kept for nobody;
+//     event's own actor (the listener's echo skip), the holder may not be shown the event's
+//     project (heldUnseen), or the role token is one no claim can name, which is kept for nobody;
 //   - err names why the destination stays pending, backed off with an attempt counted and
-//     retried, with heldState naming the holder's state behind it: the claim or the holder's
-//     session could not be read (heldStateUnresolved), the holder is unresponsive
-//     (session.Unresponsive), or nothing dates the holder at all (heldStateUndated);
+//     retried, with heldState naming the holder's state behind it: the claim, the holder's
+//     session or the holder's sight could not be read (heldStateUnresolved), the holder is
+//     unresponsive (session.Unresponsive), or nothing dates the holder at all (heldStateUndated);
 //   - otherwise the envelope is forwarded to holder with a Request (sendChains).
 //
 // No arm of it takes anything from the holder: a claim stands until the listener's role-claim
@@ -77,6 +78,15 @@ type roleForward struct {
 	// batch's own keep and a fallback row's, and the attempt after the one whose copy expired for
 	// a keep the expiry pass makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+}
+
+// reachesHolder reports whether f would reach its holder with a copy of its own: a holder is known,
+// and f keeps nothing for a role nobody holds, skips nothing and is not held pending. It is what a
+// forward must be for the holder's sight to be judged (withholdUnseenHolders,
+// withholdFromUnseenHolder) and for it to be held as a row past its mention bound
+// (holdsTheForwardAsARow).
+func (f *roleForward) reachesHolder() bool {
+	return f.holder != "" && f.keptFor == "" && f.skip == "" && f.err == nil
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -212,6 +222,10 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 // first (decideFallbackCopy, roleFallbackKey). Nothing waits for a destination the event
 // already reached: that copy was kept or forwarded under an earlier read and this one sends
 // nothing.
+//
+// Every forward the batch would send to a holder is judged first by the rule every session's own
+// copy is judged by (withholdUnseenHolders): a holder that may not be shown the event's project is
+// sent nothing, and that forward counts as reached.
 func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, resolved map[string]roleResolution) {
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
@@ -238,11 +252,9 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	if len(resolved) == 0 {
 		return
 	}
+	// Every forward is made first, so the sight of every holder they name is read in one statement
+	// (withholdUnseenHolders) before any of them is asked whether it waits.
 	for _, event := range events {
-		// Written into the event's own list: a destination that waits stays in it, marked, so
-		// that it holds its key against the owner's later events, and one a row has taken over
-		// stays in it marked too, sending nothing and holding nothing (destination.waiting,
-		// destination.heldAsARow, planChains).
 		for index := range event.destinationsOf {
 			dest := &event.destinationsOf[index]
 			result, ok := resolved[dest.role]
@@ -252,6 +264,19 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
+		}
+	}
+	withholdUnseenHolders(ctx, deps, events)
+	for _, event := range events {
+		// Written into the event's own list: a destination that waits stays in it, marked, so
+		// that it holds its key against the owner's later events, and one a row has taken over
+		// stays in it marked too, sending nothing and holding nothing (destination.waiting,
+		// destination.heldAsARow, planChains).
+		for index := range event.destinationsOf {
+			dest := &event.destinationsOf[index]
+			if _, ok := resolved[dest.role]; !ok {
+				continue
+			}
 			if roleCopyWaitsForAMention(event, *dest) {
 				dest.waiting = true
 				event.mentionPending = true
@@ -525,7 +550,7 @@ func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
 // again after mentionPendingDelay, and the hold made again then.
 func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, dest *destination) bool {
 	forward := dest.forward
-	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
+	if !forward.reachesHolder() {
 		return false
 	}
 	if _, reached := event.delivered[dest.subject]; reached {
@@ -936,11 +961,13 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // of its own - an author or follower route among them - races the handover as any two keys of one
 // owner do; before it, the kept copy waited for the sweep and lost to every such event.
 //
-// A read that failed - the lane, its cursor, the claim or the holder's session - ends the
-// handover, and so does a forward that failed; a read this process's own stop cancelled is not one
-// of them (lostToContextEnd), the batch saying that itself. Each read is bounded at 2 s - the lane
-// and its cursor at probeTimeout (boundedKeptLanes, which New puts in front of Deps.KeptLanes),
-// the claim and the session at readTimeout in internal/roles - and the forward at its
+// A read that failed - the lane, its cursor, the claim, the holder's session or the holder's
+// sight - ends the handover, and so does a forward that failed; a read this process's own stop
+// cancelled is not one of them (lostToContextEnd), the batch saying that itself. Each read of NATS
+// is bounded at 2 s - the lane and its cursor at probeTimeout (boundedKeptLanes, which New puts in
+// front of Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - the sight
+// is one statement on the outbox's pool, and the API's refresh of the listener record where its
+// verdict depends on an expired list (readSight), and the forward is bounded at its
 // acknowledgement window, roleForwardAckTimeout. Such a failure, while
 // the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
@@ -1003,7 +1030,11 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // The holder is resolved before the lane is read, because what this batch has already handed over
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
-// claim read rather than on the lane's two.
+// claim read rather than on the lane's two. A holder that may not be shown the event's project is
+// handed nothing (withholdFromUnseenHolder), as a holder a batch's own forward reaches is
+// (withholdUnseenHolders): the copy stays on the lane, the line that withholds it is logged at
+// Info, and nothing is recorded as handed over. A read of that sight that failed ends the handover
+// as a failed read of the claim does.
 func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
 	if deps.KeptLanes == nil {
 		return nil
@@ -1016,14 +1047,28 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 		return nil
 	}
+	withholdFromUnseenHolder(ctx, deps, role, item, handover)
+	if handover.skip != "" || handover.err != nil {
+		return handover.err
+	}
 	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
 	if err != nil || !leads {
 		return err
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
-		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+	// The kept copy is the envelope its keep stored, masked then for every reader of the role's
+	// kept lane (forwardReader answers them all for a keep), which hides at least what any holder
+	// may not see; a mask restores nothing an earlier one hid. The handover masks it again for the
+	// holder it reaches, as a guard (delivery_subjects.go).
+	masked, skip, err := newCopyMasks(deps).envelopeFor(ctx, item, deliverymask.SessionReader(handover.holder))
+	if err != nil {
+		return fmt.Errorf("judge what role %s's kept copy of %s carries to %s: %w", role, item.EventID, handover.holder, err)
+	}
+	if !skip {
+		if err := <-handover.forward(deps, sender, masked); err != nil {
+			return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
+		}
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil

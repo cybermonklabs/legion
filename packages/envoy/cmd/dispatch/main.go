@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -800,6 +801,12 @@ func main() {
 	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
 	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
 	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
+	// session_projects holds the projects each session acted in once its fill has written
+	// session_projects_filled's row (access.FillSessionProjects); the append of each new act
+	// records its own pair. The fill runs beside the boot and the serving, which it never holds up:
+	// until it commits, a viewer of a deployment that holds a private project reads no session but
+	// its own, which fails closed.
+	go fillSessionProjects(store.WithTransactionTracking(ctx), database.Pool, sessionProjectsFillRetry)
 
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
@@ -1192,6 +1199,13 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// The API server's refresh of the stored listener record, which the outbox runs before it
+	// judges a session's sight by the list of a record that had expired
+	// (outbox.Deps.RefreshListenerRecord). The outbox starts before the API server is registered
+	// (routes.New, below), so it reads the refresh from here once that has happened. Until then it
+	// refreshes nothing, and a session whose sight depends on a list of an expired record is sent
+	// nothing and its event backs off, as when the listener does not answer.
+	var refreshListenerRecord atomic.Pointer[func(context.Context)]
 	if natsClient != nil {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
@@ -1219,7 +1233,15 @@ func main() {
 			},
 			PublishFailures:  outboxPublishFailures,
 			RoleForwardsHeld: outboxRoleForwardsHeld,
-			Metrics:          met,
+			RefreshListenerRecord: func(ctx context.Context) bool {
+				refresh := refreshListenerRecord.Load()
+				if refresh == nil {
+					return false
+				}
+				(*refresh)(ctx)
+				return true
+			},
+			Metrics: met,
 		})
 		outboxStopped = make(chan struct{})
 		go func() {
@@ -1390,6 +1412,40 @@ func main() {
 	// documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
+	// An access change - a project's owner, visibility or access list, a group (the access
+	// package's writes and the projects table's trigger record_project_made_private,
+	// store.AccessChangedChannel), or what a session is tied to or reached
+	// (events.SessionAccessChannel) - reaches every open document socket and every open live socket
+	// of this process through one handler on the hub's connection, so it opens none of its own:
+	// each document socket reads its room again under its person's viewer
+	// (docs.Service.AccessChanged), and each live socket resolves what its caller sees again
+	// (api.Background.AccessChanged, bound once the router has built the API server, below). An
+	// access change on store.AccessChangedChannel also forgets every session's reach memory
+	// (api.Background.ForgetSessionReach), so a project made private after a session's token first
+	// listed it is recorded as reached from its next token; events.SessionAccessChannel does not,
+	// because access.RecordListedReach (and access.TieSession) announce there when they write, so
+	// a forget on that channel would make every reach write clear the memory that bounds it. Both
+	// run after each LISTEN too, since a change notified while the hub had no connection reached
+	// nobody. Each socket's heartbeat is the backstop for one this process missed all the same.
+	// All only signal their sockets or clear process memory, so the hub's goroutine never waits on
+	// them.
+	var liveSocketsAccessChanged atomic.Pointer[func()]
+	var forgetSessionReach atomic.Pointer[func()]
+	accessChanged := func() {
+		documentService.AccessChanged()
+		if recheck := liveSocketsAccessChanged.Load(); recheck != nil {
+			(*recheck)()
+		}
+	}
+	projectAccessChanged := func() {
+		if forget := forgetSessionReach.Load(); forget != nil {
+			(*forget)()
+		}
+		accessChanged()
+	}
+	listenerHub.Handle(store.AccessChangedChannel, func(string) { projectAccessChanged() })
+	listenerHub.Handle(events.SessionAccessChannel, func(string) { accessChanged() })
+	listenerHub.OnConnected(projectAccessChanged)
 	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
@@ -1677,6 +1733,9 @@ func main() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
+	liveSocketsAccessChanged.Store(&background.AccessChanged)
+	forgetSessionReach.Store(&background.ForgetSessionReach)
+	refreshListenerRecord.Store(&background.RefreshListenerRecord)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
@@ -2727,6 +2786,55 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 		}
 		return pass.LogArgs(), pass.Err()
 	})
+}
+
+// sessionProjectsFillRetry is how long the fill of session_projects waits after a try that failed
+// before it tries again.
+const sessionProjectsFillRetry = time.Minute
+
+// fillSessionProjects fills session_projects from the stored session acts and writes
+// session_projects_filled's row (access.FillSessionProjects) in one transaction on pool, the
+// system pool: the server's own work. It logs the pairs it recorded at INFO, or that the row was
+// written already, by an earlier boot or another process. A try that fails is logged at WARN and
+// made again after retry, until one commits or ctx ends.
+func fillSessionProjects(ctx context.Context, pool *store.Pool, retry time.Duration) {
+	for {
+		pairs, alreadyFilled, err := fillSessionProjectsOnce(ctx, pool)
+		switch {
+		case err == nil && alreadyFilled:
+			slog.Info("dispatch: session_projects is filled already; the fill wrote nothing")
+			return
+		case err == nil:
+			slog.Info("dispatch: filled session_projects from the stored session acts", "pairs", pairs)
+			return
+		case ctx.Err() != nil:
+			return
+		}
+		slog.Warn("dispatch: fill session_projects from the stored session acts; trying again", "error", err, "after", retry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
+	}
+}
+
+// fillSessionProjectsOnce is one try of fillSessionProjects: a transaction on pool that the fill
+// runs in and that commits once it has, rolled back where either fails.
+func fillSessionProjectsOnce(ctx context.Context, pool *store.Pool) (int64, bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	pairs, alreadyFilled, err := access.FillSessionProjects(ctx, tx)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, fmt.Errorf("commit: %w", err)
+	}
+	return pairs, alreadyFilled, nil
 }
 
 // issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.
