@@ -57,8 +57,8 @@ expect.extend(reportableJestDomMatchers());
 // here, since this file is what every `web/src` test loads.
 //
 // The per-test deadline is the `--timeout` of the command line that runs the file: 60000 on the
-// `test:web` script, which runs `web/src` and which `test:web:cold` and `test:web:late-reads` run
-// with one more preload, read under load and written in `package.json`'s `"//"` note, but for
+// `test:web` script, which runs `web/src` and which `test:web:cold` runs with one more preload,
+// read under load and written in `package.json`'s `"//"` note, but for
 // `web/src/app-sign-out.test.tsx`, which `test`'s third command runs alone through `test:web`
 // with `--timeout 410000` after the script's own (Bun takes the last `--timeout` of a command
 // line); and 60000 on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms,

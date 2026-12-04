@@ -426,6 +426,25 @@ The rules a row follows:
   counts do not (`shownAgentRows` and `agentRow` in `e2e/agents.ts`), and `toBeHidden()` passes
   when nothing matches, so put `toHaveCount(1)` beside it where the row must be mounted.
 
+## Test census and fixed-wait rule
+
+Run two checks from this package to keep test debt from growing:
+
+```bash
+bun run census:tests
+bun run lint
+```
+
+`bun run census:tests` runs the twelve test-census rules (`e2e/tools/census/census.ts`) over `packages/dispatch` and `packages/proof-editor`.
+It refuses any item missing from `e2e/tools/census/baselines/<rule>.txt`, any `spyon-api` file count above its baseline, and any baseline entry added or count raised against the merge base with `main`.
+`bun run lint` runs Biome over `web/src` and `e2e`, and then runs `bun e2e/tools/census/census.ts --rule fixed-waits`.
+That rule refuses any fixed wait (`waitForTimeout`, `Bun.sleep`, `Bun.sleepSync`, `node:timers/promises` `setTimeout`, `new Promise` wrapping `setTimeout`, or `setTimeout` passed a `Promise.withResolvers()` resolver) outside `e2e/tools/census/baselines/fixed-waits.txt`, and refuses any allow-list entry added against the merge base.
+A `biome-ignore` comment allows no wait: the census blanks every such comment in the copies of the files it hands Biome.
+A baseline entry that no longer matches the tree prints a warning and exits 0.
+To shrink the baselines after removing items, run `bun e2e/tools/census/census.ts --update`, which drops unmatched unnumbered lines and lowers unnumbered counts to the working tree without touching numbered lines or adding entries.
+When a pull request pinned in `e2e/tools/census/baselines/heads.txt` closes unmerged, the next change to a baseline runs `bun e2e/tools/census/census.ts --drop <n>` to remove every `#<n>` line and its `heads.txt` entry.
+Make every baseline change with `--update` or `--drop`, and never add a baseline line by hand.
+
 ## What a spec costs the browser lane
 
 In most merge groups the full browser lane is the last check to finish, and its slowest leg

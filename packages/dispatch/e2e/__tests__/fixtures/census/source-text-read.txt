@@ -1,0 +1,126 @@
+Job: the planted inputs of the source-text-read rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted read of source where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-T1 packages/dispatch/e2e/__tests__/routes.test.ts
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const app = readFileSync(fileURLToPath(new URL("../../web/src/app.tsx", import.meta.url)), "utf8");
+=== R-T2 packages/proof-editor/tests/parse-chain.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const dir = import.meta.dir;
+const chain = readFileSync(join(dir, "../src/lib-headless.ts"), "utf8");
+=== R-T3 packages/dispatch/web/src/components/controls.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "bun:test";
+
+test.each(["Chip", "SearchBox"])("%s names its control", (name) => {
+  const source = readFileSync(join(import.meta.dir, `${name}.tsx`), "utf8");
+  void source;
+});
+=== R-T4 packages/dispatch/e2e/__tests__/routes.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const appFile = "web/src/app.tsx";
+const appPath = join(import.meta.dir, "../..", appFile);
+
+test("the routes", () => {
+  const app = readFileSync(appPath, "utf8");
+  void app;
+});
+=== R-T5 packages/dispatch/web/src/features/issue/issue-routes.test.ts
+import { test } from "bun:test";
+
+test("the routes", async () => {
+  const text = await Bun.file("x.ts").text();
+  void text;
+});
+=== R-T6 packages/dispatch/e2e/route-reader.ts
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export async function routesOf(dir: string): Promise<string> {
+  return await readFile(join(dir, "routes.ts"), "utf8");
+}
+=== R-T7 packages/dispatch/e2e/__tests__/versions.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../../package.json"), "utf8"));
+const answers = JSON.parse(readFileSync(join(import.meta.dir, "fixtures/answers.json"), "utf8"));
+void manifest;
+void answers;
+=== R-T8 packages/dispatch/e2e/__tests__/versions.test.ts
+import { readFileSync } from "node:fs";
+
+// The routes once came from readFileSync("app.tsx"); they come from the route table now.
+const note = 'readFileSync("web/src/app.tsx")';
+const notes = readFileSync("notes.md", "utf8");
+void note;
+void notes;
+=== R-T9 packages/dispatch/web/src/theme/class-modules.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// census: checks how source is written: each class module spells its tokens literally for Tailwind
+const classes = readFileSync(join(import.meta.dir, "classes.ts"), "utf8");
+void classes;
+=== R-T10 packages/dispatch/web/src/components/one-definition.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// census: checks how source is written: each shared control is defined once and exported here
+const chip = readFileSync(join(import.meta.dir, "Chip.tsx"), "utf8");
+const app = readFileSync(join(import.meta.dir, "../app.tsx"), "utf8");
+void chip;
+void app;
+=== R-T11 packages/dispatch/web/src/theme/class-modules.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// census: checks how source is written: tokens stay literal
+const classes = readFileSync(join(import.meta.dir, "classes.ts"), "utf8");
+void classes;
+=== R-T12 packages/dispatch/web/src/theme/text-on-background.test.ts
+import { readFileSync } from "node:fs";
+import { test } from "bun:test";
+
+for (const file of componentFiles) {
+  const source = readFileSync(file, "utf8");
+  void source;
+}
+
+function sourceOf(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+test("a control's text stands on its background", () => {
+  const file = "controls.tsx";
+  const path = "controls.tsx";
+  void file;
+  void path;
+  void sourceOf;
+});
+=== R-T13 packages/dispatch/e2e/__tests__/outside-agent.test.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const run = await startRun({ script: "harness.ts" });
+const args = readFileSync(join(run.state, "npm-args"), "utf8");
+const script = readFileSync(run.script, "utf8");
+const answers = readFileSync(join(run.state, `exec-${run.name}.json`), "utf8");
+void args;
+void script;
+void answers;
+=== R-T14 packages/dispatch/e2e/__tests__/routes.test.ts
+import { readFileSync as readText } from "node:fs";
+
+const app = readText("../../web/src/app.tsx", "utf8");
+void app;

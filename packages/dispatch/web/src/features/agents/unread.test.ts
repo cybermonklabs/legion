@@ -86,7 +86,8 @@ function agentStatesServed(initial: Counts) {
     queryKey: userAgentStateQuery().queryKey,
   });
   const unsubscribe = observer.subscribe(() => {});
-  /** One turn of the real loop: the late-reads lane holds each answer one such turn. */
+  /** One turn of the real loop, which lets every promise job an answer sets going run first: the
+   *  query takes the answer, and a read held behind the one it settles is asked. */
   const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
   return {
     answerAll: async () => {

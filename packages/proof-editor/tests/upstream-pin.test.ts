@@ -39,12 +39,14 @@ import { viewDouble } from "./view-double";
 const upstreamSrc = join(import.meta.dir, "..", "node_modules", "proof-sdk-upstream", "src");
 
 test("the pinned dependency carries the Dark Reader fix", () => {
+  // census: checks how source is written: the pinned marks plugin draws marks by class, not style
   const marks = readFileSync(join(upstreamSrc, "editor/plugins/marks.ts"), "utf8");
   expect(marks).not.toContain("const STYLES =");
   expect(marks).not.toContain("style: STYLES.compose_anchor");
   expect(marks).not.toContain("span.style.cssText = STYLES.insert");
   expect(marks).toContain("class: [cssClass, glowClass].filter(Boolean).join(' '),");
 
+  // census: checks how source is written: the pinned cursor plugin colours by class, not style
   const cursors = readFileSync(join(upstreamSrc, "editor/plugins/collab-cursors.ts"), "utf8");
   expect(cursors).not.toContain("cursorWidget.style.setProperty");
   expect(cursors).not.toContain("'data-proof-collab-selection':");

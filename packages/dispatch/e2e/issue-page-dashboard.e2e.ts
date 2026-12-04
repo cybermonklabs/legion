@@ -28,22 +28,18 @@
 //   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
 //   `section[data-node-references]` with the `button` that opens what references the ask. These
 //   are the names part M's `FocusedNodeFacts.tsx` and `node-references/NodeReferences.tsx` give
-//   them (dispatch://INFRA-3948), so the Details row runs only where the head holds part M's file
-//   (c-dashboard-new (4)); `features/dashboard/`'s unit tests read that the item sets the focus.
+//   them (dispatch://INFRA-3948); `features/dashboard/`'s unit tests read that the item sets the
+//   focus.
 // - Dashboard at rest draws neither part L's writing box `[data-testid="issue-composer"]`
 //   (`IssueComposer.tsx`, which the foot keeps mounted and `hidden` while it is not drawn) nor the
 //   issue's read mark `[data-outline-end]` (`IssueReadMark.tsx`), and Conversation at rest draws
 //   both: `slots/foot.tsx` draws them at rest in Conversation alone. These are the names part L
-//   gives them (dispatch://INFRA-3949), so the row that reads them runs only where the head holds
-//   part L's `IssueComposer.tsx` (c-dashboard-new (2)).
+//   gives them (dispatch://INFRA-3949).
 // - Dashboard's own region on the new page is `[data-dashboard]` (`slots/view-dashboard.tsx`), and
 //   every text it draws carries one of the page's two marks (`page-structure.ts`): the page's
 //   (`data-page-chrome`) on Dashboard's own words and on the ask body's and the decision card's,
 //   and an author's (`data-author-text`) on every value, every author's words, and what a shared
 //   control draws in words of its own (a writing box, the approval control).
-
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import {
   ASK_APPROVAL_WORDS,
@@ -125,19 +121,6 @@ import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
-
-/** Whether the head holds part M's Details facts of a focused node (dispatch://INFRA-3948), which
- *  the Details row reads; c-dashboard-new (4) gates that row on the file, not on part M's merge. */
-const PART_M_DETAILS = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
-);
-
-/** Whether the head holds part L's writing box (dispatch://INFRA-3949, #4246), which the foot's
- *  row reads with the issue's read mark; c-dashboard-new (2) gates that row on the file, not on
- *  part L's merge. */
-const PART_L_FOOT = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/IssueComposer.tsx", import.meta.url))
-);
 
 /** The widths the rows read, and the width from which the view row is a toolbar of toggles
  *  rather than one control with a menu (`IssuePresets.tsx`). */
@@ -663,11 +646,6 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
 // and the focused ask's references opened, each read until its request is sent.
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
-  test.skip(
-    !PART_M_DETAILS,
-    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx " +
-      "(dispatch://INFRA-3948), which this head does not hold; part M's branch runs this row"
-  );
   await phase(browser, seeded, async (page, seed) => {
     const ask = seed.asks.byOption.id;
     const reference = `dispatch://${seed.key}/ask/${ask}`;
@@ -743,12 +721,6 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
 test("Dashboard at rest draws neither the writing box nor the read mark, and Conversation draws both @phone", async ({
   browser,
 }) => {
-  test.skip(
-    !PART_L_FOOT,
-    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx " +
-      "(dispatch://INFRA-3949, #4246), which this head does not hold; the row runs once this " +
-      "branch holds part L"
-  );
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;

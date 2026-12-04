@@ -183,7 +183,7 @@ if (clockFile !== undefined) {
 // The population is the one this number governs, and the filter is the point of it: the results
 // that passed, in that window, on rows of the spec files this tree has that ran under the
 // inherited budget rather than one of their own. The filter is per row, not per file, because
-// 29 of the tree's 32 `test.setTimeout`/`test.slow()` calls sit inside a single row: a file is
+// most of the tree's `test.setTimeout`/`test.slow()` calls each sit inside a single row: a file is
 // not out of the population, a row is, and the other rows of `keyed-writes`, `live-socket`,
 // `phone`, `refetch-budget`, `claim-refilling`, `composer-body-cap`, `machine-login` and
 // `threads-order` are governed by this budget whatever their one slow neighbour asks for. Only
@@ -193,7 +193,7 @@ if (clockFile !== undefined) {
 // timeout that row ran under, so a result taken at its project's own timeout is one this budget
 // governed, and the filter cannot age. A source-level filter cannot be written as one line - a
 // call inside a row's body is the row's and a call at module scope is the file's, which is an AST
-// question, and `--list` reads module scope only, so it misses all 29.
+// question, and `--list` reads module scope only, so it misses every call inside a row.
 //
 //   jq -r '(.config.projects|map({key:.name,value:.timeout})|from_entries) as $c
 //     | [..|objects|select(has("specs"))|.specs[]][] | . as $s | $s.tests[]

@@ -1,0 +1,10 @@
+packages/dispatch/e2e/acceptance/ci-check.sh	psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
+packages/dispatch/e2e/acceptance/graph-sizing.sh	counted="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atq -v ON_ERROR_STOP=1 2>"$work/psql" <<SQL )" || {
+packages/dispatch/e2e/acceptance/graph-sizing.sh	env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atq -o /dev/null >/dev/null 2>"$work/lease" <<SQL &
+packages/dispatch/e2e/acceptance/graph-sizing.sh	removed="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atq -v ON_ERROR_STOP=1 2>"$work/psql" <<SQL )" || {
+packages/dispatch/e2e/acceptance/lib.sh	answer="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atqc "$sql" 2>"$work/psql")" || fail "$section" "$what" "psql: $(<"$work/psql")"
+packages/dispatch/e2e/acceptance/replace-blocks.sh	env -u PGHOSTADDR PGCONNECT_TIMEOUT=10 psql -XAtqw --dbname="$1" -c 'select current_database(), inet_server_port()' </dev/null 2>/dev/null
+packages/dispatch/e2e/psql.ts	execFileAsync("psql", command.args, { env: command.env, signal })
+packages/dispatch/e2e/psql.ts	spawn("psql", command.args, { env: command.env })
+packages/dispatch/e2e/psql.ts	spawn("psql", command.args, { env: command.env })
+packages/dispatch/e2e/run-broker.sh	psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }

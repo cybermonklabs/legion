@@ -1,0 +1,124 @@
+Job: the planted inputs of the hand-sql rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted statement where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under, which decides whether the rule reads them as code, as a shell
+file or as an SQL file. Its lines run to the next such line.
+
+=== R-Q1 packages/dispatch/e2e/people-seed.ts
+import { sql } from "./psql";
+
+export async function seedPeople(): Promise<void> {
+  await sql(`insert into people (id, name)
+    values (1, 'Ada'),
+           (2, 'Grace')`);
+}
+=== R-Q1 packages/dispatch/e2e/acceptance/people.sh
+#!/usr/bin/env bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+insert into people (id, name)
+values (1, 'Ada'),
+       (2, 'Grace');
+SQL
+=== R-Q1 packages/dispatch/e2e/acceptance/people.sql
+insert into people (id, name)
+values (1, 'Ada'),
+       (2, 'Grace');
+=== R-Q1 packages/dispatch/e2e/acceptance/people-query.sh
+#!/usr/bin/env bash
+query "$section" "seed the people" "insert into people (id, name)
+  values (1, 'Ada'),
+         (2, 'Grace')"
+=== R-Q2 packages/dispatch/e2e/issue-ids.ts
+import { sql } from "./psql";
+
+export async function issueIds(): Promise<string> {
+  return sql("SELECT id FROM issues");
+}
+=== R-Q3 packages/dispatch/e2e/scratch-table.ts
+import { sql } from "./psql";
+
+export async function makeScratch(): Promise<void> {
+  await sql("CREATE TABLE x (id int)");
+}
+=== R-Q4 packages/dispatch/e2e/__tests__/psql-answers.test.ts
+import { expect, test } from "bun:test";
+
+import { sql } from "../psql";
+
+test("psql answers a constant", async () => {
+  expect(await sql("select 1")).toBe("1");
+  expect(await sql("SELECT 3")).toBe("3");
+});
+=== R-Q5 packages/dispatch/e2e/list-rows.e2e.ts
+import { expect, test } from "@playwright/test";
+
+test("delete from the list", async ({ page }) => {
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("row")).toHaveCount(0);
+});
+
+test.describe("delete from the list", () => {
+  test("leaves the other rows", async ({ page }) => {
+    await expect(page.getByRole("row")).toHaveCount(1);
+  });
+});
+=== R-Q5 packages/dispatch/e2e/list-rows.e2e.ts
+import { test } from "@playwright/test";
+
+import { removesTheRow } from "./list-rows";
+
+test("delete from the list", removesTheRow);
+=== R-Q6 packages/dispatch/e2e/__recordings__/reader.ts
+export const recorded = "SELECT id FROM issues";
+=== R-Q7 packages/dispatch/e2e/acceptance/clean.sh
+#!/usr/bin/env bash
+psql "$DATABASE_URL" -c "DELETE FROM x"
+=== R-Q8 packages/dispatch/e2e/acceptance/seeded.sh
+#!/usr/bin/env bash
+# INSERT INTO x
+echo "seeded" # INSERT INTO x
+=== R-Q9 packages/dispatch/e2e/__tests__/statement-log.test.ts
+import { expect, test } from "bun:test";
+
+import { sql } from "../psql";
+
+test("a temporary table answers the next call", async () => {
+  await sql("CREATE TEMP TABLE statement_log (ran int)");
+  expect(await sql("SELECT 1")).toBe("1");
+});
+=== R-Q10 packages/dispatch/e2e/acceptance/corpus.sh
+#!/usr/bin/env bash
+removed="$(psql "$database_url" -Atq <<SQL
+create temporary table corpus_documents as select id from artifacts where issue_key = '$key';
+SQL
+)"
+=== R-Q10 packages/dispatch/e2e/acceptance/corpus-lines.sh
+#!/usr/bin/env bash
+removed="$(psql "$database_url" -Atq <<SQL
+create temporary table corpus_documents as
+  -- a document's own rows
+  select id from artifacts
+   where issue_key = '$key';
+SQL
+)"
+=== R-Q11 packages/dispatch/e2e/__tests__/census.test.ts
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { sql } from "../psql";
+
+const planted = readFileSync(join(import.meta.dir, "fixtures", "census", "hand-sql.txt"), "utf8");
+
+test("the census reads its planted inputs from a fixture", async () => {
+  await sql("CREATE TEMP TABLE t (ran int)");
+  expect(planted.length).toBeGreaterThan(0);
+});
+=== R-Q12 packages/dispatch/e2e/acceptance/setup.sql
+-- The table the acceptance run writes; DROP TABLE x; stays in this comment.
+CREATE TABLE x (id int);
+=== R-Q13 packages/dispatch/e2e/acceptance/blocks.sh
+#!/usr/bin/env bash
+expect A9 "the longest block is long" true --arg b "$id" '[.[] | select(.id == $b) | .to - .from][0] > 32000'
+jq -c '[.blocks[] | {id: .id, from: .start}] | map(select(.from != null))' "$work/body"

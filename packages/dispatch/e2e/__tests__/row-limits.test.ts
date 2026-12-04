@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { minimumReasonWords } from "../fixed-waits";
+import { minimumReasonWords } from "../reason-comments";
 import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "../row-limits";
 
 // The scan parses source without loading it. Only the inventory row starts a child: it reads
