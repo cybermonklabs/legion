@@ -36,9 +36,13 @@ export interface TypedBlockMenuItem {
 }
 
 export interface TypedBlockCommands {
+  /** Inserts a typed block containing an empty paragraph at the selection. */
   insertTypedBlock(typeName: string, attrs?: TypedBlockAttributes): boolean;
+  /** Replaces one block with a typed block while preserving its stable block id. */
   retypeBlock(blockId: string, typeName: string, attrs?: TypedBlockAttributes): boolean;
+  /** Updates client-owned attributes of a typed block. */
   setBlockAttributes(blockId: string, attrs: TypedBlockAttributes): boolean;
+  /** Items a host can render in its block menu for the current selection. */
   blockMenuItems(): readonly TypedBlockMenuItem[];
 }
 

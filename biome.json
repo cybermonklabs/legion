@@ -39,7 +39,8 @@
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!docs/research/internet-of-cognition/published",
       "!!docs/research/internet-of-cognition/evidence",
-      "!!.legion"
+      "!!.legion",
+      "!!packages/proof-editor/copies"
     ]
   },
   "formatter": {

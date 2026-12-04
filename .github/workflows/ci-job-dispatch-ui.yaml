@@ -55,6 +55,9 @@ jobs:
       - name: Typecheck proof editor
         run: bun run typecheck
         working-directory: packages/proof-editor
+      - name: Check proof editor copies
+        run: bun run check:copies
+        working-directory: packages/proof-editor
       - name: Test proof editor
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/proof-editor

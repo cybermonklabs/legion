@@ -31,6 +31,10 @@ import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
 import type { Transformer } from "unified";
 
+// ============================================================================
+// Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
+// ============================================================================
+
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
 export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
 
@@ -71,6 +75,10 @@ export type MarkAction =
   | { kind: "quote-comment"; from: number; to: number }
   | { kind: "reply"; markId: string; text: string }
   | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+
+// ============================================================================
+// ProseMirror mark schema
+// ============================================================================
 
 function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
   return {
@@ -230,6 +238,7 @@ export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
   },
 }));
 
+/** Pass to `.use()` in the same place `proofMarkPlugins` is used (browser and headless). */
 export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
 
 // ============================================================================
@@ -481,6 +490,7 @@ export function remarkDispatchMarks() {
   };
 }
 
+/** Milkdown-wrapped remark plugin — use in `.use()` alongside `remarkProofMarksPlugin` (browser). */
 export const remarkDispatchMarksPlugin = $remark(
   "remarkDispatchMarks",
   () => () => remarkDispatchMarks() as unknown as Transformer<Root, Root>
@@ -563,6 +573,7 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   return `<span ${parts.join(" ")}>${content}</span>`;
 }
 
+/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
@@ -573,12 +584,19 @@ export function dispatchMarkHandler(
   return renderDispatchMarkNode(node);
 }
 
+// ============================================================================
+// Mutation helpers — plain ProseMirror mark add/remove/find, independent of
+// the unified marks plugin's metadata/decoration system.
+// ============================================================================
+
 export interface AskMarkResult {
   id: string;
   from: number;
   to: number;
 }
 
+/** Anchors a fresh dispatchAsk mark over `range` with a newly generated id. Returns null if the
+ *  range is empty or the schema doesn't have the mark registered. */
 export function createAskMark(
   view: EditorView,
   range: MarkRange,
@@ -613,6 +631,7 @@ function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan
   return ranges;
 }
 
+/** Resolves the current anchor range for a dispatchAsk mark id, or null if not found. */
 export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRange | null {
   const ranges = collectAskMarkRanges(doc, markId);
   if (ranges.length === 0) return null;

@@ -73,6 +73,7 @@ export function mintBlockId(): string {
   return generator();
 }
 
+/** True for a node that carries a block id: every block node except the document root. */
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
   return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
 }
@@ -88,6 +89,7 @@ function readBlockId(dom: unknown): string | null {
   return value === null || value === "" ? null : value;
 }
 
+/** Adds `data-block-id` to a DOMOutputSpec without disturbing the rest of it. */
 function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
   return blockId === null ? spec : withDomAttributes(spec, { [BLOCK_ID_DOM_ATTR]: blockId });
 }
@@ -112,6 +114,7 @@ function withParsedBlockId(rule: TagParseRule): TagParseRule {
   } as TagParseRule;
 }
 
+/** Extends a block NodeSchema with the `blockId` attribute and its DOM round-trip. */
 export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   const toDOM = spec.toDOM;
   return {
@@ -126,6 +129,10 @@ function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
   return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
 }
 
+/**
+ * Every block schema is re-registered with `blockId`, including the upstream
+ * code-block and frontmatter schemas the consumer imports.
+ */
 export const blockIdSchemas = [
   codeBlockSchemaExt,
   frontmatterSchema,

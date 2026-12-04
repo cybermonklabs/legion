@@ -1,0 +1,14 @@
+# copy: src/dispatch-popover-hook.ts
+# source: sjawhar/proof-sdk:src/dispatch-popover-hook.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/dispatch-popover-hook.ts
++++ b/src/dispatch-popover-hook.ts
+@@ -39,7 +39,7 @@ import {
+   reply as replyMutation,
+   resolve as resolveMutation,
+   unresolve as unresolveMutation,
+-} from "./editor/plugins/marks";
++} from "proof-sdk-upstream/src/editor/plugins/marks";
+ import type { MarkAction, PopoverActionKind } from "./dispatch-marks";
+ 
+ interface RegisteredInstance {
