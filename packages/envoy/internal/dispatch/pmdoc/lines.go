@@ -737,7 +737,7 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 // spaces, but that parser reads them as text, not spaces: they stand between the ends, and where
 // they end the span nothing is taken off. ok is false for a span on one line, whose goldmark
 // reading stands.
-func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
+func multilineCodeSpanText(span *ast.CodeSpan, source []byte, record *displayTextRecorder) (text string, ok bool) {
 	first, _ := span.FirstChild().(*ast.Text)
 	last, _ := span.LastChild().(*ast.Text)
 	if first == nil || last == nil {
@@ -754,10 +754,14 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 		return "", false
 	}
 	var content strings.Builder
+	var segments gmtext.Segments
 	split, endsSplit := false, false
 	indent := func(start int) {
 		columns, whitespace := untrimmedIndent(span, start, source)
 		content.WriteString(strings.Repeat(" ", columns) + whitespace)
+		if record != nil {
+			segments.Append(gmtext.NewSegmentPadding(start-len(whitespace), start, columns))
+		}
 		split = split || columns > 0
 		endsSplit = columns > 0 && whitespace == ""
 	}
@@ -773,6 +777,9 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 			to++
 		}
 		content.Write(source[from:to])
+		if record != nil {
+			segments.Append(gmtext.NewSegment(from, to))
+		}
 		endsSplit = endsSplit && from == to
 	}
 	if closerAlone {
@@ -782,8 +789,13 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 		}
 	}
 	text = content.String()
+	skip := 0
 	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
+		skip = 1
+	}
+	if record != nil {
+		record.segments(&segments, source, text, skip, true)
 	}
 	return text, true
 }

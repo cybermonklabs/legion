@@ -1085,3 +1085,36 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
 	}
 }
+
+func TestRegisterStatesThatItReportsItsEditors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	// Capture the insert before a later update could change what it told the fleet.
+	if _, err := database.Pool.Exec(ctx, `
+		create table registration_inserts (instance uuid primary key, room_editors smallint);
+		create function record_registration_insert() returns trigger language plpgsql as $$
+		begin
+			insert into registration_inserts (instance, room_editors)
+			values (new.instance, (to_jsonb(new)->>'room_editors')::smallint);
+			return null;
+		end;
+		$$;
+		create trigger record_registration_insert after insert on server_processes
+			for each row execute function record_registration_insert()
+	`); err != nil {
+		t.Fatalf("record what Register writes in its insert: %v", err)
+	}
+	registration := mustRegister(t, database, "c1", "K0")
+	var inserted *int16
+	if err := database.Pool.QueryRow(ctx,
+		`select room_editors from registration_inserts where instance = $1`, registration.ID).Scan(&inserted); err != nil {
+		t.Fatalf("read room_editors from the registration insert: %v", err)
+	}
+	if inserted == nil {
+		t.Fatal("the registration insert has no room_editors value, want 1")
+	}
+	if *inserted != 1 {
+		t.Errorf("the registration insert has room_editors = %d, want 1", *inserted)
+	}
+}

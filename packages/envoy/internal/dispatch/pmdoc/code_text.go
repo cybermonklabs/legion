@@ -16,7 +16,7 @@ import (
 // container's there. It drops it too where it is the document's last, with no line feed, holding
 // nothing past the fence's indentation (fenceEndsEmptyAttr), which is no line of the code, and
 // drops one line either way: a quote takes that line in place of the code's last.
-func fencedCodeText(code *ast.FencedCodeBlock, source []byte) []*Node {
+func fencedCodeText(code *ast.FencedCodeBlock, source []byte, text *displayTextRecorder) []*Node {
 	value := strings.TrimSuffix(segmentsText(code.Lines(), source), "\n")
 	_, closed := code.Attribute(fenceClosedAttr)
 	_, endsEmpty := code.Attribute(fenceEndsEmptyAttr)
@@ -26,6 +26,7 @@ func fencedCodeText(code *ast.FencedCodeBlock, source []byte) []*Node {
 	if value == "" {
 		return nil
 	}
+	text.segments(code.Lines(), source, value, 0, false)
 	return []*Node{{Type: "text", Text: value}}
 }
 
@@ -120,7 +121,7 @@ func enclosingFlow(node ast.Node) ast.Node {
 // one from indented code (onexitcodeindented). Its trailing blank lines are the blank lines it
 // keeps (codeColumns), so two trailing lines of four columns read `code\n`, and so does a document
 // ending `    code\n    \n    ` with no line feed after its last line.
-func codeBlockText(lines *gmtext.Segments, source []byte) []*Node {
+func codeBlockText(lines *gmtext.Segments, source []byte, text *displayTextRecorder) []*Node {
 	value := segmentsText(lines, source)
 	if lines.Len() > 0 {
 		last := lines.At(lines.Len() - 1)
@@ -132,5 +133,6 @@ func codeBlockText(lines *gmtext.Segments, source []byte) []*Node {
 	if value == "" {
 		return nil
 	}
+	text.segments(lines, source, value, 0, false)
 	return []*Node{{Type: "text", Text: value}}
 }

@@ -637,6 +637,33 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 const DocumentAdmissionRevokedCloseCode = 4412
 const DocumentAdmissionRevokedCloseReason = "DOC_ADMISSION_REVOKED"
 
+// DocumentFollowSocketSuffix extends the document socket's path, with the same query and token.
+// A refusal (no HTTP 101) means that process admits no follower.
+// Do not write through a socket you opened to follow.
+const DocumentFollowSocketSuffix = "/follow"
+
+// DocumentFollowSocketScope is the scope Dispatch answers with when a follower presents its token.
+const DocumentFollowSocketScope = "readonly"
+
+// AnchorMarkTypes are the marks that anchor a comment, suggestion, or ask to document text.
+var AnchorMarkTypes = []string{
+	"proofComment",
+	"proofSuggestion",
+	"dispatchAsk",
+}
+
+// LiveDocumentRefusalCodes are the error codes Dispatch can send when it refuses a document subscription.
+var LiveDocumentRefusalCodes = []string{
+	"INVALID_FRAME",
+	"ARTIFACT_NOT_FOUND",
+	"NOT_DOCUMENT",
+	"DOC_SERVICE_UNAVAILABLE",
+	"DOCUMENT_UNLOADABLE",
+	"DOC_NEWER_CONTENT",
+	"DOC_SCHEMA",
+	"INTERNAL",
+}
+
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
 // Identity-Aware Proxy assertion expires, and LiveSocketMaxSubscriptions the most subscriptions one
