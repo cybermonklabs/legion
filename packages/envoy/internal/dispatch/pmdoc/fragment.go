@@ -862,8 +862,8 @@ type cutSpan struct {
 // after one closes the span all the same.
 //
 // A tag is read with PostgreSQL's text-search grammar (headlineTagReader), not CommonMark's:
-// ts_headline wrote each tag its parser reads as a space, or left it out when it is longer than
-// headlineTagMaxBytes, and SearchSnippet set it back as the source has it, so no byte of one is a
+// ts_headline wrote each tag its parser reads as a space, or left it out where it is too long
+// (headlineTagMaxBytes), and SearchSnippet set it back as the source has it, so no byte of one is a
 // delimiter, a link's syntax or a backtick. A `<` outside a code span opens the tag the parser
 // reads there, if it reads one, so `<!-->` runs to the next `-->`, where CommonMark 0.31 ends that
 // comment at its own `>`. A tag the parser reads from a `<` inside a code span is none here, and

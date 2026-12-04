@@ -8,8 +8,8 @@ import (
 
 // A headline ts_headline wrote a tag of its source in is set back into the source with the tag
 // in place: the parser read the tag as one tag token, ts_headline wrote it as one space (or as
-// nothing when it is longer than 2047 bytes), and the headline is no substring of its source.
-// Each headline below is exactly what ts_headline answered for its source with search.go's
+// nothing where it is too long, headlineTagMaxBytes), and the headline is no substring of its
+// source. Each headline below is exactly what ts_headline answered for its source with search.go's
 // headlineOptions, measured on PostgreSQL 18.7; the checks beside each are what the snippet must
 // read as.
 func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
@@ -346,8 +346,8 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 			t.Errorf("%q reads the tags %q, want %q", test.source, read, test.tags)
 		}
 	}
-	// A tag of 2,047 bytes is written as a space (measured: three spaces between zqai and kept), one
-	// of 2,048 as nothing (two).
+	// headlineTags reads a tag as PostgreSQL 18.7 writes it: one of 2,047 bytes as a space
+	// (measured: three spaces between zqai and kept), one of 2,048 as nothing (two).
 	for _, test := range []struct {
 		bytes int
 		kept  bool
@@ -357,6 +357,32 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 		if len(tags) != 1 || tags[0].end-tags[0].start != test.bytes || tags[0].kept != test.kept {
 			t.Errorf("a comment of %d bytes reads as the tags %+v, want one kept=%v", test.bytes, tags, test.kept)
 		}
+	}
+}
+
+// A tag of exactly 2,047 bytes is a space on PostgreSQL 18.7 and left out on 18.6
+// (headlineTagMaxBytes), and SearchSnippet sets the tag back from either headline, with the tag
+// before the match and after it. Each 18.7 headline is what ts_headline answered with
+// headlineOptions on the pod's PostgreSQL 18.7; the 18.6 headline after the match is what it
+// answered on CI's 18.6, and the one before it is the 18.7 headline with the tag's space left out.
+func TestASearchSnippetSetsBackATagOfTheParsersBoundFromEitherServersHeadline(t *testing.T) {
+	t.Parallel()
+	comment := "<!--" + strings.Repeat("x", headlineTagMaxBytes-len("<!---->")) + "-->"
+	match := snippetStart + "zqai" + snippetStop
+	for _, test := range []struct {
+		name, source, headline, want string
+	}{
+		{"after the match, as 18.7 writes it", "zqai " + comment + " kept", match + "   kept", match + " " + comment + " kept"},
+		{"after the match, as 18.6 writes it", "zqai " + comment + " kept", match + "  kept", match + " " + comment + " kept"},
+		{"before the match, as 18.7 writes it", "kept " + comment + " zqai", "kept   " + match, "kept " + comment + " " + match},
+		{"before the match, as 18.6 writes it", "kept " + comment + " zqai", "kept  " + match, "kept " + comment + " " + match},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
+				short := func(text string) string { return strings.Replace(text, comment, "<2,047-byte comment>", 1) }
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, short(test.source), short(got), short(test.want))
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,14 +10,14 @@ import (
 // ts_headline does not write every character of the window it cuts. PostgreSQL's default
 // text-search parser (src/backend/tsearch/wparser_def.c, PostgreSQL 18) reads anything shaped like
 // an HTML or XML tag as one tag token, and generateHeadline (ts_parse.c) writes each tag token as a
-// single space; a tag longer than headlineTagMaxBytes leaves nothing at all. So
+// single space; a tag that hlparsetext leaves out (headlineTagMaxBytes) leaves nothing at all. So
 // "zqai <img src=x> kept", searched for zqai, comes back as "zqai   kept" (measured on
 // PostgreSQL 18.7 with headlineOptions), which is no substring of its source, and SearchSnippet
 // finds such a headline in the source as ts_headline writes it instead (placeTaggedHeadline).
 //
-// Everything else ts_headline writes as the source has it, but for any other token longer than
-// MAXSTRLEN, which it drops too (a headline across one stands nowhere in the view and is read
-// alone): a URL or a hyphenated word is skipped as a whole, but its parts cover the same text.
+// Everything else ts_headline writes as the source has it, but for any other token it leaves out
+// (a headline across one stands nowhere in the view and is read alone): a URL or a hyphenated
+// word is skipped as a whole, but its parts cover the same text.
 // Every `<` the parser meets outside a tag starts a tag of its own, since the base state
 // (TPS_Base) tries a tag first at a `<`, the blank state (TPS_InSpace) stops at one, and no other
 // token reads one; a `<` that opens no tag is blank text, written as it stands. So a scan from the
@@ -39,19 +40,28 @@ import (
 // reads it alone, its fallback for a headline it cannot place: a disagreement only ever costs the
 // tags' placement, never puts other text in the snippet.
 
-// headlineTagMaxBytes is the longest tag ts_headline writes a space for. hlparsetext (ts_parse.c)
-// drops every token longer than MAXSTRLEN, 2047 bytes, before a headline is chosen, so a longer
-// tag leaves nothing in the headline, not even the space (measured: a comment of 2,047 bytes
-// between two words leaves three spaces between them, one of 2,048 bytes two).
+// headlineTagMaxBytes is MAXSTRLEN, 2,047 bytes. ts_headline leaves out a token longer than 2,047
+// bytes on PostgreSQL 18.7 and one of 2,047 bytes or more on 18.6 (hlparsetext in ts_parse.c,
+// `lenlemm > MAXSTRLEN` at REL_18_7 and `lenlemm >= MAXSTRLEN` at REL_18_6), so a tag of exactly
+// 2,047 bytes is a space on 18.7 and left out on 18.6 (measured on 18.7: a comment of 2,047 bytes
+// between two words leaves three spaces between them, one of 2,048 bytes two). A shorter tag is a
+// space and a longer one is left out on both. headlineTags reads a tag as 18.7 writes it, and
+// placeTaggedHeadline reads both.
 const headlineTagMaxBytes = 2047
 
 // headlineTag is one tag the default parser reads in a source: the bytes [start, end) it takes in
 // the source, and view, where it stands in the source as ts_headline writes it (headlineView). A
-// kept tag is written as one space at view; a tag that is not kept was dropped there and takes
+// kept tag is written as one space at view; a tag that is not kept was left out there and takes
 // no byte of the view.
 type headlineTag struct {
 	start, end, view int
 	kept             bool
+}
+
+// atBound reports whether the tag is exactly headlineTagMaxBytes long: a space on PostgreSQL 18.7
+// and left out on 18.6.
+func (tag headlineTag) atBound() bool {
+	return tag.end-tag.start == headlineTagMaxBytes
 }
 
 // viewEnd is where the view goes on past the tag: one past its space when it is kept, and where it
@@ -67,11 +77,13 @@ func (tag headlineTag) viewEnd() int {
 // plain, the headline without its sentinels, is found in source as ts_headline writes it
 // (headlineView), tags being every tag the parser reads in source (headlineTags), and the answer
 // is the range [at, end) of source it stands at, with placed, the source's own text of that range
-// holding each sentinel where headline holds it. ok is false when source holds no tag or its view
-// does not hold plain either, and then SearchSnippet reads the headline alone, its fallback. The
-// view is built only here, and SearchSnippet asks for it only where the plain search of the
-// source found no place for the headline or found one that takes a byte of a tag, so a headline
-// that stands in its source clear of every tag costs no view.
+// holding each sentinel where headline holds it. Where plain stands nowhere in that view and a tag
+// is exactly headlineTagMaxBytes long, plain is looked for again in the view with each such tag
+// left out, as PostgreSQL 18.6 writes it. ok is false when source holds no tag or no view holds
+// plain, and then SearchSnippet reads the headline alone, its fallback. The views are built only
+// here, and SearchSnippet asks for them only where the plain search of the source found no place
+// for the headline or found one that takes a byte of a tag, so a headline that stands in its
+// source clear of every tag costs no view.
 //
 // A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
 // sentinel marks what follows it, so it goes before the source of the view's next byte, past the
@@ -82,8 +94,11 @@ func placeTaggedHeadline(headline, plain, source string, tags []headlineTag, sta
 	if plain == "" || len(tags) == 0 {
 		return "", 0, 0, false
 	}
-	view := headlineView(source, tags)
-	found := strings.Index(view, plain)
+	found := strings.Index(headlineView(source, tags), plain)
+	if found < 0 && slices.ContainsFunc(tags, headlineTag.atBound) {
+		tags = viewTags(slices.Clone(tags), headlineTagMaxBytes-1)
+		found = strings.Index(headlineView(source, tags), plain)
+	}
 	if found < 0 {
 		return "", 0, 0, false
 	}
@@ -115,16 +130,16 @@ func placeTaggedHeadline(headline, plain, source string, tags []headlineTag, sta
 }
 
 // headlineTags is every tag the default parser reads in source, in order (headlineTagReader's
-// tagEnd at each `<` outside a tag), each with where it stands in the view.
+// tagEnd at each `<` outside a tag), each with where it stands in the view as PostgreSQL 18.7
+// writes it.
 func headlineTags(source string) []headlineTag {
 	var tags []headlineTag
 	reader := newHeadlineTagReader(source)
-	// taken is how many more bytes the source holds than the view, up to at.
-	at, taken := 0, 0
+	at := 0
 	for {
 		next := strings.IndexByte(source[at:], '<')
 		if next < 0 {
-			return tags
+			return viewTags(tags, headlineTagMaxBytes)
 		}
 		at += next
 		end := reader.tagEnd(at)
@@ -133,11 +148,24 @@ func headlineTags(source string) []headlineTag {
 			at++
 			continue
 		}
-		tag := headlineTag{start: at, end: end, view: at - taken, kept: end-at <= headlineTagMaxBytes}
-		taken = tag.end - tag.viewEnd()
-		tags = append(tags, tag)
+		tags = append(tags, headlineTag{start: at, end: end})
 		at = end
 	}
+}
+
+// viewTags sets each of tags, which are in text order, kept where it is keptMax bytes or shorter
+// (keptMax being the longest tag the server writes a space for), and where it stands in the view by
+// what the tags before it took out of the view, and answers tags.
+func viewTags(tags []headlineTag, keptMax int) []headlineTag {
+	// taken is how many more bytes the source holds than the view, up to the tag.
+	taken := 0
+	for index := range tags {
+		tag := &tags[index]
+		tag.kept = tag.end-tag.start <= keptMax
+		tag.view = tag.start - taken
+		taken = tag.end - tag.viewEnd()
+	}
+	return tags
 }
 
 // headlineView is source as ts_headline writes it: each kept tag one space, each dropped tag

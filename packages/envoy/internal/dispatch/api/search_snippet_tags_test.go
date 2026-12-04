@@ -113,9 +113,10 @@ func readSnippetTree(t *testing.T, tree json.RawMessage) snippetReading {
 // Each row's source is "zqai <shape> kept", whose headline the database cuts exactly as the
 // search does; ts_debug says whether the parser read a tag in that source, and the row holds that
 // premise, so a parser that reads a shape otherwise fails the row by name. A tag row's headline
-// stands nowhere in its source (ts_headline wrote the tag as a space, or dropped it whole when it
-// is longer than 2,047 bytes), and a row that is no tag's stands in it verbatim. The source is
-// under SearchSnippetWords words, so the snippet is the whole source with the match marked.
+// stands nowhere in its source (ts_headline wrote the tag as a space, or dropped it whole where it
+// is too long for the server, pmdoc's headlineTagMaxBytes), and a row that is no tag's stands in it
+// verbatim. The source is under SearchSnippetWords words, so the snippet is the whole source with
+// the match marked.
 func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
