@@ -1,7 +1,8 @@
 // Package searchtest holds what tests of Dispatch's search share: text for its vectors and the rows
 // its search table should hold. It imports no Dispatch package but the version accessor
-// (internal/dispatch/versions), which imports none, so the store package's own tests use it as well
-// as the packages that test through the store.
+// (internal/dispatch/versions), which the store package itself imports and which imports nothing
+// that imports the store, so the store package's own tests use it as well as the packages that test
+// through the store.
 package searchtest
 
 import (

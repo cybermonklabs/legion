@@ -1,7 +1,7 @@
 ---
 title: Dispatch server
 parent: envoy
-depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
+depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions, dispatch-versions]
 paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes]
 ---
 The composition root of the native Dispatch API: `cmd/dispatch` reads its boot configuration from the environment and assembles the server. `internal/dispatch/routes` is the router. It mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the dashboard's files. Most subsystems that `cmd/dispatch` composes are child components below. Some packages it composes, for example `processes`, `cireconcile`, `startup` and `texttreefill`, have no page of their own. Its wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency, so no edge is drawn for it.
@@ -24,6 +24,12 @@ Its two wakes are on the shared listener: `dispatch_events` wakes the holder's n
 It continues from its cursor row in `search_text_versions_fill`, and before each batch it pauses while an answers read that its process serves has run longer than 800 ms, and for 10 s after such a read ends (`sessionanswers.SlowRead`, `sessionanswers.SlowWithin`).
 `store.TextVersionsAt` answers the table at a past time for a search, and refuses a time past the reach of the fill (`dispatch-store`).
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
+
+The registry records in each process's `server_processes` row the highest version form the process reads, `version_forms` 2 (`processes.VersionForms`), at its first registration and at each re-admission (`processes.admit`).
+A process of an earlier build names its own columns and not that one, so its row reads 0, and a pass that writes delta rows, which no build has yet, can tell when every live process reads them.
+This build writes whole version rows only, and once any build has written a delta row, this release is the lowest build a rollback can go to, since an earlier build reads a delta row as a file version (`cmd/dispatch/README.md`, "Two builds at once").
+The boot's `document_search` fill runs after the migrations, so it reads the version rows in the head's form (`store.FillDocumentSearch` with `versions.HeadForm`, `dispatch-versions`).
+The packages it composes that have no page of their own read a version's text or kind through the version accessor too: the display tree fill lists a version only where it holds document text of at least one byte and reads its text by id (`texttreefill`, `versions.TextsByID`), `envoy-dispatch backfill-files` takes a file version by `versions.IsFile` (`files`), and `envoy-dispatch census --store --sizing` (`graphcensus`), which reads the database before a release's migrations run, reads its version rows in the form the catalog names (`versions.ReadForm`).
 
 `cmd/dispatch` also starts the term-statistics refresh that the related-item check picks its keywords from (`api.RunSearchTermStatsRefresh`). The refresh has a tick at boot and then a tick every ten minutes. A tick runs a pass only when this process takes the lease `search-term-stats` and no process has served the ten-minute period of that tick yet (`duty.RunLeased`, `duty.Exclusive`). `cmd/dispatch/README.md` describes under "Search" what each check answers. That `advice.suggestions` shape holds no `decision` field: a check offers the items of the project it searched. Where the check searches by meaning and the store gives it a connection for a cross-project read, a check whose write asks a person a question also offers the answered questions of other projects. Such a check holds three connections of the store's shared pool for a moment rather than two, since its cross-project read runs beside its one-project read.
 

@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  Every read of a document version's text, size or search vector, in the server, its background
+  passes, `envoy-dispatch census --store --sizing`, `dispatch-seed` and the load test, goes through
+  one accessor (`internal/dispatch/versions`), which reads a version stored whole or as a delta
+  against the version after it (`artifact_versions.text_form` 2). A delta that does not build its
+  recorded length and SHA-256 is an error, which a route answers `500 INTERNAL` with none of its
+  text.
+  This release writes whole versions only and rewrites no stored version; its three migrations
+  (`20261203203220`, `20261203203221` and `20261203203222`) change only the catalog. Each process
+  records that it reads delta rows in `server_processes.version_forms` (2; a process of an earlier
+  release reads 0). Once any build has written a delta row, this release is the lowest a rollback
+  can go to: an earlier release reads a delta row as a file version.
+  Each version this release writes records the schema version that reads it
+  (`artifact_versions.schema_version`; null for a file and for every version written before). A
+  version that declares a schema version this build does not read is refused before any parse, as
+  an element this build does not know: the version read with blocks, the blocks and text read at a
+  cut, the change set and the checks at a cut answer `409 DOC_NEWER_CONTENT`, a rebuild over it is
+  refused, and the block index leaves its document owed. The change set and the checks at a cut now
+  answer `409 DOC_NEWER_CONTENT` for an element this build does not know where they answered `500`,
+  and the text read of a document whose history does not decode answers it where it answered
+  `DOCUMENT_UNLOADABLE`.
+  `envoy_dispatch_document_repairs_total` is new: it counts the whole-document uploads that repaired
+  a document outside the Proof schema, each logged at INFO with `kind=repair`.
+  `envoy_dispatch_document_replacements_unguarded_total` no longer counts a repair, and its line
+  carries `kind=replacement`. Both counters write a sample of 0 from a process's start.
+time: 2026-12-04T04:48:12Z
+custom:
+    Issue: INFRA-7476
