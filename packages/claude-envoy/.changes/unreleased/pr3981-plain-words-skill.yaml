@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  The `plain-words` skill this plugin ships now holds ce-noslop's tests, its pattern catalog and its
+  terminology (MIT, with its licence), and keeps its table of six phrases to stop.
