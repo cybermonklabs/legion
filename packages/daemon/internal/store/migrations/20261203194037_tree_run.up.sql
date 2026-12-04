@@ -29,8 +29,11 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, before the way back of every migration below it, since the ways back of a
--- rollback run newest first: 20261201223437_done_by_checks's block B drops tree_generation, which
--- the functions this migration writes read. It gives each issue_bundle, issue_release and
+-- rollback run newest first. A rollback to a release that holds 20261201223437_done_by_checks
+-- (such as legion-v26.92.0) runs after this one only block A of 20261201223437_done_by_checks for
+-- each project, and no block B and no other way back. In a rollback to a release before
+-- 20261201223437, 20261201223437_done_by_checks's block B drops tree_generation, which the
+-- functions this migration writes read. It gives each issue_bundle, issue_release and
 -- issue_suspend row the outbox still holds the tree generation the release before reads, its
 -- root's generation: after the way back a member of a tree whose root ran a next change can be told
 -- one item of design news again, since its credits name the old tree generation. It puts back

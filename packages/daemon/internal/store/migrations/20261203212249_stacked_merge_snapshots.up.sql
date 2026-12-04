@@ -20,7 +20,10 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, before the way back of 20261203194037_tree_run and every migration below it,
--- since the ways back of a rollback run newest first. It deletes only this migration's
+-- since the ways back of a rollback run newest first. A rollback to a release that holds
+-- 20261201223437_done_by_checks (such as legion-v26.92.0) runs after this one the way back of
+-- 20261203194037_tree_run and then only block A of 20261201223437_done_by_checks for each project,
+-- and no block B and no other way back. It deletes only this migration's
 -- schema_version row, so the roll forward applies this file again: a cleared snapshot is not
 -- restored, and that loses nothing, because the release before reads a stacked merge as the
 -- issue's merge, and that read is the fault this change removes. Each statement runs again with no

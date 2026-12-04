@@ -59,30 +59,43 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
--- database stopped, before the earlier image is pinned. Block A runs once for each project, with
--- <PROJECT> its key, in any order, and block B once, after block A ran for every project.
+-- database stopped, before the earlier image is pinned. Which blocks run depends on the release
+-- the rollback goes to. A rollback to a release that holds 20261201223437 (such as
+-- legion-v26.92.0) runs the ways back of 20261203212249_stacked_merge_snapshots and
+-- 20261203194037_tree_run, then block A once for each project, with <PROJECT> its key, in any
+-- order, and no block B and no other way back: that release reads every column and value that
+-- block B drops. Block B runs once, after block A ran for every project, only in a rollback to a
+-- release before 20261201223437.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
--- stand in verifying, and the open defects of the project. psql prints each notice: keep both. It
--- then moves each issue of the project that stands in verifying to merging, with status retro. The
--- release before's boot sweep closes each of them at its merged pull request, which is the early
--- close this release ends, so after the roll forward a person reads the list and sets each listed
--- issue whose checks still do not pass to todo, which starts one next change of it. It deletes the
--- rows of the project that the release before cannot decode, since it decodes a row strictly and
--- fails such a row at every attempt: the close_read and close_wait_publish rows, the notices and
--- controller notices of the twelve kinds this release writes and the release before does not
--- decode, the issue_branch rows whose payload holds from, and the supervise rows whose payload
--- holds startAt. branch-refused is one of the twelve: the way back of
+-- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On
+-- the block-A-alone path, the table defects and its rows stay, so the kept list is a copy of the
+-- open defects, not the only one; on a rollback to a release before 20261201223437, block B drops
+-- defects and the open defects go with it. Block A then moves each issue of the project that
+-- stands in verifying to merging, with status retro. The release before's boot sweep (sweepMerged)
+-- closes each of them that holds a merged pull_requests row on its branch, which is the early
+-- close this release ends. It skips an issue with no merged row on its branch (such as an issue
+-- whose next change ended with no pull request, since starting a next change deletes non-open
+-- pull_requests rows), one whose pull request merged into another issue's branch, and one with an
+-- unfinished issue beneath it: the release before closes the last kind once the issues beneath it
+-- leave the workflow, and each of the other two stays in merging, where a person closes it from
+-- block A's printed list. After the roll forward a person reads the list and sets each listed
+-- issue whose checks still do not pass to todo, which starts one next change of it. Block A
+-- deletes the rows of the project that the release before cannot decode, since it decodes a row
+-- strictly and fails such a row at every attempt: the close_read and close_wait_publish rows, the
+-- notices and controller notices of the twelve kinds this release writes and the release before
+-- does not decode, the issue_branch rows whose payload holds from, and the supervise rows whose
+-- payload holds startAt. branch-refused is one of the twelve: the way back of
 -- 20261202160500_branch_refusals deletes those notices too, but a rollback to a release that
 -- holds that migration does not run that way back. An issue's close-wait.md stays in Dispatch as
 -- its last version left it. Each statement that names a table or a column this migration adds
 -- runs only where it still exists, so block A run again, or after block B, prints nothing it
 -- cannot read and deletes that project's rows.
 --
--- Block B refuses, and changes nothing, while any issue stands in verifying. Then it drops the two
--- tables and the new columns, puts back outbox_kind_check and issues_phase_check without the new
--- values, and deletes this migration's schema_version row, so the roll forward applies this file
--- again. The kind list it puts back is the one of 20261201022639_project_controller_publish, the
+-- Block B (only in a rollback to a release before 20261201223437) refuses, and changes nothing,
+-- while any issue stands in verifying. Then it drops the two tables and the new columns, puts back
+-- outbox_kind_check and issues_phase_check without the new values, and deletes this migration's
+-- schema_version row, so the roll forward applies this file again. The kind list it puts back is the one of 20261201022639_project_controller_publish, the
 -- last list the release before writes, so the three state kinds, retro_bound and
 -- project_controller_publish stand while merge_holds_changed stays out and close_read and
 -- close_wait_publish go, after block A deleted every row of both.
@@ -119,7 +132,7 @@
 -- delete from outbox where kind = 'issue_branch' and payload ? 'from' and split_part(issue, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind = 'supervise' and payload ? 'startAt' and split_part(issue, '-', 1) = '<PROJECT>';
 -- commit;
--- -- Block B: once, after block A ran for every project.
+-- -- Block B: once, after block A ran for every project, only in a rollback to a release before 20261201223437.
 -- begin;
 -- do $$ begin if exists (select 1 from issues where phase = 'verifying') then raise exception 'an issue still stands in verifying: run block A for its project first'; end if; end $$;
 -- drop table if exists close_reads;

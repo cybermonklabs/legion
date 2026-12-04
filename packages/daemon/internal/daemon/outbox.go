@@ -3653,8 +3653,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
 		// the issue's merge snapshot names now, else the merged pull request's head read from
-		// GitHub, which startMergedHead writes onto the merge snapshot so the record names it from
-		// then on. Where none of them gives one, the role's start waits: the owning architect is
+		// GitHub. Where none of them gives one, the role's start waits: the owning architect is
 		// told once which head is missing (noStartMergedHead), and the row answers a routine
 		// wait (mergedHeadWait), so no claim is created, no role starts and no task is queued.
 		// The row runs again on its backoff, and the attempt that finds a head starts the role
@@ -6586,8 +6585,7 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 // merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
 // branch move reads (branchClient, github_reads' readPullRequest). It returns "" with no error
 // where the snapshot names no pull request, and the caller's start then waits (noStartMergedHead,
-// mergedHeadWait). Its caller (startMergedHead) writes any non-empty head it returns onto the
-// issue's merge snapshot (record.Store.FillMergeHead).
+// mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
 	if issue.Merge.Number == 0 {
 		return "", nil

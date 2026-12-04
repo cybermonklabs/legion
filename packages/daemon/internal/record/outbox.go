@@ -4424,8 +4424,10 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // and a later create that ends with no error — the branch made or found standing — or a move
 // whose write GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside
 // the tree acts on it; the owning architect reads it and asks a person to fix the refusal, which
-// the notice names by its kind. No earlier release decodes it, so the way back of migration
-// 20261202160500 deletes its unsent rows.
+// the notice names by its kind. No earlier release decodes it: block A of migration
+// 20261201223437's way back deletes its unsent rows in a rollback to a release that holds
+// 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
+// them in a rollback to a release before it.
 //
 // `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
 // architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
@@ -4486,8 +4488,10 @@ const BaseMergedNotice NoticeKind = "base-merged"
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 // BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
-// says every meaning it carries). No earlier release decodes it, so the way back of migration
-// 20261202160500 deletes its unsent rows.
+// says every meaning it carries). No earlier release decodes it: block A of migration
+// 20261201223437's way back deletes its unsent rows in a rollback to a release that holds
+// 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
+// them in a rollback to a release before it.
 const BranchRefusedNotice NoticeKind = "branch-refused"
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left

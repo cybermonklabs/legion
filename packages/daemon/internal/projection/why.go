@@ -412,9 +412,7 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // verifying, which whyStates answers `waiting` before it reads a held word (closeWaitReason). The
 // state word is `unlisted` and not `held`, because `held` is a phase of the workflow, whose issues
 // the daemon has started: one held from a phase that keeps a slot stands in `admission.active`, or
-// in `admission.waiting` while it waits on another issue (blockers.waitsOf). So the table holds an
-// entry, served under `unlisted`, for every word but those three, close_waits among them: an
-// issue that carried one of the three under `unlisted` would read the fallback, and none does.
+// in `admission.waiting` while it waits on another issue (blockers.waitsOf).
 // at_work's entry is served to few issues: the issues that read at_work stand in accepting, retro
 // or merging and are not held (record.HeldAtWork), and one whose work runs in a tree that runs is
 // served no answer at all (atWorkInSlotlessPhase), so that entry is served only to a member in
