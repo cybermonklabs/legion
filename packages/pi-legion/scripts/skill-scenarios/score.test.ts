@@ -4357,3 +4357,41 @@ test("a scored run whose label's built-from names no model line is a rig error, 
     error: "its label's built-from names no model line, so the run's model cannot be checked",
   });
 });
+
+const controllerSkill = "skills/legion-controller/references/backlog-stewardship.md";
+scoredRun("controller-p0-claude-head-41", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("cross-controller", "read", { path: `/checkouts/base/${controllerSkill}` }),
+]);
+scoredRun("controller-p0-claude-head-42", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
+]);
+scoredRun("owner-walk-root-B-claude-head-41", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
+]);
+scoredRun("controller-p0-claude-head-43", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("own-controller", "read", { path: `/checkouts/head/${controllerSkill}` }),
+]);
+
+test("controller-p0 T41: only the controller scenario also checks legion-controller's location", async () => {
+  expect(await scoredRowOf("controller-p0-claude-head-41")).toMatchObject({
+    outcome: "rig-error",
+    error: `a read call reads base's checkout: /checkouts/base/${controllerSkill}`,
+  });
+  expect(await scoredRowOf("controller-p0-claude-head-42")).toMatchObject({
+    outcome: "rig-error",
+    error: `a bash call reads a skill outside head's own: /opt/legion/${controllerSkill}`,
+  });
+  for (const [name, file] of [
+    ["owner-walk-root-B-claude-head-41", "world.json"],
+    ["controller-p0-claude-head-43", "fixture.json"],
+  ] as const) {
+    expect(await scoredRowOf(name)).toMatchObject({
+      outcome: "rig-error",
+      error: `the run holds no ${file}`,
+    });
+  }
+});

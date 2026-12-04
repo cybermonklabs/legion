@@ -206,6 +206,22 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
+# Job envoy-session-stall: "Delivery of a topic only a newer build's stream subject captures",
+# through the package's test:newer-subject, whose --timeout is the suite's one guard
+# (package.json's "//" says how it was sized); its stack is test/envoy-stack.ts's natsd and
+# listener.
+bun_test(
+    name = "bun_test_newer_subject_delivery",
+    srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    env = _STALL_ENV,
+    script = "test:newer-subject",
+    tags = _STALL_TAGS,
+)
+
 # Job envoy-session-stall: the live suites against a real Dispatch, one target each, named after
 # the report of its step: "Comment mention of the real CLI against a real Dispatch", "A CI job's
 # refused result prints no workflow command", "Design-gate advice of the real CLI against a real

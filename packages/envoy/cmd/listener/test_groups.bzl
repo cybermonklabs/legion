@@ -1,7 +1,7 @@
 """The groups of //packages/envoy/cmd/listener's top-level tests that its race legs run apart
 (dispatch://INFRA-6699, plan D7), each as long as one leg.
 
-Taken at 1b1eb4df from the go-legs file that split the package's tests into legs before Bazel (deleted with the path filters, plan D16), the names of each group (562, 440 today). Each group
+Taken at 1b1eb4df from the go-legs file that split the package's tests into legs before Bazel (deleted with the path filters, plan D16), the names of each group (561, 439 today; each lost a test main deleted at 29e7d6fb7, and the second follows that commit's rename of TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName). Each group
 but the last is a go_test_part of the package with a -test.run of its names; the package's own go_test
 skips them, so it runs the last group, and a test added later lands there with no edit. Moving names
 from the last group into another, or between groups, rebalances the legs.
@@ -349,7 +349,6 @@ GROUPS = [
         "TestIdempotencyKey_BackwardsCompat",
         "TestIdempotencyKey_Send",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",
-        "TestInterestSubscribeStoresOnlyTheAgentSubjectWhenEveryTopicIsUncaptured",
         "TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox",
         "TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds",
         "TestIsControlTopic",
@@ -841,7 +840,6 @@ GROUPS = [
         "TestHubListenerStartupProbePassesOnlyOnceV1Serves",
         "TestIdempotencyKey_Publish",
         "TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects",
-        "TestInterestSubscribeDropsAnUncapturedTopicAndStoresTheRest",
         "TestInterestSubscribeLeavesOutEveryPrivateStreamSubject",
         "TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether",
         "TestLegionAgentRoutesAnswerAnAbsence",
@@ -950,7 +948,7 @@ GROUPS = [
         "TestSessionsHandler_ReportsSelfSubscribedSession",
         "TestSpentProofsRefuseAProofTheBucketAlreadyHolds",
         "TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck",
-        "TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName",
+        "TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns",
         "TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne",
         "TestSubscribeHandlerStoresAndListsThePluginAndItsVersion",
         "TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot",

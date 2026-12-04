@@ -65,6 +65,7 @@ jobs:
         //packages/envoy-client:bun_test_ci_results
         //packages/envoy-client:bun_test_nats_credential
         //packages/envoy-client:bun_test_ci_report
+        //packages/envoy-client:bun_test_newer_subject_delivery
         //packages/pi-envoy:bun_test_stall
         //packages/envoy-client:bun_test_comment_mention
         //packages/pi-envoy:bun_test_role_topics
@@ -116,7 +117,8 @@ jobs:
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
-      # role topics suite and the role takeover smoke start both binaries from the same directory.
+      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
+      # binaries from the same directory.
       # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
       # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
       - name: Build natsd and the listener the Envoy stacks start
@@ -132,8 +134,9 @@ jobs:
       # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
       # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
       # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
-      # listener the Envoy stacks start" linked the two into, so the four stall suites, the role
-      # topics suite and the smoke start them and build neither.
+      # listener the Envoy stacks start" linked the two into, so the four stall suites, the
+      # newer-subject delivery suite, the role topics suite and the smoke start them and build
+      # neither.
       #
       # The four stall suites' guards (envoy-client's NATS stall, the session state rig's,
       # claude-envoy's and pi-envoy's) each follow one rule: six times the worst reading, under the
@@ -237,6 +240,27 @@ jobs:
       # (infra-6556-fza-fgxwm, -fzb-9gbjf), and at 536860ed, 20 of 20, 39 498 ms
       # (infra-6556-infra-6556-pfza-fsdnh, -pfzb-xkt98, 70 and 59 busy loops, row A 35.6 s and
       # 32.5 s), with at most 51.5 s outside the row (run 1 of -pfzb-xkt98).
+      #
+      # //packages/envoy-client:bun_test_newer_subject_delivery ("Delivery of a topic only a newer
+      # build's stream subject captures"): the client sends a topic only a newer build's stream
+      # subject captures, and a real listener built from this tree keeps it in the session's
+      # consumer filter, so a message stored on it after the stream gained the subject reaches the
+      # session. test:newer-subject's --timeout is its one guard, the same 320 s as
+      # test:stall:nats, under this step's --test_timeout=900. The four's rule does not size it,
+      # and its numbers are those of pull request #6201, which added the suite as a step of its
+      # own in the pool, not the records above; its readings are under 131 busy loops on 4 CPUs,
+      # not at the calibrated load. Six times the worst reading of what it runs, a run's 35.4 s
+      # (Bun's start, the describe's hooks and its row), is 212.5 s, less than the guard. The room
+      # is 1 200 s less 255.2 s from the job's start to this suite's at its slowest (its step's
+      # start, 136.9 s, and 118.3 s waiting for a slot, in job 143580822891 of pull-request run
+      # 46913198325), less the link step's 2 s, less 7 s: 935.8 s, more than the guard. The row
+      # and the hooks, at their worst reading, end before their waits' deadline, 320 s less 16 s:
+      # 304 s.
+      # Readings: 20 of 20 runs under 131 busy loops on 4 CPUs, with natsd and the listener linked
+      # before the run, the slowest run 35.4 s, 29.5 s of it outside the row, and the slowest row
+      # 7 126 ms (Job infra6310-9cf0cff7w-nsguard-8xzh2, at 9cf0cff7 with #6201's change); in CI,
+      # before that change, at most 3.0 s a run in the 17 envoy-session-stall jobs of #6201 from
+      # 2026-11-29 to 2026-12-03.
       - name: Run the reached session-stall suites with Bazel
         uses: ./.github/actions/bazel-test
         env:
