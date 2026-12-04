@@ -169,8 +169,9 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
 		if want := "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." +
 			" Task: a. Step 2 of 2: reviewer. Steps: 1 implementer, 2 reviewer then Legion's retro and merge." +
-			" Pull request: #42. Resume the existing phase work." + ownersText("Build the widget."); reviewer != want {
-			t.Fatalf("the resumed reviewer's task = %q,\nwant %q: the resume of before with the one line of its pull request", reviewer, want)
+			" Pull request: #42. Resume the existing phase work." + ownersText("Build the widget.") +
+			reviewedPartOf("none") + noEntryPart; reviewer != want {
+			t.Fatalf("the resumed reviewer's task = %q,\nwant %q: the resume of before with the one line of its pull request, and the two sentences of the review round that end each task of the reviewer, naming no commit and no entry", reviewer, want)
 		}
 	})
 }
