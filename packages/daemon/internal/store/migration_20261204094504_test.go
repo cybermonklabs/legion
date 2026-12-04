@@ -119,3 +119,18 @@ func TestARoleChangeIsRecordedOnTheClaimRow(t *testing.T) {
 		}
 	})
 }
+
+// The release writes a new key of a supervise start, refusedPod, the uid of the issue pod whose
+// refusal of a claim's launch queued the start (record.SuperviseRequest.RefusedPod), a key the
+// release before does not know: it decodes strictly, so a start left queued with it would fail at
+// every attempt. The way back, the last paragraph of the migration's header (migrations.WayBack),
+// takes that key off each queued supervise row and leaves every other key and every other row,
+// drops the column and deletes the version row.
+func TestTheRefusedPodKeyIsTakenOffByTheWayBack(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, roleChangeVersion)
+	const start = `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"task":"Continue.","refusedPod":"7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"}`
+	checkWayBackTakesKeyOff(t, store, roleChangeVersion, "the release that records a claim's role change", "refusedPod", start,
+		[]droppedColumn{{"claims", "role_change"}})
+}

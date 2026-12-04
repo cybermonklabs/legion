@@ -1721,6 +1721,14 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// RefusedPod marks a start a refused launch queued (workflow's queueRefusedStart): the uid of
+	// the issue pod whose refusal of the claim's launch queued it (supervise.Machine.RefusedPod).
+	// The end of a start marked with the pod that still refuses the claim asks the workflow for no
+	// further start (the daemon outbox's startRowEnded, which says why). Every other start carries
+	// none. The release before decodes strictly (DisallowUnknownFields), so the way back of
+	// 20261204094504_claim_role_change deletes the key from each queued row before that release
+	// boots.
+	RefusedPod string `json:"refusedPod,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
@@ -3885,6 +3893,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
+		}
+		if value.RefusedPod != "" && value.Op != "start" {
+			return fmt.Errorf("a supervise %s names the refused pod %q; only a start a refused launch queued names one", value.Op, value.RefusedPod)
 		}
 		if value.TurnStart != nil && value.Op != "suspend" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)

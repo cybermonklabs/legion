@@ -459,15 +459,48 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
-// ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
-// slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
-// that slot, or none of that role's own resources, and a launch that replaced it would end every
-// role in it and delete the issue's disk with everything a role did not push. The launch writes
-// nothing and answers this; the pod's update round, which asks each role in it to push first and
+// ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that the pod cannot run until
+// its update round or its release replaces it. Either the pod was built without the slot the claim
+// runs in or the role of its step: it has no launcher, Secret or volume of that slot, or none of
+// that role's own resources, and a launch that replaced it would end every role in it and delete
+// the issue's disk with everything a role did not push. Or the slot's launcher is of an image
+// before the credential wait, and the launch would start the slot as another App than its gh files
+// hold: that launcher starts a child at once, as the App the files held. The launch writes nothing
+// and answers this, naming the pod: for a pod built without the slot or the role, AwaitsPodUpdate,
+// which is also an AwaitingPodRound, and the supervisor charges it nothing, tries it again every
+// minute and keeps that pod on the claim (supervise's startWaitsForPodRound); for a launcher before
+// the credential wait, PodRefusal, and the supervisor charges it nothing, keeps that pod on the
+// claim too, and keeps the claim suspended, trying no launch of it, while that pod stands
+// (supervise's podRefused). The pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
-// its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
+// its release replaces it, and the claim starts in the new pod (IssuePodRoles).
+var ErrAwaitsPodUpdate = errors.New("the issue's pod cannot run this launch, and only its update round or its release replaces it")
+
+// PodRefusal is a launch refused with ErrAwaitsPodUpdate that names Pod, the uid of the issue's
+// live pod that cannot run it, and is no AwaitingPodRound: the pod's launcher of the claim's slot
+// was built before the credential wait, so the supervisor tries no launch of the claim while that
+// pod stands (supervise's podRefused, podStillRefuses) and the daemon queues the claim's start,
+// whose wait on its row opens the pod's round (internal/daemon's reroleWaitsForCredential). Its
+// text is Reason followed by the sentinel's.
+//
+// Locator is that pod as an AwaitingPodRound's Pod names it: the locator a process of the refused
+// claim in the pod would have had. The claim records no process while it is refused, so its
+// machine keeps Locator as the pod its launch waits on (supervise's Claim.AwaitsPod), as it keeps
+// an AwaitingPodRound's Pod, and the daemon's update round opens over that pod and replaces it
+// through Locator where no claim records a process there. A project pause's hold that only such a
+// claim keeps is then read as unused by a round over that pod (internal/daemon's podHolds.awaited),
+// as one that only a launch waiting on that round keeps is: else the hold would keep the pod for a
+// claim the pod refuses, and no round would replace it. The zero Locator is a refusal that names
+// the pod by uid alone: the supervisor's answer from its own record of the pod (podStillRefuses).
+type PodRefusal struct {
+	Pod     string
+	Locator Locator
+	Reason  string
+}
+
+func (e PodRefusal) Error() string { return e.Reason + ": " + ErrAwaitsPodUpdate.Error() }
+
+func (e PodRefusal) Unwrap() error { return ErrAwaitsPodUpdate }
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -1420,6 +1453,48 @@ func (id GitIdentity) Env() map[string]string {
 		"GIT_AUTHOR_NAME": id.Name, "GIT_AUTHOR_EMAIL": id.Email,
 		"GIT_COMMITTER_NAME": id.Name, "GIT_COMMITTER_EMAIL": id.Email,
 	}
+}
+
+// ActsAs answers, for a claim token, the role whose App the claim's slot holds while it does some
+// other work than its stored role's, and false where it gives none. A runtime is given one in its
+// options (nil by default), and SlotRoles, the one function that answers a slot's App role, reads
+// it.
+type ActsAs func(ctx context.Context, token claim.Token) (claim.Role, bool, error)
+
+// SlotRoles asks actsAs once for token and answers the one rule of the role whose App the slot of
+// token holds: the role actsAs gives the token where actsAs is set and gives one, whatever role it
+// is asked of, and else the role it is asked of. A caller reads that role at a launch as the role
+// of the step the claim is launched for; at a refresh as the role the slot's process was launched
+// as where the slot records that launch for the stored claim's generation or a later one, and
+// otherwise the claim's stored role (the sandbox runtime's slotAppRole, the tmux runtime's
+// paneRole); and the sandbox runtime's slotAppChanges reads it of several roles of one claim,
+// which is why the ask and the rule are parted. It is never the slot's name: a keyed agent's slot
+// is named by its agent, and that agent can do a step of another role. Each write of a slot's gh
+// credential asks it, so a re-roled claim's slot holds the App of the role its process was
+// launched as.
+func SlotRoles(ctx context.Context, actsAs ActsAs, token claim.Token) (func(claim.Role) claim.Role, error) {
+	same := func(role claim.Role) claim.Role { return role }
+	if actsAs == nil {
+		return same, nil
+	}
+	acting, ok, err := actsAs(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("the role whose App the slot of %s holds: %w", token, err)
+	}
+	if !ok {
+		return same, nil
+	}
+	return func(claim.Role) claim.Role { return acting }, nil
+}
+
+// SlotRole is SlotRoles of one role: the role whose App the slot of token holds, where its caller
+// reads role for that slot.
+func SlotRole(ctx context.Context, actsAs ActsAs, token claim.Token, role claim.Role) (claim.Role, error) {
+	roles, err := SlotRoles(ctx, actsAs, token)
+	if err != nil {
+		return "", err
+	}
+	return roles(role), nil
 }
 
 // RoleIdentitiesVariable is the table of every role's git identity that the daemon writes into

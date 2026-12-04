@@ -546,7 +546,95 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
 	}
+	r.startRowEnded(ctx, row)
+}
+
+// startRowEnded asks the workflow to read a claim's queued starts again (intake.RefusedStartEnded)
+// once a start row of that claim has finished while the claim's last launch stands refused by its
+// issue's pod (supervise's Machine.RefusedPod), so that the workflow queues the claim's start where
+// none stands (workflow's refusedStartEnded). Two kinds of refusal need it. The refusal's own report
+// (workflow's podRefusedLaunch) reads the outbox in its transaction and queues the claim's start
+// where none stands, and a row whose launch the wake pacing parked, or whose launch's write failed
+// and is retried, has delivered its task and returned when that launch is refused on its timer: the
+// report can read such a row while its finish has not committed, take it for the claim's start and
+// queue none. And a refusal no start row raised — the boot's resume by rule, an operator's resume,
+// the machine's own relaunch — reads whatever start of the claim stands as its start, and that
+// start can then end without reaching the claim, at a fence above Machine.StartedBy: a phase or a
+// step the issue has left, an earlier generation. Read after the finish has committed, the machine
+// holds the refusal if it was made before: then this fact reads the outbox with the row gone, and
+// the two facts, applied one at a time (intake.ApplyFact), leave one start whichever runs second. A
+// refusal made after the read is one whose report reads the outbox after the finish.
+//
+// Why no start of a refused claim feeds another, and why none is lost, is said here and nowhere
+// else; the code that holds it points here. A start row of a claim whose last launch stands refused
+// can end while the pod that refused it still stands: at a fence of the outbox above
+// Machine.StartedBy, at a step its claim has left, at a start the machine says has left it
+// (supervise.ErrStartLeft), at the refusal of a failed claim's rule resume. Each such end makes this
+// ask, and the start it queues could end the same way, at the database's speed. Three things bound
+// it. Every decision that would bring the claim back asks its pod first and answers the pod's
+// refusal while that pod stands (supervise's podStillRefuses, in resume, resumeByRule and every
+// launch), so no start of a refused claim is answered with no error at the machine while that pod
+// stands, and the start waits for the pod on that answer (supervise below). A start the machine
+// answers with an error of its own launches nothing either, and ends the row: that is a step the
+// issue left, which resumeByRule answers before it asks the pod (supervise.ErrStartLeft). A start a
+// refusal queued is marked with the pod whose refusal queued it (record.SuperviseRequest.RefusedPod),
+// and its end asks nothing while the machine reports that same pod, since a start queued for that
+// refusal again would end the same way; a start marked with a pod that no longer refuses the claim
+// asks again, as an unmarked start does, for the refusal the machine reports now, whose pod the fact
+// carries onto the start it queues. So each unmarked start — a transition's, a wake's, the boot's,
+// an operator's — adds at most one marked start, whichever way it ends. And the workflow queues no
+// start the outbox would end without acting (workflow's queueRefusedStart).
+//
+// A refusal that lands after the machine answered a start, at the turn of a launch the wake pacing
+// parked, is the refusal of a pod that stood after the one the start was marked with, since the
+// start's own decision found the earlier pod gone. The row then ends with the claim refused and
+// asks here, whatever its mark, so the claim is queued a start marked with the new pod, and the
+// task that row handed, which the refusal's suspension retired, is sent again with it as the owed
+// entry (workflow's queueRefusedStart): no start is spent on a pod that refuses it.
+//
+// It runs on a goroutine of its own, since the read waits out the decision in flight on the
+// claim's machine, which can hold a Sandbox relaunch for minutes, and the lane goes on meanwhile.
+// A fact it cannot apply is logged at ERROR and tried again on a backoff until it is applied, the
+// machine no longer reports the refusal it names, or ctx, the lane's, ends with the outbox's stop,
+// as the refusal's own report is (applyRefusalFact, workflowRuntime.podRefused): the fact is the
+// one thing that brings such a claim back short of a boot. While a try fails the claim shows the
+// fact as not recorded (supervise.Machine.RefusalNotRecorded).
+func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
+	if row.Kind != record.OutboxKindSupervise || r.supervisor == nil || len(r.handlers) == 0 {
+		return
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	request, ok := payload.(record.SuperviseRequest)
+	if err != nil || !ok || request.Op != "start" {
+		return
+	}
+	token, err := request.ClaimOf(r.project, row.Issue)
+	if err != nil {
+		r.log.Error("read the claim of a finished start row for its pod's refusal", "row", row.ID, "issue", row.Issue, "error", err)
+		return
+	}
+	machine, found := r.supervisor.Machine(token)
+	if !found {
+		return
+	}
+	go func() {
+		// This goroutine runs beside every lane, so it takes a hold mark of its own
+		// (store.ForConcurrentWorker).
+		ctx := store.ForConcurrentWorker(ctx)
+		pod := machine.RefusedPod()
+		if pod == "" || pod == request.RefusedPod {
+			return
+		}
+		held := machine.Claim()
+		fact := intake.RefusedStartEnded{Issue: held.Issue, Role: held.Role, Claim: token, Pod: pod, Generation: held.Generation}
+		id := fmt.Sprintf("refused-start-ended:%s:%d", token, row.ID)
+		applyRefusalFact(ctx, r.log, machine, id, pod, "apply the end of a start row of a claim its pod refused", func(ctx context.Context) error {
+			_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
+			return err
+		}, "row", row.ID, "claim", token)
+	}()
 }
 
 // deferral is the GitHub rate limit a row of kind would meet at now, if one stands (standingLimit),
@@ -3886,7 +3974,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
+				// A step the issue left (supervise.ErrStartLeft) and a refusal by the issue's pod
+				// (runtime.ErrAwaitsPodUpdate) are answered below, the refusal as a wait.
+				if !errors.Is(err, supervise.ErrStartLeft) && !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 					return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
 				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
@@ -3908,11 +3998,29 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) {
+				if !errors.Is(err, supervise.ErrStartLeft) && !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 					return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
 				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
 			}
+		}
+		// A launch refused because the issue's pod cannot run it until that pod's update round or
+		// its release replaces it (runtime.ErrAwaitsPodUpdate) started nothing and charged nothing:
+		// where the pod lacks the claim's slot or its step's role, the claim waits for the pod's
+		// round, tried again every minute (runtime.AwaitsPodUpdate, supervise's
+		// startWaitsForPodRound); where the launcher of its slot was built before the credential
+		// wait, the claim is left suspended and running nothing (runtime.PodRefusal, supervise's
+		// podRefused), and a try while that pod stands launches and writes nothing
+		// (podStillRefuses). The row waits for the pod as a start the pod lacks a name of waits
+		// (podWaitPrefix), so the idle view counts it as no delivery and the release rules may take
+		// the pod, and it tries again on its backoff until another pod stands. Why such a start's
+		// end queues no other start of the claim without end is startRowEnded's to say.
+		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
+			slot, _ := token.Slot()
+			pod := refusingPod(brought)
+			const made = "before this start could run in it"
+			prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, payload.Role, pod, made)
+			return wait.Errorf("%s%s of %s: %w", prefix, payload.Role, issue.Key, brought)
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
@@ -6036,8 +6144,11 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // told of the wait, as the row records it was or as this try tells it now, and
 // pods.StartWaitsForPodPrefix otherwise. It is the one telling of every wait of a start on its pod
 // by the start's own fence: the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
-// runtime.DriftRoles), or the start gives its claim another role in a slot whose launcher was built
-// before the credential wait (reroleWaitsForCredential, runtime.DriftCredentialWait).
+// runtime.DriftRoles), the start gives its claim another role in a slot whose launcher was built
+// before the credential wait (reroleWaitsForCredential, runtime.DriftCredentialWait), or the pod
+// refused the launch of the start's claim (runtime.ErrAwaitsPodUpdate, the outbox's supervise
+// start). A claim the pod refused keeps that pod as the one its launch waits on
+// (supervise.Claim.AwaitsPod), so for that wait the walk owns the pod while the refusal stands.
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -6091,8 +6202,9 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod made as made says, by the start's own fence (podWaitPrefix), and nil where nothing is told.
-// The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, and a
-// launcher before the credential wait. The issue's claims are read as the walk groups them
+// The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, a
+// launcher before the credential wait, and a launch the pod refused. The issue's claims are read as
+// the walk groups them
 // (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
 // and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
 // podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
@@ -6173,6 +6285,22 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 // has been told of that wait (podWaitPrefix says when that record is read). It begins with
 // pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
+
+// refusingPod is the uid of the pod that a refusal of a launch by its issue's pod names
+// (runtime.ErrAwaitsPodUpdate): a wait for the pod's round names it by the locator the launch's
+// process in it would have had (runtime.AwaitingPodRound, which runtime.AwaitsPodUpdate is), and a
+// refusal with no such wait by its uid (runtime.PodRefusal); "" for neither.
+func refusingPod(err error) string {
+	var round *runtime.AwaitingPodRound
+	if errors.As(err, &round) {
+		return podOf(&round.Pod)
+	}
+	var refusal runtime.PodRefusal
+	if errors.As(err, &refusal) {
+		return refusal.Pod
+	}
+	return ""
+}
 
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
 // pod of issue under a deployment with no idle release: the pod, the waiting role, how it was

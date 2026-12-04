@@ -83,6 +83,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// the refusal of a plan's own hold (record.Issue.WorkerAt).
 	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, tests: []string{
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
+	// The open step of the refused claim's role (OpenRoleSteps: one step of each role, as the
+	// role's one phases row and worker are), whose owed entry is sent again where the claim is
+	// that role's worker.
+	{file: "internal/workflow/engine.go", fn: "Engine.queueRefusedStart"}: {calls: 1, tests: []string{
+		"TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack",
+		"TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}: {calls: 2, tests: []string{
 		"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"}},

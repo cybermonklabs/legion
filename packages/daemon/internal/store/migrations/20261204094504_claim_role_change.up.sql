@@ -21,6 +21,11 @@
 -- The release before this one names each column it reads and writes (the claim store's claimSelect
 -- and upsertClaim), so it neither reads nor writes this one, and every row it inserts takes null.
 --
+-- This release also writes a new key of a supervise start, `refusedPod`, the mark of a start a
+-- launch its issue pod refused queued: the uid of that pod (record.SuperviseRequest.RefusedPod). The
+-- release before refuses a row that carries it (DisallowUnknownFields), so the way back takes the
+-- key off each queued supervise row, and that release then runs the start as it runs any other.
+--
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped, since `claims`
@@ -30,11 +35,14 @@
 -- 20261203182606_release_suspends_claims. The drop and the delete of this migration's row go
 -- together: the delete is what makes the version the store reports that release's own again, and
 -- both are owed to the roll-forward, which then runs this file again and adds the column, null on
--- every row. What the drop costs is each record not yet told: the agent of a claim that took
--- another role before the rollback is not told after the roll-forward that the tokens of its
--- earlier role are no longer its to use.
+-- every row; the update, which strips `refusedPod` from each queued supervise start, is owed to the
+-- release before, which refuses a row that carries the key, not to the roll-forward. What the drop
+-- costs is each record not yet told: the agent of a claim that took another role before the
+-- rollback is not told after the roll-forward that the tokens of its earlier role are no longer its
+-- to use.
 --
 -- begin;
+-- update outbox set payload = payload - 'refusedPod' where kind = 'supervise' and payload ? 'refusedPod';
 -- alter table claims drop column if exists role_change;
 -- delete from schema_version where version = 20261204094504;
 -- commit;

@@ -356,11 +356,16 @@ func (h podHolds) unused() bool {
 // hold's latest pause (ClaimsOnlySince). Such a launch is refused until that round replaces the pod
 // (runtime.AwaitingPodRound), and the claim stays launching, which the store reads as a claim that
 // may run (claimMayRun): were the hold held for it, no round would open, and the launch would wait
-// for ever. Read as unused, the round opens, and its replacement still needs the launcher's read of
-// every head of the disk to find it clean (unusedDiskRefusal). A launch that a pause owes such a
-// claim's role keeps the pod until the round's bound (owes). group is the issue's claims, each
-// with the pod its launch waits on (supervise.Claim.AwaitsPod); a group that records no pod, or
-// two, leaves h as it is. podPauseHolds reads every hold through it.
+// for ever. So is a launch the pod refused because its launcher of the claim's slot was built
+// before the credential wait (runtime.PodRefusal): its claim is suspended, and the launch the pause
+// still owes its role keeps it in ClaimsOnly, but no launch of it runs while that pod stands
+// (supervise's podStillRefuses), and its machine keeps the pod as the one its launch waits on
+// (supervise's podRefused). Read as unused, the round opens, and its replacement still needs the
+// launcher's read of every head of the disk to find it clean (unusedDiskRefusal). A launch that a
+// pause owes such a claim's role keeps the pod until the round's bound (owes) while the claim is
+// still the pause's; a claim the daemon suspended for its pod's refusal is not. group is the
+// issue's claims, each with the pod its launch waits on (supervise.Claim.AwaitsPod); a group that
+// records no pod, or two, leaves h as it is. podPauseHolds reads every hold through it.
 func (h podHolds) awaited(group []supervise.Claim) podHolds {
 	pod, split := groupPod(group)
 	if pod == "" || split {
@@ -4736,10 +4741,11 @@ func podOf(locator *runtime.Locator) string {
 }
 
 // podLocator is where c stands in its issue's pod for a round: the process it records, or, where
-// it records none, the live pod its launch waits on because that pod waits for its update round
-// (supervise.Claim.AwaitsPod). Such a claim is refused at every try until the round replaces the
-// pod, and it may be the issue's only claim, so a round read from the process alone would never
-// open over that pod, and the claim would wait for ever.
+// it records none, the live pod its launch waits on because that pod waits for its update round,
+// or refused it until that round or its release replaces it (supervise.Claim.AwaitsPod,
+// runtime.PodRefusal). Such a claim is refused at every try until the round replaces the pod, and
+// it may be the issue's only claim, so a round read from the process alone would never open over
+// that pod, and the claim would wait for ever.
 func podLocator(c supervise.Claim) *runtime.Locator {
 	if c.Locator != nil {
 		return c.Locator

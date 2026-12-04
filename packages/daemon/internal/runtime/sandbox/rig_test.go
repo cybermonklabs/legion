@@ -660,6 +660,12 @@ type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
 
+// withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
+// credential, as a launcher of the release before says nothing (legacyCredentialHello).
+func withoutCredentialWait() rigOption {
+	return func(g *rig, _ *Options) { g.legacyCredentialHello = true }
+}
+
 // withTestBootTimeout keeps the named two-second rig bound for a test whose assertion is that a
 // launch gives up at its boot timeout. Other newRig calls take withWaitsToTheDeadline by default.
 func withTestBootTimeout() rigOption {

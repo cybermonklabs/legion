@@ -617,6 +617,36 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
+	// A launch into a pod it keeps writes its slot's credential, and its start names it, which the
+	// launcher waits for; a launcher of an image before that wait, in a pod the release before
+	// built, starts a child at once, as whatever App the slot's gh files held. The outbox's fence
+	// before a re-role cannot see such a launcher right after the daemon restarts, while no
+	// launcher is connected, so the launch judges the launcher of the pod it got. One that would
+	// start the slot as another App than its files may hold (slotAppChanges) ends here, before
+	// anything is done in the pod, as a launch into a pod built without its slot or role does: the
+	// pod's update round or its release replaces it. Its refusal names the pod by uid and by the
+	// locator a process of the claim in it would have had (runtime.PodRefusal), so the supervisor
+	// suspends the claim until another pod stands, keeping that pod as the one its launch waits on,
+	// and the daemon queues its start, whose wait opens the round (internal/daemon's
+	// reroleWaitsForCredential). The start goes to a launcher of this same pod (serveLeakCheck),
+	// whose image is the pod's for its life.
+	if !replace {
+		session, err := r.launchers.await(starting, spec.Claim, string(pod.UID))
+		if err != nil {
+			return fail("wait for its role launcher's connection", err)
+		}
+		if !session.credentialWait {
+			changes, err := r.slotAppChanges(starting, pod, l)
+			if err != nil {
+				return fail("read the App its slot holds", err)
+			}
+			if changes {
+				return runtime.Locator{}, runtime.PodRefusal{Pod: string(pod.UID), Locator: loc, Reason: fmt.Sprintf(
+					"launch %s: the pod %s of %s was built before its launchers waited for a start's credential, so its slot %s would start the %s at once as the App its gh files held",
+					spec.Claim, pod.UID, spec.Issue, l.slot(), spec.Role)}
+			}
+		}
+	}
 	// A launcher still running an earlier generation of this role runs a process the supervisor has
 	// already given up on: it is stopped before the new generation starts, so two generations of a
 	// role never run side by side.
@@ -1881,7 +1911,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			holders = map[slotKey]slotHolder{}
 		}
 		launching = l.slot()
-		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{token: l.spec.Claim, role: l.spec.Role, generation: l.spec.Generation}
 	}
 	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
@@ -1891,7 +1921,10 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, launching, role), l.spec.Repository)
+			var app claim.Role
+			if app, err = r.builtSlotApp(minting, l, holders, launching, role); err == nil {
+				bundle, err = memo.Bundle(minting, app, l.spec.Repository)
+			}
 		}
 		cancel()
 		switch {
@@ -1935,24 +1968,29 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // (slice B4's build without a dropped role's slot). But the launching claim's own slot, where it is
 // a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
 // step's role names no App fails to mint that slot's bundle and is refused, naming the role (slice
-// B7): launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
-func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
+// B7): launching is that claim's slot (l.slot()), and app is the role its stored holder runs as
+// (slotAppRole, which the runtime's ActsAs can answer otherwise, and whose failed ask fails the
+// build).
+func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (claim.Role, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
-		return first
+		return first, nil
 	}
-	app := r.slotAppRole(holders, l.name, slot, "")
+	app, err := r.slotAppRole(ctx, holders, l.name, slot, "")
+	if err != nil {
+		return "", err
+	}
 	if r.namesApp(app) {
-		return app
+		return app, nil
 	}
 	if planned {
-		return first
+		return first, nil
 	}
 	if slot == launching {
-		return app
+		return app, nil
 	}
-	return launcherOf(slot)
+	return launcherOf(slot), nil
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

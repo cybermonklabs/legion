@@ -2615,6 +2615,20 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, nil
 }
 
+func (s *Postgres) ClaimLaunchedSince(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (bool, error) {
+	if generation == 0 {
+		return false, nil
+	}
+	var stored int64
+	if err := tx.QueryRow(ctx, "select generation from claims where token = $1 for update", string(token)).Scan(&stored); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read the generation of claim %s: %w", token, err)
+	}
+	return uint64(stored) > generation, nil
+}
+
 // IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
 // role, the role of the step its agent runs or ran last.
 type IssueClaim struct {
@@ -5956,6 +5970,56 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		return nil, err
 	}
 	return runs, nil
+}
+
+// ClaimQueued reads issue's supervise rows by the outbox_issue index, oldest first, with each
+// payload's role, generation and named claim, and keeps the rows of generation that reach token
+// (SuperviseRequest.ClaimOf's rule: the claim a row names, else its role's own token), decoding
+// only those, as RoleRuns decodes only the rows of its keys.
+func (s *Postgres) ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, generation uint64) ([]QueuedSupervise, error) {
+	project, err := claim.ProjectToken(keyProject(issue))
+	if err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	at := strconv.FormatUint(generation, 10)
+	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
+		coalesce(payload->>'claim', ''),
+		now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
+		from outbox where kind = $1 and issue = $2 order by id`, string(OutboxKindSupervise), issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	defer rows.Close()
+	var queued []QueuedSupervise
+	for rows.Next() {
+		var role, rowGeneration string
+		var named claim.Token
+		var age time.Duration
+		var running bool
+		row, err := scanOutbox(rows, &role, &rowGeneration, &named, &age, &running)
+		if err != nil {
+			return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+		}
+		if rowGeneration != at {
+			continue
+		}
+		if reached, err := ClaimOrOwn(project, issue, claim.Role(role), named); err != nil || reached != token {
+			continue
+		}
+		decoded, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return nil, err
+		}
+		request, ok := decoded.(SuperviseRequest)
+		if !ok {
+			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		}
+		queued = append(queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts, Running: running, Age: age})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
+	}
+	return queued, nil
 }
 
 // RoleClaims reads the claims of tokens and nothing else, keyed by token: RoleRuns' second
