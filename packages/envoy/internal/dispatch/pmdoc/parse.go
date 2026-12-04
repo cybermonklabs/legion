@@ -222,7 +222,7 @@ func parseStampedAt(markdown string, at origin, budget *WriteBudget, mint func()
 // ParseWritten is this parse with that read-back, for a write that goes on to read the same
 // rendering.
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
+	doc, _, _, err := ParseWritten(markdown, live)
 	return doc, err
 }
 
@@ -231,12 +231,18 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // (WrittenReadBack). A write that stores that rendering and reads it again - for its task items,
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
-func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, true, NewWriteBudget())
+//
+// It answers the ids the markdown itself named, by the path of the block naming each
+// (writtenBlockIDs), beside the tree: once the parse has carried and minted ids, a block's id no
+// longer says whether the markdown wrote it, which is what an upload's stand-in rule asks
+// (StandInBlocks).
+func ParseWritten(markdown string, live *Node) (*Node, map[string]string, WrittenReadBack, error) {
+	doc, written, err := parseForWrite(markdown, live, true, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	doc, read, err := withWrittenReadBack(doc)
+	return doc, written, read, err
 }
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
@@ -279,7 +285,8 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 // markdown against no document, so an element this build cannot create yet is refused wherever
 // it is written: a write into a live document parses with ParseFragmentHolding.
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWrite(markdown, nil, opensDocument, budget)
+	doc, _, err := parseForWrite(markdown, nil, opensDocument, budget)
+	return doc, err
 }
 
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
@@ -287,7 +294,8 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // element live already holds need not be creatable by this build, as an upload of the whole
 // document over live may keep it.
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, opensDocument, budget)
+	return doc, err
 }
 
 // parseForWrite is the parse ParseForWrite and ParseFragment share. The markdown's tree is judged
@@ -296,31 +304,34 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // without one (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named.
 // The tree is held to the content rule of each block a live document keeps in any order
 // (writtenContentError), since a caller wrote it in one piece.
-func parseForWrite(markdown string, live *Node, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
+func parseForWrite(markdown string, live *Node, readFrontmatter bool, budget *WriteBudget) (*Node, map[string]string, error) {
 	return parseForWriteHolding(markdown, live, live, readFrontmatter, budget)
 }
 
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
-// ParseFragmentHolding carries none, and holds the live document it writes into.
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
+// ParseFragmentHolding carries none, and holds the live document it writes into. It answers the
+// ids the markdown named, by the path of each block naming one (writtenBlockIDs), read before
+// the carry and the stamp, after which no block's id says who wrote it.
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, budget *WriteBudget) (*Node, map[string]string, error) {
 	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, readFrontmatter, budget)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writtenContentError(doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element live holds that this build cannot create, never add one.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	written := writtenBlockIDs(doc)
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
-	return doc, nil
+	return doc, written, nil
 }
 
 // LineFeeds is text with each CR LF and each lone carriage return written as a line feed. Both

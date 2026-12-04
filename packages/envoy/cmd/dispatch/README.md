@@ -8741,9 +8741,11 @@ Each item below names a status and code, then its meaning.
   A typed block's `block[]` value that is not canonical block references joined by exactly one space is refused naming the attribute and the value, as any attribute value the schema refuses is.
   A write introducing a `block[]` pointer to an existing block whose type the attribute's `targets` do not allow is refused naming the typed block, the attribute, the reference, the target's type and the allowed types, on every route but `POST /edits`, which answers it `INVALID_OP` on `attributes`;
   a browser's edit is never refused for a pointer.
-  An upload that moves an open anchor's quote where that anchor cannot stand - an ask's quote into a code block, or any open ask's, comment's or suggestion's quote into the front matter - and leaves no copy where it can is refused naming the anchor, its quote and where the text landed:
+  An upload marks an open anchor again only in the one block of its text that stands for the block that held the mark - that block unchanged, or that block changed in place, where no other block of the live document or of the upload could stand in the same place - and there only at the one occurrence of the marked text that stands for the marked one: the occurrence at its own offset where that block is unchanged, and otherwise the one occurrence where the text stands once on each side.
+  Where no block stands in, where the text cannot tell two blocks apart (two paragraphs of equal text, one of them deleted), or where it cannot tell the marked occurrence from another (a paragraph `Q then Q` with the first `Q` marked, uploaded as `Q`), the anchor gets no mark and loses its block id, which the upload records as a clear (`cleared_block_id`), also where a block of the upload still holds that id; the next refresh orphans it, also where another block holds its quote.
+  An upload that moves an open anchor's quote into that one block where the anchor cannot stand - an ask's quote into a code block, or any open ask's, comment's or suggestion's quote into the front matter - is refused naming the anchor, its quote and where the text landed:
   move the text out, or resolve the anchor first.
-  A copy there beside the original is taken, and the anchor stays on the original.
+  A copy of the quote elsewhere stands for no block of the live document, so it carries no anchor and refuses no upload, and the anchor of a block the upload leaves alone stays on it.
 
 - `400 INVALID_CI_CHECK`
 

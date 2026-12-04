@@ -1070,6 +1070,11 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
 }
 
+// An upload marks each open row again at the one occurrence of its text standing for the marked
+// one, and takes the block id off every row it leaves no mark, recording the block each named.
+// The paragraph the upload changed in place stands for itself, so the comment on "quick brown",
+// which stands once in the live block and once in the uploaded one, is marked again there, while
+// "brown", which the upload writes twice, pairs with no occurrence, and "fox" is gone.
 func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1081,34 +1086,87 @@ func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	// the first.
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
+	// Every mark lies in the one paragraph the document holds, whose id a create through the API
+	// writes into each row's anchor; these inserts write none.
+	held := markedBlockID(t, service, artifactID, string(MarkAsk), askID)
+	cleared := []struct{ markType, table, id, quote string }{
+		{string(MarkAsk), "asks", askID, "brown"},
+		{string(MarkComment), "comments", commentID, "fox"},
+		{string(MarkComment), "comments", innerID, "brown"},
+	}
+	for _, row := range append([]struct{ markType, table, id, quote string }{
+		{string(MarkComment), "comments", outerID, "quick brown"},
+	}, cleared...) {
+		pinAnchorBlock(t, service, row.table, row.id, held)
+		if block, _ := anchorBlockAndClear(t, service, row.table, row.id); block != held {
+			t.Fatalf("the %s row %s names the block %q before the upload, want %q", row.table, row.id, block, held)
+		}
+	}
 
 	if _, err := joinedReplaceText(service, artifactID, "A quick brown dog and a slow brown cat", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
 	// The replacement's own transaction refreshes the anchors against the tree it leaves
-	// (recordLiveOperation's writeVersionTx, refreshAnchors), so the deleted quote's comment is
-	// orphaned by the time joinedReplaceText returns, and the read finds it at once. The anchored
-	// ask and comments above schedule their own settlements, so version 2 can be the pre-replace
-	// snapshot; the read is of the anchor, not of a version number, and it is bounded by the test
-	// binary's deadline alone.
-	testwait.Until(t, "the replacement to orphan the deleted quote's comment", func() (string, bool) {
+	// (recordLiveOperation's writeVersionTx, refreshAnchors), so the rows it marks again nowhere
+	// are orphaned by the time joinedReplaceText returns, and the read finds them at once. The
+	// anchored ask and comments above schedule their own settlements, so version 2 can be the
+	// pre-replace snapshot; the read is of the anchor, not of a version number, and it is bounded
+	// by the test binary's deadline alone.
+	testwait.Until(t, "the replacement to orphan the row whose quote it deleted", func() (string, bool) {
 		anchor := loadCommentAnchor(t, service, commentID)
 		return fmt.Sprintf("%#v", anchor), anchor.Orphaned
 	})
-	if anchor := loadAskAnchor(t, service, askID); anchor.Orphaned || anchor.Quote != "brown" {
-		t.Fatalf("ask anchor after replace = %#v, want first brown mark", anchor)
-	}
+
 	tree := liveTree(t, service, artifactID)
-	if _, quote, found := pmdoc.FindMark(tree, "dispatchAsk", askID); !found || quote != "brown" {
-		t.Fatalf("ask mark after replace = %q found=%t, want brown", quote, found)
+	if _, quote, found := pmdoc.FindMark(tree, string(MarkComment), outerID); !found || quote != "quick brown" {
+		t.Fatalf("the comment on \"quick brown\" after the replace = %q found=%t, want it marked again on \"quick brown\"", quote, found)
 	}
-	for id, want := range map[string]string{outerID: "quick brown", innerID: "brown"} {
-		if _, quote, found := pmdoc.FindMark(tree, "proofComment", id); !found || quote != want {
-			t.Fatalf("comment %s after replace = %q found=%t, want %q", id, quote, found, want)
+	if anchor := loadCommentAnchor(t, service, outerID); anchor.Orphaned || anchor.Quote != "quick brown" {
+		t.Fatalf("the anchor of the comment on \"quick brown\" after the replace = %#v", anchor)
+	}
+	stands := markedBlockID(t, service, artifactID, string(MarkComment), outerID)
+	if block, record := anchorBlockAndClear(t, service, "comments", outerID); block != stands || record != "" {
+		t.Errorf("the row marked again names the block %q and records the clear %q, want %q and no clear", block, record, stands)
+	}
+	for _, row := range cleared {
+		if _, quote, found := pmdoc.FindMark(tree, row.markType, row.id); found {
+			t.Errorf("the %s row %s on %q is marked again over %q, want no mark: no occurrence stands for the marked one",
+				row.table, row.id, row.quote, quote)
 		}
-		if anchor := loadCommentAnchor(t, service, id); anchor.Orphaned || anchor.Quote != want {
-			t.Fatalf("comment %s anchor after replace = %#v, want %q", id, anchor, want)
+		if anchor := loadAnchor(t, service, row.table, row.id); !anchor.Orphaned || anchor.Quote != row.quote {
+			t.Errorf("the anchor of the %s row %s after the replace = %#v, want it orphaned on %q", row.table, row.id, anchor, row.quote)
 		}
+		if block, record := anchorBlockAndClear(t, service, row.table, row.id); block != "" || record != held {
+			t.Errorf("the %s row %s names the block %q and records the clear %q, want none and %q",
+				row.table, row.id, block, record, held)
+		}
+	}
+}
+
+// markedBlockID is the block the mark markType/id lies in, which a create through the API writes
+// into the row's anchor.
+func markedBlockID(t *testing.T, service *Service, artifactID, markType, id string) string {
+	t.Helper()
+	tree := liveTree(t, service, artifactID)
+	range_, _, found := pmdoc.FindMark(tree, markType, id)
+	if !found {
+		t.Fatalf("the document holds no %s mark %s", markType, id)
+	}
+	block, err := pmdoc.BlockIDForRange(tree, range_)
+	if err != nil {
+		t.Fatalf("read the block of the %s mark %s: %v", markType, id, err)
+	}
+	return block
+}
+
+// pinAnchorBlock writes block into the row's stored anchor, as a create through the API writes
+// the block its mark lies in; insertAnchoredAsk and insertAnchoredCommentWithID write none.
+func pinAnchorBlock(t *testing.T, service *Service, table, id, block string) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(),
+		"update "+table+" set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1",
+		id, block); err != nil {
+		t.Fatalf("write the block %q into the %s row %s: %v", block, table, id, err)
 	}
 }
 

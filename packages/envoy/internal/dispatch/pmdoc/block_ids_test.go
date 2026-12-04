@@ -434,10 +434,10 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 		{name: "an element this build cannot create yet", markdown: future, refusal: "cannot write it yet", rendering: future, live: held},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, _, err := ParseWritten(test.markdown, nil); err == nil || !strings.Contains(err.Error(), test.refusal) {
+			if _, _, _, err := ParseWritten(test.markdown, nil); err == nil || !strings.Contains(err.Error(), test.refusal) {
 				t.Fatalf("ParseWritten over no live document = %v, want the refusal a live document relaxes, naming %q", err, test.refusal)
 			}
-			if _, _, err := ParseWritten(test.markdown, test.live); err != nil {
+			if _, _, _, err := ParseWritten(test.markdown, test.live); err != nil {
 				t.Fatalf("ParseWritten over a live document holding the same = %v, want it taken", err)
 			}
 			installCounterBlockIDs(t)

@@ -1,6 +1,435 @@
 package pmdoc
 
-import "slices"
+import (
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// StandInBlocks pairs each block of live with the one block of next, a whole document's markdown
+// parsed and carried over live, that stands in its place: that block unchanged, or that block
+// changed in place, where no other block of the live document or of the upload could stand in
+// the same place. An upload writes an anchor's mark again only inside the block standing for the
+// one that held it (docs' ReplaceText), so a block with no stand-in leaves its anchors with no
+// mark.
+//
+// written is the id each block of next names in the markdown, by the block's path
+// (writtenBlockIDs), which the parse records before it carries or mints any id: a carried id
+// says only that the carry paired the two blocks, and a minted one says nothing at all. The
+// answer is keyed by the block of live itself and not by its id, since a live document can hold
+// one id on two blocks until a settlement repairs it, and two marks in two such blocks must find
+// two blocks.
+//
+// The rules run at each parent the two trees share, from the document down:
+//
+//  1. A written id decides. An uploaded block whose markdown names an id stands for the live
+//     block of that id where exactly one live block holds it and exactly one uploaded block
+//     names it; where more hold or name it, it stands only for a live holder of that id at its
+//     own parent, by the second rule, and never by the third. A live block whose place an
+//     uploaded block naming another id takes has no stand-in, as the carry treats a typed block
+//     whose written id differs as another block (carryKept).
+//  2. Unchanged blocks of one content stand for each other in order, where the live parent and
+//     the uploaded parent hold the same count of blocks of that content. Where the counts differ
+//     - two equal paragraphs, one of them deleted - no block of that content stands in.
+//  3. Between two neighbours that stand for each other, or a parent's start and end, the blocks
+//     left form two runs. One live block against one uploaded block stands in whatever their
+//     types: that block changed in place. In a longer run two blocks stand for each other only
+//     where their type occurs once in each run, since a second block of that type could stand in
+//     the same place. An uploaded block whose markdown names an id is left out of these runs.
+//  4. The children of two blocks that stand for each other are paired again by the same rules.
+//
+// live is compared with its anchor marks stripped, which the markdown never holds, as
+// carryBlockIDs compares it; the answer names the blocks of live itself.
+func StandInBlocks(live, next *Node, written map[string]string) map[*Node]*Node {
+	if live == nil || next == nil {
+		return nil
+	}
+	compared := StripAnchorMarks(live)
+	search := standIns{
+		writtenID: map[*Node]string{},
+		writers:   map[string]int{},
+		holders:   map[string][]*Node{},
+		pairs:     map[*Node]*Node{},
+		stood:     map[*Node]struct{}{},
+	}
+	search.readWritten(next, "", written)
+	search.readHolders(compared)
+	for _, block := range search.named {
+		id := search.writtenID[block]
+		if holders := search.holders[id]; search.writers[id] == 1 && len(holders) == 1 {
+			search.stand(holders[0], block)
+		}
+	}
+	search.queue = append(search.queue, standInPair{live: compared, next: next})
+	for len(search.queue) > 0 {
+		pair := search.queue[0]
+		search.queue = search.queue[1:]
+		search.pairChildren(pair.live, pair.next)
+	}
+	if len(search.pairs) == 0 {
+		return nil
+	}
+	stands := make(map[*Node]*Node, len(search.pairs))
+	liveTwins(live, compared, search.pairs, stands)
+	return stands
+}
+
+// standInPair is two blocks that stand for each other, whose children StandInBlocks has still to
+// pair.
+type standInPair struct{ live, next *Node }
+
+// standIns is one run of StandInBlocks: what the upload's markdown named, what the live document
+// holds, and the pairs found so far.
+type standIns struct {
+	// named is every block of the upload whose markdown names an id, in document order;
+	// writtenID is the id each of them names and writers how many of them name each id.
+	named     []*Node
+	writtenID map[*Node]string
+	writers   map[string]int
+	// repaired holds, for each uploaded block the parse gave another id than its markdown named,
+	// the block as that markdown wrote it (unchanged).
+	repaired map[*Node]*Node
+	// holders is the live blocks holding each id, in document order: a live document can hold one
+	// id on two blocks until a settlement repairs it.
+	holders map[string][]*Node
+	pairs   map[*Node]*Node
+	stood   map[*Node]struct{}
+	queue   []standInPair
+}
+
+// readWritten records each block of node whose markdown named an id, path being the path of node
+// itself (writtenBlockIDs).
+func (s *standIns) readWritten(node *Node, path string, written map[string]string) {
+	for index, child := range blockChildren(node) {
+		key := blockPathKey(path, index)
+		if id, names := written[key]; names {
+			s.named = append(s.named, child)
+			s.writtenID[child] = id
+			s.writers[id]++
+		}
+		s.readWritten(child, key, written)
+	}
+}
+
+// readHolders records the blocks of node holding each id, in document order.
+func (s *standIns) readHolders(node *Node) {
+	for _, child := range blockChildren(node) {
+		if id, carried := storedBlockID(child); carried {
+			s.holders[id] = append(s.holders[id], child)
+		}
+		s.readHolders(child)
+	}
+}
+
+// stand records that next stands for live, and leaves their children to be paired in turn (the
+// fourth rule). A block already paired keeps the pair it has: the rules run in their order, and
+// an earlier one decides.
+func (s *standIns) stand(live, next *Node) {
+	if _, paired := s.pairs[live]; paired {
+		return
+	}
+	if _, taken := s.stood[next]; taken {
+		return
+	}
+	s.pairs[live] = next
+	s.stood[next] = struct{}{}
+	s.queue = append(s.queue, standInPair{live: live, next: next})
+}
+
+// pairChildren pairs the block children of two blocks that stand for each other by the second
+// and third rules; the first has run over the whole document already.
+func (s *standIns) pairChildren(liveParent, nextParent *Node) {
+	liveKids, nextKids := blockChildren(liveParent), blockChildren(nextParent)
+	if len(liveKids) == 0 || len(nextKids) == 0 {
+		return
+	}
+	s.standUnchanged(liveKids, nextKids)
+	s.standRuns(liveKids, nextKids)
+}
+
+// standUnchanged is the second rule: unchanged blocks of one content stand for each other in
+// order, where both parents hold the same count of blocks of that content. The count is of the
+// parent's blocks, not of the ones still free, so a block the first rule took counts where it
+// stands.
+func (s *standIns) standUnchanged(liveKids, nextKids []*Node) {
+	liveBuckets, nextBuckets := contentBuckets(liveKids), contentBuckets(nextKids)
+	for bucket, nextIn := range nextBuckets {
+		liveIn, held := liveBuckets[bucket]
+		if !held {
+			continue
+		}
+		// How many blocks of each side hold the content of one block of the other. Blocks of one
+		// content are in one bucket, so the comparison runs inside a bucket alone and a parent of
+		// many unlike blocks costs one pass.
+		liveCounts, nextCounts := make([]int, len(liveIn)), make([]int, len(nextIn))
+		for live, liveAt := range liveIn {
+			for next, nextAt := range nextIn {
+				if s.unchanged(nextKids[nextAt], liveKids[liveAt]) {
+					liveCounts[live]++
+					nextCounts[next]++
+				}
+			}
+		}
+		for live, liveAt := range liveIn {
+			block := liveKids[liveAt]
+			if _, paired := s.pairs[block]; paired {
+				continue
+			}
+			for next, nextAt := range nextIn {
+				uploaded := nextKids[nextAt]
+				if _, taken := s.stood[uploaded]; taken {
+					continue
+				}
+				if liveCounts[live] != nextCounts[next] || !s.unchanged(uploaded, block) {
+					continue
+				}
+				s.stand(block, uploaded)
+				break
+			}
+		}
+	}
+}
+
+// unchanged reports whether an uploaded block leaves a live block as it stands, holding its id
+// to the one its markdown named: a parse gives the second uploaded block naming one id a fresh
+// one (EnsureBlockIDs), and what says whether the two blocks are one is the id the markdown
+// wrote, not the one the repair left. The block is read through a copy of the node alone, which
+// shares the children the comparison only reads.
+func (s *standIns) unchanged(next, live *Node) bool {
+	id, named := s.writtenID[next]
+	if !named {
+		return unchangedNode(next, live)
+	}
+	if carried, _ := storedBlockID(next); carried == id {
+		return unchangedNode(next, live)
+	}
+	written, read := s.repaired[next]
+	if !read {
+		written = &Node{Type: next.Type, Text: next.Text, Attrs: maps.Clone(next.Attrs), Marks: next.Marks, Children: next.Children}
+		if written.Attrs == nil {
+			written.Attrs = Attrs{}
+		}
+		written.Attrs[BlockIDAttr] = id
+		if s.repaired == nil {
+			s.repaired = map[*Node]*Node{}
+		}
+		s.repaired[next] = written
+	}
+	return unchangedNode(written, live)
+}
+
+// standRuns is the third rule: between two neighbours that stand for each other, or a parent's
+// start and end, the blocks neither earlier rule paired form two runs, which stand in for each
+// other only where nothing else could.
+func (s *standIns) standRuns(liveKids, nextKids []*Node) {
+	at := make(map[*Node]int, len(nextKids))
+	for index, kid := range nextKids {
+		at[kid] = index
+	}
+	type place struct{ live, next int }
+	neighbours := make([]place, 0, len(liveKids))
+	for index, kid := range liveKids {
+		stand, paired := s.pairs[kid]
+		if !paired {
+			continue
+		}
+		// A block paired with one under another parent is no neighbour here: it stands for
+		// nothing at this place, and the run around it is the run of the blocks left.
+		if nextAt, here := at[stand]; here {
+			neighbours = append(neighbours, place{live: index, next: nextAt})
+		}
+	}
+	left := place{live: -1, next: -1}
+	for index := 0; index <= len(neighbours); index++ {
+		right := place{live: len(liveKids), next: len(nextKids)}
+		if index < len(neighbours) {
+			right = neighbours[index]
+		}
+		s.standRun(blocksBetween(liveKids, left.live, right.live), blocksBetween(nextKids, left.next, right.next))
+		left = right
+	}
+}
+
+// standRun pairs one run of live blocks with one run of uploaded blocks.
+func (s *standIns) standRun(liveRun, nextRun []*Node) {
+	live, next := s.freeBlocks(liveRun), s.freeUploaded(nextRun)
+	if len(live) == 0 || len(next) == 0 {
+		return
+	}
+	if len(live) == 1 && len(next) == 1 {
+		s.stand(live[0], next[0])
+		return
+	}
+	liveTypes, nextTypes := blockTypeCounts(live), blockTypeCounts(next)
+	for _, block := range live {
+		if liveTypes[block.Type] != 1 || nextTypes[block.Type] != 1 {
+			continue
+		}
+		for _, uploaded := range next {
+			if uploaded.Type == block.Type {
+				s.stand(block, uploaded)
+				break
+			}
+		}
+	}
+}
+
+// freeBlocks is the blocks of a live run no rule has paired yet.
+func (s *standIns) freeBlocks(run []*Node) []*Node {
+	free := make([]*Node, 0, len(run))
+	for _, block := range run {
+		if _, paired := s.pairs[block]; !paired {
+			free = append(free, block)
+		}
+	}
+	return free
+}
+
+// freeUploaded is the blocks of an uploaded run the third rule weighs: those no rule has paired,
+// without the blocks whose markdown names an id, which that id alone places.
+func (s *standIns) freeUploaded(run []*Node) []*Node {
+	free := make([]*Node, 0, len(run))
+	for _, block := range run {
+		if _, taken := s.stood[block]; taken {
+			continue
+		}
+		if _, named := s.writtenID[block]; named {
+			continue
+		}
+		free = append(free, block)
+	}
+	return free
+}
+
+// blocksBetween is the blocks standing between two neighbours, each named by its index, with the
+// parent's start at -1 and its end at len(blocks). Two neighbours that crossed - the live blocks
+// in one order and their stand-ins in another - leave nothing between them.
+func blocksBetween(blocks []*Node, after, before int) []*Node {
+	if after+1 >= before || before > len(blocks) {
+		return nil
+	}
+	return blocks[after+1 : before]
+}
+
+// blockTypeCounts is how many blocks of each type run holds.
+func blockTypeCounts(run []*Node) map[string]int {
+	counts := make(map[string]int, len(run))
+	for _, block := range run {
+		counts[block.Type]++
+	}
+	return counts
+}
+
+// contentBuckets groups the blocks that could be of one content, by their type and their text, so
+// the comparison that decides it (unchangedNode) runs inside a group alone.
+func contentBuckets(blocks []*Node) map[string][]int {
+	buckets := make(map[string][]int, len(blocks))
+	for index, block := range blocks {
+		key := blockTextKey(block)
+		buckets[key] = append(buckets[key], index)
+	}
+	return buckets
+}
+
+// blockTextKey is a block's type and the text it holds, run by run: two blocks of one content
+// share it, and two that differ in their text or their type never do.
+func blockTextKey(block *Node) string {
+	var key strings.Builder
+	key.WriteString(block.Type)
+	Walk(block, func(node *Node) bool {
+		if node.Type == "text" {
+			key.WriteByte(0x1f)
+			key.WriteString(node.Text)
+		}
+		return true
+	})
+	return key.String()
+}
+
+// liveTwins translates pairs, keyed by the blocks of the comparison copy, to the blocks of live
+// standing at the same places: StripAnchorMarks changes marks and the text runs under them
+// alone, so the two trees hold the same blocks in the same order.
+func liveTwins(live, compared *Node, pairs map[*Node]*Node, stands map[*Node]*Node) {
+	blocks, copies := blockChildren(live), blockChildren(compared)
+	if len(blocks) != len(copies) {
+		return
+	}
+	for index, copied := range copies {
+		if stand, paired := pairs[copied]; paired {
+			stands[blocks[index]] = stand
+		}
+		liveTwins(blocks[index], copied, pairs, stands)
+	}
+}
+
+// UnchangedUploadedBlock reports whether next, a block of an upload, holds the content of live -
+// the block of the live document it stands for - as it stands: a mark covering live's text at
+// one offset covers the same text at that offset in next. The anchor marks a markdown never
+// holds are left out, as are the block ids, which say what a block is and not what it holds:
+// where a block of the upload stands for a live block, a markdown that named an id named that
+// block's own (StandInBlocks), and an id the parse minted or repaired names nothing of the
+// content.
+func UnchangedUploadedBlock(next, live *Node) bool {
+	return equalNode(next, StripAnchorMarks(live), unchangedContentAttrs)
+}
+
+// blockChildren is the blocks among node's children, in document order: every child but the
+// inline nodes a textblock holds. The stand-in rules and the paths a parse records its written
+// ids by count these alone, so a merge of two text runs cannot move a block's place.
+func blockChildren(node *Node) []*Node {
+	if node == nil {
+		return nil
+	}
+	count := 0
+	for _, child := range node.Children {
+		if child != nil && !isInlineNodeType(child.Type) {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	blocks := make([]*Node, 0, count)
+	for _, child := range node.Children {
+		if child != nil && !isInlineNodeType(child.Type) {
+			blocks = append(blocks, child)
+		}
+	}
+	return blocks
+}
+
+// blockPathKey is the path of one block: its index among the block children of its parent, after
+// the path of that parent, which is empty for the document.
+func blockPathKey(parent string, index int) string {
+	if parent == "" {
+		return strconv.Itoa(index)
+	}
+	return parent + "/" + strconv.Itoa(index)
+}
+
+// writtenBlockIDs is the id each block of doc names, keyed by the block's path (blockPathKey). A
+// parse records it before it carries or mints any id, so an upload can tell the ids its markdown
+// wrote from the ids the carry and the stamp gave (StandInBlocks). Only a typed block's markdown
+// names an id, so markdown naming none records nothing.
+func writtenBlockIDs(doc *Node) map[string]string {
+	var written map[string]string
+	var read func(node *Node, path string)
+	read = func(node *Node, path string) {
+		for index, child := range blockChildren(node) {
+			key := blockPathKey(path, index)
+			if id, carried := storedBlockID(child); carried {
+				if written == nil {
+					written = map[string]string{}
+				}
+				written[key] = id
+			}
+			read(child, key)
+		}
+	}
+	read(doc, "")
+	return written
+}
 
 // carryBlockIDs gives each block of next, a whole document's markdown parsed over live, the id of
 // the live block it leaves unchanged, where next names no id of its own for it. The markdown names
@@ -264,14 +693,21 @@ func unchangedNode(next, live *Node) bool {
 // question text is unchanged must still read as unchanged, or it takes a fresh id, orphans the row
 // holding that answer and opens a second row on the same question.
 func unchangedAttrs(nodeType string, next, live Attrs) bool {
+	if id, _ := next[BlockIDAttr].(string); IsTypedBlock(nodeType) && id != "" {
+		return attrsEqualOutsideServerState(nodeType, next, live)
+	}
+	return unchangedContentAttrs(nodeType, next, live)
+}
+
+// unchangedContentAttrs compares a block's attributes with its id left out: an untyped block's
+// as unchangedAttrs compares them, and a typed block's as it compares the attributes of one
+// whose markdown names no id, the server state an upload resets left out with the id.
+func unchangedContentAttrs(nodeType string, next, live Attrs) bool {
 	if !IsTypedBlock(nodeType) {
 		return attrsEqualButBlockID(next, live)
 	}
-	if id, _ := next[BlockIDAttr].(string); id == "" {
-		typ, _ := typedBlock(nodeType)
-		return attrsEqualBut(next, live, func(name string) bool {
-			return name == BlockIDAttr || typ.Attributes.Get(name).Server
-		})
-	}
-	return attrsEqualOutsideServerState(nodeType, next, live)
+	typ, _ := typedBlock(nodeType)
+	return attrsEqualBut(next, live, func(name string) bool {
+		return name == BlockIDAttr || typ.Attributes.Get(name).Server
+	})
 }

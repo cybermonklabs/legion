@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -746,4 +747,176 @@ func blockIDOfNode(t *testing.T, node *Node) string {
 		t.Fatalf("the %s holding %q carries no block id", node.Type, TextContent(node))
 	}
 	return id
+}
+
+// standInCallout is the markdown of a callout under id holding text; an empty id writes one that
+// names none, whose id the parse mints.
+func standInCallout(id, text string) string {
+	named := `kind="note" title=""`
+	if id != "" {
+		named = "#" + id + " " + named
+	}
+	return ":::callout{" + named + "}\n" + text + "\n:::\n"
+}
+
+// standInTable is the markdown of a table of two rows, the second cell of the second row being
+// cell.
+func standInTable(cell string) string {
+	return "| Name | Value |\n| --- | --- |\n| alpha | first cell |\n| beta | " + cell + " |\n"
+}
+
+// blockPaths is the path of every block of tree (blockPathKey), by node.
+func blockPaths(tree *Node) map[*Node]string {
+	paths := map[*Node]string{}
+	var read func(node *Node, path string)
+	read = func(node *Node, path string) {
+		for index, child := range blockChildren(node) {
+			key := blockPathKey(path, index)
+			paths[child] = key
+			read(child, key)
+		}
+	}
+	read(tree, "")
+	return paths
+}
+
+// An upload's block stands for a live block where no other block of the live document or of the
+// upload could stand in the same place: a written id decides first, then unchanged content of
+// which both parents hold the same count, and then one block against one between two neighbours
+// that stand for each other, or, in a longer run, a type that occurs once on each side. The
+// blocks of two that stand for each other are paired again by the same rules.
+func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, live, upload string
+		// noBlocks writes the upload as a document holding no block at all, which no markdown
+		// writes: markdown of nothing parses as one empty paragraph. What the row holds is the
+		// rule a live block facing an empty run is left by.
+		noBlocks bool
+		// stands is the path of the uploaded block standing for each live block, by the live
+		// block's path (blockPathKey), and holds every pair the upload leaves.
+		stands map[string]string
+	}{
+		{
+			name: "two blocks the upload leaves alone", live: "A\n\nB\n", upload: "A\n\nB\n",
+			stands: map[string]string{"0": "0", "1": "1"},
+		},
+		{
+			name: "two unchanged blocks moved", live: "A\n\nB\n", upload: "B\n\nA\n",
+			stands: map[string]string{"0": "1", "1": "0"},
+		},
+		{
+			name: "one block changed in place", live: "A\n\nB\n\nC\n", upload: "A\n\nB!\n\nC\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name: "one block retyped in place", live: "A\n\nB\n\nC\n", upload: "A\n\n```\nB\n```\n\nC\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name: "two blocks holding the quote, one deleted and one changed",
+			live: "red Q\n\nblue Q\n", upload: "blue Q!\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "two blocks of equal text, one deleted",
+			live: "Same.\n\nSame.\n\nC\n", upload: "Same.\n\nC\n",
+			stands: map[string]string{"2": "1"},
+		},
+		{
+			name: "two blocks of equal text, both kept",
+			live: "Same.\n\nSame.\n", upload: "Same.\n\nSame.\n\nD\n",
+			stands: map[string]string{"0": "0", "1": "1"},
+		},
+		{
+			name: "one block uploaded as two", live: "A\n\nB\n", upload: "A\n\nB1\n\nB2\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "two blocks of one type, both changed", live: "A\n\nB\n", upload: "A!\n\nB!\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "two blocks of one type, one deleted and one added",
+			live: "red Q\n\nblue Q\n", upload: "blue Q!\n\nUnrelated.\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "a table whose paragraph, row and cell changed",
+			live: "Intro.\n\n" + standInTable("second cell"), upload: "Intro, revised.\n\n" + standInTable("other cell"),
+			stands: map[string]string{
+				"0": "0", "1": "1",
+				"1/0": "1/0", "1/0/0": "1/0/0", "1/0/0/0": "1/0/0/0", "1/0/1": "1/0/1", "1/0/1/0": "1/0/1/0",
+				"1/1": "1/1", "1/1/0": "1/1/0", "1/1/0/0": "1/1/0/0", "1/1/1": "1/1/1", "1/1/1/0": "1/1/1/0",
+				"1/2": "1/2", "1/2/0": "1/2/0", "1/2/0/0": "1/2/0/0", "1/2/1": "1/2/1", "1/2/1/0": "1/2/1/0",
+			},
+		},
+		{
+			name: "a list whose second item changed", live: "- x\n- y\n", upload: "- x\n- y!\n",
+			stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
+		},
+		{
+			name: "the one block deleted", live: "A\n", noBlocks: true,
+			stands: map[string]string{},
+		},
+		{
+			name: "a written id naming another block",
+			live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
+			stands: map[string]string{},
+		},
+		{
+			name: "a changed typed block naming no id",
+			live: standInCallout("old", "Q"), upload: standInCallout("", "Q!"),
+			stands: map[string]string{"0": "0", "0/0": "0/0"},
+		},
+		{
+			name: "a changed typed block naming its own id",
+			live: standInCallout("k", "Q"), upload: standInCallout("k", "Q!"),
+			stands: map[string]string{"0": "0", "0/0": "0/0"},
+		},
+		{
+			name: "a typed block that moved across a changed block",
+			live: "P\n\n" + standInCallout("k", "K"), upload: standInCallout("k", "K") + "\nP!\n",
+			stands: map[string]string{"1": "0", "1/0": "0/0"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			live, err := Parse(test.live)
+			if err != nil {
+				t.Fatalf("parse the live document: %v", err)
+			}
+			// The upload's own parse, which carries and mints ids after it has recorded the ids
+			// its markdown named (parseForWriteHolding), as docs' ReplaceText parses it.
+			next, written := &Node{Type: "doc"}, map[string]string(nil)
+			if !test.noBlocks {
+				if next, written, err = parseForWriteHolding(test.upload, live, live, true, NewWriteBudget()); err != nil {
+					t.Fatalf("parse the upload: %v", err)
+				}
+			}
+			livePaths, nextPaths := blockPaths(live), blockPaths(next)
+			stands := map[string]string{}
+			for block, stand := range StandInBlocks(live, next, written) {
+				livePath, known := livePaths[block]
+				nextPath, uploaded := nextPaths[stand]
+				if !known || !uploaded {
+					t.Fatalf("a stand-in names a node of neither document: %s for %s", stand.Type, block.Type)
+				}
+				stands[livePath] = nextPath
+			}
+			if !maps.Equal(stands, test.stands) {
+				t.Errorf("the blocks standing in are %v, want %v", standInPaths(stands), standInPaths(test.stands))
+			}
+		})
+	}
+}
+
+// standInPaths reads a stand-in map for a failure, one pair a line in the live blocks' order.
+func standInPaths(stands map[string]string) string {
+	pairs := make([]string, 0, len(stands))
+	for live, next := range stands {
+		pairs = append(pairs, live+"="+next)
+	}
+	slices.Sort(pairs)
+	return "[" + strings.Join(pairs, " ") + "]"
 }

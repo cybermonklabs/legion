@@ -710,7 +710,7 @@ func SeedRendering(markdown string) (string, error) {
 // share it, so the two refuse a text alike and store the same rendering of it, and the text is
 // parsed once and rendered once.
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, read, err := parseWrittenReplacing(nil, markdown)
+	tree, _, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -834,7 +834,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
 	}
+	// The anchored rows of the document this upload decides: the open ones, whose marks it writes
+	// again where its text leaves a place for them, and the closed ones - a resolved comment, an
+	// ask no longer open - whose marks it writes again in no case and whose block ids it keeps
+	// only while the block each mark lay in stands in its text (uploadAnchors).
 	anchors, err := s.openAnchoredMarks(ctx, s.queryFrom(ctx), artifactID)
+	if err != nil {
+		return "", err
+	}
+	closed, err := s.closedAnchoredMarks(ctx, s.queryFrom(ctx), artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -898,7 +906,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// The parse's refusal and the render's below are refusals of the markdown alone, which
 		// the write answers in their own words (textRefusalError).
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
+		var writtenIDs map[string]string
+		target, writtenIDs, read, err = parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -926,35 +935,52 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return nil
 		}
 		type reanchor struct {
-			mark   anchoredMark
-			range_ pmdoc.Range
-			attrs  pmdoc.Attrs
+			mark  anchoredMark
+			place pmdoc.Range
+			attrs pmdoc.Attrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
-		if !repairing {
+		// What the refresh of this write reads for each row the upload leaves the document
+		// holding no mark of: the block whose standing decides the row's own block id
+		// (liveWrite.removedMarkBlocks, refreshAnchors).
+		var decided map[pmdoc.MarkRef]string
+		if !repairing && len(anchors)+len(closed) > 0 {
 			// One walk reads every row's mark, where one per row would make an upload cost the
-			// document once per open anchor.
-			keys := make([]pmdoc.MarkRef, len(anchors))
-			for index, mark := range anchors {
-				keys[index] = mark.markRef()
+			// document once per anchored row.
+			rows := make([]anchoredMark, 0, len(anchors)+len(closed))
+			rows = append(rows, anchors...)
+			rows = append(rows, closed...)
+			keys := make([]pmdoc.MarkRef, len(rows))
+			for index, row := range rows {
+				keys[index] = row.markRef()
 			}
 			marks := pmdoc.FindMarks(current, keys)
+			upload := uploadAnchors{
+				live: current, target: target, written: writtenIDs,
+				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
+			}
+			var err error
+			var places map[pmdoc.MarkRef]pmdoc.Range
+			if places, decided, err = upload.decide(rows, marks); err != nil {
+				return err
+			}
 			for index, mark := range anchors {
-				found, ok := marks[keys[index]]
-				if !ok {
+				place, placed := places[keys[index]]
+				if !placed {
 					continue
 				}
-				reanchors = append(reanchors, reanchor{mark: mark, range_: found.Range, attrs: found.Attrs})
+				reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: marks[keys[index]].Attrs})
 			}
 		}
 		// An upload over open anchors writes the room the target with its anchors already on it,
 		// built first in a scratch document no one else sees: the target written there, each open
-		// anchor marked again where its quote now stands, and the tree read back. Writing the
-		// target to the room without its anchors and marking them again re-formats every anchored
-		// run twice, stripping each anchor and adding it back: a tombstone per anchor per upload
-		// that the room keeps for the document's life, even where the upload left the anchored text
-		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
-		// with its anchors leaves the anchored text the upload did not touch alone.
+		// anchor marked again at the occurrence standing for the one it covered, and the tree read
+		// back. Writing the target to the room without its anchors and marking them again
+		// re-formats every anchored run twice, stripping each anchor and adding it back: a
+		// tombstone per anchor per upload that the room keeps for the document's life, even where
+		// the upload left the anchored text unchanged. pmdoc.Update leaves the text it finds
+		// unchanged as it is, so writing the tree with its anchors leaves the anchored text the
+		// upload did not touch alone.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
@@ -963,48 +989,28 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				if err := pmdoc.Update(txn, scratchFragment, target); err != nil {
 					return err
 				}
-				// One finder over target and one writer over the scratch fragment serve every row, so
-				// the upload flattens target and reads the fragment's text ranges once, not once a row.
-				// Both read nothing until the first row needs them. A row whose quote no longer
-				// resolves keeps no mark, so its miss is never described. Each row is marked at the
-				// occurrence of its quote nearest where it stood, and where that occurrence stands
-				// somewhere the schema allows no mark of its type (pmdoc.ErrMarkNotAllowed: an ask's
-				// quote in a code block, any anchor's in the front matter), at the next nearest that
-				// allows it: an upload that copies anchored text into a code block or the front matter
-				// and keeps the original leaves the anchor on the original. Only when no occurrence
-				// allows the mark is the upload refused, as its markdown's to fix (reanchorError).
-				finder := pmdoc.NewQuoteFinder(target)
+				// One writer over the scratch fragment serves every row, so the upload reads the
+				// fragment's text ranges once, not once a row, and reads nothing until the first
+				// row needs them. Each row is marked at the one occurrence of its text that
+				// stands for the marked one (uploadAnchors.decide), and a row the upload leaves
+				// no such occurrence is not marked at all: its row loses its block id and the
+				// write's refresh orphans it. Where that one occurrence stands somewhere the
+				// schema allows no mark of its type (pmdoc.ErrMarkNotAllowed: an ask's quote in a
+				// code block, any anchor's in the front matter), the upload is refused, as its
+				// markdown's to fix (reanchorError): the text the anchor was written about is
+				// there, in a place its mark may not stand.
 				writer := pmdoc.NewMarkWriter(scratchFragment)
-			reanchors:
 				for _, reanchor := range reanchors {
-					occurrences, err := finder.NearestFirst(reanchor.mark.anchor.Quote, reanchor.range_.From)
-					if errors.Is(err, pmdoc.ErrTargetNotFound) {
-						continue
-					}
-					if err != nil {
-						return reanchorError(reanchor.mark, err)
-					}
 					mark := MarkSpec{
 						Kind:  MarkKind(reanchor.mark.markType),
 						ID:    reanchor.mark.anchor.MarkID,
 						Attrs: reanchor.attrs,
 					}.pmMark()
-					// Every occurrence the schema refuses the mark on is kept, so a quote with
-					// nowhere left to stand names each place it stands, and how many places of each
-					// kind, rather than the last place tried, and one fix of the markdown resolves
-					// the upload.
-					var notAllowed []error
-					for _, occurrence := range occurrences {
-						refused := writer.Mark(txn, occurrence, mark)
-						if refused == nil || errors.Is(refused, pmdoc.ErrTargetNotFound) {
-							continue reanchors
-						}
-						if !errors.Is(refused, pmdoc.ErrMarkNotAllowed) {
-							return reanchorError(reanchor.mark, refused)
-						}
-						notAllowed = append(notAllowed, refused)
+					refused := writer.Mark(txn, reanchor.place, mark)
+					if refused == nil || errors.Is(refused, pmdoc.ErrTargetNotFound) {
+						continue
 					}
-					return reanchorError(reanchor.mark, notAllowed...)
+					return reanchorError(reanchor.mark, refused)
 				}
 				var err error
 				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
@@ -1012,6 +1018,12 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}); err != nil {
 				return err
 			}
+		}
+		// The decisions reach the refresh once the upload has written every mark it keeps, and
+		// before the write records where the marks it removed stood, whose rule is another
+		// write's: the record a row already holds is the one that stands.
+		if held := joinedLiveWrite(ctx, artifactID); held != nil {
+			held.recordRemovedMarks(decided)
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
@@ -1044,6 +1056,242 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	return canonical, nil
 }
 
+// uploadAnchors is what an upload reads to decide the anchored rows of the document it replaces:
+// the live document and the tree it uploads, a quote finder over each, and the ids the upload's
+// markdown named, by the path of each block naming one (pmdoc.StandInBlocks).
+type uploadAnchors struct {
+	live, target         *pmdoc.Node
+	liveQuotes, uploaded *pmdoc.QuoteFinder
+	written              map[string]string
+}
+
+// decide answers, for every anchored row of the document, what the upload leaves it: places
+// holds the range an open row's mark is written again over, for each row the upload leaves a
+// place for, and decided the block whose standing decides the block id of each row the upload
+// leaves the document holding no mark of, which the refresh of the same write reads
+// (liveWrite.removedMarkBlocks, blockKeptWhile): the id the row holds, where the upload keeps
+// it, and the empty string, which names no block, where the row loses it.
+//
+// An upload writes a mark again only inside the block of its text that stands for the block that
+// held the mark (pmdoc.StandInBlocks), and there only at the occurrence standing for the marked
+// one: the occurrence at the mark's own offset, where that block is unchanged, and otherwise the
+// one occurrence of the mark's text in it, where the live block and the stand-in hold that text
+// once each. The text searched for is the text the live mark covers and not the row's stored
+// quote, which a peer's update can have changed before the settlement. A mark across textblocks
+// is written again only where every block it covers has a stand-in, those stand-ins stand next
+// to each other as the blocks did, and the occurrence across them stands for it by the same
+// rule. Where no block stands in, or no occurrence does, the row is left with no mark and loses
+// its block id, whatever block of the upload holds that id now: the upload's carry can give it
+// to a block that stands for another.
+//
+// A row the live document holds no mark of - one a peer's update took the mark of before the
+// settlement, and every closed row, which an upload marks again in no case - keeps its block id
+// only where one live block holds that id and the block standing for that one holds it after the
+// carry. A closed row whose mark the document does hold is decided by the block that mark lies
+// in, which is that row's block (spec: a closed anchor whose mark is found takes its block id by
+// the rules of an open one), and keeps its id only where that block's stand-in holds it.
+func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
+	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]string, error,
+) {
+	stands := pmdoc.StandInBlocks(u.live, u.target, u.written)
+	// The live blocks each mark lies in, in one walk of the document, and where each of their
+	// stand-ins stands in the upload, in one walk of that: a walk per row would cost the upload
+	// the two documents once for each anchor they carry.
+	ranges := make([]pmdoc.Range, 0, len(rows))
+	at := make(map[pmdoc.MarkRef]int, len(rows))
+	for _, row := range rows {
+		ref := row.markRef()
+		found, ok := marks[ref]
+		if _, read := at[ref]; !ok || read {
+			continue
+		}
+		at[ref] = len(ranges)
+		ranges = append(ranges, found.Range)
+	}
+	blocks := pmdoc.TextblocksForRanges(u.live, ranges)
+	wanted := make(map[*pmdoc.Node]struct{}, len(ranges))
+	for _, lies := range blocks {
+		for _, block := range lies {
+			if stand, standing := stands[block.Node]; standing {
+				wanted[stand] = struct{}{}
+			}
+		}
+	}
+	spans := pmdoc.BlockSpansOf(u.target, wanted)
+	places := make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
+	for _, row := range rows {
+		ref := row.markRef()
+		found, ok := marks[ref]
+		if row.closed || !ok {
+			continue
+		}
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, found)
+		if err != nil {
+			return nil, nil, reanchorError(row, err)
+		}
+		if placed {
+			places[ref] = place
+		}
+	}
+	decided := make(map[pmdoc.MarkRef]string, len(rows))
+	held := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if _, placed := places[row.markRef()]; placed || row.anchor.BlockID == nil {
+			continue
+		}
+		held[*row.anchor.BlockID] = struct{}{}
+	}
+	holders := blocksHoldingIDs(u.live, held)
+	for _, row := range rows {
+		ref := row.markRef()
+		if _, placed := places[ref]; placed {
+			continue
+		}
+		if _, read := decided[ref]; read {
+			continue
+		}
+		decided[ref] = u.keptBlock(row, blocks, at, stands, holders)
+	}
+	return places, decided, nil
+}
+
+// placeOf is where the upload writes one mark again: the range the occurrence standing for the
+// marked one covers in the uploaded tree, and whether the upload leaves one at all.
+func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
+	spans map[*pmdoc.Node]pmdoc.BlockSpan, found pmdoc.MarkFound,
+) (pmdoc.Range, bool, error) {
+	if len(lies) == 0 {
+		return pmdoc.Range{}, false, nil
+	}
+	standing := make([]pmdoc.BlockSpan, 0, len(lies))
+	unchanged := true
+	for index, block := range lies {
+		stand, hasStandIn := stands[block.Node]
+		if !hasStandIn {
+			return pmdoc.Range{}, false, nil
+		}
+		span, placed := spans[stand]
+		if !placed {
+			return pmdoc.Range{}, false, nil
+		}
+		// The blocks a mark covers stand next to each other, and so must their stand-ins: text
+		// between two of them is text the mark never covered.
+		if index > 0 && (lies[index-1].Whole.To != block.Whole.From || standing[index-1].Whole.To != span.Whole.From) {
+			return pmdoc.Range{}, false, nil
+		}
+		unchanged = unchanged && pmdoc.UnchangedUploadedBlock(stand, block.Node)
+		standing = append(standing, span)
+	}
+	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[len(lies)-1].Content.To}
+	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[len(standing)-1].Content.To}
+	if unchanged {
+		// Unchanged content holds the marked text at the offset it held it at, whatever else it
+		// holds: the occurrence there is the marked one.
+		return pmdoc.Range{
+			From: found.Range.From - lay.From + stand.From,
+			To:   found.Range.To - lay.From + stand.From,
+		}, true, nil
+	}
+	// The content changed, so only a text standing once on each side pairs one occurrence with
+	// one: where either side holds it twice, no occurrence stands for the marked one.
+	live, err := quoteMatchesIn(u.liveQuotes, found.Quote, lay)
+	if err != nil || len(live) != 1 {
+		return pmdoc.Range{}, false, err
+	}
+	uploaded, err := quoteMatchesIn(u.uploaded, found.Quote, stand)
+	if err != nil || len(uploaded) != 1 {
+		return pmdoc.Range{}, false, err
+	}
+	return uploaded[0], true, nil
+}
+
+// keptBlock is the block whose standing decides the block id of one row the upload leaves the
+// document holding no mark of: the id the row holds, where the upload keeps it, and the empty
+// string, which names no block, where the row loses it.
+func (u uploadAnchors) keptBlock(row anchoredMark, blocks [][]pmdoc.BlockSpan, at map[pmdoc.MarkRef]int,
+	stands map[*pmdoc.Node]*pmdoc.Node, holders map[string][]*pmdoc.Node,
+) string {
+	id := ""
+	if row.anchor.BlockID != nil {
+		id = *row.anchor.BlockID
+	}
+	if id == "" {
+		// An empty id names no block, so there is nothing to keep or to clear.
+		return ""
+	}
+	// at holds a place for the mark of each row the live document holds one of, and for no other.
+	index, found := at[row.markRef()]
+	var block *pmdoc.Node
+	switch {
+	case found && row.closed && len(blocks[index]) == 1:
+		// The block the mark lies in is a closed row's own block, whatever id the row holds.
+		block = blocks[index][0].Node
+	case found:
+		// An open row the upload leaves no place for loses its block id, and a closed row whose
+		// mark lies across blocks has no one block to be decided by.
+		return ""
+	case len(holders[id]) == 1:
+		block = holders[id][0]
+	default:
+		// Two live blocks hold the id, or none does: no block of the upload stands for the one
+		// the row names.
+		return ""
+	}
+	stand, standing := stands[block]
+	if !standing {
+		return ""
+	}
+	if carried, _ := stand.Attrs[pmdoc.BlockIDAttr].(string); carried != id {
+		// The carry left the id on another block - two unchanged list items swapped, a block the
+		// upload retyped - so the block standing for the row's own no longer holds it.
+		return ""
+	}
+	return id
+}
+
+// quoteMatchesIn is every range quote matches inside span, which is where one block, or the run
+// of blocks a mark covers, holds its text.
+func quoteMatchesIn(finder *pmdoc.QuoteFinder, quote string, span pmdoc.Range) ([]pmdoc.Range, error) {
+	matches, err := finder.NearestFirst(quote, span.From)
+	if errors.Is(err, pmdoc.ErrTargetNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	inside := make([]pmdoc.Range, 0, len(matches))
+	for _, match := range matches {
+		if span.From <= match.From && match.To <= span.To {
+			inside = append(inside, match)
+		}
+	}
+	return inside, nil
+}
+
+// blocksHoldingIDs is the blocks of tree holding each of ids, in document order: a live document
+// can hold one id on two blocks until a settlement repairs it, and the stored anchor of a row
+// names no path that tells the two apart.
+func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*pmdoc.Node {
+	holders := make(map[string][]*pmdoc.Node, len(ids))
+	if len(ids) == 0 {
+		return holders
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		id, carried := node.Attrs[pmdoc.BlockIDAttr].(string)
+		if !carried {
+			return true
+		}
+		if _, wanted := ids[id]; wanted {
+			holders[id] = append(holders[id], node)
+		}
+		return true
+	})
+	return holders
+}
+
 // anchorKinds names, for a person, each mark type an open anchor carries (openAnchoredMarks).
 var anchorKinds = map[string]string{
 	string(MarkAsk):        "ask",
@@ -1051,15 +1299,16 @@ var anchorKinds = map[string]string{
 	string(MarkSuggestion): "suggestion",
 }
 
-// reanchorError is an upload's refusal to put an open anchor back, causes being the finder's or the
-// mark writer's refusal, and, where every occurrence of the quote refuses the mark, one refusal an
-// occurrence, nearest first. A mark the schema allows nowhere the anchor's quote now stands
+// reanchorError is an upload's refusal to put an open anchor back, causes being the finder's or
+// the mark writer's refusal of the one place the anchor's mark would have stood in: the
+// occurrence standing for the marked one, in the block standing for the block that held the mark
+// (uploadAnchors.decide). A mark the schema allows nowhere it may stand
 // (pmdoc.MarkNotAllowedError) is the caller's markdown to fix: ErrInvalidMarkdown, naming the
 // anchor's kind and quote, each kind of place its text landed and how many such places, the kinds
-// in the order of their first occurrence, so the nearest comes first, and the two ways
-// out, holding no cause it wraps, so no route reads it as a document outside its schema. The count
-// is what keeps one pass over the markdown enough: a quote left in two code blocks says so, rather
-// than reading as one code block and refusing the upload again once its author has moved the first.
+// in the order the causes name them, and the two ways out, holding no cause it wraps, so no route
+// reads it as a document outside its schema. The count is what keeps one pass over the markdown
+// enough: a refusal of two code blocks says so, rather than reading as one code block and
+// refusing the upload again once its author has moved the first.
 // Any other cause, or a mark type no open anchor carries, is a fault of the stored anchor or of
 // the server: a plain ErrDocSchema, which the routes answer 500 and log, and never a stored
 // document to repair, since the scratch document no peer can reach holds nothing but the caller's

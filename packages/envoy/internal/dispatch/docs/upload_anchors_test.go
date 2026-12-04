@@ -138,9 +138,9 @@ func sameAttrs(t *testing.T, got, want pmdoc.Attrs) bool {
 }
 
 // An upload over open anchors leaves the room the text it uploaded with each anchor on the text
-// it re-anchors to: the quote's occurrence nearest where the anchor stood, under the attributes
-// the anchor had. An anchor whose quote the upload deleted leaves the document, and its row
-// orphans at settlement.
+// it re-anchors to: the occurrence of its quote standing for the marked one, in the block
+// standing for the block that held the mark, under the attributes the anchor had. An anchor
+// whose quote the upload deleted leaves the document, and its row orphans at settlement.
 func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -165,15 +165,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			anchors: []uploadAnchor{
 				{kind: MarkComment, quote: "quick brown fox"},
 				{kind: MarkComment, quote: "brown"},
-			},
-		},
-		{
-			name:   "a quote that moved",
-			seed:   "The quick brown fox\n\nA slow brown cat\n",
-			upload: "A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
-			anchors: []uploadAnchor{
-				{kind: MarkComment, quote: "brown fox"},
-				{kind: MarkAsk, quote: "slow brown"},
 			},
 		},
 		{
@@ -252,15 +243,55 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			}
 		})
 	}
+
+	// One live paragraph uploaded as two that hold the quote stands for neither of them: the
+	// paragraph type occurs once in the live run and twice in the upload's, so the comment on it
+	// is orphaned, where an anchor of a block the upload leaves alone stays where it stood. The
+	// row stands apart from the table above, which reads where each anchor lands from the
+	// quote's place in the uploaded tree.
+	t.Run("a quote that moved", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "The quick brown fox\n\nA slow brown cat\n")
+		placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{
+			{kind: MarkComment, quote: "brown fox"},
+			{kind: MarkAsk, quote: "slow brown"},
+		})
+		moved, kept := placed[0], placed[1]
+
+		if _, err := joinedReplaceText(service, artifactID,
+			"A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
+			model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		after := liveTree(t, service, artifactID)
+		if _, quote, found := pmdoc.FindMark(after, string(moved.kind), moved.id); found {
+			t.Errorf("the comment on %q is marked again over %q, want no mark: no uploaded block stands for the paragraph it stood in",
+				moved.quote, quote)
+		}
+		if _, quote, found := pmdoc.FindMark(after, string(kept.kind), kept.id); !found || quote != kept.quote {
+			t.Errorf("the ask on %q after the upload covers %q found=%t, want the paragraph the upload left alone",
+				kept.quote, quote, found)
+		}
+		settleCurrentGeneration(t, service, artifactID)
+		if stored := loadAnchor(t, service, moved.table, moved.id); !stored.Orphaned {
+			t.Errorf("the comment on %q after settlement is not orphaned, want it orphaned", moved.quote)
+		}
+		if stored := loadAnchor(t, service, kept.table, kept.id); stored.Orphaned {
+			t.Errorf("the ask on %q after settlement is orphaned, want it on the text the upload kept", kept.quote)
+		}
+	})
 }
 
-// An upload that moves an open anchor's quote where its mark is not allowed - an ask's into a code
-// block, a comment's into the front matter, which allows no anchor - and leaves it nowhere else is
-// refused as the caller's markdown (ErrInvalidMarkdown, which the routes answer 400), naming the
-// anchor and each kind of place its text landed in with how many such places, the kinds
-// ordered by their first occurrence, nearest to where the anchor stood rather than in document
-// order, so one pass over the markdown resolves it, never as a document outside its schema (a 500
-// or a repair), and the room keeps the tree it held.
+// An upload that moves an open anchor's quote into the one block standing for the block that
+// held its mark, where the schema allows no mark of its type - an ask's into a code block, a
+// comment's into the front matter, which allows no anchor - is refused as the caller's markdown
+// (ErrInvalidMarkdown, which the routes answer 400), naming the anchor and the place its text
+// landed in, never as a document outside its schema (a 500 or a repair), and the room keeps the
+// tree it held. The place named is the one block the mark could have stood in: another block
+// holding the quote stands for no block of the live document, so the mark could never land
+// there.
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -281,28 +312,17 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			name: "an ask into the front matter and a code block", kind: MarkAsk, quote: "run the tests",
 			seed:   "Intro.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nIntro.\n\n```\nrun the tests\n```\n",
-			want:   `the open ask anchored on "run the tests" would land in the front matter and a code block`,
+			// The front matter stands before the unchanged paragraph, where the live run is
+			// empty, so it stands for nothing; the code block stands for the marked paragraph,
+			// one against one.
+			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
 			name: "an ask into a code block where it stood and the front matter far above", kind: MarkAsk, quote: "run the tests",
 			seed: "Filler one opens the document and says nothing of the tests.\n\nFiller two says as little, at as much length.\n\nFiller three carries on in the same vein.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nFiller one opens the document and says nothing of the tests.\n\n" +
 				"Filler two says as little, at as much length.\n\nFiller three carries on in the same vein.\n\n```\nrun the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in a code block and the front matter`,
-		},
-		{
-			name: "an ask into two code blocks", kind: MarkAsk, quote: "run the tests",
-			seed:   "Intro.\n\nrun the tests\n",
-			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in two code blocks, where its mark is not allowed, ` +
-				`and the upload leaves its quote nowhere it may stand; move that text out of them, or resolve the ask first`,
-		},
-		{
-			name: "an ask into one code block twice", kind: MarkAsk, quote: "run the tests",
-			seed:   "Intro.\n\nrun the tests\n",
-			upload: "Intro.\n\n```\nrun the tests\nand run the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in a code block, where its mark is not allowed, ` +
-				`and the upload leaves its quote nowhere it may stand; move that text out of it, or resolve the ask first`,
+			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -324,10 +344,57 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 	}
 }
 
+// An upload that leaves an open anchor no block standing for the one its mark lay in, or that
+// block no occurrence standing for the marked one, is taken: the anchor keeps no mark, and the
+// refresh of the upload's own write orphans it. It is refused only where the one place the mark
+// would stand allows no mark of its type (an ask's in a code block, above).
+func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, seed, upload, quote string
+	}{
+		{
+			// After the unchanged Intro., one live block faces three uploaded ones, so none
+			// stands for the paragraph the ask's mark lay in.
+			name:   "an ask into two code blocks",
+			seed:   "Intro.\n\nrun the tests\n",
+			quote:  "run the tests",
+			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
+		},
+		{
+			// The code block stands for the paragraph, one against one, but the quote stands
+			// once in the live block and twice in it, so no occurrence stands for the marked one.
+			name:   "an ask into one code block twice",
+			seed:   "Intro.\n\nrun the tests\n",
+			quote:  "run the tests",
+			upload: "Intro.\n\n```\nrun the tests\nand run the tests\n```\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.seed)
+			placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: MarkAsk, quote: test.quote}})
+
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+
+			if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkAsk), placed[0].id); found {
+				t.Errorf("the ask on %q is marked again over %q after the upload, want no mark", test.quote, quote)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := loadAnchor(t, service, placed[0].table, placed[0].id); !stored.Orphaned {
+				t.Errorf("the ask on %q after settlement is not orphaned, want it orphaned", test.quote)
+			}
+		})
+	}
+}
+
 // An upload that copies an open anchor's quote where its mark is not allowed - into the front
-// matter, into a code block - and keeps the original text is taken, and the anchor stays on the
-// original: its nearest occurrence that may carry the mark, even where a copy stands nearer to
-// where the anchor stood.
+// matter, into a code block - and keeps the block the mark stood in is taken, and the anchor
+// stays on that block: the copy stands for no block of the live document, so no mark could land
+// there, however near the anchor it stands.
 func TestAnUploadCopyingAnAnchorsQuoteWhereItsMarkIsNotAllowedKeepsTheAnchorOnTheOriginal(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
