@@ -22,6 +22,7 @@ const (
 	BrokerRegisterPodSession Op = "register_pod_session"
 	BrokerReleasePodSessions Op = "release_pod_sessions"
 	BrokerRateLimit          Op = "read_broker_retry_after"
+	BrokerRouteUnavailable   Op = "read_broker_route_unavailable"
 	BrokerTokenExpired       Op = "read_pod_token_expiry"
 	BrokerRegistrar          Op = "read_pod_registrar"
 	BrokerTradeOp            Op = "broker_trade"
@@ -108,6 +109,11 @@ var brokerRows = [...]ruleRow[brokerInput]{
 	{BrokerRateLimit, Log, []rule[brokerInput]{
 		// Only a 429's Retry-After governs launcher login.
 		{input: "429", class: Transient, matches: func(a brokerInput) bool { return a.status == http.StatusTooManyRequests }},
+		{class: NoFault},
+	}},
+	{BrokerRouteUnavailable, Log, []rule[brokerInput]{
+		// A 503's Retry-After closes a gated route while the broker cannot read its issuer key set.
+		{input: "503", class: Transient, matches: func(a brokerInput) bool { return a.status == http.StatusServiceUnavailable }},
 		{class: NoFault},
 	}},
 	{BrokerTokenExpired, Controller, []rule[brokerInput]{brokerTokenExpired, {class: NoFault}}},

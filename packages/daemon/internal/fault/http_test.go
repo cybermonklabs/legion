@@ -405,6 +405,10 @@ func TestTheBrokerPolicySortsEachAnswer(t *testing.T) {
 		{fault.BrokerReleasePodSessions, 404, "NOT_FOUND", "", fault.Transient},
 		{fault.BrokerReleasePodSessions, 405, "", "", fault.Transient},
 		{fault.BrokerProof, 401, "", "", fault.Transient},
+		{fault.BrokerRateLimit, 429, "", "", fault.Transient},
+		{fault.BrokerRateLimit, 503, "", "", fault.NoFault},
+		{fault.BrokerRouteUnavailable, 503, "", "", fault.Transient},
+		{fault.BrokerRouteUnavailable, 429, "", "", fault.NoFault},
 	} {
 		if got := fault.Broker(row.op, row.status, row.code, row.message); got != row.want {
 			t.Errorf("%s %d %s: %s, want %s", row.op, row.status, row.code, got, row.want)
