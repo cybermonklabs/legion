@@ -264,12 +264,12 @@ func issueLastEventIDColumn(alias string) string {
 
 // issueFilteredStartTerms writes the terms of the set a filtered /api/v2 text starts from in place
 // of `issues i`, which end in `candidates`, and names the table the text's parent chains climb
-// (chainSource): the walk's own rows for ancestor= (ancestor_nodes, so a chain reads no issue
-// outside the subtree and the anchor's own chain), and issues otherwise. A changed_after set's
-// candidates carry each issue's last_event_id (issueLastEventIDColumn), read by the issue's key
-// for the issues of the set alone. A set with neither ancestor= nor key= starts from no such term:
-// terms is empty, and a changed_after text then walks issue_last_event itself
-// (issueChangedCandidatesTerm).
+// (chainSource, which issueFilteredChainTerm walks): the walk's own rows for ancestor=
+// (ancestor_nodes, so a chain reads no issue outside the subtree and the anchor's own chain), and
+// issues otherwise. A changed_after set's candidates carry each issue's last_event_id
+// (issueLastEventIDColumn), read by the issue's key for the issues of the set alone. A set with
+// neither ancestor= nor key= starts from no such term: terms is empty, and a changed_after text
+// then walks issue_last_event itself (issueChangedCandidatesTerm).
 func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam string) (terms, chainSource string) {
 	switch {
 	case f.Ancestor:
@@ -363,7 +363,7 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 	)`
 
 	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
-	filterChainTerms := refs.IssueChainTermOver("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
+	filterChainTerms := issueFilteredChainTerm("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
 		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
@@ -458,6 +458,18 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	return "subjects s join issues i on i.key = s.key"
 }
 
+// issueFilteredChainTerm is the walk named chain up the parent chains of the issues from names, in
+// a filtered /api/v2 text, over chainSource (issueFilteredStartTerms). Over issues it reads each
+// parent by its key (refs.IssueChainTermByKey), so the walk of a page's subjects, or of the rows
+// the filter chain tests, probes issues_pkey for their parents alone on every plan; over a term of
+// the statement (ancestor_nodes) it joins that term's rows (refs.IssueChainTermOver).
+func issueFilteredChainTerm(chain, from, chainSource string) string {
+	if chainSource == "issues" {
+		return refs.IssueChainTermByKey(chain, from)
+	}
+	return refs.IssueChainTermOver(chain, from, chainSource)
+}
+
 // issueFilteredListingV2Query writes one arm-free /api/v2 listing statement for a non-empty subset
 // of the starting filters `ancestor=` and `key=` (a changed_after set has its own,
 // issueChangedAfterListingV2Query), pinned or not, either paged (full summaries with
@@ -528,7 +540,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
-	), ` + refs.IssueChainTermOver(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + columns + `
 	from listed join issues i on i.key = listed.key
 	` + issueSummaryJoins(issueProgressLateral, true) + `
@@ -674,7 +686,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + refs.IssueChainTermOver(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
