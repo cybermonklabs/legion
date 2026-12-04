@@ -2290,6 +2290,8 @@ TEXT_CHECK_TESTS = {
     f"{ENVOY}/internal/dispatch/api/advisory_lock_guard_test.go": {
         "TestNoAdvisoryLockOutsideTheRegistry",
         "TestTheAdvisoryLockGuardSeesWhatItGuards"},
+    f"{ENVOY}/internal/dispatch/api/advisory_lock_guard_sql_functions_test.go": {
+        "TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction"},
     f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
         "TestCopyLockComesBeforeEveryPendingRowAndEvent",
         "TestCopyLockOrderGuardFollowsTheLockTakers"},
