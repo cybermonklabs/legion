@@ -51,6 +51,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { HeadReviewsContext, openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
+import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -100,6 +101,10 @@ function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string): As
     issueLine: true,
     openPage: openPagePath(ask, sectionBlockId),
     snoozes: true,
+    // Assign to me is offered on an issue nobody holds (the design's Part 2, 9.2 row 1). The
+    // card the column draws reads its question from the ask's own read, which carries no
+    // assignee, so the row the list holds says whether anybody holds the issue.
+    unassigned: isUnassigned({ ask, kind: "ask" }),
     viewer,
   };
 }
@@ -803,6 +808,7 @@ function ApprovalBody({
           issueLine: true,
           openPage: openPagePath(ask, undefined),
           snoozes: true,
+          unassigned: isUnassigned({ ask, kind: "ask" }),
           viewer,
         }}
         initialThread={{ ask, ...ask.thread }}

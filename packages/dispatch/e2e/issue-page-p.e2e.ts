@@ -402,7 +402,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         header.locator("[data-header-status] svg[data-status-icon]"),
         `the status draws another shape, or none, at ${width} px`
       ).toHaveAttribute("data-status-icon", "in_progress");
-      // Approve is filled with the page's ink, its words the paper's (row 17).
+      // In the sidebar Approve is a ghost control, not a second filled primary standing in one
+      // window with the card's own (the design's Part 5, 22.5 fault 5 and 21.2 rule 3): no
+      // fill, and the page's muted ink (`--color-page-muted`). The filled ink of row 17 is the
+      // compact chip's, which the header draws.
       expect(
         await reviewGroup(page)
           .getByRole("button", { exact: true, name: "Approve" })
@@ -410,8 +413,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
             getComputedStyle(approve).backgroundColor,
             getComputedStyle(approve).color,
           ]),
-        `Approve is not drawn in the ink at ${width} px`
-      ).toEqual(["rgb(28, 25, 23)", "rgb(255, 255, 255)"]);
+        `Approve is not the sidebar's ghost control at ${width} px`
+      ).toEqual(["rgba(0, 0, 0, 0)", "rgb(87, 83, 78)"]);
 
       // The header draws its list and nothing else, in the list's order on its line.
       const parts = await headerParts(page);
@@ -613,8 +616,9 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await setGatedSteps("GATED", ["decisions", "criteria", "spec"]);
     await createProject({ key: "PLAIN", name: "Plain" });
 
-    // A root of a project that gates steps: one entry per step, in the project's order, each
-    // reading its own document.
+    // A root of a project that gates steps: one entry per step, the spec's approval first and
+    // then the project's order (`gated-steps.ts`'s `specFirst`; the design's 11.2, Review),
+    // each reading its own document.
     const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
     const decisions = await createIssueArtifact(root.key, {
       content: "# Decisions\n\nHTTP it is.\n",
@@ -633,7 +637,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
             entries.map((entry) => entry.getAttribute("data-approval-step"))
           )
       )
-      .toEqual(["decisions", "criteria", "spec"]);
+      .toEqual(["spec", "decisions", "criteria"]);
     await expect(
       approvalEntry(page, "decisions").getByRole("button", { name: "Approved v1" })
     ).toBeVisible();

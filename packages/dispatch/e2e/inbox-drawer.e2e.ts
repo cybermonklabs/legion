@@ -205,11 +205,13 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
     ).toEqual(["P3"]);
     const fromDrawn = waitingInDrawer.values.findIndex((value) => value !== "(none)");
-    // The hand-on is the shared list, whose trigger shows `Asked of <login>`, not the login alone.
+    // The hand-on is the shared list, and the words it shows are this part's turn line: the
+    // question waits on the reader herself once she is its assignee, which is "Waiting on you"
+    // (`ASK_HAND_ON_WORDS`; the design's Part 2, 9.2), never "Waiting on bob".
     expect(
       waitingInDrawer.values.slice(fromDrawn),
       `the person the drawer's row waits on, from its first paint: ${JSON.stringify(waitingInDrawer.values)}`
-    ).toEqual(["Asked of alice"]);
+    ).toEqual(["Waiting on you"]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();

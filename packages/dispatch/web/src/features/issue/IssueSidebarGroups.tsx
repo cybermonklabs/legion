@@ -320,6 +320,21 @@ const REVIEW_GROUP_ID = "issue-sidebar-review";
  *  `useTypeLanded`): the group is loading, rather than an empty box under its heading. */
 const REVIEW_LOADING = "Loading…";
 
+/** The places of the sidebar that answer a loss of their own focus, which the sidebar's own
+ *  hand-off leaves alone (`noteSidebarFocus`): the Parent and Messages go to rows, whose editor
+ *  hands the focus back to the row's control as the reader closes it and leaves it on the page's
+ *  body where a closed issue draws no control (`IssueHeaderForms`'s `useSavedEditorHandOff`,
+ *  `leftEditor` below); the Repository and Due date rows, whose Retry hands its focus to the
+ *  row's own control once the write lands (`useRetryHandOff`); and the Review group, where the
+ *  chip takes the focus of the approval it answers (`doc/ApprovalChip.tsx`). */
+const ANSWERS_ITS_OWN_LOSS = [
+  '[data-sidebar-row="Parent"]',
+  '[data-sidebar-row="Messages go to"]',
+  '[data-sidebar-row="Repository"]',
+  '[data-sidebar-row="Due date"]',
+  '[data-testid="issue-review"]',
+].join(", ");
+
 /** How long a wait of the group may run from now, where it stands `afterTheBody` or on the
  *  first screen.
  *
@@ -717,14 +732,17 @@ export function IssueSidebarGroups({
   const documents = issue.artifacts ?? [];
   const sidebarBox = useRef<HTMLDivElement>(null);
   const noteSidebarFocus = useFocusPlace(
-    () => sidebarBox.current,
+    (element) => (element.closest(ANSWERS_ITS_OWN_LOSS) === null ? sidebarBox.current : null),
     () => null
   );
   // The sidebar's own hand-off (#3729's `useFocusPlace`, which the header's Attention group held
   // before the design moved the claim and the labels in here): a press of the reader's that
   // takes its own control away - Release, once its release has landed and the claim has gone
   // with it - leaves the focus on the control now at that control's place, else on the nearest
-  // one before it that the reader can see, rather than on the page's body.
+  // one before it that the reader can see, rather than on the page's body. A place of the
+  // sidebar that answers a loss of its own keeps it (`ANSWERS_ITS_OWN_LOSS`): the walk back
+  // would otherwise take a focus those rules leave on the page's body, or hand on themselves,
+  // to a control of another group.
   return (
     // As many columns of groups as the sidebar's place holds: one in a column, two or more where
     // it opens under the header, so it costs the body little height there.

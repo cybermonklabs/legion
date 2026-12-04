@@ -111,6 +111,7 @@ import { askOrdinals } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import { useDrawerRowLanding } from "./drawer-row-landing";
 import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
@@ -1481,6 +1482,13 @@ function InboxBody({
    *  nothing the drawer showed. A press on a closed row opens it and a press on the open row,
    *  away from its controls (`InboxRowShell`), closes it again. */
   const [openInDrawer, setOpenInDrawer] = useState<string | undefined>(undefined);
+  /** The drawer's own landing: the key that acts inside a card opens its row first
+   *  (`inDrawerCard`). */
+  const openDrawerRow = useDrawerRowLanding({
+    listRef,
+    open: setOpenInDrawer,
+    openId: openInDrawer,
+  });
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
    *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
@@ -1502,6 +1510,30 @@ function InboxBody({
   const openFocused = (target?: ReadingViewTarget) => {
     const id = focusedRow()?.dataset.inboxRow;
     if (id !== undefined) openRow(id, target);
+  };
+  /** In the drawer, the key's act inside the card of the row in hand: at once where that row is
+   *  open and draws its card, else on the card the row opened for it draws
+   *  (`useDrawerRowLanding`). `found` names the control in a row and `act` does with it what the
+   *  key does. */
+  const inDrawerCard = (
+    found: (row: HTMLElement) => HTMLElement | null,
+    act: (control: HTMLElement) => void
+  ): void => {
+    const row = focusedRow();
+    if (row === null) return;
+    const drawn = found(row);
+    if (drawn !== null) {
+      act(drawn);
+      return;
+    }
+    const id = row.dataset.inboxRow;
+    if (id === undefined) return;
+    openDrawerRow(id, (opened) => {
+      const control = found(opened);
+      if (control === null) return false;
+      act(control);
+      return true;
+    });
   };
   /** Below the split width with no row open, whether the focused short row is a question its
    *  view's head draws a Snooze for: one the reader has not snoozed already. */
@@ -1804,15 +1836,17 @@ function InboxBody({
    *  whole live document under its own options (`AskBody`'s document panel), and every other
    *  open block of that document hosts a card of its own in there, whose options and answer box
    *  are that block's. In the list the hand is the row, whose own card is the first one in it. */
-  const answerHandControls = (selector: string): HTMLElement[] => {
-    const hand = answerHand();
-    if (hand === null) return [];
+  const cardControls = (hand: HTMLElement, selector: string): HTMLElement[] => {
     const card = hand.matches("[data-ask-card]")
       ? hand
       : hand.querySelector<HTMLElement>("[data-ask-card]");
     return [...hand.querySelectorAll<HTMLElement>(selector)].filter(
       (found) => card === null || found.closest("[data-ask-card]") === card
     );
+  };
+  const answerHandControls = (selector: string): HTMLElement[] => {
+    const hand = answerHand();
+    return hand === null ? [] : cardControls(hand, selector);
   };
   const inAnswerHand = (selector: string) => answerHandControls(selector)[0] ?? null;
   // The bar is reached through its own ref, which holds wherever the header draws it.
@@ -1856,11 +1890,20 @@ function InboxBody({
       id: "answer",
       keys: "Enter",
       // Below the split width with no row open, the focused row holds no answer box: Enter opens
-      // its reading view, the keyboard's way to the pick a click makes, and the box is there.
+      // its reading view, the keyboard's way to the pick a click makes, and the box is there. A
+      // closed row of the drawer holds none either, and Enter opens it in place for the same
+      // reason (`inDrawerCard`).
       label: mode === "list" ? "Open the focused row" : `Answer the ${acted} ask`,
       run: () => {
         if (mode === "list") {
           openFocused();
+          return;
+        }
+        if (mode === "cards") {
+          inDrawerCard(
+            (row) => cardControls(row, "[data-ask-answer]")[0] ?? null,
+            (box) => box.focus()
+          );
           return;
         }
         // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
@@ -1882,17 +1925,20 @@ function InboxBody({
       when: () =>
         mode === "list"
           ? focusedRow() !== null
-          : keysOnShownRow
-            ? (focusedRow() !== null ||
-                document.activeElement === document.body ||
-                document.activeElement === paneScroller()) &&
-              inAnswerHand("[data-ask-answer]") !== null
-            : inAnswerHand("[data-ask-answer]") !== null,
+          : mode === "cards"
+            ? focusedRow() !== null && handRow()?.kind === "ask"
+            : keysOnShownRow
+              ? (focusedRow() !== null ||
+                  document.activeElement === document.body ||
+                  document.activeElement === paneScroller()) &&
+                inAnswerHand("[data-ask-answer]") !== null
+              : inAnswerHand("[data-ask-answer]") !== null,
     },
     {
       // Ticks the option where it stands; the focus stays where it was. Below 1280 px with no
       // row open the focused row draws no options, so the key opens the row's reading view in
-      // the list's place at that option (`openFocused`), which moves the reader.
+      // the list's place at that option (`openFocused`), which moves the reader. A closed row of
+      // the drawer draws none either, and the key opens it in place (`inDrawerCard`).
       effect: mode === "list" ? "moves the reader" : "moves nothing",
       id: "option",
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
@@ -1903,10 +1949,17 @@ function InboxBody({
           if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" });
           return;
         }
+        if (mode === "cards") {
+          inDrawerCard(
+            (row) => cardControls(row, "[data-ask-option]")[index] ?? null,
+            (option) => option.click()
+          );
+          return;
+        }
         answerHandControls("[data-ask-option]")[index]?.click();
       },
       when: () =>
-        mode === "list"
+        mode === "list" || mode === "cards"
           ? focusedAskWithOptions() !== undefined
           : inAnswerHand("[data-ask-option]") !== null,
     },
@@ -1955,16 +2008,24 @@ function InboxBody({
       // it draws no copy control and this stands down on it.
       label: `Copy the ${acted} row's reference`,
       run: () => {
-        // A phone row draws no Copy reference: the row's reading view does, in its head.
+        // A phone row draws no Copy reference: the row's reading view does, in its head. A
+        // closed row of the drawer draws none either, and the key opens it in place.
         if (mode === "list") {
           openFocused({ kind: "copy-ref" });
+          return;
+        }
+        if (mode === "cards") {
+          inDrawerCard(
+            (row) => row.querySelector<HTMLElement>(COPY_REF_SELECTOR),
+            (control) => reach(control, (copy) => copy.click())
+          );
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
         if (copy !== null) reach(copy, (control) => control.click());
       },
       when: () => {
-        if (mode !== "list") return inHand(COPY_REF_SELECTOR) !== null;
+        if (mode !== "list" && mode !== "cards") return inHand(COPY_REF_SELECTOR) !== null;
         const row = handRow();
         return (
           row !== undefined &&
@@ -2121,6 +2182,13 @@ function InboxBody({
           openFocused({ kind: "snooze" });
           return;
         }
+        if (mode === "cards") {
+          inDrawerCard(
+            (row) => row.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR),
+            (control) => reach(control, (snooze) => snooze.focus())
+          );
+          return;
+        }
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
@@ -2134,7 +2202,7 @@ function InboxBody({
       // column's own.
       when: () =>
         (selectedAsks.length > 0 && outsideAskCard()) ||
-        (mode === "list" && focusedAskToSnooze()) ||
+        ((mode === "list" || mode === "cards") && focusedAskToSnooze() && outsideAskCard()) ||
         (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
     },
     {

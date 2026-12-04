@@ -159,7 +159,11 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // 1. The question is in alice's group of questions that need her, and in no group of bob's.
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
+    // At 1100 px the list's first band draws no heading over its first row (`Inbox.tsx`; the
+    // design's c-fixes row 27), so the band each row stands in is read off the row itself:
+    // both are in "Waiting on you" (`human`), and the list draws no second band.
+    await expect(alicePage.locator('[data-inbox-row][data-inbox-section="human"]')).toHaveCount(2);
+    await expect(bandHeadings(alicePage)).toHaveCount(0);
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
@@ -193,7 +197,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // Agents page.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
+    await expect(alicePage.locator('[data-inbox-row][data-inbox-section="human"]')).toHaveCount(1);
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
@@ -243,7 +247,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await selectRow(bobPage, moved.id);
     const paneControl = handOnControl(inboxPane(bobPage), moved.id);
     await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveAccessibleName("Hand this question to Asked of bob");
+    // The trigger shows the card's turn line in this part's words: the question waits on bob,
+    // who is reading it (`ASK_HAND_ON_WORDS`; the design's Part 2, 9.2).
+    await expect(paneControl).toHaveAccessibleName("Hand this question to Waiting on you");
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
@@ -380,9 +386,10 @@ test("an agent sets and clears the issue assignee from the command", async ({
     );
     expect(cleared.code, `${cleared.stdout}${cleared.stderr}`).toBe(0);
     await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} Unassigned`);
-    await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
-    ).toBeVisible();
+    // The word itself: this part draws the assignee in the page's sidebar, which the header
+    // portals outside `[data-issue-header]` (the design's Part 2, 11.2), so the control is read
+    // where the page now draws it rather than in the header's own box.
+    await expect(assignee.getByText("Unassigned", { exact: true })).toBeVisible();
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
 
     // 3. An address nobody has signed in with is refused, and the page does not change.

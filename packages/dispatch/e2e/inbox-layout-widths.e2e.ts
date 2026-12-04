@@ -518,7 +518,12 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
         await page.goto(`/?item=${id}`);
         await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
         await page.mouse.move(0, 0);
-        await expect(inboxPane(page).getByText(words).first()).toBeVisible();
+        // The words the column shows, not a hidden name that holds them too: a shared list's
+        // trigger carries its own name in a `hidden` span ("Snooze CORE-1: Ship it today?"),
+        // which `getByText` matches and no reader sees.
+        await expect(
+          inboxPane(page).getByText(words).filter({ visible: true }).first()
+        ).toBeVisible();
         const band = await settledValue(`the bands at ${width}x${height} with ${item} open`, () =>
           widestEmptyBand(page)
         );

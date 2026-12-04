@@ -821,8 +821,12 @@ test("every property with a value is visible in Details at every width @phone", 
     const quietControl = { colour: CONTROL_INK, offset: "auto", underline: CONTROL_INK };
     const links: readonly (readonly [string, Locator, typeof inTheSidebar])[] = [
       [
+        // The parent is one link too - status mark, key, status word and title (11.2) - so it
+        // is named by the key it holds, as a blocker's is below.
         "the parent",
-        detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", { exact: true, name: parent }),
+        detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+          name: new RegExp(`${parent}(?!\\d)`, "u"),
+        }),
         inTheSidebar,
       ],
       [
@@ -895,12 +899,15 @@ test("every property with a value is visible in Details at every width @phone", 
       exact: true,
       name: "Approve",
     });
+    // In the sidebar Approve is a ghost control, not a second filled primary standing in one
+    // window with the card's own (the design's Part 5, 22.5 fault 5 and 21.2 rule 3): no fill,
+    // and the page's muted ink (`--color-page-muted`).
     expect(
       await approve.evaluate((element) => {
         const style = getComputedStyle(element);
         return { background: style.backgroundColor, colour: style.color };
       })
-    ).toEqual({ background: INK, colour: "rgb(255, 255, 255)" });
+    ).toEqual({ background: "rgba(0, 0, 0, 0)", colour: "rgb(87, 83, 78)" });
     const axe = await new AxeBuilder({ page })
       .withTags(AXE_TAGS)
       .include("aside[data-details]")
@@ -1102,7 +1109,11 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       parentRow.getByRole("button").first(),
       "the Parent row's control does not say what it edits"
     ).toHaveAttribute("aria-label", CONTROL_LABELS.edit_parent);
-    await expect(parentRow.getByRole("link", { exact: true, name: one })).toBeVisible();
+    // One link for the parent: its status mark, key, status word and title (11.2), so the key
+    // it holds names it.
+    await expect(
+      parentRow.getByRole("link", { name: new RegExp(`${one}(?!\\d)`, "u") })
+    ).toBeVisible();
     const advancesRow = detailsRow(page, PROPERTY_LABELS.advances);
     await expect(advancesRow).toContainText(PRIORITY_TITLE);
     await expect(advancesRow).toContainText(CONTROL_LABELS.advances_inherited);
@@ -1125,7 +1136,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await page.evaluate(() => {
       (window as Window & { detailsStayed?: boolean }).detailsStayed = true;
     });
-    await parentRow.getByRole("link", { exact: true, name: one }).click();
+    await parentRow.getByRole("link", { name: new RegExp(`${one}(?!\\d)`, "u") }).click();
     await expect(page).toHaveURL(buildIssuePath({ key: one, kind: "issue" }));
     await issueRead(page);
     expect(

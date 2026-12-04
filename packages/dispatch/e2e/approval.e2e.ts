@@ -27,6 +27,7 @@ import {
 } from "./api";
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
+import { openDrawerRow } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
@@ -62,6 +63,9 @@ async function approvalCard(page: Page, askId: string): Promise<Locator> {
   await page.locator("body").focus();
   await page.keyboard.press("i");
   await expect(drawer(page)).toBeVisible();
+  // In the drawer one row is open at a time and a closed row is the short row (the design's
+  // Part 2, 9.1), so the request's own row is opened before its card is read.
+  await openDrawerRow(page, askId);
   return drawer(page).getByTestId(`ask-${askId}`);
 }
 
@@ -685,6 +689,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     await answering.goto("/agents");
     await answering.locator("body").focus();
     await answering.keyboard.press("i");
+    await openDrawerRow(answering, requested.ask.id);
     const shown = drawer(answering)
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
@@ -706,6 +711,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     await watching.goto("/agents");
     await watching.locator("body").focus();
     await watching.keyboard.press("i");
+    await openDrawerRow(watching, requested.ask.id);
     const handedBack = drawer(watching).getByTestId(`ask-${requested.ask.id}`);
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");
@@ -1062,6 +1068,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await page.locator("body").focus();
     await page.keyboard.press("i");
     await expect(drawer(page)).toBeVisible();
+    await openDrawerRow(page, requested.ask.id);
     const drawerCard = drawer(page).getByTestId(`ask-${requested.ask.id}`);
     await expect(drawerCard).toBeVisible();
     const documentLink = drawerCard.getByRole("link", { name: "spec.md, version 1" });

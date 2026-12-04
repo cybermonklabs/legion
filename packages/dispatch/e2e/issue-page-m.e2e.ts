@@ -3160,7 +3160,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await selectRow(bobPage, moved.id);
     const paneControl = handOnControl(inboxPane(bobPage), moved.id);
     await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveAccessibleName("Hand this question to Asked of bob");
+    // The trigger shows the card's turn line, whose words are this part's: the question waits on
+    // bob, who is reading it, so it says so (`ASK_HAND_ON_WORDS`; the design's Part 2, 9.2).
+    await expect(paneControl).toHaveAccessibleName("Hand this question to Waiting on you");
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
