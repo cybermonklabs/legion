@@ -121,7 +121,7 @@ func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
 // pending intent of the same (post_kind, post_id, target, dedupe_id) exists, so this one is held
 // behind it. The batch reads it to leave an older attempt out of its event's destinations
 // (loadEventIntents), and the pass to skip it (loadDuePassIntents) and to let an earlier intent
-// it holds hold back no lane (earlierBackedOffIntentSQL); each reads it here so none can come to a
+// it holds hold back no lane (earlierUnreadIntentSQL); each reads it here so none can come to a
 // different answer.
 func newerPendingIntentOf(row string) string {
 	return `exists (
@@ -139,35 +139,53 @@ func newerPendingIntentOf(row string) string {
 // (newerPendingIntentOf).
 var newerPendingIntentSQL = newerPendingIntentOf("d")
 
-// earlierBackedOffIntentSQL keeps the owner's order across the intent pass's passes (R2) for the
-// delivery_intents row named d: an earlier pending intent of d's lane is waiting out a back-off
-// (next_attempt_at in the future), so d waits too. A lane's relay stops at an intent that did not
-// settle (relayIntentLane), which keeps the order within one pass; were d read while that intent
-// waits for its retry, the next pass would relay it first, and a later message would reach the
-// session before an earlier one. The earlier intent is of d's owner (event_owner, an owner neither
-// names counting as one, as the pass's order and its lanes read it) and of d's target, and comes
-// before d in the order the pass reads (event_seq, event_id, created_at, id). One that D2's newest
-// rule holds behind a newer pending attempt of its own delivery (newerPendingIntentOf) holds back
-// nothing: it waits for that attempt, not for its back-off, and a person's Retry, which comes
-// after it in that order, is sent at once beside it.
+// earlierUnreadIntentSQL keeps the owner's order (R2) for the delivery_intents row named d, across
+// the intent pass's passes and across events recorded published out of their order: d waits while
+// its lane has an earlier pending intent that this pass cannot read. That is one waiting out a
+// back-off (next_attempt_at in the future), or, where an outbox publishes events (relayOnly false),
+// one not yet the pass's to take (intentPassEligibleOf): an attempt-1 intent whose event is not
+// published yet. Under relayOnly (Deps.Publisher == nil) the pass reads every pending, due intent
+// whatever its event's state, so only a back-off leaves one unread.
+//
+// A lane's relay stops at an intent that did not settle (relayIntentLane), which keeps the order
+// among the intents one pass read, and no further. Were d read while an earlier intent waits for
+// its retry, the next pass would relay d first. And a direct message's or a broadcast copy's event
+// has no owner, so no batch chain orders it: the batches running side by side record such events
+// published at their own ends, so a later message's event can be recorded published while an
+// earlier message's is not yet. Were d read then, the later message would reach the session before
+// the earlier one.
+//
+// The earlier intent is of d's owner (event_owner, an owner neither names counting as one, as the
+// pass's order and its lanes read it) and of d's target, and comes before d in the order the pass
+// reads (event_seq, event_id, created_at, id). One this same pass reads holds nothing back: the
+// lane relays the two in its order, side by side (chainRelayWindow). One that D2's newest rule
+// holds behind a newer pending attempt of its own delivery (newerPendingIntentOf) holds back
+// nothing either: it waits for that attempt, not for its back-off or its event, and a person's
+// Retry, which comes after it in that order, is sent at once beside it.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
 // own order - each role's, and the session's own - but a role's intents and a session's intents
 // bound for that same holder are not ordered against each other across passes: neither this read
-// nor the lane split, which orders only the intents one pass read, holds one of them behind a
-// back-off of the other. The candidates are the pending rows backed off into the future, which
-// the partial index delivery_intents_pending serves.
-var earlierBackedOffIntentSQL = `exists (
+// nor the lane split, which orders only the intents one pass read, holds one of them behind an
+// intent of the other that the pass cannot read. The candidates are the pending rows, which the
+// partial index delivery_intents_pending serves.
+func earlierUnreadIntentSQL(relayOnly bool) string {
+	unread := `earlier.next_attempt_at > now()`
+	if !relayOnly {
+		unread = `(earlier.next_attempt_at > now() or not ` + intentPassEligibleOf("earlier") + `)`
+	}
+	return `exists (
 		      select 1 from delivery_intents earlier
 		      where earlier.state = 'pending'
-		        and earlier.next_attempt_at > now()
+		        and ` + unread + `
 		        and earlier.target = d.target
 		        and coalesce(earlier.event_owner, '') = coalesce(d.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
 		        and not ` + newerPendingIntentOf("earlier") + `
 		  )`
+}
 
 // loadEventIntents reads every delivery_intents row associated with the batch's events in one
 // query, plus whether a newer pending intent shares the same (post_kind, post_id, target,
@@ -886,7 +904,9 @@ const intentPassWorkers = concurrentBatches
 // them, and key is that destination key: the lane's sends go one at a time, in that order, so a
 // key's later intent never passes the one before it, while up to chainRelayWindow of its intents
 // relay side by side (relayIntentLane), and the lanes are relayed side by side
-// (relayDueIntents).
+// (relayDueIntents). Nor does it pass an earlier intent the pass did not read: the read leaves out
+// every intent while an earlier pending one of its owner and target is one the pass cannot read
+// (earlierUnreadIntentSQL).
 type intentLane struct {
 	key     string
 	intents []model.DeliveryIntent
@@ -900,8 +920,9 @@ type intentLane struct {
 //     (intentPasses).
 //  2. It relays each pending, due intent that is not its event's to send - or every pending, due
 //     intent when relayOnly (Deps.Publisher == nil) - read in (event_owner, event_seq, event_id)
-//     order, under D2's newest rule and, where an outbox publishes events, the copy rule
-//     (copyrule.Holder).
+//     order, under D2's newest rule, behind every earlier pending intent of its owner and target
+//     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
+//     under the copy rule (copyrule.Holder).
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -1022,13 +1043,15 @@ func (o *Outbox) relayDueIntents(
 // retryable failure whose next try the relay recorded, an attempt another sender holds - or once
 // the copy rule holds the key back, the hold's deadline passed or ctx ended, so the lane's later
 // intents never pass it: a later pass reads the intent that stopped the lane first where it is
-// still due, and none of the lane's later intents while it waits out a back-off
-// (loadDuePassIntents, earlierBackedOffIntentSQL). An intent already relaying behind one that did
-// not settle is stopped by its turn before its send and leaves its intent pending, with no try
-// counted. The answers are read in the lane's order: a settled intent sets settledAny, a relay
-// error or a failed copy-rule read sets failed, a refused fence or a passed deadline sets fenced,
-// and a relay its turn stopped counts nothing; every relay the lane started has answered before
-// it returns. deps carries the kill seams the relay's fence fires.
+// still due, and none of the lane's later intents while it, or any earlier pending intent of the
+// lane's owner and target, is one the pass cannot read - waiting out a back-off, or an attempt-1
+// intent whose event is not published yet (loadDuePassIntents, earlierUnreadIntentSQL). An intent
+// already relaying behind one that did not settle is stopped by its turn before its send and
+// leaves its intent pending, with no try counted. The answers are read in the lane's order: a
+// settled intent sets settledAny, a relay error or a failed copy-rule read sets failed, a refused
+// fence or a passed deadline sets fenced, and a relay its turn stopped counts nothing; every relay
+// the lane started has answered before it returns. deps carries the kill seams the relay's fence
+// fires.
 func (o *Outbox) relayIntentLane(
 	ctx context.Context, hold fence, deps Deps, lane intentLane, relayOnly bool,
 ) (failed, fenced, settledAny bool) {
@@ -1128,25 +1151,42 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleSQL keeps the pass off the intents an event's own batch sends: a Retry's
-// intent (attempt > 1) whatever its event's state, an adopted one (no event), and one whose
-// event is published or gone. An attempt-1 intent of an unpublished event is its batch's to
-// send, on the chain that keeps its owner's order. The delivery_intents row is named d.
-const intentPassEligibleSQL = `(
-		      d.attempt > 1
-		      or d.event_id is null
-		      or not exists (
-		          select 1 from events e where e.id = d.event_id and e.published_at is null
-		      )
+// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
+// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
+// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
+// of an unpublished event is its batch's to send, on the chain that keeps its owner's order. The
+// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
+// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
+// too (earlierUnreadIntentSQL).
+//
+// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
+// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
+// the or, is one the planner may answer from a hashed set of every unpublished event, which it
+// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
+func intentPassEligibleOf(row string) string {
+	return `(
+		      ` + row + `.attempt > 1
+		      or ` + row + `.event_id is null
+		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
 		  )`
+}
+
+// intentPassEligibleSQL is the pass's eligibility rule over the delivery_intents row named d
+// (intentPassEligibleOf), which the pass's read (loadDuePassIntents) and its timer's read
+// (nextIntentPass) both ask.
+var intentPassEligibleSQL = intentPassEligibleOf("d")
 
 // loadDuePassIntents reads up to batchSize pending, due delivery_intents eligible for the intent
 // pass, in (event_owner, event_seq, event_id) order:
 //   - D2's newest rule: skips any intent while a newer pending intent of the same (post_kind,
 //     post_id, target, dedupe_id) exists;
-//   - the owner's order across passes: skips any intent while an earlier pending intent of its
-//     owner and target waits out a back-off (earlierBackedOffIntentSQL), so a pass never relays a
-//     lane's later intents ahead of the retry of the one that stopped the lane;
+//   - the owner's order across passes and across events recorded published out of their order:
+//     skips any intent while an earlier pending intent of its owner and target is one this read
+//     leaves out - one waiting out a back-off, or, when relayOnly is false, an attempt-1 intent
+//     whose event is not published yet (earlierUnreadIntentSQL) - so a pass never relays a lane's
+//     later intents ahead of the retry of the one that stopped the lane, nor a later direct
+//     message's intent ahead of an earlier one's whose event a batch beside it has not recorded
+//     yet;
 //   - when relayOnly is true (Deps.Publisher == nil): every pending, due intent whatever its
 //     event's state, since no outbox there ever publishes one;
 //   - when relayOnly is false: intentPassEligibleSQL's intents alone.
@@ -1162,7 +1202,7 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]mode
 		where d.state = 'pending'
 		  and (d.next_attempt_at is null or d.next_attempt_at <= now())
 		  and not `+newerPendingIntentSQL+`
-		  and not `+earlierBackedOffIntentSQL+eligibility+`
+		  and not `+earlierUnreadIntentSQL(relayOnly)+eligibility+`
 		order by coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id
 		limit $1
 	`, batchSize)
