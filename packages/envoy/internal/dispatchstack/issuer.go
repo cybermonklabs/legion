@@ -14,11 +14,11 @@ import (
 // runs twice over, each a process of its own on a loopback port it binds itself:
 //
 //   - the sign-in issuer, under DISPATCH_E2E_SIGNIN=oidc, which both Dispatch servers of the
-//     two-process run take as DISPATCH_SIGNIN_ISSUER (e2e/run-signin-issuer.sh's), started before
-//     them, since each takes its URL; a run of the issuer alone (--components signin) serves the
-//     caller's client, which a run of Dispatch alone then takes (Settings.signInClient);
+//     two-process run take as DISPATCH_SIGNIN_ISSUER, started before them, since each takes its
+//     URL; a run of the issuer alone (--components signin) serves the caller's client, which a run
+//     of Dispatch alone then takes (Settings.signInClient);
 //   - the real broker's, its ServiceAccount token issuer and the provider a person signs in to it
-//     at (e2e/run-broker.sh issuer's), started after Dispatch with the broker (realbroker.go).
+//     at, started after Dispatch with the broker (realbroker.go).
 //
 // Each serves the code flow for one confidential client, whose secret it reads from a pipe the
 // launcher writes it to, so the secret reaches no argument and no file on disk, and signs one

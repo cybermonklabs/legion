@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The launcher's readiness (plan.md's state table, the rows that belong to awaitReady), each
-// against a stand-in whose readiness answer the test controls: a fake the registry builds, an
-// HTTP server, a process that ends, and a Postgres whose answers the test gives.
+// The launcher's readiness, as awaitReady waits for it, each against a stand-in whose readiness
+// answer the test controls: a fake the registry builds, an HTTP server, a process that ends, and a
+// Postgres whose answers the test gives.
 
 // standInFake is a fake the registry builds whose /healthz answers 503 until the test says it is
 // ready, counting each ask.
@@ -77,7 +77,7 @@ func TestReadinessStartsNothingUntilTheServiceAnswers200(t *testing.T) {
 		t.Fatalf("the start failed: %v", result.err)
 	}
 	t.Cleanup(func() { result.fake.stop(context.Background()) })
-	response, err := probeClient.Get("http://127.0.0.1:" + strconv.Itoa(result.fake.port) + "/healthz")
+	response, err := fixtureClient.Get("http://127.0.0.1:" + strconv.Itoa(result.fake.port) + "/healthz")
 	if err != nil {
 		t.Fatalf("the started fake does not answer on its port: %v", err)
 	}
@@ -179,15 +179,20 @@ func TestReadinessOfTheImageProvidersServerWaitsForProcessOne(t *testing.T) {
 	var pid atomic.Value
 	pid.Store("64")
 	var askedPID atomic.Int32
-	query := func(_ context.Context, statement string) (string, error) {
-		switch statement {
-		case selectOne:
-			return "1", nil
-		case processOne:
-			askedPID.Add(1)
-			return pid.Load().(string), nil
+	query := func(_ context.Context, statements ...string) ([]string, error) {
+		answers := make([]string, 0, len(statements))
+		for _, statement := range statements {
+			switch statement {
+			case selectOne:
+				answers = append(answers, "1")
+			case processOne:
+				askedPID.Add(1)
+				answers = append(answers, pid.Load().(string))
+			default:
+				return nil, errors.New("the stand-in answers no " + statement)
+			}
 		}
-		return "", errors.New("the stand-in answers no " + statement)
+		return answers, nil
 	}
 	done := make(chan error, 1)
 	go func() { done <- awaitReady(context.Background(), postgresReadiness("stack 0's Postgres", query, true)) }()

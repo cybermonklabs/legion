@@ -2,18 +2,23 @@ package dispatchstack
 
 import (
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The services of a stack and the modes of a run, as plan.md's inventory lists them: the
-// launcher's table lacks none and holds no other, and each row below, one or more for each mode,
-// starts exactly the services it names. Every service is started by some row.
+// The services of a stack and the modes of a run, as this test lists them: the launcher's tables
+// (stackServices, stackModes) lack none and hold no other, and each row below, one or more for
+// each mode, starts exactly the services it names. Every service is started by some row.
 func TestTheLauncherStartsEveryServiceOfTheStack(t *testing.T) {
 	t.Parallel()
 	services := []string{
@@ -358,5 +363,46 @@ func TestTheProxysReportedPortReachesTheManifest(t *testing.T) {
 	}
 	if _, err := strconv.Atoi(stack.Env[dispatchPortAVariable]); err != nil {
 		t.Errorf("the stack names no %s: %v", dispatchPortAVariable, stack.Env)
+	}
+}
+
+// A stop gives every process one grace from its SIGTERM, however many of them ignore that signal:
+// two processes that trap it, each the leader of a process group of its own as startChild starts
+// every process, are both killed once the grace has passed, and the stop returns then, not a grace
+// later for each.
+func TestTheStopKillsEveryProcessThatIgnoresItsSIGTERM(t *testing.T) {
+	t.Parallel()
+	const grace = 2 * time.Second
+	l := &launcher{stderr: &syncWriter{to: io.Discard}}
+	st := &stack{}
+	var children []*child
+	for _, service := range []string{serviceDispatchA, serviceDispatchB} {
+		process, err := l.startChild(st, childSpec{service: service, path: "/bin/sh", args: []string{"-c", `trap "" TERM; echo trapped; sleep 600`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			select {
+			case <-process.exited:
+			default:
+				_ = syscall.Kill(-process.cmd.Process.Pid, syscall.SIGKILL)
+			}
+		})
+		children = append(children, process)
+	}
+	for _, process := range children {
+		// A SIGTERM before the trap would end the shell by itself.
+		testwait.Eventually(t, process.what+" to trap SIGTERM", func() bool { return strings.Contains(process.tail.String(), "trapped") })
+	}
+	began := time.Now()
+	testwait.Returns(t, "the stop of two processes that ignore SIGTERM", func() { stopChildren(children, grace) })
+	took := time.Since(began)
+	for _, process := range children {
+		if how := process.how(); how != "signal: killed" {
+			t.Errorf("%s ended %q, not by the stop's SIGKILL", process.what, how)
+		}
+	}
+	if took < grace || took >= 2*grace {
+		t.Errorf("the stop took %s, not the one grace of %s both processes share and their SIGKILL after it", took, grace)
 	}
 }

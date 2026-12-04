@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The settings each Dispatch server of a stack starts with, as e2e/run-server.sh gave them, read
-// from the stand-in server's own environment (/proc/<pid>/environ) once the launcher has started
-// it. Every row runs a stack of the fakes and Dispatch alone, on a database URL nothing connects
-// to, since the stand-in reads no database.
+// The settings each Dispatch server of a stack starts with (dispatchEnvironment), read from the
+// stand-in server's own environment (/proc/<pid>/environ) once the launcher has started it. Every
+// row runs a stack of the fakes and Dispatch alone, on a database URL nothing connects to, since
+// the stand-in reads no database.
 
 // absent is a want of a setting the server must not be given at all.
 const absent = "\x00absent"
@@ -58,11 +58,11 @@ func requireSettings(t *testing.T, env map[string]string, stack manifestStack, w
 	}
 }
 
-// Each setting run-server.sh gave the server, its default and the caller's own value where the
-// caller may give one: the roots of The Spec (STE-1 unset, as given, none for empty), the settle
-// delay, the two mark waits, the listener takeover window, the reconcile interval, the embedder
-// (off, the development one, the fake Bedrock), the file store and the served origins. A run of
-// more stacks shares the machine's CPUs between their servers.
+// Each setting of the harness's the launcher gives the server, its default and the caller's own
+// value where the caller may give one: the roots of The Spec (STE-1 unset, as given, none for
+// empty), the settle delay, the two mark waits, the listener takeover window, the reconcile
+// interval, the embedder (off, the development one, the fake Bedrock), the file store and the
+// served origins. A run of more stacks shares the machine's CPUs between their servers.
 func TestTheServerGetsEachSettingOfTheHarness(t *testing.T) {
 	t.Parallel()
 	s := newStandIns(t)

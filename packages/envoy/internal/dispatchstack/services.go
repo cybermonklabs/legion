@@ -766,7 +766,7 @@ func (l *launcher) stop(failed bool) {
 	for _, st := range l.stacks {
 		children = append(children, st.children...)
 	}
-	stopChildren(children)
+	stopChildren(children, stopGrace)
 	ctx, cancel := context.WithTimeout(context.Background(), stopGrace)
 	defer cancel()
 	var stopped sync.WaitGroup
@@ -981,18 +981,21 @@ func (c *child) readiness(path string, bound time.Duration) readiness {
 }
 
 // stopChildren stops every process of children: SIGTERM to each one's group, a wait of up to
-// stopGrace for each to exit, then SIGKILL to every group, which also ends whatever a process
-// started that outlived it, and a wait for each to exit.
-func stopChildren(children []*child) {
+// grace from those signals for every one to exit, one span all of them share, then SIGKILL to
+// every group, which also ends whatever a process started that outlived it, and a wait for each
+// to exit.
+func stopChildren(children []*child, grace time.Duration) {
 	for _, process := range children {
 		_ = syscall.Kill(-process.cmd.Process.Pid, syscall.SIGTERM)
 	}
-	grace := time.NewTimer(stopGrace)
-	defer grace.Stop()
+	// Done stays closed once the grace has passed, so a process still running then holds none of
+	// the waits after its own.
+	graced, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
 	for _, process := range children {
 		select {
 		case <-process.exited:
-		case <-grace.C:
+		case <-graced.Done():
 		}
 	}
 	for _, process := range children {

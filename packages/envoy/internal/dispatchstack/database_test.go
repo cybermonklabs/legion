@@ -164,49 +164,60 @@ func runCommand(t *testing.T, binary string, environ []string, args ...string) (
 // vector extension Dispatch's migrations need and JIT off, on the server DATABASE_URL names, and
 // writes its URL alone: DATABASE_URL naming it (withDatabase). `dispatch-stack drop-db` drops it,
 // and once it is gone drops nothing and does not fail. Each runs as the built command, as a row
-// that starts its own servers on a database of its own runs it.
+// that starts its own servers on a database of its own runs it. A DATABASE_URL whose query names
+// its database too, in a dbname pair pgx reads over the path, gives a URL that names the new
+// database alone.
 func TestCreateAndDropStackDatabaseSubcommands(t *testing.T) {
 	t.Parallel()
 	admin, adminURL := testServerAdmin(t)
 	binary := launcherCommand(t)
-	name := databaseNamed(t, admin, "Stack_Database", "_Row")
-	environ := []string{databaseURLVariable + "=" + adminURL}
-	stdout, stderr, code := runCommand(t, binary, environ, "create-db", "--name", name)
-	if code != 0 {
-		t.Fatalf("create-db exited %d:\n%s", code, stderr)
-	}
-	made, err := withDatabase(adminURL, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stdout != made+"\n" {
-		t.Fatalf("create-db wrote %q, not the new database's URL alone", stdout)
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, made)
-	if err != nil {
-		t.Fatalf("connect to the URL create-db wrote: %v", err)
-	}
-	var current string
-	if err := conn.QueryRow(ctx, "select current_database()").Scan(&current); err != nil || current != name {
-		t.Errorf("the URL create-db wrote names the database %q (%v), not %q", current, err, name)
-	}
-	if extensions := extensionsOf(t, conn); !slices.Contains(extensions, "vector") {
-		t.Errorf("the database create-db made holds the extensions %v, and no vector", extensions)
-	}
-	requireJITOff(t, conn)
-	if err := conn.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, run := range []string{"the drop", "a second drop"} {
-		stdout, stderr, code := runCommand(t, binary, environ, "drop-db", "--name", name)
-		if code != 0 || stdout != "" {
-			t.Fatalf("drop-db, %s, exited %d and wrote %q:\n%s", run, code, stdout, stderr)
-		}
-		var left int
-		if err := admin.QueryRow(ctx, "select count(*) from pg_database where datname = $1", name).Scan(&left); err != nil || left != 0 {
-			t.Fatalf("after %s the server holds %d databases named %s (%v)", run, left, name, err)
-		}
+	// adminURL's query holds its connect_timeout (testdb.WithConnectDeadline), so a pair follows.
+	for _, row := range []struct{ name, server string }{
+		{"a URL naming its database in its path", adminURL},
+		{"a URL naming its database in a dbname pair too", adminURL + "&dbname=postgres"},
+	} {
+		// One at a time: every row asks admin, one connection.
+		t.Run(row.name, func(t *testing.T) {
+			name := databaseNamed(t, admin, "Stack_Database", "_Row")
+			environ := []string{databaseURLVariable + "=" + row.server}
+			stdout, stderr, code := runCommand(t, binary, environ, "create-db", "--name", name)
+			if code != 0 {
+				t.Fatalf("create-db exited %d:\n%s", code, stderr)
+			}
+			made, err := withDatabase(row.server, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stdout != made+"\n" {
+				t.Fatalf("create-db wrote %q, not the new database's URL alone", stdout)
+			}
+			ctx := context.Background()
+			conn, err := pgx.Connect(ctx, made)
+			if err != nil {
+				t.Fatalf("connect to the URL create-db wrote: %v", err)
+			}
+			var current string
+			if err := conn.QueryRow(ctx, "select current_database()").Scan(&current); err != nil || current != name {
+				t.Errorf("the URL create-db wrote names the database %q (%v), not %q", current, err, name)
+			}
+			if extensions := extensionsOf(t, conn); !slices.Contains(extensions, "vector") {
+				t.Errorf("the database create-db made holds the extensions %v, and no vector", extensions)
+			}
+			requireJITOff(t, conn)
+			if err := conn.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, run := range []string{"the drop", "a second drop"} {
+				stdout, stderr, code := runCommand(t, binary, environ, "drop-db", "--name", name)
+				if code != 0 || stdout != "" {
+					t.Fatalf("drop-db, %s, exited %d and wrote %q:\n%s", run, code, stdout, stderr)
+				}
+				var left int
+				if err := admin.QueryRow(ctx, "select count(*) from pg_database where datname = $1", name).Scan(&left); err != nil || left != 0 {
+					t.Fatalf("after %s the server holds %d databases named %s (%v)", run, left, name, err)
+				}
+			}
+		})
 	}
 }
 

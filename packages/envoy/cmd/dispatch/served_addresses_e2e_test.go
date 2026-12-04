@@ -217,7 +217,7 @@ var e2eIssuerListening = regexp.MustCompile(`issuer listening url=(\S+)`)
 // e2eStartIssuer starts dev-oidc-issuer serving the code flow for clients, each with its one
 // callback (it registers one per client id, as the run's sign-ins need), and answers its URL. Each
 // authorization signs in e2ePerson as a member of e2eGroup (--sign-in-as, --sign-in-group), as the
-// browser harness's DISPATCH_E2E_SIGNIN=oidc runs it (e2e/run-signin-issuer.sh).
+// browser harness's DISPATCH_E2E_SIGNIN=oidc runs it (packages/envoy/cmd/dispatch-stack's startIssuer).
 func e2eStartIssuer(t *testing.T, clients ...e2eClient) string {
 	t.Helper()
 	binary := os.Getenv(e2eIssuerBinEnv)

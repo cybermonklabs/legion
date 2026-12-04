@@ -17,11 +17,11 @@ const restartProcessHeartbeat = 2 * quickProcessHeartbeat
 
 // A dev sign-in server signs its cookies with a key it mints for its own process
 // (sessionSigningKey), so a restart carries a key set the process before it never held. Killed
-// (SIGKILL, as Playwright stops packages/dispatch/e2e/run-server.sh's server), that process never
-// deregisters, and its registry row counts as live until its heartbeat lapses. A server started
-// on the same database at once must still come up: its registration is refused beside the dead
-// row, waits for it to lapse (processes.Register) rather than refusing to start beside a process
-// that no longer runs, and serves.
+// (SIGKILL, as packages/envoy/cmd/dispatch-stack's stop ends a server still running once its
+// SIGTERM's grace has passed), that process never deregisters, and its registry row counts as
+// live until its heartbeat lapses. A server started on the same database at once must still come
+// up: its registration is refused beside the dead row, waits for it to lapse (processes.Register)
+// rather than refusing to start beside a process that no longer runs, and serves.
 //
 // Both processes keep the registry at restartProcessHeartbeat's pace, so the restart's wait for
 // the dead row is a live window and a heartbeat, 8 s, and not production's 20 s. The row's

@@ -6,13 +6,13 @@
 // `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // Nothing of the record path is stood in for. Dispatch is the real server: this driver builds
-// packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
-// database of its own on LEGION_TEST_PG_DSN's server, with NATS off and the agent token the daemon
-// and the CLI present; it stops it and starts it again on the same database and port for A10. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
-// booted with dispatch_url at that server, so every Dispatch read and write it makes - the issue
-// list, its status writes and messages, and the read of the record a completion names - goes to
-// the real routes. The worker side is the real `dispatch` CLI
+// packages/envoy's cmd/dispatch and runs it, as packages/envoy/cmd/dispatch-stack does for the
+// browser suite, on a database of its own on LEGION_TEST_PG_DSN's server, with NATS off and the
+// agent token the daemon and the CLI present; it stops it and starts it again on the same database
+// and port for A10. The daemon is the whole daemon (run, the function `legion start` calls, through
+// startDaemonLogging), booted with dispatch_url at that server, so every Dispatch read and write it
+// makes - the issue list, its status writes and messages, and the read of the record a completion
+// names - goes to the real routes. The worker side is the real `dispatch` CLI
 // (packages/envoy-client/bin/dispatch.ts under bun) run as each claim's registered session, and
 // the daemon's own routes: registration, grants and POST /legion/v1/handoff/complete. The plugin
 // side a completion's commit comes from is the real `findHandoffReport`

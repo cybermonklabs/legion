@@ -548,7 +548,7 @@ func TestReadinessProcessExitAfterReadyStopsTheStack(t *testing.T) {
 		"--components", "bus,envoy,github,dispatch", "--dispatch-dir", dispatchPackage(t))
 	stack := launcher.ready(t)[0]
 	pid := pidOf(t, stack, "dispatch")
-	response, err := probeClient.Get("http://127.0.0.1:" + stack.Env[dispatchPortVariable] + "/exit?status=3")
+	response, err := fixtureClient.Get("http://127.0.0.1:" + stack.Env[dispatchPortVariable] + "/exit?status=3")
 	if err == nil {
 		_ = response.Body.Close()
 	}
@@ -686,7 +686,7 @@ func TestReadinessOfAFakeHoldsEveryServiceThatDependsOnIt(t *testing.T) {
 // probeBody is the body GET url answers with 200.
 func probeBody(t *testing.T, url string) string {
 	t.Helper()
-	response, err := probeClient.Get(url)
+	response, err := fixtureClient.Get(url)
 	if err != nil {
 		t.Fatal(err)
 	}

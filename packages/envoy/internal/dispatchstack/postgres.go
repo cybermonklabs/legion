@@ -49,7 +49,7 @@ import (
 // on a unix socket in a directory of the stack's own there and on no TCP port: a TCP port found
 // free and handed to a server by number is any other process's to take before it binds.
 
-// postgresProvider starts each stack's Postgres from one of the three providers.
+// postgresProvider starts each stack's Postgres from one of the four providers above.
 type postgresProvider interface {
 	// describe is what a log line and a refusal call the provider.
 	describe() string
@@ -156,10 +156,11 @@ func componentEscape(s string) string {
 	return b.String()
 }
 
-// newPostgresProvider is the provider s names (the three above). runDir is the run's own
-// directory, which the run removes; run names this run's containers apart from another run's on
-// one machine; goos is the operating system the launcher runs on (runtime.GOOS); log is where the
-// image provider writes a container's log at a stop that keeps it.
+// newPostgresProvider is the provider s names, one of the three a run without --own-database
+// takes: the given database, the binaries or the image. runDir is the run's own directory, which
+// the run removes; run names this run's containers apart from another run's on one machine; goos
+// is the operating system the launcher runs on (runtime.GOOS); log is where the image provider
+// writes a container's log at a stop that keeps it.
 func newPostgresProvider(s Settings, runDir, run, goos string, log io.Writer) (postgresProvider, error) {
 	var stalled *stall
 	if s.StallDir != "" {
@@ -485,7 +486,7 @@ func (p *imageProvider) start(ctx context.Context, index int) (*stackPostgres, e
 	}()
 	stop := stopOnce(func(ctx context.Context, keepLog bool) error {
 		if keepLog {
-			fmt.Fprintf(p.log, "dispatchstack: %s (container %s) logged:\n%s\n", what, container, containerLog(ctx, container, "all"))
+			fmt.Fprintf(p.log, "dispatch-stack: %s (container %s) logged:\n%s\n", what, container, containerLog(ctx, container, "all"))
 		}
 		err := remove(ctx)
 		_ = wait.Process.Kill()

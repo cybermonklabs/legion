@@ -45,7 +45,7 @@
 # 20261111210103, after which a project must name a default assignee, which an older build does not
 # write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
-# key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
+# key that run gives both of its servers (packages/envoy/cmd/dispatch-stack).
 set -euo pipefail
 
 usage() {

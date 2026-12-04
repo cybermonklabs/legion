@@ -99,10 +99,10 @@ var portVariables = []string{
 	signInIssuerPortVariable,
 }
 
-// serverTestSetting is one of the DISPATCH_TEST_* settings of dispatchd-test that e2e/run-server.sh
-// read from its caller: the caller's own value when it set one, else the harness's default. An
-// empty value is an unset one, as run-server.sh's `${VAR:-default}` reads it. The server parses
-// each itself and refuses a malformed one by name, so the launcher passes the text on as it is.
+// serverTestSetting is one of the DISPATCH_TEST_* settings of dispatchd-test the launcher reads
+// from its caller: the caller's own value when it set one, else the harness's default, an empty
+// value read as an unset one (read). The server parses each itself and refuses a malformed one by
+// name, so the launcher passes the text on as it is.
 type serverTestSetting struct {
 	variable string
 	// harness is the harness's value, which replaces the server's own default; empty passes
@@ -129,9 +129,9 @@ var (
 const embedderOffVariable = "DISPATCH_TEST_EMBEDDER_OFF"
 
 // passedOnVariables are the server's own settings a caller may set for the run, each handed to the
-// server exactly as it was set, an empty value included, and nothing when unset, as run-server.sh's
-// `${VAR+set}` reads them: whether a parent's status follows its children's, and the addresses the
-// server answers at beside its dashboard origin and answered at before.
+// server exactly as it was set, an empty value included, and nothing when unset: whether a parent's
+// status follows its children's, and the addresses the server answers at beside its dashboard
+// origin and answered at before.
 var passedOnVariables = []string{"DISPATCH_PARENT_STATUS_RULE", "DISPATCH_SERVED_ORIGINS", "DISPATCH_FORMER_ORIGINS"}
 
 // SignIn is how the stack's Dispatch servers sign a person in.
@@ -347,7 +347,7 @@ func parseSettings(lookup func(name string) (string, bool), halves signInHalves)
 		return Settings{}, fmt.Errorf("%s must be \"1\", \"fake\" or unset, not %q: unset builds no embedder, 1 the server's development embedder and fake the fake Bedrock", embedderVariable, embedder)
 	}
 
-	// Unset and empty differ here, as run-server.sh's `${VAR-default}` reads them.
+	// Unset and empty differ here: unset is the fake broker, and empty no broker at all.
 	switch brokerURL, set := lookup(agentSecretsURLVariable); {
 	case !set:
 		s.Broker = BrokerFake

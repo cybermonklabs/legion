@@ -2450,7 +2450,7 @@ func TestDevSignInRefusesAnAppKeyThatReachesGitHub(t *testing.T) {
 			t.Errorf("DISPATCH_GITHUB_API_BASE=%q: err = %v, want a refusal naming DISPATCH_GITHUB_API_BASE=%q and DISPATCH_APP_PEM_B64", base, err, shown)
 		}
 	}
-	// The e2e harness points the App at its fake GitHub on 127.0.0.1 (packages/dispatch/e2e/run-server.sh).
+	// The e2e harness points the App at its fake GitHub on 127.0.0.1 (packages/envoy/cmd/dispatch-stack).
 	for _, base := range []string{"http://127.0.0.1:9022", "http://localhost:9022", "http://[::1]:9022"} {
 		if err := devSignInLoadedFence(devSignInBoot(t, map[string]string{"DISPATCH_GITHUB_API_BASE": base}), devSignInOrigin, withKey, fromEnv); err != nil {
 			t.Errorf("DISPATCH_GITHUB_API_BASE=%s: %v, want a loopback host accepted", base, err)
@@ -2483,7 +2483,7 @@ func TestDevSignInLoadedFenceRefusesAPublicOrigin(t *testing.T) {
 // app.json is where a developer keeps the real App's key, and a loopback base proves only where the
 // port is, not that a fake owns it. So with the flag a key from app.json is refused whatever the
 // base, naming the file and the environment key that replaces it, while a throwaway key in the
-// environment with a loopback fake boots, as packages/dispatch/e2e/run-server.sh's does.
+// environment with a loopback fake boots, as packages/envoy/cmd/dispatch-stack's does.
 func TestDevSignInRefusesAnAppJSONKeyWhateverTheBase(t *testing.T) {
 	t.Parallel()
 	const fake = "http://127.0.0.1:9022"

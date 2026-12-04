@@ -2,6 +2,7 @@ package dispatchstack
 
 import (
 	"context"
+	"debug/buildinfo"
 	"fmt"
 	"io"
 	"os"
@@ -53,8 +54,9 @@ const buildLock = ".build.lock"
 // Build builds every binary of launcherBinaries from the module in moduleDir, packages/envoy, into
 // outDir, made if it does not exist, writing the go command's output to stderr. Each binary is
 // built into a temporary directory in outDir and renamed over its name, so a reader of outDir sees
-// a whole binary or none, and a process still running the old one keeps its own file. Builds into
-// one directory hold its lock (buildLock) in turn.
+// a whole binary or none, and a process still running the old one keeps its own file; a binary
+// already up to date there is not linked again (buildBinary). Builds into one directory hold its
+// lock (buildLock) in turn.
 func Build(ctx context.Context, moduleDir, outDir string, stderr io.Writer) error {
 	module, err := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
 	if err != nil || !strings.Contains(string(module), "module github.com/sjawhar/envoy\n") {
@@ -94,6 +96,12 @@ func buildArgs(binary launcherBinary, path string) []string {
 }
 
 // buildBinary builds binary into a temporary directory in out and renames it over its name there.
+// Where out holds a Go binary of that name, the temporary path starts as a hard link to it: go
+// build reads the build ID of the target -o names and leaves a target whose ID is the build's own
+// as it is (cmd/go's Builder.useCache), and links anew only a stale one, which it moves or copies
+// into the link's place as a new file, never into the file the link shares (Shell.moveOrCopyFile).
+// Any other file of that name is left unlinked, since go refuses to replace a target that is not
+// an object file; with no link, as with one the file system refuses, go links the binary anew.
 func buildBinary(ctx context.Context, moduleDir, out string, binary launcherBinary, stderr io.Writer) error {
 	temporary, err := os.MkdirTemp(out, "."+binary.name+".")
 	if err != nil {
@@ -101,6 +109,10 @@ func buildBinary(ctx context.Context, moduleDir, out string, binary launcherBina
 	}
 	defer os.RemoveAll(temporary)
 	path := filepath.Join(temporary, binary.name)
+	built := filepath.Join(out, binary.name)
+	if _, err := buildinfo.ReadFile(built); err == nil {
+		_ = os.Link(built, path)
+	}
 	build := exec.CommandContext(ctx, "go", buildArgs(binary, path)...)
 	build.Dir = moduleDir
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -108,9 +120,9 @@ func buildBinary(ctx context.Context, moduleDir, out string, binary launcherBina
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("build %s (go %s in %s): %w", binary.name, strings.Join(buildArgs(binary, binary.name), " "), moduleDir, err)
 	}
-	if err := os.Rename(path, filepath.Join(out, binary.name)); err != nil {
+	if err := os.Rename(path, built); err != nil {
 		return fmt.Errorf("build %s: %w", binary.name, err)
 	}
-	fmt.Fprintf(stderr, "dispatch-stack: built %s\n", filepath.Join(out, binary.name))
+	fmt.Fprintf(stderr, "dispatch-stack: built %s\n", built)
 	return nil
 }

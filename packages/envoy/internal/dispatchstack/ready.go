@@ -16,11 +16,10 @@ import (
 )
 
 // How long each kind of service may take to give its readiness answer, from its start. A fake, an
-// issuer and cipherd answer in well under a second on a quiet machine, and 90 s stands above the
-// 30 s a slow start of one is held for by the launcher's own check (c-launcher step 4); Dispatch
-// migrates its database at boot, and Postgres reads its data directory and runs its own recovery
-// first (harness-postgres.ts's readyMs); a JetStream server reads an empty store
-// (harness-bus.ts's readyMs).
+// issuer and cipherd answer in well under a second on a quiet machine, and their 90 s holds a
+// start that a loaded machine slows many times over. Dispatch migrates its database at boot, and
+// Postgres reads its data directory and runs its own recovery first, so each has longer; a
+// JetStream server reads an empty store.
 const (
 	fakeBound     = 90 * time.Second
 	issuerBound   = 90 * time.Second
@@ -120,9 +119,11 @@ func (r readiness) failure(happened, reading string) error {
 	return errors.New(text)
 }
 
-// probeClient asks each HTTP readiness question. It takes no proxy from the environment, and
-// shares no connection with any other client: each ask is a connection of its own.
-var probeClient = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+// fixtureClient is the launcher's HTTP client for the services a run starts and the file store it
+// is given: each HTTP readiness question, and stackBucket's PUT of a stack's bucket. It takes no
+// proxy from the environment, and shares no connection with any other client: each request is a
+// connection of its own.
+var fixtureClient = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 
 // httpReadiness is the readiness of the service at url, which answers GET url with 200 once it is
 // ready: /healthz for a fake, Dispatch and cipherd, /.well-known/openid-configuration for an
@@ -137,7 +138,7 @@ func httpReadiness(service, url string, bound time.Duration) readiness {
 			if err != nil {
 				return false, err.Error()
 			}
-			response, err := probeClient.Do(request)
+			response, err := fixtureClient.Do(request)
 			if err != nil {
 				return false, err.Error()
 			}
@@ -162,29 +163,29 @@ const (
 	processOne = "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
 )
 
-// postgresReadiness is the readiness of the Postgres server query asks: selectOne answered, and
-// with pidOne also processOne answering 1, so that createStackDatabase runs on the container's
-// own server and not on the entrypoint's.
-func postgresReadiness(service string, query func(ctx context.Context, statement string) (string, error), pidOne bool) readiness {
+// postgresReadiness is the readiness of the Postgres server query asks, each ask one call of
+// query: selectOne answered, and with pidOne also processOne answering 1, so that
+// createStackDatabase runs on the container's own server and not on the entrypoint's.
+func postgresReadiness(service string, query func(ctx context.Context, statements ...string) ([]string, error), pidOne bool) readiness {
 	waitsFor := "answer " + selectOne
+	statements := []string{selectOne}
 	if pidOne {
 		waitsFor += " from its container's process 1"
+		statements = append(statements, processOne)
 	}
 	return readiness{
 		service:  service,
 		waitsFor: waitsFor,
 		bound:    postgresBound,
 		probe: func(ctx context.Context) (bool, string) {
-			if _, err := query(ctx, selectOne); err != nil {
+			answers, err := query(ctx, statements...)
+			if err != nil {
 				return false, err.Error()
 			}
 			if !pidOne {
 				return true, ""
 			}
-			pid, err := query(ctx, processOne)
-			if err != nil {
-				return false, err.Error()
-			}
+			pid := answers[1]
 			if pid == "1" {
 				return true, ""
 			}
@@ -193,21 +194,26 @@ func postgresReadiness(service string, query func(ctx context.Context, statement
 	}
 }
 
-// queryAt answers statement on a connection of its own to the database url names, closed after
-// it, as text. A failure names no part of url but what pgx's own error names: the host, user and
-// database, never a password.
-func queryAt(url string) func(ctx context.Context, statement string) (string, error) {
-	return func(ctx context.Context, statement string) (string, error) {
+// queryAt answers statements in order on one connection of its own to the database url names,
+// closed after them, each answer as text; the first statement that fails ends it with its error.
+// A failure names no part of url but what pgx's own error names: the host, user and database,
+// never a password.
+func queryAt(url string) func(ctx context.Context, statements ...string) ([]string, error) {
+	return func(ctx context.Context, statements ...string) ([]string, error) {
 		conn, err := pgx.Connect(ctx, url)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		defer conn.Close(ctx)
-		var answer any
-		if err := conn.QueryRow(ctx, statement).Scan(&answer); err != nil {
-			return "", err
+		answers := make([]string, 0, len(statements))
+		for _, statement := range statements {
+			var answer any
+			if err := conn.QueryRow(ctx, statement).Scan(&answer); err != nil {
+				return nil, err
+			}
+			answers = append(answers, fmt.Sprint(answer))
 		}
-		return fmt.Sprint(answer), nil
+		return answers, nil
 	}
 }
 

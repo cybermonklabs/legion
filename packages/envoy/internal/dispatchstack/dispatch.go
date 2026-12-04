@@ -18,7 +18,7 @@ import (
 )
 
 // A stack's Dispatch: dispatchd-test (cmd/dispatch built with the testhooks tag, which
-// `dispatch-stack build` writes) with the settings e2e/run-server.sh gave it, one server or, in
+// `dispatch-stack build` writes) with the settings dispatchEnvironment gives it, one server or, in
 // two-process mode, Dispatch A and B behind the round-robin proxy on one database. Each serves on a
 // socket it inherits on descriptor 3 (listenfrom.go), so its port is held from the choice until it
 // serves, and runs in packages/envoy, where a relative web dist or B's binary is read from.
@@ -89,7 +89,7 @@ type dispatchInput struct {
 }
 
 // dispatchEnvironment is the whole environment of server, which serves on port: inherited without
-// every swept variable, and each setting run-server.sh gave.
+// every swept variable, and every setting of the harness's, each set here.
 func dispatchEnvironment(inherited []string, s Settings, in dispatchInput, server dispatchServer, port int) []string {
 	env := map[string]string{}
 	for _, entry := range withoutPrefixes(inherited, sweptPrefixes...) {

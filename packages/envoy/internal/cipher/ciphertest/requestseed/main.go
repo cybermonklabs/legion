@@ -33,9 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 )
 
-// The accounts and audience the browser suite's broker is configured with
-// (packages/dispatch/e2e/run-broker.sh): the service whose token login enrolls the pods, the
-// account every pod runs as, and the audience the broker takes their tokens for.
+// The accounts and audience the browser suite's broker is configured with (startRealBroker in
+// internal/dispatchstack, run by packages/envoy/cmd/dispatch-stack): the service whose token login
+// enrolls the pods, the account every pod runs as, and the audience the broker takes their tokens
+// for.
 const (
 	podAudience     = "example-broker-pod"
 	launcherService = "example-launcher"

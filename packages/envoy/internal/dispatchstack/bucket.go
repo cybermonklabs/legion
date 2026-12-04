@@ -26,7 +26,7 @@ func stackBucket(ctx context.Context, s Settings, index, stacks int) (string, er
 	if err != nil {
 		return "", fmt.Errorf("stack %d's bucket %s: %w", index, own, err)
 	}
-	response, err := probeClient.Do(request)
+	response, err := fixtureClient.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("the file store at %s did not make stack %d's bucket %s: %w", s.FileStoreEndpoint, index, own, err)
 	}

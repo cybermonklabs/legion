@@ -55,19 +55,26 @@ func createDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
 	return nil
 }
 
-// dropDatabase drops the database name from the server the URL admin names, ending every session
-// on it first, and drops nothing where it does not exist: the database --own-database or create-db
-// made, and the real broker's, which the launcher made on a server it did not start.
+// dropDatabase drops the database name from the server the URL admin names (dropDatabaseOn): the
+// database --own-database or create-db made, and the real broker's, which the launcher made on a
+// server it did not start.
 func dropDatabase(ctx context.Context, admin, name string) error {
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		return fmt.Errorf("drop the database %s: %w", pgx.Identifier{name}.Sanitize(), err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+	if err := dropDatabaseOn(ctx, conn, name); err != nil {
 		return fmt.Errorf("drop the database %s: %w", pgx.Identifier{name}.Sanitize(), err)
 	}
 	return nil
+}
+
+// dropDatabaseOn drops the database name from admin's server, ending every session on it first,
+// and drops nothing where it does not exist. name is quoted, so it is taken as it is spelled.
+func dropDatabaseOn(ctx context.Context, admin *pgx.Conn, name string) error {
+	_, err := admin.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	return err
 }
 
 // CreateDatabase is `dispatch-stack create-db --name <name>`: it creates the stack database name
@@ -108,15 +115,15 @@ func DropDatabase(ctx context.Context, name string) error {
 	return dropDatabase(ctx, server, name)
 }
 
-// withDatabase is the URL raw with its database replaced by name: the same server, user, password
-// and parameters, a socket directory's host parameter among them. raw is a URL, as every
-// DATABASE_URL the launcher takes is (databaseURLRefusal). A failure names no part of raw, which
-// can carry a password.
+// withDatabase is the URL raw naming the database name in every field pgx selects a database by
+// (testdb.DatabaseURL): its path, with no dbname or database pair left in its query, which pgx
+// reads over the path. The server, user, password and every other parameter stay, a socket
+// directory's host parameter among them. raw is a URL, as every DATABASE_URL the launcher takes
+// is (databaseURLRefusal). A failure names no part of raw, which can carry a password.
 func withDatabase(raw, name string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("the database URL does not parse as a URL, so the database %s cannot be named in it", name)
 	}
-	parsed.Path, parsed.RawPath = "/"+name, ""
-	return parsed.String(), nil
+	return testdb.DatabaseURL(*parsed, name), nil
 }

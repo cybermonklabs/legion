@@ -112,15 +112,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.NoPeers, "no-peers", false, "point Dispatch at an Envoy and a GitHub that refuse every connection, and at no broker")
 	fs.StringVar(&opts.BinDir, "bin-dir", "", "start the binaries the build subcommand wrote into `dir` (DISPATCH_E2E_BIN_DIR when not given)")
 	fs.StringVar(&opts.DispatchDir, "dispatch-dir", "", "serve the proxies and web dist of packages/dispatch in `dir` (the working directory when not given)")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return exitUsageError
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "dispatch-stack: unexpected argument %q\n", fs.Arg(0))
-		return exitUsageError
+	if code, parsed := parse(fs, args, stderr); !parsed {
+		return code
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -140,15 +133,8 @@ func build(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dispatch-stack build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("out", "", "build the launcher's binaries into `dir`")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return exitUsageError
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "dispatch-stack build: unexpected argument %q\n", fs.Arg(0))
-		return exitUsageError
+	if code, parsed := parse(fs, args, stderr); !parsed {
+		return code
 	}
 	if *out == "" {
 		fmt.Fprintln(stderr, "dispatch-stack build: --out names the directory the binaries go into")
@@ -163,17 +149,27 @@ func database(subcommand, usage string, args []string, stderr io.Writer, do func
 	fs := flag.NewFlagSet("dispatch-stack "+subcommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	name := fs.String("name", "", usage)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return exitUsageError
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "dispatch-stack %s: unexpected argument %q\n", subcommand, fs.Arg(0))
-		return exitUsageError
+	if code, parsed := parse(fs, args, stderr); !parsed {
+		return code
 	}
 	return exitCode(do(*name), stderr)
+}
+
+// parse parses args with fs, which writes its own refusal and help to stderr, and refuses an
+// argument that is no flag, naming it as fs's command. parsed is false where the command ends
+// there, with code its status: 0 for -h or -help, 2 for a usage error.
+func parse(fs *flag.FlagSet, args []string, stderr io.Writer) (code int, parsed bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, false
+		}
+		return exitUsageError, false
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", fs.Name(), fs.Arg(0))
+		return exitUsageError, false
+	}
+	return 0, true
 }
 
 // exitCode is the command's status for err, which it writes to stderr: 0 for none, 2 for a

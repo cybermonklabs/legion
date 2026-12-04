@@ -5,16 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // The real secrets broker e2e/broker-approval.e2e.ts approves requests on, and the dev OIDC issuer
-// it trusts, as e2e/run-broker.sh started them: cmd/cipherd on a database of its own beside the
+// it trusts, both started by startRealBroker: cmd/cipherd on a database of its own beside the
 // stack's, <database>_broker, made afresh at every start so each stack begins with no enrollment,
 // request or session, with the memory secrets store and the issuer as its ServiceAccount token
 // issuer and its sign-in provider. Dispatch never reaches this broker: it keeps relaying the fake
@@ -23,8 +21,8 @@ import (
 // Both start after Dispatch, since the broker's page links to the stack's Dispatch
 // (BROKER_MACHINE_LOGIN_URL).
 
-// The broker's client at its issuer, and the people and accounts it serves, as run-broker.sh named
-// them; requestseed names the same launcher service, accounts and audience as its own constants.
+// The broker's client at its issuer, and the people and accounts it serves; requestseed names the
+// same launcher service, accounts and audience as its own constants.
 const (
 	brokerClientID = "dispatch-e2e-broker"
 	// brokerCallback is the approval page's sign-in callback on loopback, taken at whatever port
@@ -43,7 +41,7 @@ const (
 	// brokerSecretsPrefix is the namespace the memory secrets sit under.
 	brokerSecretsPrefix = "example/agent-secrets/"
 	// brokerPlaceholderPort is the Dispatch port the broker's machine-login link names when the run
-	// starts no Dispatch and none is given, run-broker.sh's placeholder.
+	// starts no Dispatch and none is given.
 	brokerPlaceholderPort = 8777
 )
 
@@ -174,9 +172,8 @@ func (l *launcher) createBrokerDatabase(ctx context.Context, st *stack) (string,
 	}
 	defer conn.Close(ctx)
 	name := conn.Config().Database + "_broker"
-	quoted := pgx.Identifier{name}.Sanitize()
-	if _, err := conn.Exec(ctx, "drop database if exists "+quoted+" with (force)"); err != nil {
-		return "", fmt.Errorf("%s: drop the broker database an earlier run left, %s: %w", what, quoted, err)
+	if err := dropDatabaseOn(ctx, conn, name); err != nil {
+		return "", fmt.Errorf("%s: drop the broker database an earlier run left, %s: %w", what, pgx.Identifier{name}.Sanitize(), err)
 	}
 	if err := createDatabase(ctx, conn, name); err != nil {
 		return "", fmt.Errorf("%s: %w", what, err)
@@ -189,40 +186,4 @@ func (l *launcher) createBrokerDatabase(ctx context.Context, st *stack) (string,
 		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	return url, nil
-}
-
-// withoutPrefixes is environ without every variable whose name begins with one of prefixes.
-func withoutPrefixes(environ []string, prefixes ...string) []string {
-	kept := make([]string, 0, len(environ))
-	for _, entry := range environ {
-		name, _, _ := strings.Cut(entry, "=")
-		swept := false
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(name, prefix) {
-				swept = true
-				break
-			}
-		}
-		if !swept {
-			kept = append(kept, entry)
-		}
-	}
-	return kept
-}
-
-// noHome is the home and XDG directories each fixture process runs with: none, so no process of a
-// stack reads or writes the caller's own data, configuration or cache.
-var noHome = []string{
-	"HOME=/nonexistent",
-	"XDG_CACHE_HOME=/nonexistent",
-	"XDG_CONFIG_HOME=/nonexistent",
-	"XDG_DATA_HOME=/nonexistent",
-}
-
-// writeSecretFile writes content to path, readable by its owner alone.
-func writeSecretFile(path, content string) error {
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
 }
