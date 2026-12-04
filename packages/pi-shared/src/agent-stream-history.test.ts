@@ -4,23 +4,39 @@ import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRANSCRIPT_SEQ,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
 } from "@legion/contracts";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
+import { HistoryFrames } from "./agent-stream-history";
 
 const SESSION = "session";
 const SUBJECT = "agentstream.session.frames";
 const { historyBytes, historyMessages, partChars } = AGENT_STREAM_LIMITS;
 const encoder = new TextEncoder();
 
-const assistant = (timestamp: number, text: string) => ({
+interface AssistantMetadata {
+  readonly role: "assistant";
+  readonly timestamp: number;
+}
+
+interface AssistantMessage extends AssistantMetadata {
+  readonly content: readonly { readonly text: string; readonly type: "text" }[];
+}
+
+const assistant = (timestamp: number, text: string): AssistantMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
   timestamp,
 });
+
+function materializedHistory<M>(messages: Iterable<M>): AgentStreamHistoryRead<M> {
+  return { messages, withMessageBodies: (use) => use(async (message) => message) };
+}
 
 const ids = (frames: readonly AgentStreamFrame[]): string[] =>
   frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
@@ -62,7 +78,7 @@ test("a history page uses the replay's UTF-8 array budget and pages a byte cut w
   stream.attachHistory(SESSION, {
     read: () => {
       reads += 1;
-      return { messages: [] };
+      return materializedHistory([]);
     },
   });
   const text = "界".repeat(partChars);
@@ -94,6 +110,36 @@ test("a history page uses the replay's UTF-8 array budget and pages a byte cut w
   expect(reads).toBe(0);
 });
 
+test("frame arrays accept exactly the byte cap, including brackets and any replay tail", () => {
+  const entry = { at: 1, key: "t:tool" };
+  const frame = {
+    kind: "tool-result",
+    result: { at: 1, isError: false, output: "", toolCallId: "tool", toolName: "tool" },
+    seq: 2,
+    v: 1,
+  } satisfies AgentStreamFrame;
+  const commands = { commands: [], kind: "commands", seq: 3, v: 1 } satisfies AgentStreamFrame;
+  for (const tail of [[], [commands]]) {
+    const bytes = encoder.encode(JSON.stringify([frame, ...tail])).length;
+    const exact = {
+      ...frame,
+      result: { ...frame.result, output: "x".repeat(historyBytes - bytes) },
+    };
+    const kept = new HistoryFrames(tail);
+    expect(kept.tryAdd(entry, exact)).toBe(true);
+    expect(kept.tryAdd(entry, frame)).toBe(false);
+    expect(kept.cut).toBe(true);
+    expect(kept.first).toBe(entry);
+    expect(kept.finish()).toEqual([exact, ...tail]);
+
+    const cut = new HistoryFrames(tail);
+    const over = { ...exact, result: { ...exact.result, output: `${exact.result.output}x` } };
+    expect(cut.tryAdd(entry, over)).toBe(false);
+    expect(cut.first).toBeUndefined();
+    expect(cut.finish()).toEqual(tail);
+  }
+});
+
 test("equal timestamps cross the ring and page count cuts without missing or repeating an identity", async () => {
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
     content: `input ${index}`,
@@ -102,11 +148,11 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
     timestamp: 10,
   }));
   const initial = publisher();
-  initial.attachHistory(SESSION, { read: () => ({ messages: transcript }) });
+  initial.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   initial.restore(transcript);
   initial.noteViewer();
   const live = publisher();
-  live.attachHistory(SESSION, { read: () => ({ messages: transcript }) });
+  live.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   for (const message of [...transcript].reverse()) live.record(SUBJECT, message, false);
   live.noteViewer();
 
@@ -125,6 +171,7 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
     frame.kind === "message" ? [frame.message.historyTie] : []
   );
   expect(ties).toEqual(all.map((id) => createHash("sha256").update(`m:${id}`).digest("base64url")));
+  expect(ties.every(isAgentStreamHistoryTie)).toBe(true);
   expect(ties).toEqual(ties.toSorted());
 });
 
@@ -137,7 +184,7 @@ test("native stream IDs use a host's identity instead of its live or transcript 
     { ...assistant(5, "repeat"), streamId: "response-2" },
   ];
   const transcript = live.map((message) => ({ ...message, timestamp: message.timestamp + 10 }));
-  stream.attachHistory(SESSION, { read: () => ({ messages: transcript }) });
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
   stream.noteViewer();
   for (const message of live) stream.record(SUBJECT, message, false);
   stream.restore(transcript);
@@ -175,7 +222,7 @@ test("history prefers retained live content, fills from the transcript, and reac
     {
       read: () => {
         reads += 1;
-        return { messages: transcript };
+        return materializedHistory(transcript);
       },
     },
     true
@@ -197,6 +244,8 @@ test("history prefers retained live content, fills from the transcript, and reac
   const page = await older(stream, replay.earlier);
   expect(ids(page.frames)).toEqual(["a1", "a2", "a3", "a4"]);
   expect(page.earlier).toBeUndefined();
+  expect(page.frames[0]?.seq).toBe(AGENT_STREAM_TRANSCRIPT_SEQ);
+  expect(page.frames[2]?.seq).toBeGreaterThan(AGENT_STREAM_TRANSCRIPT_SEQ);
   expect(page.frames[2]).toMatchObject({
     kind: "message",
     message: { parts: [{ text: "live version", type: "text" }] },
@@ -210,7 +259,7 @@ test("an empty replay tail can page a single over-budget frame without losing ol
   stream.noteViewer();
   expect(stream.replay(SESSION)).not.toHaveProperty("earlier");
   expect(await stream.history(SESSION, AGENT_STREAM_HISTORY_PROBE)).toBeUndefined();
-  stream.attachHistory(SESSION, { read: () => ({ messages: [] }) });
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
   expect(stream.replay(SESSION).earlier).toBeNull();
   stream.record(SUBJECT, assistant(1, "before the large message"), false);
   stream.record(
@@ -240,7 +289,7 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
   const transcript = Array.from({ length: historyMessages * 2 + 1 }, (_, index) =>
     assistant(index + 1, "turn")
   );
-  const source = { read: () => ({ messages: transcript }) };
+  const source = { read: () => materializedHistory(transcript) };
   stream.attachHistory(SESSION, source);
   stream.restore(transcript);
   stream.noteViewer();
@@ -248,7 +297,24 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
   const before = replay.earlier;
   if (typeof before !== "string") throw new Error("Expected an earlier cursor");
   expect(await stream.history("another-session", before)).toBeUndefined();
+  const foreignReplay = stream.replay("another-session");
+  expect(foreignReplay).not.toHaveProperty("earlier");
+  expect(foreignReplay.frames[0]).toMatchObject({ kind: "message" });
+  const foreignFrame = foreignReplay.frames[0];
+  expect(foreignFrame?.kind === "message" && foreignFrame.message.historyTie).toBeUndefined();
   expect(await stream.history(SESSION, `${before}x`)).toBeUndefined();
+  const other = publisher();
+  other.attachHistory(SESSION, source);
+  other.restore(transcript);
+  other.noteViewer();
+  expect(await other.history(SESSION, before)).toBeUndefined();
+
+  // Changing only the signature's unused padding bits decodes to the same bytes, but must fail.
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const last = before.slice(-1);
+  const alias = alphabet.charAt(alphabet.indexOf(last) + 1);
+  expect(alias).not.toBe("");
+  expect(await stream.history(SESSION, `${before.slice(0, -1)}${alias}`)).toBeUndefined();
 
   const page = await older(stream, before);
   expect(ids(page.frames).at(0)).toBe("a2");
@@ -266,21 +332,13 @@ test("foreign, altered, missing-anchor, and reset cursors receive no answer", as
 test("indexed history reads bodies only until the page reaches its byte budget", async () => {
   const stream = publisher();
   const hydrated: number[] = [];
-  const transcript: AgentStreamHistoryRead = {
+  const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
     messages: Array.from({ length: historyMessages }, (_, index) => ({
-      role: "assistant",
+      role: "assistant" as const,
       timestamp: index + 1,
     })),
     withMessageBodies: (use) =>
       use(async (raw) => {
-        if (
-          typeof raw !== "object" ||
-          raw === null ||
-          !("timestamp" in raw) ||
-          typeof raw.timestamp !== "number"
-        ) {
-          throw new Error("Expected indexed metadata");
-        }
         const at = raw.timestamp;
         hydrated.push(at);
         return assistant(at, "字".repeat(partChars));
@@ -295,13 +353,14 @@ test("indexed history reads bodies only until the page reaches its byte budget",
   expect(page.earlier).toBeString();
   expect(hydrated).toHaveLength(page.frames.length + 1);
   expect(ids(page.frames).toReversed()).toEqual(hydrated.slice(0, -1).map((at) => `a${at}`));
+  expect(page.frames.every((frame) => frame.seq === AGENT_STREAM_TRANSCRIPT_SEQ)).toBe(true);
 });
 
 test("a page whose bodies are being read cannot reply after the conversation is replaced", async () => {
   const stream = publisher();
   const reading = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const transcript: AgentStreamHistoryRead = {
+  const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
     messages: [{ role: "assistant", timestamp: 1 }],
     withMessageBodies: (use) =>
       use(async () => {

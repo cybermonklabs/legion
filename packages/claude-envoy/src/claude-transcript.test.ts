@@ -311,6 +311,7 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
   expect(indexed).toEqual(["first", "large", "plugin"])
   const bodies = await finished.withMessageBodies(async (body) => {
     const [, large] = [...finished.messages]
+    if (large === undefined) throw new Error("Expected the indexed large row")
     return body(large)
   })
   expect(bodies).toMatchObject({ content: [text(longText)], tag: "large" })
@@ -340,7 +341,9 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
     { tag: "plugin" },
     { tag: "after" },
   ])
-  expect(await updated.withMessageBodies((body) => body(messages[1]))).toMatchObject({
+  const largeRow = messages[1]
+  if (largeRow === undefined) throw new Error("Expected the rewritten large row")
+  expect(await updated.withMessageBodies((body) => body(largeRow))).toMatchObject({
     content: [text(changed)],
     tag: "large",
   })

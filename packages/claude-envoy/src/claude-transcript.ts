@@ -3,10 +3,7 @@ import { constants, type Stats } from "node:fs"
 import { appendFile, type FileHandle, mkdir, open, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
-import type {
-  AgentStreamHistoryRead,
-  AgentStreamHistorySource,
-} from "@legion/pi-shared/agent-stream"
+import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -28,9 +25,9 @@ interface TranscriptOptions {
   readonly warn: (text: string) => void
 }
 
-type TranscriptRead = AgentStreamHistoryRead & { readonly messages: Iterable<NativeMessage> }
+type TranscriptRead = AgentStreamHistoryRead<NativeMessage, ClaudeStreamMessage>
 
-export interface ClaudeTranscript extends AgentStreamHistorySource {
+export interface ClaudeTranscript {
   read(): Promise<TranscriptRead | undefined>
   noteRow(identity: ClaudeRowIdentity): void
 }
@@ -609,9 +606,7 @@ async function assistantParts(
 /** Materialize only the selected records. A row with several tool results is read just once. */
 function indexedBodies(file: FileHandle, options: TranscriptOptions) {
   let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
-  return async (raw: unknown): Promise<ClaudeStreamMessage> => {
-    // The publisher passes back a selected entry from this reader's metadata.
-    const message = raw as NativeMessage
+  return async (message: NativeMessage): Promise<ClaudeStreamMessage> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
       return {
@@ -714,7 +709,13 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     const source = path
     if (source === undefined) {
       if (seenTranscript) throw new Error("the native transcript is missing")
-      return { messages: [] }
+      return {
+        messages: [],
+        withMessageBodies: (use) =>
+          use(async () => {
+            throw new Error("an empty transcript has no indexed body")
+          }),
+      }
     }
     seenTranscript = true
     const snapshot = await refreshIndex(source, native, (data, range) =>
@@ -734,10 +735,8 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     }
     const annotations = identities
     return {
-      dispatchMessageIdOf: (message: unknown) =>
-        isObject(message) && typeof message["tag"] === "string"
-          ? options.tagFor?.(message["tag"])
-          : undefined,
+      dispatchMessageIdOf: (message) =>
+        message.tag === undefined ? undefined : options.tagFor?.(message.tag),
       messages: transcriptMessages(
         snapshot,
         (uuid) =>

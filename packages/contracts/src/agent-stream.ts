@@ -59,6 +59,41 @@ export const AGENT_STREAM_LIMITS = {
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
 
+/** Sequence for a transcript-only copy, so it never replaces a live or replayed copy. */
+export const AGENT_STREAM_TRANSCRIPT_SEQ = 1;
+
+/** A SHA-256 digest encoded as unpadded base64url, including zero padding bits. */
+export const AGENT_STREAM_HISTORY_TIE_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+export function isAgentStreamHistoryTie(value: unknown): value is string {
+  return typeof value === "string" && AGENT_STREAM_HISTORY_TIE_PATTERN.test(value);
+}
+
+interface AgentStreamHistoryPosition {
+  readonly at: number;
+  readonly historyTie?: string;
+}
+
+function wireHistoryTie(position: AgentStreamHistoryPosition): string | undefined {
+  return position.historyTie;
+}
+
+/** Compare times, then ties bytewise. At the same time, positions without a tie come last.
+ *  A caller can break any remaining equality using its own sequence or identity rules. */
+export function compareAgentStreamHistoryPosition<T extends AgentStreamHistoryPosition>(
+  left: T,
+  right: T,
+  tieOf: (position: T) => string | undefined = wireHistoryTie
+): number {
+  if (left.at !== right.at) return left.at - right.at;
+  const leftTie = tieOf(left);
+  const rightTie = tieOf(right);
+  if (leftTie === rightTie) return 0;
+  if (leftTie === undefined) return 1;
+  if (rightTie === undefined || leftTie < rightTie) return -1;
+  return 1;
+}
+
 export type AgentStreamPart =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly text: string }
@@ -75,8 +110,9 @@ export interface AgentStreamMessage {
   readonly role: "user" | "assistant";
   /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
   readonly at: number;
-  /** Bounded history tie-breaker, compared bytewise at the same `at`. Absent on older streams
-   *  and on streams without a history reader. It does not change the message's identity. */
+  /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
+   *  at the same `at`. Readers ignore absent or unrecognized ties, not the enclosing frame.
+   *  The tie does not change the message's identity. */
   readonly historyTie?: string;
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;

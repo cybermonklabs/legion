@@ -3243,6 +3243,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 handledOnBranch ??= handledMessages(active);
                 return handledOnBranch.has(tag) ? tag : undefined;
               },
+              withMessageBodies: (use) => use(async (message) => message),
             };
           },
         },
