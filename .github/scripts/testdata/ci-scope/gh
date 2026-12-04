@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Stand-in `gh` for ci-scope.test.sh and ci_router_outputs.py. Put its directory (or a symlink to
+# this file) first on PATH, and point it at fixtures through its environment:
+#
+#   CI_SCOPE_GH_PULLS       path to the JSON array for the open-pulls list (default: `[]`)
+#   CI_SCOPE_GH_PULLS_FAIL  when `1` or `true`, fail the open-pulls list with the captured 404
+#   CI_SCOPE_GH_PULL        path to the JSON object for a direct `pulls/<n>` read
+#   CI_SCOPE_GH_PULL_FAIL   when `1` or `true`, fail a direct `pulls/<n>` read with the captured 404
+#   CI_SCOPE_GH_LOG         when set, append one line of arguments (`$*`) per call to this file
+#   CI_SCOPE_GH_EXPECT_HEAD when set, require the list call's `head` parameter to equal this value
+#
+# Also answers `gh api rate_limit` with remaining budget so `.github/scripts/gh-read.sh#gh_wait_reset`
+# reads a simulated 404 as the command's own refusal rather than a spent rate limit.
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+if [ -n "${CI_SCOPE_GH_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$CI_SCOPE_GH_LOG"
+fi
+
+if [ "${1:-}" != api ]; then
+  echo "stand-in gh: unexpected subcommand: $*" >&2
+  exit 2
+fi
+shift
+
+filter=''
+endpoint=''
+head_field=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|--method|-H|--header)
+      shift 2 ;;
+    --method=*|--header=*)
+      shift ;;
+    -q|--jq)
+      filter=$2
+      shift 2 ;;
+    --jq=*)
+      filter=${1#--jq=}
+      shift ;;
+    -f|-F|--raw-field|--field)
+      kv=$2
+      if [[ $kv == head=* ]]; then
+        head_field=${kv#head=}
+      fi
+      shift 2 ;;
+    --raw-field=*|--field=*)
+      kv=${1#*=}
+      if [[ $kv == head=* ]]; then
+        head_field=${kv#head=}
+      fi
+      shift ;;
+    --paginate|-i|--include|--silent|--slurp)
+      shift ;;
+    --)
+      shift
+      if [ $# -gt 0 ]; then endpoint=$1; shift; fi ;;
+    -*)
+      echo "stand-in gh: unsupported flag $1 in: api $*" >&2
+      exit 2 ;;
+    *)
+      if [ -z "$endpoint" ]; then
+        endpoint=$1
+      fi
+      shift ;;
+  esac
+done
+
+serve_json() {
+  if [ -n "$filter" ]; then
+    jq -r "$filter"
+  else
+    cat
+  fi
+}
+
+fail_404() {
+  cat "$script_dir/pull-404.json"
+  cat "$script_dir/pull-404.stderr" >&2
+  exit 1
+}
+
+case "$endpoint" in
+  rate_limit|/rate_limit)
+    printf '%s\n' '{"resources":{"core":{"remaining":5000,"reset":0},"graphql":{"remaining":5000,"reset":0}}}' | serve_json ;;
+  repos/*/*/pulls|repos/*/*/pulls\?*)
+    if [ -n "${CI_SCOPE_GH_EXPECT_HEAD:-}" ]; then
+      got_head=$head_field
+      if [ -z "$got_head" ] && [[ $endpoint == *\?* ]]; then
+        query=${endpoint#*\?}
+        IFS='&' read -r -a pairs <<<"$query"
+        for pair in "${pairs[@]}"; do
+          if [[ $pair == head=* ]]; then
+            got_head=${pair#head=}
+          fi
+        done
+      fi
+      if [ "$got_head" != "$CI_SCOPE_GH_EXPECT_HEAD" ]; then
+        echo "stand-in gh: expected head=$CI_SCOPE_GH_EXPECT_HEAD, got ${got_head:-<unset>}" >&2
+        exit 2
+      fi
+    fi
+    if [ "${CI_SCOPE_GH_PULLS_FAIL:-}" = 1 ] || [ "${CI_SCOPE_GH_PULLS_FAIL:-}" = true ]; then
+      fail_404
+    fi
+    if [ -n "${CI_SCOPE_GH_PULLS:-}" ]; then
+      serve_json < "$CI_SCOPE_GH_PULLS"
+    else
+      printf '[]\n' | serve_json
+    fi ;;
+  repos/*/*/pulls/[0-9]*)
+    if [ "${CI_SCOPE_GH_PULL_FAIL:-}" = 1 ] || [ "${CI_SCOPE_GH_PULL_FAIL:-}" = true ]; then
+      fail_404
+    fi
+    if [ -n "${CI_SCOPE_GH_PULL:-}" ]; then
+      serve_json < "$CI_SCOPE_GH_PULL"
+    else
+      fail_404
+    fi ;;
+  *)
+    echo "stand-in gh: unexpected endpoint: $endpoint" >&2
+    exit 2 ;;
+esac

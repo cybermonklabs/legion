@@ -47,6 +47,12 @@
 # copy_with, which stops the harness, naming the text, when the text it is to change is not in the
 # file exactly once.
 #
+# The model's own reading is held the same way (the cases after the format() ones): a delimiter-form
+# `$GITHUB_OUTPUT` record whose value holds `=`, a CR or a newline reads back whole, a record cut
+# before its delimiter is dropped, a step `--fail-step` names keeps the complete records it wrote,
+# and `--kept-outputs none` keeps none. Copies of the model with one exact text changed (model_copy)
+# show that each of those cases fails without what it guards.
+#
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -882,6 +888,177 @@ status=$?
 set -e
 check "a number past the values given exits 2" "$(is "$status" 2)"
 check "  naming the output and the brace" "$(contains "$err" "output x: format of '{0}-{1}' holds '{1}'")"
+
+# The model's own reading of $GITHUB_OUTPUT and of a failed step, which every case that runs a
+# step of the changes job (the scope step among them) relies on. Each case below runs a small
+# workflow whose one step writes the records under test, through ci_router_outputs.py itself, and
+# reads the outputs back: `whole` is toJSON of the output x, so a CR or a newline in it shows on one
+# line as \r or \n. A case that must fail on a broken model runs a copy of it with one exact text
+# changed (model_copy), and holds that copy to the exact wrong answer it then gives, so a copy that
+# merely crashes passes none of them.
+# record_workflow <dir> <run>: a workflow under <dir> whose changes job has one step, id w, that
+# runs <run>, and three outputs: whole (toJSON of w's x), before (w's y) and later (w's z); echoes it.
+record_workflow() {
+  local dir=$1 run=$2
+  mkdir -p "$dir/.github/workflows"
+  {
+    cat <<'YAML'
+jobs:
+  changes:
+    outputs:
+      whole: ${{ toJSON(steps.w.outputs.x) }}
+      before: ${{ steps.w.outputs.y }}
+      later: ${{ steps.w.outputs.z }}
+    steps:
+      - id: w
+        run: |
+YAML
+    sed 's/^/          /' <<<"$run"
+  } > "$dir/.github/workflows/ci.yaml"
+  echo "$dir/.github/workflows/ci.yaml"
+}
+# read_records <model> <workflow> <argument>...: the outputs of that workflow as <model> reads them
+# for a pull request, empty when it refuses (its stderr goes to $work/records.err).
+read_records() {
+  local model=$1 workflow=$2
+  shift 2
+  "$model" "$workflow" --filters "$work/filters.yaml" --event pull_request "$@" 2>>"$work/records.err" || true
+}
+# model_copy <dir> <text> <replacement>...: a copy of ci_router_outputs.py under <dir>/.github/scripts
+# with what it imports and the stand-in gh beside it, each <text> replaced by its <replacement> in
+# order; echoes the copy. A <text> that the model does not hold exactly once, and a replacement that
+# is its own text, stop the harness, naming the text, as copy_with does for a workflow.
+model_copy() {
+  local dir=$1
+  shift
+  mkdir -p "$dir/.github/scripts/testdata"
+  cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.jq" "$dir/.github/scripts/"
+  cp -r "$script_dir/testdata/ci-scope" "$dir/.github/scripts/testdata/"
+  python3 - "$dir/.github/scripts/ci_router_outputs.py" "$@" <<'PY'
+import sys
+path, pairs = sys.argv[1], sys.argv[2:]
+if not pairs or len(pairs) % 2:
+    sys.exit(f"model_copy: {path}: give <text> <replacement> pairs, not {len(pairs)} argument(s)")
+body = open(path).read()
+for text, replacement in zip(pairs[::2], pairs[1::2]):
+    if body.count(text) != 1:
+        sys.exit(f"model_copy: {path} holds {text!r} {body.count(text)} times, not once")
+    if replacement == text:
+        sys.exit(f"model_copy: {path}: {text!r} is replaced by itself, which changes nothing")
+    body = body.replace(text, replacement)
+open(path, "w").write(body)
+PY
+  echo "$dir/.github/scripts/ci_router_outputs.py"
+}
+self_model="$script_dir/ci_router_outputs.py"
+: > "$work/records.err"
+
+echo "case: a delimiter-form value holding =, a CR or a newline reads back whole"
+whole_run=$(cat <<'SH'
+printf 'y=first\nx<<DELIM_7\na=b\r\nsecond\rthird\nlast\nDELIM_7\nz=a<<b\n' >> "$GITHUB_OUTPUT"
+SH
+)
+whole_wf=$(record_workflow "$work/record-whole" "$whole_run")
+whole_want=$'whole="a=b\\r\\nsecond\\rthird\\nlast"\nbefore=first\nlater=a<<b'
+check "the value reads back whole, and the name=value records around it" \
+  "$(is "$(read_records "$self_model" "$whole_wf")" "$whole_want")"
+broken=$(model_copy "$work/model-no-cr" 'value_lines.append(candidate)' 'value_lines.append(candidate.rstrip("\r"))')
+check "a copy that drops the CR ending a line of the value gives that value without it" \
+  "$(is "$(read_records "$broken" "$whole_wf")" $'whole="a=b\\nsecond\\rthird\\nlast"\nbefore=first\nlater=a<<b')"
+broken=$(model_copy "$work/model-one-line" '"\n".join(value_lines)' '"".join(value_lines)')
+check "a copy that joins the lines of the value with nothing gives it on one line" \
+  "$(is "$(read_records "$broken" "$whole_wf")" $'whole="a=b\\rsecond\\rthirdlast"\nbefore=first\nlater=a<<b')"
+broken=$(model_copy "$work/model-delimiter-first" 'if heredoc_pos != -1 and (eq_pos == -1 or heredoc_pos < eq_pos):' 'if heredoc_pos != -1:')
+check "a copy that reads a << after the = as a delimiter reads z as no output" \
+  "$(is "$(read_records "$broken" "$whole_wf")" $'whole="a=b\\r\\nsecond\\rthird\\nlast"\nbefore=first\nlater=')"
+
+echo "case: a record cut before its delimiter is dropped"
+cut_run=$(cat <<'SH'
+printf 'y=kept\nx<<DELIM_7\nunfinished\nvalue\n' >> "$GITHUB_OUTPUT"
+SH
+)
+cut_wf=$(record_workflow "$work/record-cut" "$cut_run")
+cut_want=$'whole=""\nbefore=kept\nlater='
+check "it is no output, and the complete record before it is kept" \
+  "$(is "$(read_records "$self_model" "$cut_wf")" "$cut_want")"
+cut_failing_wf=$(record_workflow "$work/record-cut-fails" "$cut_run"$'\nexit 1')
+check "a step that fails after writing it has it dropped too, and the record before it kept" \
+  "$(is "$(read_records "$self_model" "$cut_failing_wf" --fail-step w)" "$cut_want")"
+broken=$(model_copy "$work/model-keeps-cut" 'if closed:' 'if True:')
+check "a copy that keeps the lines it read of a cut record gives them as its value" \
+  "$(is "$(read_records "$broken" "$cut_wf")" $'whole="unfinished\\nvalue"\nbefore=kept\nlater=')"
+
+echo "case: --fail-step keeps the partial write of a step that fails"
+partial_run=$(cat <<'SH'
+echo y=1 >> "$GITHUB_OUTPUT"
+echo x=2 >> "$GITHUB_OUTPUT"
+exit 1
+SH
+)
+partial_wf=$(record_workflow "$work/record-partial" "$partial_run")
+check "every record it wrote before it exited reads back" \
+  "$(is "$(read_records "$self_model" "$partial_wf" --fail-step w)" $'whole="2"\nbefore=1\nlater=')"
+check "and --kept-outputs keeps only the names it lists" \
+  "$(is "$(read_records "$self_model" "$partial_wf" --fail-step w --kept-outputs y)" $'whole=""\nbefore=1\nlater=')"
+broken=$(model_copy "$work/model-drops-partial" 'allow_nonzero=is_fail' 'allow_nonzero=False')
+check "a copy that refuses the failed step as it refuses any other reads nothing" \
+  "$(is "$(read_records "$broken" "$partial_wf" --fail-step w)" "")"
+
+echo "case: --kept-outputs none keeps none of what a failed step wrote"
+check "the step's records read as unwritten" \
+  "$(is "$(read_records "$self_model" "$partial_wf" --fail-step w --kept-outputs none)" $'whole=""\nbefore=\nlater=')"
+broken=$(model_copy "$work/model-keeps-all" 'kept_outputs = set()' 'kept_outputs = None')
+check "a copy that ignores none keeps all of them" \
+  "$(is "$(read_records "$broken" "$partial_wf" --fail-step w --kept-outputs none)" $'whole="2"\nbefore=1\nlater=')"
+
+echo "case: a step that exits non-zero with no --fail-step naming it is refused, and a --fail-step that names no step is"
+set +e
+err=$("$self_model" "$partial_wf" --filters "$work/filters.yaml" --event pull_request 2>&1 >/dev/null)
+status=$?
+set -e
+check "the step is refused with exit 2" "$(is "$status" 2)"
+check "  naming it and its status" "$(contains "$err" '^ci_router_outputs: step w exited 1')"
+set +e
+err=$("$self_model" "$partial_wf" --filters "$work/filters.yaml" --event pull_request --fail-step no-such-step 2>&1 >/dev/null)
+status=$?
+set -e
+check "a name that matches no step exits 2" "$(is "$status" 2)"
+check "  naming it" "$(contains "$err" '^ci_router_outputs: --fail-step no-such-step matches 0 steps of the changes job, not one')"
+set +e
+err=$("$self_model" "$partial_wf" --filters "$work/filters.yaml" --event pull_request --fail-step w --changes-result failure 2>&1 >/dev/null)
+status=$?
+set -e
+check "--fail-step beside --changes-result exits 2" "$(is "$status" 2)"
+check "  saying so" "$(contains "$err" '^ci_router_outputs: --fail-step cannot be used beside --changes-result')"
+
+echo "case: after a failed step, each later step is skipped unless its if: holds a status function that admits a failed job"
+mkdir -p "$work/record-later/.github/workflows"
+cat > "$work/record-later/.github/workflows/ci.yaml" <<'YAML'
+jobs:
+  changes:
+    outputs:
+      plain: ${{ steps.plain.outputs.v }}
+      always: ${{ steps.always.outputs.v }}
+      failure: ${{ steps.failure.outputs.v }}
+      success: ${{ steps.success.outputs.v }}
+    steps:
+      - id: first
+        run: exit 1
+      - id: plain
+        run: echo v=ran >> "$GITHUB_OUTPUT"
+      - id: always
+        if: ${{ always() }}
+        run: echo v=ran >> "$GITHUB_OUTPUT"
+      - id: failure
+        if: ${{ failure() }}
+        run: echo v=ran >> "$GITHUB_OUTPUT"
+      - id: success
+        if: ${{ success() }}
+        run: echo v=ran >> "$GITHUB_OUTPUT"
+YAML
+check "a step with no if:, and one with success(), are skipped; one with always(), and one with failure(), run" \
+  "$(is "$(read_records "$self_model" "$work/record-later/.github/workflows/ci.yaml" --fail-step first)" \
+    $'plain=\nalways=ran\nfailure=ran\nsuccess=')"
 
 # steps_of <workflow> <argument>...: each step of the test job gated on what the changes job hands
 # it, as `step=true|false`, sorted, for one event and set of verdicts (ci_router_outputs.py

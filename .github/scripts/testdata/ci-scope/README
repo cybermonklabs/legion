@@ -1,0 +1,105 @@
+# Fixtures for `.github/scripts/ci-scope.sh` and `.github/scripts/ci_router_outputs.py`
+
+Captured from `cybermonklabs/legion` on 2026-12-04 using read-only `gh api` GETs. Each JSON capture
+keeps only the fields the selector reads (`number`, `state`, `head.ref`, `head.sha`,
+`head.repo.full_name`, `base.ref`) through `--jq`, so no pull request body or comment lands in the
+repository.
+
+## Live captures
+
+The open pull requests #7154 (`legion/INFRA-7684`) and #7153 (`legion/INFRA-7726`), and the closed
+pull request #7151 (`tmp/infra5794-r9-ciok-c`), were found with:
+
+```bash
+gh pr list --repo cybermonklabs/legion --state open --limit 5 --json headRefName,number,isCrossRepository
+gh pr list --repo cybermonklabs/legion --state closed --limit 2 --json headRefName,number,isCrossRepository
+```
+
+Each captured file was written with:
+
+- `pulls-one.json`:
+  ```bash
+  gh api "repos/cybermonklabs/legion/pulls?state=open&head=cybermonklabs:legion/INFRA-7684&per_page=100" \
+    --jq '[.[] | {number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}]' \
+    > .github/scripts/testdata/ci-scope/pulls-one.json
+  ```
+- `pulls-none.json`:
+  ```bash
+  gh api "repos/cybermonklabs/legion/pulls?state=open&head=cybermonklabs:main&per_page=100" \
+    --jq '[.[] | {number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}]' \
+    > .github/scripts/testdata/ci-scope/pulls-none.json
+  ```
+- `pull-one.json`:
+  ```bash
+  gh api repos/cybermonklabs/legion/pulls/7154 \
+    --jq '{number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}' \
+    > .github/scripts/testdata/ci-scope/pull-one.json
+  ```
+- `pull-closed.json`:
+  ```bash
+  gh api repos/cybermonklabs/legion/pulls/7151 \
+    --jq '{number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}' \
+    > .github/scripts/testdata/ci-scope/pull-closed.json
+  ```
+- `pull-404.json` and `pull-404.stderr` (exits 1):
+  ```bash
+  gh api repos/cybermonklabs/legion/pulls/999999999 \
+    > .github/scripts/testdata/ci-scope/pull-404.json \
+    2> .github/scripts/testdata/ci-scope/pull-404.stderr
+  ```
+
+A second open pull request capture (`pull-7153.json`, not committed separately) was taken the same
+way to build the derived fixtures below:
+
+```bash
+gh api repos/cybermonklabs/legion/pulls/7153 \
+  --jq '{number, state, head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref}}' \
+  > "$scratch/pull-7153.json"
+```
+
+## Derived fixtures
+
+- `pulls-two.json`: derived from `pulls-one.json` (#7154) and the #7153 capture, with #7153's
+  `head.ref` set to `legion/INFRA-7684` so both open pull requests share the same head branch:
+  ```bash
+  jq -s '.[0] + [.[1] | .head.ref = "legion/INFRA-7684"]' \
+    .github/scripts/testdata/ci-scope/pulls-one.json "$scratch/pull-7153.json" \
+    > .github/scripts/testdata/ci-scope/pulls-two.json
+  ```
+- `pulls-fork.json`: derived from `pulls-one.json` (#7154), with `head.repo.full_name` set to
+  `someone/legion` (a fork):
+  ```bash
+  jq '[.[] | .head.repo.full_name = "someone/legion"]' \
+    .github/scripts/testdata/ci-scope/pulls-one.json \
+    > .github/scripts/testdata/ci-scope/pulls-fork.json
+  ```
+- `pulls-page-one.json`: derived from `pulls-one.json` and the #7153 capture, with #7154 left out
+  and #7153 (with `head.ref` set to `legion/INFRA-7684`) put in, as when GitHub's first page of a
+  branch's open pull requests does not hold the pull request named by `pull-request`:
+  ```bash
+  jq '[. | .head.ref = "legion/INFRA-7684"]' "$scratch/pull-7153.json" \
+    > .github/scripts/testdata/ci-scope/pulls-page-one.json
+  ```
+
+## Stand-in `gh`
+
+`gh` in this directory is the one stand-in `gh` that `ci_router_outputs.py` (its run root) and the
+scope step's harness (`ci-scope.test.sh`) both put first on `PATH`; it finds the files beside it
+through a symlink too. It answers only `gh api`:
+
+- `rate_limit` with both budgets at 5000, so `gh-read.sh` reads a refusal as the command's own;
+- the open-pulls list, `repos/<owner>/<repo>/pulls`, from `CI_SCOPE_GH_PULLS` (default `[]`), through
+  the call's own `--jq`, as gh does;
+- a direct read, `repos/<owner>/<repo>/pulls/<n>`, from `CI_SCOPE_GH_PULL` (a refused read when it is
+  unset);
+- a refused read, for either route, when `CI_SCOPE_GH_PULLS_FAIL` or `CI_SCOPE_GH_PULL_FAIL` is `1`:
+  the body of `pull-404.json` on standard output, the words of `pull-404.stderr` on standard error,
+  and exit status 1, as the captured `gh api repos/cybermonklabs/legion/pulls/999999999` ended;
+- every other call: an error naming it, exit status 2.
+
+`CI_SCOPE_GH_LOG`, when set, receives the arguments of each call (`$*`), one call a line.
+`CI_SCOPE_GH_EXPECT_HEAD`, when set, makes the open-pulls list answer only a call whose `head` value
+is exactly that text (a `-f head=<value>` pair, or `head=` in the query string), so a harness can hold
+the selector to passing a branch name such as `fix+docs` whole.
+`ci_router_outputs.py` sets these from its `--pulls`, `--pull`, `--pulls-fail`, `--pull-fail` and
+`--gh-log` flags, and passes a `CI_SCOPE_GH_*` variable of its own environment on.
