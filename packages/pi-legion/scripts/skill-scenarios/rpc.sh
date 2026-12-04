@@ -11,11 +11,13 @@
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
 # again after it sources this file.
+# A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
+rpc_reports_activity=1
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
@@ -57,16 +59,21 @@ rpc_state() {
 # rpc_ms is the jq definition of an instant's epoch milliseconds, for the stand-in's `at`.
 rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fromdateiso8601) * 1000 + ((.f // "") + "000" | .[0:3] | tonumber);'
 
-# rpc_turn SINCE prints the session's turn as `<state> <its agent_end's ms> <its agent_start's ms>`:
-# none (no turn yet), running (agent_start last), ended (agent_end last, and both at or after
-# SINCE, epoch milliseconds: the turn ran after SINCE), or before (its last turn ran before SINCE).
+# rpc_turn SINCE prints `<state> <agent_end ms> <agent_start ms>` and, for a fresh end that has
+# more work, `awaitingAsyncWork` or `willContinue` from that end. The state is none (no turn yet),
+# running (agent_start last), ended (agent_end last, with both frames at or after SINCE in epoch
+# milliseconds), or before (its last turn ran before SINCE).
 rpc_turn() {
   jq -rs --argjson since "$1" '
     [.[] | select((.got | type) == "object" and (.got.type == "agent_start" or .got.type == "agent_end"))] as $turns
     | ($turns | last) as $last | ([$turns[] | select(.got.type == "agent_start")] | last) as $start
     | if $last == null then "none 0 0"
       elif $last.got.type == "agent_start" then "running 0 \($start.ms)"
-      elif $last.ms >= $since and $start.ms >= $since then "ended \($last.ms) \($start.ms)"
+      elif $last.ms >= $since and $start.ms >= $since then
+        "ended \($last.ms) \($start.ms)" +
+        (if $last.got.awaitingAsyncWork == true then " awaitingAsyncWork"
+         elif $last.got.willContinue == true then " willContinue"
+         else "" end)
       else "before \($last.ms) \($start.ms // 0)" end' "$R/rpc-events.jsonl"
 }
 
@@ -83,16 +90,21 @@ rpc_activity() {
     "$R/daemon.log"
 }
 
-# rpc_settled SINCE succeeds when the session's run has ended on these facts:
-# its last turn began and ended after SINCE, get_state answers that no turn runs, and the session's
-# newest activity report since that turn began says no background work runs and names no reminder.
-# The plugin sends that report at session_stop, just before the run's last agent_end, so the
-# report is read from the turn's start, not its end.
+# rpc_settled SINCE [EPOCH_DEADLINE] succeeds when the last turn began and ended at or after
+# SINCE, ended before EPOCH_DEADLINE if given, and get_state says no turn runs. For a claim
+# that reports activity, the newest report since the turn began must say no background work
+# runs and name no reminder. The plugin reports at session_stop, before agent_end.
+# For a claim that sends no activity report, the latest end must be terminal.
 rpc_settled() {
-  local state started activity
-  read -r state _ started < <(rpc_turn "$1")
+  local state ended started continuation activity
+  read -r state ended started continuation < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
+  [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
   [ "$(rpc_state)" = false ] || return 1
+  if [ "$rpc_reports_activity" = 0 ]; then
+    [ -z "$continuation" ]
+    return
+  fi
   activity=$(rpc_activity "$started")
   [[ $activity == "false null"* ]]
 }
@@ -131,13 +143,19 @@ rpc_prompt() {
   done
 }
 
-# rpc_wait SINCE DEADLINE waits, a look every rpc_poll seconds, until the run has ended
-# (rpc_settled SINCE), and fails past DEADLINE (bash's SECONDS), or when Oh My Pi exits first.
+# rpc_wait SINCE DEADLINE [epoch-ms] polls for settlement every rpc_poll seconds. DEADLINE uses
+# Bash's SECONDS unless marked epoch-ms, in which case the recorded agent_end must precede it.
 rpc_wait() {
+  local end_before='' now
+  [ "${3:-}" != epoch-ms ] || end_before=$2
   while :; do
-    rpc_settled "$1" && return 0
+    rpc_settled "$1" "$end_before" && return 0
+    if [ -n "$end_before" ]; then
+      now=$(rpc_now)
+      [ "${now#* }" -lt "$end_before" ] || return 1
+    fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
-    [ "$SECONDS" -lt "$2" ] || return 1
+    [ -n "$end_before" ] || [ "$SECONDS" -lt "$2" ] || return 1
     sleep "$rpc_poll"
   done
 }
@@ -149,15 +167,19 @@ rpc_reminders() {
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
-# rpc_bound BOUND SINCE ends a run at its bound: held.txt says what held it (the turn, the
-# background work, or the reminder and the count of reminders), and out.txt ends `exit=bound`.
+# rpc_bound BOUND SINCE [EPOCH_DEADLINE] ends a run at its bound: held.txt says what held it
+# and out.txt ends exit=bound.
 rpc_bound() {
-  local state started activity running at kinds reason
-  read -r state _ started < <(rpc_turn "$2")
+  local state ended started continuation activity running at kinds reason
+  read -r state ended started continuation < <(rpc_turn "$2")
   activity=none
-  [ "$state" = none ] || activity=$(rpc_activity "$started")
+  if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
+    activity=$(rpc_activity "$started")
+  fi
   read -r running at kinds <<<"$activity"
-  if [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
+  if [ -n "${3:-}" ] && [ "$state" = ended ] && [ "$ended" -ge "$3" ]; then
+    reason="the turn ended at or after the deadline"
+  elif [ "$state" = running ] || [ "$(rpc_state)" = true ]; then
     reason="a turn running"
   elif [ "$running" = true ]; then
     reason="background work running: ${kinds:-of no kind it names}"
@@ -165,6 +187,12 @@ rpc_bound() {
     reason="a reminder armed for $at, after $(rpc_reminders) reminders"
   elif [ "$state" = none ] || [ "$state" = before ]; then
     reason="no turn started"
+  elif [ "$rpc_reports_activity" = 0 ]; then
+    case $continuation in
+    willContinue) reason="Oh My Pi said it would continue after agent_end" ;;
+    awaitingAsyncWork) reason="Oh My Pi was waiting for async work after agent_end" ;;
+    *) reason="get_state did not confirm the session was idle" ;;
+    esac
   else
     reason="no activity report of the session since its turn began"
   fi
@@ -241,13 +269,27 @@ for var in "\${vars[@]}"; do export "\$var"; done
 EOF
   launched=$(rpc_now)
   launched=${launched#* }
+  # controller_session uses the actual launch clock, not the time spent preparing the pane.
+  if [ "$rpc_reports_activity" = 0 ]; then
+    # Read by controller_session in rig.sh through its local Bash scope.
+    # shellcheck disable=SC2034
+    rpc_controller_started_ms=$launched
+  fi
   start_process omp bash "$R/launch-rpc.sh"
   rpc_ready
   if [ ${#starts[@]} = 0 ]; then
-    rpc_wait "$launched" $((SECONDS + bound)) || {
+    if [ "$rpc_reports_activity" = 0 ]; then
+      local ready_at epoch_deadline
+      ready_at=$(rpc_now)
+      epoch_deadline=$((${ready_at#* } + bound * 1000))
+      if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
+        rpc_bound "$bound" "$launched" "$epoch_deadline"
+        return 0
+      fi
+    elif ! rpc_wait "$launched" $((SECONDS + bound)); then
       rpc_bound "$bound" "$launched"
       return 0
-    }
+    fi
   fi
   for file in "${starts[@]}" "${thens[@]}"; do
     since=$(rpc_now)
