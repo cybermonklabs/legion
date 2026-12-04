@@ -3,9 +3,6 @@ package api
 import (
 	"errors"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,49 +24,35 @@ type failingFlushWriter struct {
 
 func (w *failingFlushWriter) FlushError() error { return w.err }
 
-// TestEveryFlushingWriterPassesTheFlushErrorUp walks every non-test Go file under
-// internal/dispatch for types declaring a Flush method, holds that inventory to the six ResponseWriter
-// wrappers in the package tree, and verifies that a failing inner FlushError reaches
-// http.NewResponseController(w).Flush() through each one.
+// TestEveryFlushingWriterPassesTheFlushErrorUp reads every non-test Go file under
+// internal/dispatch outside testdata (moduleSources) for types declaring a Flush method, holds that
+// inventory to the six ResponseWriter wrappers in the package tree, and verifies that a failing
+// inner FlushError reaches http.NewResponseController(w).Flush() through each one.
 //
 // Base verdict: fails at the base commit (none of the six writers implements FlushError, so
 // http.NewResponseController(w).Flush() calls Flush() and returns nil).
 func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 	t.Parallel()
-	dispatchRoot := filepath.Clean("..")
-	fset := token.NewFileSet()
 	found := []string{}
-	err := filepath.WalkDir(dispatchRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	for _, source := range moduleSources(t) {
+		path, err := filepath.Rel(moduleRoot, source.path)
+		if err != nil {
+			t.Fatalf("place %s in the module: %v", source.path, err)
 		}
-		if entry.IsDir() {
-			if entry.Name() == "testdata" {
-				return filepath.SkipDir
-			}
-			return nil
+		path = filepath.ToSlash(path)
+		if !strings.HasPrefix(path, "internal/dispatch/") || strings.Contains(path, "/testdata/") {
+			continue
 		}
-		if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
-			return nil
-		}
-		file, parseErr := parser.ParseFile(fset, path, nil, 0)
-		if parseErr != nil {
-			return parseErr
-		}
-		for _, decl := range file.Decls {
+		for _, decl := range source.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Name.Name != "Flush" {
 				continue
 			}
 			recv := receiverTypeName(fn.Recv.List[0].Type)
 			if recv != "" {
-				found = append(found, file.Name.Name+"."+recv)
+				found = append(found, source.file.Name.Name+"."+recv)
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s for Flush methods: %v", dispatchRoot, err)
 	}
 	slices.Sort(found)
 	want := []string{

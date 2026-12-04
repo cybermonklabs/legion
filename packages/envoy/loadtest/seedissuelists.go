@@ -219,7 +219,7 @@ func runSeedIssueLists(args []string) error {
 	if err != nil {
 		return fmt.Errorf("connect to Postgres for the issue list's corpus: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	corpus, counts, err := seedIssueLists(ctx, conn, *corpusOut)
 	if err != nil {
 		return err

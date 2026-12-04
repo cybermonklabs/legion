@@ -217,11 +217,7 @@ func fetchAllV2IssuePages(
 	seen := map[string]bool{}
 	wantTotal := -1
 	for offset := 0; ; offset += pageSize {
-		sep := "?"
-		if strings.Contains(baseTarget, "?") {
-			sep = "&"
-		}
-		target := fmt.Sprintf("%s%slimit=%d&offset=%d", baseTarget, sep, pageSize, offset)
+		target := withQuery(baseTarget, fmt.Sprintf("limit=%d&offset=%d", pageSize, offset))
 		resp := send(target)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
@@ -291,12 +287,7 @@ func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t 
 	t.Parallel()
 	ctx := t.Context()
 	roster := &fakeRoster{}
-	listenerURL := newFakeListenerServer(t, roster)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listenerURL,
-		clock:    clocktest.Held(),
-	})
-	served.rosters.ttl, served.rosters.silenceTTL = 0, 0
+	handler, database := routeStatusServer(t, roster)
 
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
 	if err != nil {
@@ -776,14 +767,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	assertNoUnclassified := func(t *testing.T, label string, rep issueScanReport) {
-		t.Helper()
-		if bad := rep.unclassified(); len(bad) > 0 {
-			t.Errorf("%s has %d unclassified scans of issues:\n%s\noutlines:\n%s",
-				label, len(bad), rep.summary(), strings.Join(rep.Outlines, "\n"))
-		}
-	}
-
 	t.Run("AccessTree", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -898,6 +881,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > 5 {
 					t.Errorf("%s (%s): start read %.0f rows, want <= 5\n%s", target, kind, parts[issueScanStart], rep.summary())
+				}
+				if chainBound := float64(5 * (refs.IssueDepthCap + 1)); parts[issueScanChain] > chainBound {
+					t.Errorf("%s (%s): chain read %.0f rows, want <= %.0f\n%s", target, kind, parts[issueScanChain], chainBound, rep.summary())
 				}
 			}
 		}
@@ -1155,19 +1141,19 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 
 		// changed_after=0&key=A&ref=B with A and B unrelated: ref='s resolution reads B's row, the
-		// read starts from the empty set the two share, and no other issue row is read. The rows
-		// above changed B many times, so the table is vacuumed first: the lookup is an index-only
-		// scan, which would otherwise visit each version of B's row.
-		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) issues`); err != nil {
-			t.Fatalf("vacuum issues: %v", err)
-		}
+		// read starts from the empty set the two share, and no other issue row is read. The count is
+		// each issue scan's rows returned or removed by its filter or index recheck, and leaves heap
+		// fetches out: B's lookup is an index-only scan, and where B's page is not all-visible (the
+		// rows above changed B many times, and the test server's own work can touch the table) it
+		// visits B's own row again in the heap, which reads no other issue. A plan that also read
+		// A's row would still count 2.
 		page, rep = measure("/api/v2/issues?changed_after=0&key=" + fixture.flat[0] + "&ref=" + fixture.flat[1])
 		if len(page.Items) != 0 || !page.ChangedComplete {
 			t.Fatalf("changed_after=0&key=%s&ref=%s: %v changed_complete=%v, want no item and true", fixture.flat[0], fixture.flat[1], page.keys(), page.ChangedComplete)
 		}
 		assertNoUnclassified(t, "changed_after=0&key=A&ref=B", rep)
 		for _, kind := range []string{"custom", "generic"} {
-			if read := totalIssueRows(rep, kind); read > 1 {
+			if read := totalIssueRowsWithoutHeapFetches(rep, kind); read > 1 {
 				t.Errorf("changed_after=0&key=A&ref=B (%s): read %.0f issue rows, want B's ref lookup alone\n%s", kind, read, rep.summary())
 			}
 		}
@@ -1563,11 +1549,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
 	})
 
-	// Read every text the /api/v2 builder writes via reflection so the test compiles at base too.
-	builtTexts := map[string]string{}
-	if method := reflect.ValueOf(rig.served).MethodByName("V2IssueListTexts"); method.IsValid() {
-		builtTexts = method.Call(nil)[0].Interface().(map[string]string)
-	}
+	builtTexts := builtV2IssueListTexts(rig.served)
 	if len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
@@ -1957,14 +1939,20 @@ func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) 
 	})
 }
 
-// requireExaminedAtMost fails unless every statement of rep that examined through changed_candidates
-// examined at most bound issues, under both plans, and rep holds no scan of issues outside R1's
-// parts.
-func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
+// assertNoUnclassified fails unless every scan of issues in rep belongs to one of R1's parts.
+func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
 	t.Helper()
 	if bad := rep.unclassified(); len(bad) > 0 {
 		t.Errorf("%s has %d unclassified scans of issues:\n%s\noutlines:\n%s", label, len(bad), rep.summary(), strings.Join(rep.Outlines, "\n"))
 	}
+}
+
+// requireExaminedAtMost fails unless every statement of rep that examined through changed_candidates
+// examined at most bound issues, under both plans, and rep holds no scan of issues outside R1's
+// parts (assertNoUnclassified).
+func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
+	t.Helper()
+	assertNoUnclassified(t, label, rep)
 	examined, ok := rep.maxExamined()
 	if !ok {
 		t.Errorf("%s: no statement examined issues through changed_candidates\n%s", label, strings.Join(rep.Outlines, "\n"))
@@ -2006,6 +1994,21 @@ func totalIssueRows(rep issueScanReport, planKind string) float64 {
 	total := 0.0
 	for _, rows := range rep.rowsByPart(planKind) {
 		total += rows
+	}
+	return total
+}
+
+// totalIssueRowsWithoutHeapFetches sums, over every scan of issues under planKind, the rows each
+// scan returned or removed by its filter or index recheck, times its loops: totalIssueRows less
+// the heap fetches of index-only scans, which visit again a row the scan already counts.
+func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) float64 {
+	scans := rep.Custom
+	if planKind == "generic" {
+		scans = rep.Generic
+	}
+	total := 0.0
+	for _, s := range scans {
+		total += math.Round(s.Node.Loops * (s.Node.Rows + s.Node.RowsRemovedByFilter + s.Node.RowsRemovedByIndexRecheck))
 	}
 	return total
 }
@@ -2070,7 +2073,6 @@ type changedAfterFixture struct {
 	// live is a P06 issue routed to changedAfterLiveRole, and routedParent another, with five
 	// children of its own.
 	live, routedParent string
-	routedChildren     []string
 	// hidden are 1,000 issues of the private project.
 	hidden []string
 }
@@ -2132,7 +2134,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	f.live = add("P06", 2, "todo", "", route, nil)
 	f.routedParent = add("P06", 3, "todo", "", route, nil)
 	for n := 4; n <= 8; n++ {
-		f.routedChildren = append(f.routedChildren, add("P06", n, "todo", f.routedParent, "", nil))
+		add("P06", n, "todo", f.routedParent, "", nil)
 	}
 	for n := 100001; n <= 101000; n++ {
 		f.hidden = append(f.hidden, add(corpus.PrivateProject, n, "todo", "", "", nil))

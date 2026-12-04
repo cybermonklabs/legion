@@ -150,7 +150,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin holder tx: %v", err)
 		}
-		defer holderTx.Rollback(ctx)
+		defer func() { _ = holderTx.Rollback(ctx) }()
 		var locked string
 		if err := holderTx.QueryRow(ctx, `select key from issues where key = $1 for no key update`, filledKeys[0]).Scan(&locked); err != nil {
 			t.Fatalf("lock %s: %v", filledKeys[0], err)
@@ -204,7 +204,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin holder tx: %v", err)
 		}
-		defer holderTx.Rollback(ctx)
+		defer func() { _ = holderTx.Rollback(ctx) }()
 		var locked string
 		if err := holderTx.QueryRow(ctx, `select key from issues where key = $1 for no key update`, k2).Scan(&locked); err != nil {
 			t.Fatalf("lock %s: %v", k2, err)
@@ -280,7 +280,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin holder tx: %v", err)
 		}
-		defer holderTx.Rollback(ctx)
+		defer func() { _ = holderTx.Rollback(ctx) }()
 		var locked string
 		if err := holderTx.QueryRow(ctx, `select key from issues where key = $1 for no key update`, k1).Scan(&locked); err != nil {
 			t.Fatalf("lock %s: %v", k1, err)
@@ -394,7 +394,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin holder tx: %v", err)
 		}
-		defer holderTx.Rollback(ctx)
+		defer func() { _ = holderTx.Rollback(ctx) }()
 		var locked string
 		if err := holderTx.QueryRow(ctx, `select key from issues where key = $1 for no key update`, k3).Scan(&locked); err != nil {
 			t.Fatalf("lock %s: %v", k3, err)

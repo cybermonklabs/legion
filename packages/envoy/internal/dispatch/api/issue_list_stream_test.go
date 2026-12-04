@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -34,29 +33,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The stream's test seams (the block size, the bound, the statement timeout, the buffered control
-// and the hold before each fetch) are set through issue_list_stream_seams_test.go, which is the
-// one file of this set that names a field of the server that the base commit (20f7ea15e309) has
-// not: a base tree takes a shim in its place that sets nothing, so the rest of this file compiles
-// and runs at the base to record each test's base verdict.
+// and the hold before each fetch) are set through issue_list_stream_seams_test.go, the one file this
+// file reads that names what the base commit lacks: fields of the server. The base tree of the Job's
+// check-stream mode (base_tree_for_tests, packages/envoy/loadtest/job/issue-list-run.sh) takes this
+// file and the issuelistseed package from the head, keeps the base's other test files
+// (priority_speed_test.go's trace among them, so this file reads a traced statement by its sql and
+// arguments alone), and puts a shim that sets nothing in place of the seams file, so the rest of
+// this file compiles and runs at the base to record each test's base verdict.
 
-// isCursorDeclare reports whether sql is a stream's DECLARE ... CURSOR FOR statement and returns
-// the inner SELECT/WITH query text.
-func splitCursorDeclare(sql string) (inner string, ok bool) {
-	trimmed := strings.TrimSpace(sql)
-	upper := strings.ToUpper(trimmed)
-	if !strings.HasPrefix(upper, "DECLARE ") {
+// splitCursorDeclare reports whether sql is the statement a stream declares its cursor with,
+// `declare <cursor> no scroll cursor for <query>` (streamIssues), and returns its query byte for
+// byte: the listing's text as the server builds it, which the trace keeps for that statement
+// (cursorQuery) and the harness finds among the listing texts.
+func splitCursorDeclare(sql string) (query string, ok bool) {
+	declared, ok := strings.CutPrefix(sql, "declare ")
+	if !ok {
 		return "", false
 	}
-	const marker = " CURSOR FOR "
-	idx := strings.Index(upper, marker)
-	if idx < 0 {
-		return "", false
-	}
-	return strings.TrimSpace(trimmed[idx+len(marker):]), true
+	_, query, ok = strings.Cut(declared, " cursor for ")
+	return query, ok
 }
 
 // isCursorFetch reports whether sql is a FETCH FORWARD statement on the stream's cursor.
@@ -99,7 +99,6 @@ type pausingWriter struct {
 	once    sync.Once
 	wrote   chan struct{}
 	release chan struct{}
-	onWrite func()
 }
 
 func newPausingWriter() *pausingWriter {
@@ -114,9 +113,6 @@ func (w *pausingWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseRecorder.Write(p)
 	if len(p) > 0 {
 		w.once.Do(func() {
-			if w.onWrite != nil {
-				w.onWrite()
-			}
 			close(w.wrote)
 			<-w.release
 		})
@@ -126,7 +122,9 @@ func (w *pausingWriter) Write(p []byte) (int, error) {
 
 func (w *pausingWriter) FlushError() error { return nil }
 
-// failingAfterBytesWriter fails Write once failWrites is set, or FlushError once failFlush is set.
+// failingStreamWriter fails a Write with writeErr after failAfterN successful writes, or where
+// failWriteAt answers true, fails FlushError with flushErr once failFlush is set, and calls onWrite
+// after each write it passes on.
 type failingStreamWriter struct {
 	*httptest.ResponseRecorder
 	mu          sync.Mutex
@@ -161,6 +159,23 @@ func (w *failingStreamWriter) FlushError() error {
 		return w.flushErr
 	}
 	return nil
+}
+
+// serveWith serves req through handler into w, recovering http.ErrAbortHandler as net/http's
+// server loop does, and answers the one access-log line the request wrote to logged and the panic
+// it recovered, if any.
+func serveWith(t *testing.T, handler http.Handler, logged *logBuffer, w http.ResponseWriter, req *http.Request) (line string, panicked any) {
+	t.Helper()
+	mark := logged.Len()
+	func() {
+		defer func() { panicked = recover() }()
+		handler.ServeHTTP(w, req)
+	}()
+	lines := accesslogtest.Lines(logged.String()[mark:])
+	if len(lines) != 1 {
+		t.Fatalf("request wrote %d access-log lines, want 1:\n%s", len(lines), logged.String()[mark:])
+	}
+	return lines[0], panicked
 }
 
 // streamFakeListener stands up an HTTP test server backed by roster, self-contained in this file
@@ -241,6 +256,51 @@ func requireIssueListScaleTests(t *testing.T) {
 // scaleCorpusReader is who a scale test reads as: a Scale corpus is all public and names no owner.
 var scaleCorpusReader = issuelistseed.Login(0)
 
+// scaleCorpora are the corpora openScaleCorpus seeded, by their count of issues: each is written
+// once per test binary, into the template every clone of it copies.
+var scaleCorpora = struct {
+	sync.Mutex
+	byIssues map[int]issuelistseed.Corpus
+}{byIssues: map[int]issuelistseed.Corpus{}}
+
+// openScaleCorpus is a database of its own holding issuelistseed.Scale(n), and the corpus Seed
+// answered for it. A Scale seed runs for minutes, and the four scale tests read 7,558 issues and
+// three of them 75,580 as well, so each n is seeded once per test binary, into a template this
+// tree's runner migrates (storetest.OpenFrom), and each test takes a clone of it: a file copy that
+// holds its rows, in which what the test writes stays. Seed vacuums nothing, and a clone starts
+// with no activity counters that would lead autovacuum to analyze it, so the template is vacuumed
+// and analyzed once it is seeded: each clone copies its planner statistics and its visibility map
+// with its files, and every listing a scale test reads is planned with statistics.
+func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	profile := issuelistseed.Scale(n)
+	database := storetest.OpenFrom(t, fmt.Sprintf("issuelistseed.Scale(%d)", n), func(databaseURL string) error {
+		ctx := t.Context()
+		template, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the template of %s: %w", profile, err)
+		}
+		defer template.Pool.Close()
+		if err := template.Migrate(ctx); err != nil {
+			return fmt.Errorf("migrate the template of %s: %w", profile, err)
+		}
+		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
+		if err != nil {
+			return err
+		}
+		if _, err := template.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
+			return fmt.Errorf("vacuum and analyze the template of %s: %w", profile, err)
+		}
+		scaleCorpora.Lock()
+		defer scaleCorpora.Unlock()
+		scaleCorpora.byIssues[n] = corpus
+		return nil
+	})
+	scaleCorpora.Lock()
+	defer scaleCorpora.Unlock()
+	return database, scaleCorpora.byIssues[n]
+}
+
 // issueStreamTestBlockEnv names the block B, in rows, that the first-row test and the heap test
 // serve their streamed listings with where it is set (setIssueStreamTestBlock): the Job's
 // check-stream mode sets it to each B it measures on the 7,558-issue listing, so one binary reads
@@ -264,9 +324,9 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 
 // TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast proves R6's first term over
 // Scale(7558) and Scale(75580) through a real HTTP server, with identity and with gzip: a test
-// hook holds the stream before its last fetch; the client decodes the first issue while the stream
-// is held, SentStatements shows the cursor's fetches so far and not the last, and after release
-// the body equals the buffered answer byte for byte.
+// hook holds the stream before its second fetch; the client decodes the first issue while the
+// stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and after
+// release the body equals the buffered answer byte for byte.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it. Where
@@ -278,11 +338,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
-			rawDB := storetest.Open(t)
-			corpus, err := issuelistseed.Seed(t.Context(), rawDB.Pool, issuelistseed.Scale(n))
-			if err != nil {
-				t.Fatalf("seed Scale(%d): %v", n, err)
-			}
+			rawDB, corpus := openScaleCorpus(t, n)
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -342,7 +398,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 					if err != nil {
 						t.Fatalf("GET %s (%s): %v", target, encoding, err)
 					}
-					defer resp.Body.Close()
+					defer func() { _ = resp.Body.Close() }()
 					if resp.StatusCode != http.StatusOK {
 						body, _ := io.ReadAll(resp.Body)
 						t.Fatalf("GET %s (%s): status=%d body=%.200s", target, encoding, resp.StatusCode, body)
@@ -366,7 +422,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open gzip reader while stream held: %v", err)
 						}
-						defer gz.Close()
+						defer func() { _ = gz.Close() }()
 						streamReader = gz
 					}
 					tee := io.TeeReader(streamReader, &fullBuf)
@@ -386,7 +442,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 						t.Fatalf("decoded empty issue key while held")
 					}
 
-					// Inspect SentStatements while held: must show DECLARE and fetch 1, not the final fetch.
+					// Inspect SentStatements while held: must show DECLARE and fetch 1 alone.
 					if blind := sent.Blind(); len(blind) > 0 {
 						t.Fatalf("SentStatements blind: %v", blind)
 					}
@@ -447,14 +503,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
-			rawDB := storetest.Open(t)
-			corpus, err := issuelistseed.Seed(t.Context(), rawDB.Pool, issuelistseed.Scale(n))
-			if err != nil {
-				t.Fatalf("seed Scale(%d): %v", n, err)
-			}
-			if _, err := rawDB.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
-				t.Fatalf("vacuum analyze: %v", err)
-			}
+			rawDB, corpus := openScaleCorpus(t, n)
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			trace := &speedTrace{}
@@ -480,10 +529,11 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			wireStmts := sent.Statements()[before:]
 			tracedStmts, _ := trace.take()
 
-			declares, fetches := 0, 0
+			declares, fetches, declared := 0, 0, ""
 			for _, ws := range wireStmts {
-				if _, ok := splitCursorDeclare(ws.SQL); ok {
+				if query, ok := splitCursorDeclare(ws.SQL); ok {
 					declares++
+					declared = query
 				}
 				if isCursorFetch(ws.SQL) {
 					fetches++
@@ -503,32 +553,24 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 
 			explainBuffers := func(sql string, args []any) float64 {
 				t.Helper()
-				var raw []byte
-				if err := conn.Conn().QueryRow(t.Context(), "explain (analyze, buffers, format json) "+sql, args...).Scan(&raw); err != nil {
-					t.Fatalf("explain %q: %v", sql[:min(len(sql), 80)], err)
-				}
-				var plans []struct {
-					Plan analyzedNode `json:"Plan"`
-				}
-				if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-					t.Fatalf("decode explain (%v): %s", err, raw)
-				}
-				return plans[0].Plan.SharedHitBlocks + plans[0].Plan.SharedReadBlocks
+				root := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, t.Context(), conn, sql, nil, args...))[0]
+				return root.SharedHitBlocks + root.SharedReadBlocks
 			}
 
 			var streamBuffers float64
 			var listArgs []any
 			for _, st := range tracedStmts {
-				sentText := strings.TrimSpace(st.sent)
-				upper := strings.ToUpper(sentText)
+				text := strings.TrimSpace(st.sql)
+				upper := strings.ToUpper(text)
 				if strings.HasPrefix(upper, "BEGIN") || strings.HasPrefix(upper, "COMMIT") ||
 					strings.HasPrefix(upper, "ROLLBACK") || strings.HasPrefix(upper, "SET ") ||
 					strings.HasPrefix(upper, "FETCH ") || strings.HasPrefix(upper, "CLOSE ") ||
-					sentText == storetest.PoolPing {
+					text == storetest.PoolPing {
 					continue
 				}
-				// The declared statement stands for its fetches: st.sql is the query inside it.
-				if _, ok := splitCursorDeclare(sentText); ok {
+				// The declared statement stands for its fetches: the trace keeps the query inside
+				// it, the one DECLARE's query, with the DECLARE's arguments.
+				if st.sql == declared {
 					listArgs = st.arguments
 				}
 				streamBuffers += explainBuffers(st.sql, st.arguments)
@@ -641,11 +683,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	}
 	rigs := make([]scaleRig, 0, 2)
 	for _, n := range []int{7558, 75580} {
-		db := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(t.Context(), db.Pool, issuelistseed.Scale(n))
-		if err != nil {
-			t.Fatalf("seed Scale(%d): %v", n, err)
-		}
+		db, corpus := openScaleCorpus(t, n)
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 			store:    db,
 			identity: headerIdentity(db),
@@ -694,11 +732,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	// Not parallel: swaps the default slog logger and holds a real socket buffer full.
 	requireIssueListScaleTests(t)
-	db := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(t.Context(), db.Pool, issuelistseed.Scale(7558))
-	if err != nil {
-		t.Fatalf("seed Scale(7558): %v", err)
-	}
+	db, corpus := openScaleCorpus(t, 7558)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:    db,
 		identity: headerIdentity(db),
@@ -713,7 +747,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial test server: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	target := "/api/v1/issues?project=" + corpus.LargestProject
 	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n\r\n",
@@ -786,22 +820,6 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 // refused rows, ignores gzip trailer errors and final flush errors, and writes no stream fields).
 func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 	// Not parallel: swaps the default slog logger and holds one listing at a time.
-
-	// Helper that runs a request directly through handler, recovering http.ErrAbortHandler as
-	// net/http's server loop does, and returning the single access-log line and any recovered panic.
-	serveWith := func(t *testing.T, handler http.Handler, logged *logBuffer, w http.ResponseWriter, req *http.Request) (line string, panicked any) {
-		t.Helper()
-		mark := logged.Len()
-		func() {
-			defer func() { panicked = recover() }()
-			handler.ServeHTTP(w, req)
-		}()
-		lines := accesslogtest.Lines(logged.String()[mark:])
-		if len(lines) != 1 {
-			t.Fatalf("request wrote %d access-log lines, want 1:\n%s", len(lines), logged.String()[mark:])
-		}
-		return lines[0], panicked
-	}
 
 	// Row 1: before the first write — a database error answers as today (writeHandlerError), no aborted.
 	t.Run("before first write: database error", func(t *testing.T) {
@@ -1202,14 +1220,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 				return trailerArmed.Load()
 			},
 		}
-		// Arm failure right before the final fetch returns 0 rows? Even cleaner: wrap the handler so
-		// we arm failure right before compressAnswers calls answer.finish() — wait: the stream runs
-		// inside compressAnswers, so arm failure after fetch 3 (when 6 issues with B=2 have written
-		// blocks 1, 2, 3 and block 4 will return 0 rows and write "]\n").
-		// Instead, use beforeFetch: on fetch 4 (empty), nothing else is flushed before finish(); wait:
-		// "]\n" is written into gzip.Writer's internal buffer (which does not flush to sink until
-		// gzip.Close() in finish()!). So arming trailerArmed at fetch 4 guarantees the gzip.Close()
-		// in finish() hits the write error!
+		// Armed before fetch 4, which reads no row, the failure meets finish's gzip.Close: the
+		// stream's last "]\n" stays in gzip.Writer's buffer until then, so the trailer's write fails.
 		setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, _ pgx.Tx) error {
 			if fetch == 4 {
 				trailerArmed.Store(true)
@@ -1415,8 +1427,9 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		seedSmallStreamIssues(t, database, "TWO", 2)
 		seedSmallStreamIssues(t, database, "THREE", 3)
 
-		// For route_status=unknown: 4 issues, B=2. None unknown -> "[]\n", no first_byte_ms.
-		// Then 1 unknown in block 2 alone -> 1 issue, no fetch after its write returned a row -> no first_byte_ms.
+		// For route_status=unknown: 4 issues routed to role:sre, which ses-sre holds, so none is
+		// unknown: the stream drops both full blocks and answers "[]\n" after a third, empty fetch,
+		// with no first_byte_ms.
 		unkKeys := seedSmallStreamIssues(t, database, "UNK0", 4)
 		for _, k := range unkKeys {
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre' where key = $1`, k); err != nil {
@@ -1562,17 +1575,8 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 	// Not parallel: restricts its pool to one connection and inspects exact statement ordering.
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
-	// Open a 1-connection pool wrapped in SentStore.
-	cfg := rawDB.Pool.Config()
-	cfg.MaxConns = 1
-	cfg.MinConns = 0
-	oneConnPool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("open 1-conn pool: %v", err)
-	}
-	t.Cleanup(oneConnPool.Close)
-	oneStore := &store.Store{Pool: store.NewPool(oneConnPool)}
-	sentDB := storetest.SentStore(t, oneStore, sent)
+	// A 1-connection pool wrapped in SentStore.
+	sentDB := storetest.SentStore(t, storetest.SingleConnection(t, rawDB), sent)
 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
@@ -1837,7 +1841,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		name       string
 		target     string
 		wantStream bool
-		// expectUnknownRoutes disables the fake listener so route_status=unknown matches >= 3 rows.
+		// listenerDown disables the fake listener so route_status=unknown matches >= 3 rows.
 		listenerDown bool
 	}
 	rows := []formRow{

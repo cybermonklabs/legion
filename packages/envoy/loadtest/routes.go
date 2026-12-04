@@ -400,7 +400,7 @@ func readEventHead(ctx context.Context, pgURL string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	var head int64
 	if err := conn.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&head); err != nil {
 		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
