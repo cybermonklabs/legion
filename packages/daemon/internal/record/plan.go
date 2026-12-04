@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -151,6 +152,38 @@ func (p TaskPlace) Started() bool {
 	return p != TaskPlace{}
 }
 
+// Rank orders the places of one task's line: no act first, then each step by its place, then the
+// retro, then the merge.
+func (p TaskPlace) Rank() int {
+	switch p.Kind {
+	case PlaceStep:
+		return p.Position
+	case PlaceRetro:
+		return math.MaxInt - 1
+	case PlaceMerge:
+		return math.MaxInt
+	}
+	return 0
+}
+
+// nearest folds the places of a role seen in line order into the one nearest the place whose Rank
+// is rank: the latest at or before it, else the first after it; ok is false while it has seen
+// none. A role can stand at two places of a task, and the one a reader with no run to go by means
+// is the one the task stands at or left last, or, before the first, the first: the place of the
+// role's row where the task stands.
+type nearest struct {
+	rank  int
+	place TaskPlace
+	ok    bool
+}
+
+// see folds place, the next in line order, into n.
+func (n *nearest) see(place TaskPlace) {
+	if !n.ok || place.Rank() <= n.rank {
+		n.place, n.ok = place, true
+	}
+}
+
 // valid says whether p is a place a task can stand at.
 func (p TaskPlace) valid() bool {
 	switch p.Kind {
@@ -216,7 +249,8 @@ func (t PlanTask) BranchOf(issueKey string) string {
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
-// agent (Agent, which every reader but the store's write reads through AgentName).
+// agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
+// applies).
 type PlanStep struct {
 	Issue      string
 	Generation uint64
@@ -239,16 +273,10 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the name of the step's agent, the last part of its claim token: every reader of the
-// name reads Agent through it but the store's write of the step (PutPlan), which stores Agent as
-// NameAgents gave it. A step of the key owner has none, since its agent is the owner of the issue's
-// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
-// no name of the plan.
+// AgentName is the step's agent as plan.StoredAgentName names it from the step's key and stored
+// name: its stored name, or none for the owner step.
 func (s PlanStep) AgentName() claim.Agent {
-	if s.PlanAgent().Owner() {
-		return ""
-	}
-	return s.Agent
+	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
