@@ -78,18 +78,18 @@
  * are read whatever a file binds, because `bun test` declares them as globals and a file that
  * imports nothing still writes them. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
  * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
- * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
+ * `eventually`, `listing` and `readHarnessListing` from static imports and from a variable at
  * any scope bound to an `import()` or a `require` of their module, as a namespace or
- * destructured - `const { listing } = await import("./playwright-listing")`. Those modules are
- * this directory's own, so a bare spelling of their exports stands for nothing.
+ * destructured - `const { listing } = await import("./playwright-listing")`. A bare spelling of
+ * their exports stands for nothing.
  *
  * WHAT A ROW WAITS FOR. A row or hook waits for a bounded child when its body calls `runBounded`
- * of `e2e/__tests__/bounded-subprocess.ts` or `listing` of `e2e/__tests__/playwright-listing.ts`,
- * each read from the file's imports as `rowLimit` is, or calls a function of the file's own that
- * waits: a function declaration, or a variable bound to an arrow or a function expression, at
- * any scope, whose body calls one of those two or another such function. A call of `whether` or
- * `eventually` of `e2e/__tests__/bounded-subprocess.ts` is read the same way, at the bound
- * it names or `short` when none is passed. It waits as well when its body refers to
+ * of `e2e/__tests__/bounded-subprocess.ts`, `listing` of `e2e/__tests__/playwright-listing.ts`,
+ * or `readHarnessListing` of `e2e/__tests__/harness-listings.ts`. Each is read from the file's
+ * imports as `rowLimit` is. A function declaration or a variable bound to an arrow or a
+ * function expression waits if its body calls one of these or another waiting function.
+ * A call of `whether` or `eventually` is read at the bound it names, or `short` when none
+ * is passed. A row or hook waits as well when its body refers to
  * a name the file binds or assigns, at any scope, to such a call: the
  * `const lane = retained(listing(...))` a listing file starts at module load and awaits in a row,
  * or the `lane = retained(listing(...))` a hook assigns to a `let lane` of the file's, referred to
@@ -212,9 +212,9 @@
  * WHAT A ROWLIMIT COVERS. A `rowLimit` call is checked against the bounds of what its row waits
  * for wherever the scan reads them: a `listing`, `whether` or `eventually` call names its bound
  * or uses the default, a `runBounded` call whose options write `bound:` as a string literal
- * is read under that bound, a function of the file's own is the largest bound read among the
- * calls it waits for, and a name bound to any of
- * those is the same. The total the call states is computed by `rowLimit` itself from its
+ * is read under that bound, and a table listing is read under the largest listing bound
+ * registered for its file. Functions and names bound to waiting calls take the largest bound
+ * they reach. The total the call states is computed by `rowLimit` itself from its
  * arguments as written, and it must reach `rowLimit` of the largest of those bounds: the largest
  * single child the row waits for, plus the headroom every row gets. That is the reading taken
  * rather than a sum of the calls, because the scan cannot tell calls one after another from
@@ -258,8 +258,8 @@
  * written in brackets is not read at all (THE SHAPES THE SCAN READS). No type checker is needed
  * for that, so the scan parses files and builds no program.
  *
- * `testFiles` and `limitsOfFiles` read the file system and everything else here is pure over its
- * arguments: no environment, no network, no database and no server, so any process may call it.
+ * `testFiles` and `limitsOfFiles` read source from disk; the listing table supplies the bounds
+ * registered for each file. The scan runs no children, network, database or server.
  * The bounds and `rowLimit` are imported from `e2e/__tests__/bounded-subprocess.ts` itself, so a
  * total is computed by the one rule that states it; loading that module starts no child, and
  * the exit and signal listeners it adds stop only children it started.
@@ -269,6 +269,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "typescript";
 import { type BoundName, bounds, rowLimit } from "./__tests__/bounded-subprocess";
+import { harnessListings } from "./__tests__/harness-listings";
 import { reasonEndingAbove, shortReason } from "./fixed-waits";
 import { staysHarnessFiles } from "./harness-lane-files";
 import { collectedDirectory, collectedTestFile, sourceFiles } from "./source-files";
@@ -398,12 +399,23 @@ function larger(
   return bounds[second] > bounds[first] ? second : first;
 }
 
+const listingBounds = new Map<string, BoundName>();
+for (const { bound, readers } of harnessListings) {
+  for (const reader of readers) {
+    const previous = listingBounds.get(reader);
+    if (previous === undefined || bounds[bound] > bounds[previous]) {
+      listingBounds.set(reader, bound);
+    }
+  }
+}
+
 /** An export a call of which waits for a bounded child, or for a state until a bound has passed:
  *  the module it is read from, and the bound a call of it stops at, where the scan can read it. */
 type BoundedCall = {
   readonly module: string;
   readonly exported: string;
-  readonly boundOf: (call: ts.CallExpression) => BoundName | undefined;
+  readonly reached?: string;
+  readonly boundOf: (call: ts.CallExpression, file: string) => BoundName | undefined;
 };
 
 function boundArgument(
@@ -427,6 +439,12 @@ const boundedCalls: readonly BoundedCall[] = [
     module: listingModule,
     exported: "listing",
     boundOf: (call) => boundArgument(call, 5, "listing"),
+  },
+  {
+    module: `${testsDirectory}/harness-listings`,
+    exported: "readHarnessListing",
+    reached: "listing",
+    boundOf: (_call, file) => listingBounds.get(`e2e/${file}`),
   },
   { module: boundsModule, exported: "whether", boundOf: whetherBound },
   {
@@ -735,6 +753,7 @@ type Reach = { readonly reached: string; readonly bound: BoundName | undefined }
 /** What a file waits for bounded children by: the names it imports each bounded export under,
  *  every function of its own, and every name it binds to a call that waits. */
 type WaitingNames = {
+  readonly file: string;
   readonly imports: readonly (BoundedCall & { readonly names: ImportedNames })[];
   /** The file's own functions, by the name each is declared under, at any scope: a function
    *  declaration, an arrow or a function expression. */
@@ -754,8 +773,10 @@ type WaitingNames = {
  *  under its imported name, and what a function of the file's own reaches where it calls one of
  *  those. */
 function reachOf(call: ts.CallExpression, waiting: WaitingNames): Reach | undefined {
-  for (const { exported, names, boundOf } of waiting.imports) {
-    if (callsImport(call, names, exported)) return { reached: exported, bound: boundOf(call) };
+  for (const { exported, names, boundOf, reached } of waiting.imports) {
+    if (callsImport(call, names, exported)) {
+      return { reached: reached ?? exported, bound: boundOf(call, waiting.file) };
+    }
   }
   return ts.isIdentifier(call.expression) ? waiting.helpers.get(call.expression.text) : undefined;
 }
@@ -851,7 +872,7 @@ const assignments: ReadonlySet<ts.SyntaxKind> = new Set([
  *  `listing` waits, a name bound to a call of such a function is a waiting name, and a function
  *  that awaits such a name waits too. A name bound to a waiting name is not read: WHAT A ROW
  *  WAITS FOR. */
-function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingNames {
+function waitingNames(sourceFile: ts.SourceFile, directory: string, file: string): WaitingNames {
   const imports = boundedCalls.map((call) => ({
     ...call,
     names: importedNames(sourceFile, join(directory, call.module), call.exported),
@@ -898,7 +919,7 @@ function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingName
 
   const helpers = new Map<string, Reach>();
   const values = new Map<string, Reach>();
-  const waiting: WaitingNames = { imports, functions, helpers, values };
+  const waiting: WaitingNames = { file, imports, functions, helpers, values };
   // A name is settled once it waits and changes after that only to a larger bound, so every
   // pass either reads more than the pass before or ends the loop.
   let grew = true;
@@ -952,8 +973,8 @@ function waitsOf(
       continue;
     }
     const callee = `\`${node.expression.getText()}\``;
-    const direct = waiting.imports.some(({ exported, names }) =>
-      callsImport(node, names, exported)
+    const direct = waiting.imports.some(
+      ({ exported, names }) => reach.reached === exported && callsImport(node, names, exported)
     );
     named.add(direct ? callee : `${callee} (which waits for \`${reach.reached}\`)`);
   }
@@ -1108,7 +1129,7 @@ export function limitsOfFiles(
     const sourceFile = readSource(path);
     const derived = importedNames(sourceFile, boundsPath, boundsExport);
     const names = testNames(sourceFile);
-    const waiting = waitingNames(sourceFile, directory);
+    const waiting = waitingNames(sourceFile, directory, file);
     const lineOf = (node: ts.Node): number =>
       sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
     const record = (call: ts.CallExpression): void => {

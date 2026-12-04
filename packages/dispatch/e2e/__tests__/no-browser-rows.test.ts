@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { busProjectNames, clockProjectNames, type Listing, rowsOfListing } from "../configurations";
+import { type Listing, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -13,16 +13,16 @@ import {
   unexplainedRows,
 } from "../no-browser-rows";
 import { runBounded } from "./bounded-subprocess";
-import { listing, projectArguments } from "./playwright-listing";
+import { listings, readHarnessListing } from "./harness-listings";
 
 // Unlike e2e/__tests__/row-configurations.test.ts, this file imports no Playwright config: it
 // reads the suite from the specs' own source and the listings from subprocesses.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
-const configPath = "e2e/playwright.config.ts";
+const configPath = listings.default.configPath;
 const dispatchPackage = resolve(e2eDirectory, "..");
-const twoProcesses = { DISPATCH_E2E_PROCESSES: "2" };
-const oidc = { ...twoProcesses, DISPATCH_E2E_SIGNIN: "oidc" };
+const twoProcesses = listings.twoProcess.environment;
+const oidc = listings.twoProcessOidc.environment;
 
 type Pattern = string | { source: string; flags: string };
 type FileSelection = { match: Pattern[]; ignore: Pattern[] };
@@ -172,13 +172,8 @@ function reportEvidence() {
 
 test("each file the default and the clock-and-bus listings run is scanned, and each scanned file that neither two-process mode matches is run by one of them", async () => {
   const [plain, clock, multiConfig, oidcConfig] = await Promise.all([
-    listing(import.meta.url, configPath, {}),
-    listing(
-      import.meta.url,
-      configPath,
-      {},
-      projectArguments([...clockProjectNames, ...busProjectNames])
-    ),
+    readHarnessListing(import.meta.url, listings.default),
+    readHarnessListing(import.meta.url, listings.clockAndBus),
     configSelections(twoProcesses),
     configSelections(oidc),
   ]);
@@ -199,8 +194,8 @@ test("each file the default and the clock-and-bus listings run is scanned, and e
 
 test("the two two-process listings run exactly the scanned files that a two-process mode matches", async () => {
   const [multiprocess, signIn, multiConfig, oidcConfig] = await Promise.all([
-    listing(import.meta.url, configPath, twoProcesses),
-    listing(import.meta.url, configPath, oidc),
+    readHarnessListing(import.meta.url, listings.twoProcess),
+    readHarnessListing(import.meta.url, listings.twoProcessOidc),
     configSelections(twoProcesses),
     configSelections(oidc),
   ]);

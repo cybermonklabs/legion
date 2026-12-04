@@ -6,15 +6,8 @@
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
-import {
-  busProjectNames,
-  busSpecPattern,
-  pullRequestLaneProjects,
-  rowsOfListing,
-  tagged,
-} from "../configurations";
+import { busProjectNames, busSpecPattern, rowsOfListing } from "../configurations";
 import { legRowFaults } from "../leg-rows";
 import {
   dependencyProjects,
@@ -26,55 +19,18 @@ import {
   type Unit,
   unitKey,
 } from "../shard-split";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import {
+  browserWorkflow,
+  legs,
+  readHarnessListing,
+  shardLegs,
+  shardSelections,
+} from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 const weights = JSON.parse(
   readFileSync(new URL("../shard-weights.json", import.meta.url), "utf8")
 ) as ShardWeights;
-
-const browserWorkflowPath = fileURLToPath(
-  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
-);
-
-/** The part of `.github/workflows/dispatch-browser.yaml` the leg count is read from: a part the
- *  file lacks reads as undefined, which `shardLegs` names. */
-type BrowserWorkflow = {
-  jobs?: { shard?: { strategy?: { matrix?: Record<string, unknown> | null } } };
-} | null;
-
-/** How many legs the shard job runs, read from its matrix. That is the count only while the
- *  matrix holds the one key `shard` listing 1 to N in order: an `include`, an `exclude` or a
- *  second key changes how many legs GitHub starts without changing the list, and a list with a
- *  hole leaves rows to a leg no job runs, since `--shard=N/M` numbers the legs 1 to M. Any other
- *  matrix is refused here rather than proved. */
-function shardLegs(workflow: BrowserWorkflow): number {
-  const matrix = workflow?.jobs?.shard?.strategy?.matrix;
-  if (typeof matrix !== "object" || matrix === null) {
-    throw new Error(`no jobs.shard.strategy.matrix in ${browserWorkflowPath}`);
-  }
-  const keys = Object.keys(matrix);
-  if (keys.length !== 1 || keys[0] !== "shard") {
-    throw new Error(
-      `the shard job's matrix in ${browserWorkflowPath} holds ${keys.join(", ")}, not the one key shard`
-    );
-  }
-  const listed = matrix.shard;
-  if (
-    !Array.isArray(listed) ||
-    listed.length === 0 ||
-    listed.some((leg, index) => leg !== index + 1)
-  ) {
-    throw new Error(
-      `the shard matrix of ${browserWorkflowPath} is ${JSON.stringify(listed)}, not 1 to N`
-    );
-  }
-  return listed.length;
-}
-
-const browserWorkflow = Bun.YAML.parse(
-  readFileSync(browserWorkflowPath, "utf8")
-) as BrowserWorkflow;
-const legs = shardLegs(browserWorkflow);
 
 test("the leg count is the shard matrix's one list of 1 to N", () => {
   // The controls: each plants one fault in a parsed copy of the workflow. An `include` or a second
@@ -253,31 +209,19 @@ test("a project another names as a dependency or teardown is a setup project, an
 const rowKey = (row: Pick<Row, "project" | "file" | "title">) =>
   `${row.project} › ${row.file} › ${row.title}`;
 
-const configPath = "e2e/playwright.config.ts";
-const selections = [
-  { name: "the default selection", args: [] },
-  {
-    name: "the pull-request lane",
-    args: [...projectArguments(pullRequestLaneProjects), "--grep", tagged("pr").source],
-  },
-].map(({ name, args }) => ({
+const selections = shardSelections.map(({ name, whole, shards }) => ({
   name,
-  args,
-  whole: retained(listing(import.meta.url, configPath, {}, args)),
+  shards,
+  whole: retained(readHarnessListing(import.meta.url, whole)),
 }));
 
-for (const { name, args, whole } of selections) {
-  for (let leg = 1; leg <= legs; leg += 1) {
+for (const { name, shards, whole } of selections) {
+  for (const [index, shard] of shards.entries()) {
+    const leg = index + 1;
     test(`leg ${leg} of ${legs} of ${name} holds the rows the placement gives it`, async () => {
       const [wholeReport, legReport] = await Promise.all([
         whole,
-        listing(
-          import.meta.url,
-          configPath,
-          {},
-          [...args, `--shard=${leg}/${legs}`],
-          ["./e2e/shard-reporter.ts"]
-        ),
+        readHarnessListing(import.meta.url, shard),
       ]);
       const rows = rowsOfListing(wholeReport);
       expect(rows.length).toBeGreaterThan(0);

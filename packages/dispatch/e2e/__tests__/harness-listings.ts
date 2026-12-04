@@ -1,0 +1,222 @@
+/** The listings that `test:harness` fills before Bun starts its rows. Callers read these
+ * specs, so the warm step and rows run the same command under the same bound.
+ *
+ * The one raw-listing exception is the `row-keys.config.ts` call in
+ * `shard-split-fixtures.test.ts`: its reporter writes to a new scratch path for each row run.
+ * It must run directly; a cached report would not write the companion file.
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  busProjectNames,
+  clockProjectNames,
+  pullRequestLaneProjects,
+  tagged,
+} from "../configurations";
+import { harnessProcessCount } from "../harness-processes";
+import { laneArm, laneProjects } from "../reference-lane";
+import type { BoundName } from "./bounded-subprocess";
+import type { CacheLog } from "./listing-cache";
+import { listing } from "./playwright-listing";
+
+export const runtimeListingException = {
+  file: "e2e/__tests__/shard-split-fixtures.test.ts",
+  config: "e2e/__tests__/fixtures/row-keys.config.ts",
+};
+
+const browserWorkflowPath = fileURLToPath(
+  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
+);
+
+type BrowserWorkflow = {
+  jobs?: { shard?: { strategy?: { matrix?: Record<string, unknown> | null } } };
+} | null;
+
+/** A matrix with any other key, or with a hole in 1 to N, does not run these N shard legs. */
+export function shardLegs(workflow: BrowserWorkflow): number {
+  const matrix = workflow?.jobs?.shard?.strategy?.matrix;
+  if (typeof matrix !== "object" || matrix === null) {
+    throw new Error(`no jobs.shard.strategy.matrix in ${browserWorkflowPath}`);
+  }
+  const keys = Object.keys(matrix);
+  if (keys.length !== 1 || keys[0] !== "shard") {
+    throw new Error(
+      `the shard job's matrix in ${browserWorkflowPath} holds ${keys.join(", ")}, not the one key shard`
+    );
+  }
+  const listed = matrix.shard;
+  if (
+    !Array.isArray(listed) ||
+    listed.length === 0 ||
+    listed.some((leg, index) => leg !== index + 1)
+  ) {
+    throw new Error(
+      `the shard matrix of ${browserWorkflowPath} is ${JSON.stringify(listed)}, not 1 to N`
+    );
+  }
+  return listed.length;
+}
+
+export const browserWorkflow = Bun.YAML.parse(
+  readFileSync(browserWorkflowPath, "utf8")
+) as BrowserWorkflow;
+export const legs = shardLegs(browserWorkflow);
+export const fullArm = laneArm("full");
+export const fullProjects = laneProjects(fullArm);
+
+/** The attached spelling prevents Playwright's variadic `--project` from eating the next arg. */
+function projectArguments(projects: readonly string[]): string[] {
+  return projects.map((project) => `--project=${project}`);
+}
+
+type Command = {
+  readonly configPath: string;
+  readonly environment: Readonly<Record<string, string>>;
+  readonly extra: readonly string[];
+  readonly reporters: readonly string[];
+  readonly bound: BoundName;
+};
+
+export type HarnessListing = Command & {
+  readonly name: string;
+  readonly readers: readonly string[];
+};
+
+const defaults: Command = {
+  configPath: "e2e/playwright.config.ts",
+  environment: {},
+  extra: [],
+  reporters: [],
+  bound: "listing",
+};
+
+const specs: HarnessListing[] = [];
+function define(
+  name: string,
+  readers: readonly string[],
+  command?: Partial<Command>
+): HarnessListing {
+  const spec = { ...defaults, ...command, name, readers };
+  specs.push(spec);
+  return spec;
+}
+
+const shardReader = "e2e/__tests__/shard-split.test.ts";
+const prReader = "e2e/__tests__/pull-request-lane.test.ts";
+const configurationReader = "e2e/__tests__/row-configurations.test.ts";
+const noBrowserReader = "e2e/__tests__/no-browser-rows.test.ts";
+// The test starts the tool; both names select its listings.
+const mapReaders = ["e2e/__tests__/row-map.test.ts", "e2e/tools/row-map.ts"];
+const fixtureReaders = [runtimeListingException.file];
+
+const requestedCount = process.env.DISPATCH_E2E_PROCESSES;
+const ambientEnvironment: Command["environment"] =
+  requestedCount === undefined ? {} : { DISPATCH_E2E_PROCESSES: requestedCount };
+const ambientDefaultReaders = requestedCount === undefined ? [configurationReader] : [];
+const clockAndBus = projectArguments([...clockProjectNames, ...busProjectNames]);
+const pullRequest = [...projectArguments(pullRequestLaneProjects), "--grep", tagged("pr").source];
+const twoProcesses = { DISPATCH_E2E_PROCESSES: "2" };
+const defaultListing = define("default", [
+  shardReader,
+  noBrowserReader,
+  ...mapReaders,
+  ...ambientDefaultReaders,
+]);
+const prListing = define("pull-request", [prReader, shardReader], { extra: pullRequest });
+const clockListing = define(
+  "clock-and-bus",
+  [noBrowserReader, ...mapReaders, ...ambientDefaultReaders],
+  {
+    extra: clockAndBus,
+  }
+);
+const twoProcessListing = define(
+  "two-process",
+  [noBrowserReader, ...(requestedCount === "2" ? [configurationReader] : [])],
+  {
+    environment: twoProcesses,
+  }
+);
+
+export const listings = {
+  default: defaultListing,
+  pullRequest: prListing,
+  clockAndBus: clockListing,
+  twoProcess: twoProcessListing,
+  twoProcessOidc: define("two-process-oidc", [noBrowserReader], {
+    environment: { ...twoProcesses, DISPATCH_E2E_SIGNIN: "oidc" },
+  }),
+  full: define("full-lane", [prReader], { extra: projectArguments(fullProjects) }),
+  reading: define("reading-walk", ["e2e/__tests__/reading-walk.test.ts"], {
+    // The references lane's project and a path filter that does not match inbox-reading-pane.
+    extra: [...projectArguments(["chromium"]), "e2e/reading-"],
+  }),
+  configurationDefault:
+    requestedCount === undefined
+      ? defaultListing
+      : requestedCount === "2"
+        ? twoProcessListing
+        : define("configuration-default", [configurationReader], {
+            environment: ambientEnvironment,
+          }),
+  configurationDoubled: define("configuration-doubled", [configurationReader], {
+    configPath: "e2e/__tests__/fixtures/doubled-project.config.ts",
+    environment: ambientEnvironment,
+  }),
+  configurationClockAndBus:
+    harnessProcessCount !== 1
+      ? undefined
+      : requestedCount === undefined
+        ? clockListing
+        : define("configuration-clock-and-bus", [configurationReader], {
+            environment: ambientEnvironment,
+            extra: clockAndBus,
+          }),
+};
+
+function shards(
+  whole: HarnessListing,
+  count: number,
+  readers: readonly string[]
+): HarnessListing[] {
+  return Array.from({ length: count }, (_, index) => {
+    const leg = index + 1;
+    return define(`${whole.name}-shard-${leg}`, readers, {
+      configPath: whole.configPath,
+      environment: whole.environment,
+      extra: [...whole.extra, `--shard=${leg}/${count}`],
+      reporters: ["./e2e/shard-reporter.ts"],
+      bound: whole.bound,
+    });
+  });
+}
+
+export const shardSelections = [
+  {
+    name: "the default selection",
+    whole: defaultListing,
+    shards: shards(defaultListing, legs, [shardReader]),
+  },
+  {
+    name: "the pull-request lane",
+    whole: prListing,
+    shards: shards(prListing, legs, [shardReader]),
+  },
+];
+
+const fixtureWhole = define("fixture-shard-groups", fixtureReaders, {
+  configPath: "e2e/__tests__/fixtures/shard-groups.config.ts",
+  bound: "fixturePlaywright",
+});
+export const fixtureSelection = {
+  whole: fixtureWhole,
+  shards: shards(fixtureWhole, 6, fixtureReaders),
+};
+export const harnessListings: readonly HarnessListing[] = specs;
+
+export function readHarnessListing(from: string, spec: HarnessListing, log?: CacheLog) {
+  return listing(from, spec.configPath, spec.environment, spec.extra, spec.reporters, spec.bound, {
+    name: spec.name,
+    log,
+  });
+}

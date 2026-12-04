@@ -7,7 +7,8 @@ import * as ts from "typescript";
 
 import { type ListedRow, rowsOfListing } from "../configurations";
 import { referencesLaneFiles } from "../reference-lane";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 /**
  * The gate of the reading list's walk (`e2e/reading-rows.ts`): every rendered
@@ -34,12 +35,6 @@ import { listing, projectArguments, retained } from "./playwright-listing";
  * one its file declares and runs. The source test is what says which rows draw the projection
  * and fails one that names no proof (`web/src/features/refs/surface-lists.test.ts`).
  */
-
-/** The project the references lane runs the reading specs in (the `references)` arm of
- *  `.github/scripts/dispatch-browser-shard-suite.sh`), and the file filter that names those specs
- *  and no other: Playwright matches it against each spec's path, where `inbox-reading-pane.e2e.ts`
- *  holds `reading-` but not `e2e/reading-`. */
-const READING_LISTING_ARGUMENTS = [...projectArguments(["chromium"]), "e2e/reading-"];
 
 /** What a driver drives: the id its title starts with, before the colon - a row's surface, or a
  *  surface, a `/` and one of its arms (`DispatchReadingArm`). A row of a reading spec whose title
@@ -85,8 +80,8 @@ function driversOf(rows: readonly ListedRow[]): Driver[] {
 // rather than in the first test that awaits it, and its rejection waits for that test rather
 // than being reported as unhandled before it runs (`retained`).
 const drivers = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, READING_LISTING_ARGUMENTS).then(
-    (report) => driversOf(rowsOfListing(report))
+  readHarnessListing(import.meta.url, listings.reading).then((report) =>
+    driversOf(rowsOfListing(report))
   )
 );
 

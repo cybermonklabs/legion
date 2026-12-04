@@ -17,60 +17,22 @@ import {
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
 import doubledConfig, { doubledProject, doubledSpec } from "./fixtures/doubled-project.config";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 // This file reads e2e/playwright.config.ts for its projects' `use` and starts nothing. Importing
 // it costs nothing but the read: the config starts no server of its own and refuses no run for
 // the harness's sake - `globalSetup` starts the stacks, and nothing here runs it
 // (e2e/global-setup.ts).
 
-// The process count reaches the listings below: that is what chooses the project list (the
-// config's `projects:`, e2e/playwright.config.ts), and the configurations below are read from
-// the config this process imported with the same environment. Nothing else of this shell's
-// environment reaches them.
-const ambientProcessCount: Record<string, string> =
-  process.env.DISPATCH_E2E_PROCESSES === undefined
-    ? {}
-    : { DISPATCH_E2E_PROCESSES: process.env.DISPATCH_E2E_PROCESSES };
-
-// The three listings are read-only subprocesses, so they start here rather than in their tests:
-// the second and third collect while the first does, which is most of this file's cost on a
-// two-core runner.
-//
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds no row of theirs, so without this one the accounting below would read the suite with
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts` and
-// `answer-parties.bus.e2e.ts` missing: the 51 rows this head's wall-clock listing holds, and the
-// bus project's. One listing for both lists rather than one each, since a listing of the full
-// config is a `node` of 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
-//
-// It is taken only where the run has one Dispatch process, because the ambient count reaches
-// these listings and two-process mode declares one project, the multiprocess one: measured at
-// this head, `--project=chromium-alone --project=firefox-alone --project=webkit-alone
-// --project=chromium-bus --list` under DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s)
-// "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not found. Available
-// projects: "chromium"`. Each test that reads it holds in that mode without it: the one project
-// that mode declares owns rows of the real listing, it declares no wall-clock or bus project to
-// hold to its settings, and the real listing holds no row of a bus file.
-const realListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", ambientProcessCount)
-);
-const doubledListing = retained(
-  listing(import.meta.url, "e2e/__tests__/fixtures/doubled-project.config.ts", ambientProcessCount)
-);
+const realListing = retained(readHarnessListing(import.meta.url, listings.configurationDefault));
+const doubledListing = retained(readHarnessListing(import.meta.url, listings.configurationDoubled));
+// The default selection omits the wall-clock and bus projects. In two-process mode
+// those projects are not declared at all, so there is no second selection to read.
 const outOfDefaultListing =
-  harnessProcessCount === 1
-    ? retained(
-        listing(
-          import.meta.url,
-          "e2e/playwright.config.ts",
-          ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
-        )
-      )
-    : undefined;
+  listings.configurationClockAndBus === undefined
+    ? undefined
+    : retained(readHarnessListing(import.meta.url, listings.configurationClockAndBus));
 
 /** The configuration each row runs in. A project the map holds no key for gets a configuration of
  *  its own, so its rows are never read as repeats of another project's; the assertion on

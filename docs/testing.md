@@ -655,12 +655,18 @@ under `packages/dispatch`, and each command runs there.
   seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
   that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
 
-- Harness calls to `playwright test --list` share successful JSON listings across files,
-  processes and reruns in `packages/dispatch/node_modules/.cache/dispatch-listings`. The key
-  includes the config path, arguments, extra reporters, child environment, Bun and Playwright
-  versions, and the paths and contents of the listing's suite, source and manifest inputs.
-  Any changed input misses on the next run. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to run
-  Playwright directly without reading or writing the listing cache.
+- Before Bun starts its workers, `bun run test:harness` fills the Playwright listing cache
+  for the named test files, or for the whole listing table if given no file or a directory.
+  It first runs one listing alone to fill Playwright's transform cache, then runs at most two
+  at a time. Each has its own subprocess bound. If any fails, the command names it and runs
+  no tests. All test arguments still go to Bun, including the repeat lane's seed and reruns.
+- The harness shares successful JSON listings across files, processes and reruns in
+  `packages/dispatch/node_modules/.cache/dispatch-listings`. The key includes the config path,
+  arguments, extra reporters, child environment, Bun and Playwright versions, and the paths
+  and contents of the listing's suite, source and manifest inputs. Any changed input misses.
+  A wait for another process's key ends with an error if the owner fails to publish the entry;
+  it does not start another listing. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and
+  have the rows run Playwright without reading or writing the listing cache.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and

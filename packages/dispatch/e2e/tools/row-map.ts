@@ -37,13 +37,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listing, projectArguments } from "../__tests__/playwright-listing";
-import {
-  busProjectNames,
-  clockProjectNames,
-  rowsOfListing,
-  stubProjectNames,
-} from "../configurations";
+import { listings, readHarnessListing } from "../__tests__/harness-listings";
+import { rowsOfListing, stubProjectNames } from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import { realStackReasons } from "../stub/real-stack-reasons";
 import {
@@ -104,13 +99,8 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // when those two were the whole of the set. Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
-  listing(import.meta.url, "e2e/playwright.config.ts", {}),
-  listing(
-    import.meta.url,
-    "e2e/playwright.config.ts",
-    {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
-  ),
+  readHarnessListing(import.meta.url, listings.default),
+  readHarnessListing(import.meta.url, listings.clockAndBus),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));

@@ -30,26 +30,17 @@ import {
 import { rowKey } from "../leg-rows";
 import config from "../playwright.config";
 import { laneArm, laneProjects, laneValue } from "../reference-lane";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { fullArm, fullProjects, listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 /** The pull-request lane and the full lane list the same config side by side. */
-const lane = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, [
-    ...projectArguments(pullRequestLaneProjects),
-    "--grep",
-    tagged("pr").source,
-  ])
-);
+const lane = retained(readHarnessListing(import.meta.url, listings.pullRequest));
 
 // Hold both arms to the selections compared below, not a second list that can miss a script change.
-const fullArm = laneArm("full");
 const pullRequestArm = laneArm("pull-request");
 const pullRequestProjects = laneProjects(pullRequestArm);
 const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
-const fullProjects = laneProjects(fullArm);
-const fullSelection = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
-);
+const fullSelection = retained(readHarnessListing(import.meta.url, listings.full));
 
 test("the full lane includes every row of the pull-request lane it replaces", async () => {
   expect(fullProjects.length).toBeGreaterThan(0);

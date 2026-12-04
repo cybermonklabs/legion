@@ -5,28 +5,19 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowsOfListing, titleSeparator } from "../configurations";
 import { legRowFaults, rowKey } from "../leg-rows";
 import type { Row } from "../shard-split";
+import { fixtureSelection, readHarnessListing } from "./harness-listings";
 import { listing } from "./playwright-listing";
 
 const scratch = temporaryDirectories("row-keys");
 
 test("a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread", async () => {
-  const config = "e2e/__tests__/fixtures/shard-groups.config.ts";
-  const legs = 6;
-  const whole = rowsOfListing(
-    await listing(import.meta.url, config, {}, [], [], "fixturePlaywright")
-  );
-  const reports = await Promise.all(
-    Array.from({ length: legs }, (_, index) =>
-      listing(
-        import.meta.url,
-        config,
-        {},
-        [`--shard=${index + 1}/${legs}`],
-        ["./e2e/shard-reporter.ts"],
-        "fixturePlaywright"
-      )
+  const legs = fixtureSelection.shards.length;
+  const [wholeReport, ...reports] = await Promise.all(
+    [fixtureSelection.whole, ...fixtureSelection.shards].map((spec) =>
+      readHarnessListing(import.meta.url, spec)
     )
   );
+  const whole = rowsOfListing(wholeReport);
   const legRows = reports.map((report) => rowsOfListing(report));
   const selection = whole.map(rowKey);
   expect(whole).toHaveLength(44);
@@ -75,7 +66,8 @@ test("the reporter keys each row as the listing does, inside a describe with no 
     { ROW_KEYS_OUTPUT: keys },
     [],
     ["./e2e/__tests__/fixtures/row-keys.reporter.ts"],
-    "fixturePlaywright"
+    "fixturePlaywright",
+    { cache: false }
   );
   const listedRows = rowsOfListing(listed);
   expect(listedRows.map((row) => row.title)).toEqual([

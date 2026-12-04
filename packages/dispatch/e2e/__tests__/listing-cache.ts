@@ -1,6 +1,8 @@
+/** Successful Playwright listings, shared by content key within and across Bun processes.
+ * Each key has one producer. A caller that finds a live owner waits for its entry, never
+ * starts another producer if that owner fails, and never waits for a different key. */
 import { createHash, randomUUID } from "node:crypto";
 import {
-  existsSync,
   linkSync,
   mkdirSync,
   readdirSync,
@@ -9,6 +11,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  type Stats,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -169,11 +172,12 @@ export function listingKey(
 let realInputDigest: Promise<string> | undefined;
 const flights = new Map<string, { promise: Promise<Listing>; complete: boolean }>();
 const entryName = /^[a-f0-9]{64}\.json$/;
-const retiredLockName = /^(?:[a-f0-9]{64}|warm)\.lock\.[\d.]+\.stale$/;
+const retiredLockName = /^[a-f0-9]{64}\.lock\.[\d.]+\.stale$/;
 const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 const pidPublicationGraceMs = 2000;
 
-type CacheStatus = "made" | "hit" | "waited" | "bypassed";
+export type CacheStatus = "made" | "hit" | "waited" | "bypassed";
+export type CacheLog = (state: CacheStatus, elapsedMs: number) => void;
 
 type CacheOptions = ListingInputs & {
   from: string;
@@ -183,6 +187,8 @@ type CacheOptions = ListingInputs & {
   roots?: InputRoots;
   bypass?: boolean;
   waitBoundMs?: number;
+  log?: CacheLog;
+  name?: string;
 };
 
 function readEntry(path: string): Listing | undefined {
@@ -270,11 +276,16 @@ function pidIsDead(pid: number): boolean {
   }
 }
 
-function vacantLock(path: string, rememberOwner: (pid: number | undefined) => void): boolean {
-  const dir = statSync(path, { throwIfNoEntry: false });
-  if (dir === undefined) return true;
-  const pid = lockPid(path);
-  rememberOwner(pid);
+function sameLock(one: Stats, other: Stats | undefined): boolean {
+  return (
+    other !== undefined &&
+    one.dev === other.dev &&
+    one.ino === other.ino &&
+    one.birthtimeMs === other.birthtimeMs
+  );
+}
+
+function retireStaleLock(path: string, dir: Stats, pid: number | undefined): boolean {
   if (pid === undefined) {
     if (Date.now() - dir.mtimeMs <= pidPublicationGraceMs) return false;
     try {
@@ -287,15 +298,7 @@ function vacantLock(path: string, rememberOwner: (pid: number | undefined) => vo
     }
   }
   if (!pidIsDead(pid)) return false;
-  const current = statSync(path, { throwIfNoEntry: false });
-  if (current === undefined) return true;
-  if (
-    dir.dev !== current.dev ||
-    dir.ino !== current.ino ||
-    dir.birthtimeMs !== current.birthtimeMs
-  ) {
-    return false;
-  }
+  if (!sameLock(dir, statSync(path, { throwIfNoEntry: false }))) return false;
   // Keep the retired, nonempty directory at a name unique to this generation. If two waiters
   // saw the same dead owner, only one rename can succeed; the second cannot move its successor.
   const retired = `${path}.${dir.dev}.${dir.ino}.${dir.birthtimeMs}.stale`;
@@ -309,10 +312,18 @@ function vacantLock(path: string, rememberOwner: (pid: number | undefined) => vo
   }
 }
 
-function waitError(options: CacheOptions, path: string, pid: number | undefined): Error {
+function waitError(
+  options: CacheOptions,
+  path: string,
+  pid: number | undefined,
+  timedOut: boolean
+): Error {
+  const spec = options.name ?? [options.configPath, ...options.extra].join(" ");
+  const problem = timedOut
+    ? `waited ${options.waitBoundMs ?? bounds[options.bound]} ms for ${path}`
+    : `found no entry from ${path}`;
   return new Error(
-    `listing ${[options.configPath, ...options.extra].join(" ")} from ${options.from} waited ` +
-      `${options.waitBoundMs ?? bounds[options.bound]} ms for ${path} (owner PID ${pid ?? "unknown"})`
+    `listing ${spec} from ${options.from} ${problem} (owner PID ${pid ?? "unknown"})`
   );
 }
 
@@ -325,57 +336,46 @@ async function diskListing(
   status: (state: CacheStatus) => void
 ): Promise<Listing> {
   const lock = join(cacheDir, `${key}.lock`);
-  const warm = join(cacheDir, "warm.lock");
-  const hasListings = () => readdirSync(cacheDir).some((name) => entryName.test(name));
-  const wait = async (path: string, ready: () => boolean) => {
-    status("waited");
-    if (performance.now() >= deadline) throw waitError(options, path, lockPid(path));
-    let owner: number | undefined;
-    const ended = await pollUntil(
-      () =>
-        ready() ||
-        vacantLock(path, (pid) => {
-          owner = pid;
-        }),
-      25,
-      { deadline }
-    );
-    if (!ended) throw waitError(options, path, owner);
-  };
-
   const hit = readEntry(entry);
   if (hit !== undefined) return hit;
   mkdirSync(cacheDir, { recursive: true });
-  while (true) {
-    const hit = readEntry(entry);
-    if (hit !== undefined) return hit;
-    if (tryLock(lock)) break;
-    await wait(lock, () => existsSync(entry));
+  if (!tryLock(lock)) {
+    const ownerLock = statSync(lock, { throwIfNoEntry: false });
+    let owner = lockPid(lock);
+    // Reclaim only a lock already stale on arrival. After waiting, there is no second
+    // subprocess budget: the owner must publish this entry or the waiter fails.
+    if (!(ownerLock && retireStaleLock(lock, ownerLock, owner) && tryLock(lock))) {
+      status("waited");
+      let answer: Listing | undefined;
+      const ended = await pollUntil(
+        () => {
+          answer = readEntry(entry);
+          if (answer !== undefined) return true;
+          if (!ownerLock || !sameLock(ownerLock, statSync(lock, { throwIfNoEntry: false }))) {
+            return true;
+          }
+          owner ??= lockPid(lock);
+          return owner !== undefined && pidIsDead(owner);
+        },
+        25,
+        { deadline }
+      );
+      const published = answer ?? (ended ? readEntry(entry) : undefined);
+      if (published !== undefined) return published;
+      throw waitError(options, lock, owner, !ended);
+    }
   }
-  let ownsWarm = false;
+
   try {
     // The previous owner may have committed between our read and mkdir.
     const hit = readEntry(entry);
     if (hit !== undefined) return hit;
-    // Concurrent cold listings each pay the full Babel transform (~20.8 s vs ~4.4 s warm).
-    // Let one make the first entry, then let different keys run in parallel.
-    while (!hasListings()) {
-      if (tryLock(warm)) {
-        ownsWarm = true;
-        break;
-      }
-      await wait(warm, hasListings);
-    }
     status("made");
     const result = await options.run();
     writeEntry(cacheDir, key, entry, result);
     return result;
   } finally {
-    try {
-      if (ownsWarm) releaseLock(warm);
-    } finally {
-      releaseLock(lock);
-    }
+    releaseLock(lock);
   }
 }
 
@@ -386,6 +386,7 @@ export async function cachedListing(options: CacheOptions): Promise<Listing> {
   let state: CacheStatus = bypass ? "bypassed" : "hit";
   let key = "-";
   try {
+    if (bypass) return await options.run();
     let digest: string;
     if (options.roots === undefined) {
       realInputDigest ??= Promise.resolve().then(() => computeInputDigest(realRoots));
@@ -394,7 +395,6 @@ export async function cachedListing(options: CacheOptions): Promise<Listing> {
       digest = computeInputDigest(options.roots);
     }
     key = listingKey(options, digest);
-    if (bypass) return await options.run();
 
     const deadline = started + (options.waitBoundMs ?? bounds[options.bound]);
     const entry = join(cacheDir, `${key}.json`);
@@ -404,7 +404,7 @@ export async function cachedListing(options: CacheOptions): Promise<Listing> {
       state = "waited";
       const result = await beforeDeadline(existing.promise, deadline);
       if (result === pastDeadline)
-        throw waitError(options, join(cacheDir, `${key}.lock`), process.pid);
+        throw waitError(options, join(cacheDir, `${key}.lock`), process.pid, true);
       return result;
     }
     const flight = {
@@ -424,8 +424,11 @@ export async function cachedListing(options: CacheOptions): Promise<Listing> {
     }
   } finally {
     const elapsed = Math.round(performance.now() - started);
-    process.stderr.write(
-      `listing cache: ${state} ${key.slice(0, 12)} | ${options.from} | ${elapsed} ms\n`
-    );
+    if (options.log) options.log(state, elapsed);
+    else {
+      process.stderr.write(
+        `listing cache: ${state} ${key.slice(0, 12)} | ${options.from} | ${elapsed} ms\n`
+      );
+    }
   }
 }

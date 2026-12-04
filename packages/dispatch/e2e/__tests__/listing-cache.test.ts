@@ -73,10 +73,11 @@ test("two concurrent callers share one producer and a later caller hits the cach
   expect(JSON.parse(readFileSync(join(options.cacheDir, `${key}.json`), "utf8"))).toEqual(listing);
 });
 
-test("different keys each run once, with the second waiting for the cold cache to warm", async () => {
+test("different keys each run once without waiting for the other entry", async () => {
   const options = setup();
   const firstEntry = join(options.cacheDir, `${keyFor(options)}.json`);
   const calls: string[] = [];
+  let firstWasPending = false;
   const result = Promise.withResolvers<Listing>();
   const first = cachedListing({
     ...options,
@@ -90,13 +91,14 @@ test("different keys each run once, with the second waiting for the cold cache t
     extra: ["--project=webkit"],
     run: async () => {
       calls.push("second");
-      expect(existsSync(firstEntry)).toBe(true);
+      firstWasPending = !existsSync(firstEntry);
       return otherListing;
     },
   });
   result.resolve(listing);
   expect(await Promise.all([first, second])).toEqual([listing, otherListing]);
   expect(calls).toEqual(["first", "second"]);
+  expect(firstWasPending).toBe(true);
   expect(readdirSync(options.cacheDir).filter((name) => name.endsWith(".json"))).toHaveLength(2);
 });
 
@@ -165,29 +167,36 @@ test("a producer failure leaves no entry or lock and the next caller tries again
   expect(await cachedListing({ ...options, run: async () => listing })).toEqual(listing);
 });
 
-test("a dead owner and an abandoned empty gate do not block a new listing", async () => {
-  const options = setup();
-  const lock = join(options.cacheDir, `${keyFor(options)}.lock`);
-  put(join(lock, "pid"), String(deadPid));
-  const warmLock = join(options.cacheDir, "warm.lock");
-  mkdirSync(warmLock);
-  const old = new Date(Date.now() - 3000);
-  utimesSync(warmLock, old, old);
-  expect(await cachedListing({ ...options, run: async () => listing })).toEqual(listing);
-  expect(existsSync(lock)).toBe(false);
-  expect(existsSync(warmLock)).toBe(false);
-});
+test.each(["dead owner", "abandoned empty lock"])(
+  "a %s can be reclaimed without waiting",
+  async (kind) => {
+    const options = setup();
+    const lock = join(options.cacheDir, `${keyFor(options)}.lock`);
+    if (kind === "dead owner") {
+      put(join(lock, "pid"), String(deadPid));
+    } else {
+      mkdirSync(lock, { recursive: true });
+      const old = new Date(Date.now() - 3000);
+      utimesSync(lock, old, old);
+    }
+    expect(await cachedListing({ ...options, run: async () => listing })).toEqual(listing);
+    expect(existsSync(lock)).toBe(false);
+  }
+);
 
-test("a separate process waiting on the same key does not start its own producer", async () => {
-  const options = setup();
-  const ready = join(options.roots.repository, "producer-ready");
-  const release = join(options.roots.repository, "release-producer");
-  const modulePath = fileURLToPath(new URL("./listing-cache.ts", import.meta.url));
-  const pollerPath = fileURLToPath(new URL("./bounded-subprocess.ts", import.meta.url));
-  const producer = join(options.roots.repository, "producer.ts");
-  writeFileSync(
-    producer,
-    `
+test.each(["published", "failed", "died"] as const)(
+  "a separate process waiting on the same key never starts a second producer (%s)",
+  async (outcome) => {
+    const options = setup();
+    const ready = join(options.roots.repository, "producer-ready");
+    const release = join(options.roots.repository, "release-producer");
+    const modulePath = fileURLToPath(new URL("./listing-cache.ts", import.meta.url));
+    const pollerPath = fileURLToPath(new URL("./bounded-subprocess.ts", import.meta.url));
+    const producer = join(options.roots.repository, "producer.ts");
+    const lock = join(options.cacheDir, `${keyFor(options)}.lock`);
+    writeFileSync(
+      producer,
+      `
       import { cachedListing } from ${JSON.stringify(modulePath)};
       import { eventually } from ${JSON.stringify(pollerPath)};
       import { existsSync, writeFileSync } from "node:fs";
@@ -196,34 +205,45 @@ test("a separate process waiting on the same key does not start its own producer
         run: async () => {
           writeFileSync(${JSON.stringify(ready)}, "ready");
           await eventually("the parent releases the producer", () => existsSync(${JSON.stringify(release)}), "harnessChild");
+          ${outcome === "failed" ? 'throw new Error("planted listing failure");' : ""}
+          ${outcome === "died" ? "process.exit(23);" : ""}
           return ${JSON.stringify(listing)};
         },
       });
   `
-  );
-  const child = retained(
-    runBounded({
-      argv: [process.execPath, producer],
-      bound: "harnessChild",
-      from: import.meta.url,
-    })
-  );
-  try {
-    expect(await whether(() => existsSync(ready), "harnessChild")).toBe(true);
-    const waiting = cachedListing({
-      ...options,
-      run: async () => {
-        throw new Error("the waiter started a second producer");
-      },
-    });
-    writeFileSync(release, "released");
-    expect(await waiting).toEqual(listing);
-  } finally {
-    writeFileSync(release, "released");
-    const { code, stderr } = await child;
-    expect(code, stderr).toBe(0);
+    );
+    const child = retained(
+      runBounded({
+        argv: [process.execPath, producer],
+        bound: "harnessChild",
+        from: import.meta.url,
+      })
+    );
+    try {
+      expect(await whether(() => existsSync(ready), "harnessChild")).toBe(true);
+      const owner = readFileSync(join(lock, "pid"), "utf8");
+      const waiting = cachedListing({
+        ...options,
+        name: "waiter-control",
+        run: async () => {
+          throw new Error("the waiter started a second producer");
+        },
+      });
+      writeFileSync(release, "released");
+      if (outcome === "published") {
+        expect(await waiting).toEqual(listing);
+      } else {
+        await expect(waiting).rejects.toThrow(
+          `listing waiter-control from ${options.from} found no entry from ${lock} (owner PID ${owner})`
+        );
+      }
+    } finally {
+      writeFileSync(release, "released");
+      const { code, stderr } = await child;
+      expect(code, stderr).toBe({ published: 0, failed: 1, died: 23 }[outcome]);
+    }
   }
-});
+);
 
 test("the environment bypass ignores a disk entry and calls the producer every time", async () => {
   const options = setup();

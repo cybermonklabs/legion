@@ -420,11 +420,15 @@ The rules a row follows:
   (`e2e/__tests__/bounded-subprocess.ts`). Rows and hooks that stay in `test:harness` inherit its
   60 s guard and set no guard of their own. Their sequential waits total less than 55 s, with
   concurrent waits counted at their largest bound. Driver and repeat rows still use `rowLimit(...)`.
-- The harness shares successful `playwright test --list` JSON in
-  `packages/dispatch/node_modules/.cache/dispatch-listings`. The key covers the config path,
-  arguments, extra reporters, child environment, Bun and Playwright versions, and the paths
-  and contents of the suite, source and manifest inputs. Changing any input misses on the
-  next run. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to list through Playwright directly.
+- `bun run test:harness` warms the listings in `e2e/__tests__/harness-listings.ts` before
+  Bun starts the rows. Name test files to warm just their listings; no file or a directory
+  warms the whole table. At most two listings run at once, each under its own bound. If a
+  listing fails, the warm step names it and no rows run.
+- Successful `playwright test --list` JSON is shared in `node_modules/.cache/dispatch-listings`.
+  The key covers the config path, arguments, extra reporters, child environment, Bun and
+  Playwright versions, and the paths and contents of the suite, source and manifest inputs.
+  A waiter whose key owner fails to publish the entry fails instead of retrying the listing.
+  `DISPATCH_E2E_NO_LISTING_CACHE=1` skips warming and runs Playwright directly in the rows.
 - A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 - A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line

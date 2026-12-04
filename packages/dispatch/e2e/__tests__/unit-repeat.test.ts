@@ -1533,6 +1533,8 @@ driverRow(
     for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts"]) {
       copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(tools, name));
     }
+    // This package has just a planted Bun row and no Playwright listings to warm.
+    await Bun.write(join(tools, "warm-listings.ts"), "process.exit(0);\n");
     const { scripts } = JSON.parse(
       readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")
     ) as { scripts: Record<string, string> };
