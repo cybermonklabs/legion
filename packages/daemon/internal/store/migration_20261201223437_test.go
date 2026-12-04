@@ -298,18 +298,25 @@ func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	}
 }
 
+// doneByChecksRow is the insert of one outbox row of kind on issue, due now, that carries payload.
+func doneByChecksRow(kind, issue, payload string) string {
+	return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)
+}
+
 // seedTheWait is a store migrated to this release, holding what block A acts on for project: a
 // root in verifying at generation 3 whose tree's generation is 2, since a next change raised its
 // own, with an open defect and a withdrawn one, a child at work, the outbox rows of the kinds and
 // fields the release before cannot decode, and a suspension, a release and a workspace check of the
-// child that name the tree's generation 2.
+// child that name the tree's generation 2. Its notices are one of each kind of the close on checks
+// this release writes, in each outbox kind that carries it: the architect's notice of each,
+// next-change-count's controller notice too, and closed-check-failed, the controller's alone. It
+// queues no branch-refused notice, which the way back of 20261202160500_branch_refusals deletes
+// before block A runs in these tests (TestTheWayBackOfDoneByChecks queues one after it).
 func seedTheWait(t *testing.T, store *Store, project string) {
 	t.Helper()
 	root, child := project+"-1", project+"-2"
-	row := func(kind, issue, payload string) string {
-		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)
-	}
+	row := doneByChecksRow
 	notice := func(kind, noticeKind string) string {
 		return row(kind, root, fmt.Sprintf(`{"kind": "%s"}`, noticeKind))
 	}
@@ -323,6 +330,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 		row("close_read", root, `{"generation": 3}`),
 		row("close_wait_publish", root, `{"generation": 3}`),
 		notice("notice", "close-waits"),
+		notice("notice", "check-failed"),
+		notice("notice", "check-unknown"),
+		notice("notice", "defect-reported"),
+		notice("notice", "next-change"),
+		notice("notice", "close-wait-no-result"),
+		notice("notice", "close-wait-standing"),
+		notice("notice", "checks-unapproved"),
+		notice("notice", "next-change-count"),
+		notice("controller_notice", "next-change-count"),
+		notice("notice", "next-change-workspace"),
 		notice("controller_notice", "closed-check-failed"),
 		notice("notice", "worker-died"),
 		row("issue_branch", root, `{"generation": 3, "from": {"base": "main", "mergedHead": "`+strings.Repeat("c", 40)+`"}}`),
@@ -353,8 +370,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // with project_controller_publish among its kinds. A difference shows what the block leaves of
 // this migration or what it takes from the earlier store.
 //
+// Block A also deletes each branch-refused notice, which this release writes and the release before
+// does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
+// to a release that holds that migration does not run that way back. So the test queues a
+// branch-refused notice and controller notice after that way back ran, and block A deletes both.
+//
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
-// then holds that column, which the store it is compared with lacks.
+// then holds that column, which the store it is compared with lacks. Block A without
+// branch-refused among its notice kinds leaves the two branch-refused rows, and the test fails at
+// the outbox after block A.
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -378,6 +402,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}
+	execAll(t, store,
+		doneByChecksRow("notice", "ACME-1", `{"kind": "branch-refused", "role": "architect", "reason": "GitHub refused the move of legion/ACME-1"}`),
+		doneByChecksRow("controller_notice", "ACME-1", `{"kind": "branch-refused", "reason": "GitHub refused the move of legion/ACME-1"}`),
+	)
 
 	notices, err := conn.run(t, blockA, "ACME")
 	if err != nil {

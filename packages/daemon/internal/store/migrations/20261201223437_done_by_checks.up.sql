@@ -70,11 +70,14 @@
 -- issue whose checks still do not pass to todo, which starts one next change of it. It deletes the
 -- rows of the project that the release before cannot decode, since it decodes a row strictly and
 -- fails such a row at every attempt: the close_read and close_wait_publish rows, the notices and
--- controller notices of the kinds this release adds, the issue_branch rows whose payload holds
--- from, and the supervise rows whose payload holds startAt. An issue's close-wait.md stays in
--- Dispatch as its last version left it. Each statement that names a table or a column this
--- migration adds runs only where it still exists, so block A run again, or after block B, prints
--- nothing it cannot read and deletes that project's rows.
+-- controller notices of the twelve kinds this release writes and the release before does not
+-- decode, the issue_branch rows whose payload holds from, and the supervise rows whose payload
+-- holds startAt. branch-refused is one of the twelve: the way back of
+-- 20261202160500_branch_refusals deletes those notices too, but a rollback to a release that
+-- holds that migration does not run that way back. An issue's close-wait.md stays in Dispatch as
+-- its last version left it. Each statement that names a table or a column this migration adds
+-- runs only where it still exists, so block A run again, or after block B, prints nothing it
+-- cannot read and deletes that project's rows.
 --
 -- Block B refuses, and changes nothing, while any issue stands in verifying. Then it drops the two
 -- tables and the new columns, puts back outbox_kind_check and issues_phase_check without the new
@@ -112,7 +115,7 @@
 -- end $$;
 -- update issues set phase = 'merging', status = 'retro' where phase = 'verifying' and split_part(key, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind in ('close_read', 'close_wait_publish') and split_part(issue, '-', 1) = '<PROJECT>';
--- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('close-waits', 'check-failed', 'check-unknown', 'defect-reported', 'next-change', 'close-wait-no-result', 'close-wait-standing', 'checks-unapproved', 'next-change-count', 'next-change-workspace', 'closed-check-failed') and split_part(issue, '-', 1) = '<PROJECT>';
+-- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('close-waits', 'check-failed', 'check-unknown', 'defect-reported', 'next-change', 'close-wait-no-result', 'close-wait-standing', 'checks-unapproved', 'next-change-count', 'next-change-workspace', 'closed-check-failed', 'branch-refused') and split_part(issue, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind = 'issue_branch' and payload ? 'from' and split_part(issue, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind = 'supervise' and payload ? 'startAt' and split_part(issue, '-', 1) = '<PROJECT>';
 -- commit;
