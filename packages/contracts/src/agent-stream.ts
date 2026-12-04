@@ -349,10 +349,12 @@ export interface AgentStreamHistoryPage {
   readonly earlier?: string;
 }
 
-/** Cuts `text` to `limit` characters, marking it when it had to. */
+/** Cuts `text` to at most `limit` UTF-16 code units before adding a truncation marker. */
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
+  // Omit the whole surrogate pair if it starts at the last allowed code unit.
+  const end = (text.codePointAt(limit - 1) ?? 0) >= 0x10000 ? limit - 1 : limit;
+  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
 /**
