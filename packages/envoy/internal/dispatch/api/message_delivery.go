@@ -949,9 +949,11 @@ func (s *server) deliverMessageResuming(
 				}
 				// The row changed while the publish was in flight. Read it under the receipt's
 				// owner lock, without attempting to settle it using the publish result.
-				owner := messageEvent(message, "message.delivery", actor,
-					model.MessageDeliveryEventPayload{Target: messageTarget(message.Target)})
-				return s.settleMessageDelivery(ctx, message, actor, pending, owner, nil, nil)
+				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
+					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
+					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
+				}, pending.resolved.title)
+				return s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
 			}
 		}
 	}
