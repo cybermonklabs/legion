@@ -1538,11 +1538,15 @@ test.each([
     const origin = screen.getByRole("button", { name: "Elsewhere" });
     act(() => origin.focus());
     act(() => writes.resume("alice"));
+    if (missingFile) {
+      // Let the async kept-files lookup finish before checking the slot, so a build that drops
+      // missing-file uploads removes it before this assertion runs.
+      await act(async () => {
+        await files.get(key);
+      });
+    }
     expect(sessionStorage.getItem(slot)).toBe(bytes);
-    await act(async () => {
-      await until("the unreadable entry to be taken up", () => writes.unreadable().length === 1);
-    });
-    const indicator = screen.getByRole("region", { name: "Pending changes" });
+    const indicator = await screen.findByRole("region", { name: "Pending changes" });
     const panel = within(indicator);
     const row = panel.getByRole("listitem");
     expect(row).toHaveTextContent(
