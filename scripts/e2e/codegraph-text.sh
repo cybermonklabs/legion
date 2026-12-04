@@ -9,8 +9,9 @@
 # an installed @bopstack/pi-codegraph directory, and with --installed the worker image's own
 # installed plugin tree under /opt/omp-plugins and its deployed legion profile under
 # /home/legion/.omp/profiles/legion, which no GitHub-hosted runner carries.
-# TMPDIR must be set to an absolute directory other than /tmp. --keep keeps and prints the scratch
-# directory, including requests.json. Exit 0 on a pass, 1 on a failed setup or check, 2 on bad arguments.
+# TMPDIR must be set to an absolute directory outside /tmp, HOME, this repository checkout and
+# LEGION_WORKSPACE. --keep keeps and prints the scratch directory, including requests.json. Exit 0
+# on a pass, 1 on a failed setup or check, 2 on bad arguments.
 #
 # Usage: bash scripts/e2e/codegraph-text.sh (--tree <dir> | --installed) [--keep]
 set -euo pipefail

@@ -28,6 +28,8 @@ import {
   messageStream,
   type Request,
   serveStandin,
+  STANDIN_MODEL_ROLES,
+  standinModelsYml,
   systemText,
   type ToolResult,
   toolResultsIn,
@@ -457,37 +459,10 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     await copyFile(deployedConfig, join(agent, "config.yml"));
     configFiles = [deployedConfig, ...configFiles];
   }
-  // Same single-model provider shape as writeStandinProfile; keep the pod's config above intact.
-  await writeFile(
-    join(agent, "models.yml"),
-    `providers:
-  standin:
-    baseUrl: ${base}/anthropic
-    auth: apiKey
-    api: anthropic-messages
-    apiKey: standin-key
-    models:
-      - id: ${model}
-        name: Stand-in ${model}
-        reasoning: false
-        input: [text]
-        contextWindow: 200000
-        maxTokens: 8000
-        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
-`
-  );
-  const roles = new Set([
-    "default",
-    "task",
-    "deep",
-    "smol",
-    "slow",
-    "plan",
-    "commit",
-    "tiny",
-    "vision",
-    "advisor",
-  ]);
+  // The harness's single-model provider shape; keep the pod's config above intact.
+  await writeFile(join(agent, "models.yml"), standinModelsYml(base));
+  // deep-worker asks for the `deep` role, which the harness's default roles leave out.
+  const roles = new Set([...STANDIN_MODEL_ROLES, "deep"]);
   const disabled = new Set([
     "anthropic",
     "openai",
@@ -608,19 +583,33 @@ async function driveRpc(
   }
 }
 
+// The directories a run's scratch must stay outside, each as given and as its real path, so a
+// trailing slash or a symbolic link does not hide that a path is inside one.
+async function protectedRoots(): Promise<string[]> {
+  const given = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE]
+    .filter((root): root is string => Boolean(root) && isAbsolute(root as string))
+    .map((root) => resolve(root));
+  const real = await Promise.all(given.map((root) => realpath(root).catch(() => root)));
+  return [...new Set([...given, ...real])];
+}
+
+function isInside(roots: string[], path: string): boolean {
+  return roots.some((root) => {
+    const offset = relative(root, resolve(path));
+    return offset !== ".." && !offset.startsWith("../") && !isAbsolute(offset);
+  });
+}
+
 async function run(options: Options): Promise<number> {
   const binary = process.env.LEGION_OMP_PATH;
   const configuredTmp = process.env.TMPDIR;
   if (!binary || !isAbsolute(binary)) throw new Error("LEGION_OMP_PATH must be absolute");
-  const protectedRoots = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE];
+  const roots = await protectedRoots();
   const tmpDir =
     configuredTmp && isAbsolute(configuredTmp) ? await realpath(configuredTmp) : undefined;
-  if (
-    !tmpDir ||
-    protectedRoots.some((dir) => dir && (tmpDir === dir || tmpDir.startsWith(`${dir}/`)))
-  ) {
+  if (!tmpDir || isInside(roots, tmpDir)) {
     throw new Error(
-      "TMPDIR must name an absolute scratch directory outside /tmp, HOME and the workspace"
+      "TMPDIR must name an absolute scratch directory outside /tmp, HOME, the checkout and LEGION_WORKSPACE"
     );
   }
   await access(binary, constants.X_OK);
@@ -672,18 +661,11 @@ async function run(options: Options): Promise<number> {
     // Reuse the shared per-binary natives cache when it is outside the protected directories.
     // Otherwise keep the cache and its staging directory under this run's scratch root.
     const cache = process.env.XDG_CACHE_HOME;
-    const isProtected = (path: string) => {
-      return protectedRoots.some((root) => {
-        if (!root) return false;
-        const offset = relative(root, path);
-        return offset !== ".." && !offset.startsWith("../");
-      });
-    };
     if (
       !cache ||
       !isAbsolute(cache) ||
-      isProtected(cache) ||
-      isProtected(await realpath(cache).catch(() => cache))
+      isInside(roots, cache) ||
+      isInside(roots, await realpath(cache).catch(() => cache))
     ) {
       process.env.XDG_CACHE_HOME = scratch;
     }
