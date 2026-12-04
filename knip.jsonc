@@ -110,6 +110,8 @@
         "e2e/tools/leg-rows.ts",
         // e2e/__tests__/row-map.test.ts runs it as a process.
         "e2e/tools/row-map.ts",
+        // web/scripts/census/census.ts imports each file of that directory.
+        "web/scripts/census/groups/*.ts",
         // web/src/__tests__/act-warnings.test.ts runs each under bun test.
         "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.

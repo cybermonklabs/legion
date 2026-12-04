@@ -21,6 +21,7 @@
     "test:harness": "bun test --parallel=8 --timeout 60000",
     "test:repeat": "bun run build:contracts && bun e2e/tools/unit-repeat.ts",
     "dispatch:local": "bun e2e/local-instance.ts",
+    "census:structure": "bun web/scripts/census/census.ts",
     "build:contracts": "bun run --filter @legion/contracts build:dispatch",
     "e2e": "bun run build:contracts && bun run build:web && playwright test --config e2e/playwright.config.ts",
     "e2e:clock": "bun run build:contracts && bun run build:web && playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1",
