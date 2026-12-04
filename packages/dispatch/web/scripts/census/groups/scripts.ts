@@ -418,11 +418,10 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
     }
   };
   /** Each string among a directory read's arguments, from the file's directory, and each path
-   *  built there. */
+   *  built there, with no trailing `/`. */
   const addDirectories = (node: ts.Node): void => {
-    if (ts.isStringLiteralLike(node)) reads.directories.push(posix.join(dir, node.text));
-    const built = builtPath(node, dir);
-    if (built !== null) reads.directories.push(built);
+    const named = ts.isStringLiteralLike(node) ? posix.join(dir, node.text) : builtPath(node, dir);
+    if (named !== null) reads.directories.push(named.replace(/\/+$/, ""));
     ts.forEachChild(node, addDirectories);
   };
   const visit = (node: ts.Node): void => {
