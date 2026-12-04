@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -189,8 +190,16 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
 		return claimTarget{}, false
 	}
-	worker, err := s.workerToken(r.Context(), req.Issue, role)
-	if err != nil {
+	worker, err := s.workerToken(r.Context(), req.Issue, role, req.PlanTask)
+	var several *tasksOfRole
+	switch {
+	case errors.As(err, &several) && req.Claim == "":
+		s.writeFailure(w, r, http.StatusConflict, "TASK_REQUIRED", several.Error())
+		return claimTarget{}, false
+	case errors.As(err, &several):
+		// The claim the body names is the agent the request means, whichever step it works.
+		worker = ""
+	case err != nil:
 		s.logFailure("api: build the claim token of "+op.name, "issue", req.Issue, "role", req.Role, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_TOKEN_FAILED", err.Error())
 		return claimTarget{}, false
@@ -221,7 +230,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	request := r
 	if token == worker {
-		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, token)))
+		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, req.PlanTask, token)))
 	}
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }

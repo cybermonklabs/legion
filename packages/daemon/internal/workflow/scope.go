@@ -67,42 +67,28 @@ func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) >
 // for a plan of one task and a run with no plan rows.
 func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
-// claimsByTask is the one rule of whose claim works a role's step of a task of stored, the plan of
-// an issue's run (Engine.stepWorker): where the plan holds a choice of tasks, the agent the plan
-// names for that task's step (taskWorker), since the role's one phases row runs the step of
-// whichever task's entry came last and names the claim of the last completion on it, which can be
-// another task's agent; a plan of one task, and a run with no plan rows, read the claim the role's
-// phases row names (record.WorkerClaim).
-func claimsByTask(stored *record.StoredPlan) bool { return stored != nil && len(stored.Tasks) > 1 }
+// claimsByTask is record.ClaimsByTask, the one rule of whose claim works a role's step of a task of
+// stored (Engine.stepWorker): the agent the plan names for that task's step where the plan holds a
+// choice of tasks (taskWorker), the claim the role's phases row names for a plan of one task and a
+// run with no plan rows (record.WorkerClaim).
+func claimsByTask(stored *record.StoredPlan) bool { return record.ClaimsByTask(stored) }
 
 // taskWorker is the claim of the agent stored, the plan of issue's run, names for role's step of
 // the task issue is a copy of (record.Issue.ViewTask, scopeOfRow) where claims go by task
-// (claimsByTask): the name of the agent of the task's one step of role (a task names a role at one
-// step, plan.Supported), record.PlanStep.AgentName, as a token of issue's project
-// (claim.AgentToken). ok is false where the role's phases row is read instead (Engine.stepWorker):
-// a plan of one task, a run with no plan rows, a copy read for no task, an issue whose key names no
-// claim (recordsSteps), a task with no step of role - its retro and its merge among them - a step
-// of the key owner, whose agent is the owner of the issue's acceptance, and a step the plan's write
-// gave no name (record.NameAgents).
+// (record.PlanAgentClaim, as a token of issue's project). ok is false where the role's phases row is
+// read instead (Engine.stepWorker): a plan of one task, a run with no plan rows, a copy read for no
+// task, an issue whose key names no claim (recordsSteps), a task with no step of role - its retro
+// and its merge among them - a step of the key owner, whose agent is the owner of the issue's
+// acceptance, and a step the plan's write gave no name (record.NameAgents).
 func taskWorker(issue record.Issue, stored *record.StoredPlan, role claim.Role) (claim.Token, bool, error) {
 	if !claimsByTask(stored) || issue.ViewTask == "" || !recordsSteps(issue) {
-		return "", false, nil
-	}
-	steps := stored.Steps[issue.ViewTask]
-	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return claim.Role(step.Role) == role })
-	if at < 0 {
-		return "", false, nil
-	}
-	name := steps[at].AgentName()
-	if name == "" {
 		return "", false, nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", false, err
 	}
-	token, err := claim.AgentToken(project, issue.Key, name)
-	return token, err == nil, err
+	return record.PlanAgentClaim(project, issue.Key, stored, issue.ViewTask, role)
 }
 
 // taskStepWorker is the claim of the worker on role's step of task of stored, the plan of issue's
