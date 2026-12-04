@@ -1,0 +1,51 @@
+2026-12-02T21:30:29.1982093Z ##[group]Run ./base/.github/actions/install-crane
+2026-12-02T21:30:29.1982415Z env:
+2026-12-02T21:30:29.1982628Z   JOB_TIMEOUT_MINUTES: 22
+2026-12-02T21:30:29.1982898Z   http_proxy: http://127.0.0.1:36281
+2026-12-02T21:30:29.1983183Z   https_proxy: http://127.0.0.1:36281
+2026-12-02T21:30:29.1983459Z   HTTP_PROXY: http://127.0.0.1:36281
+2026-12-02T21:30:29.1983726Z   HTTPS_PROXY: http://127.0.0.1:36281
+2026-12-02T21:30:29.1983988Z   no_proxy: 
+2026-12-02T21:30:29.1984188Z   NO_PROXY: 
+2026-12-02T21:30:29.1984407Z   CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
+2026-12-02T21:30:29.1984697Z   CI_TOOLS_NPM_BASE: http://127.0.0.1:1
+2026-12-02T21:30:29.1984963Z ##[endgroup]
+2026-12-02T21:30:29.1988685Z ##[start-action display=Install crane;id=base-crane.__run]
+2026-12-02T21:30:29.2006382Z ##[group]Run set -euo pipefail
+2026-12-02T21:30:29.2006692Z [36;1mset -euo pipefail[0m
+2026-12-02T21:30:29.2007379Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-02T21:30:29.2007762Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-02T21:30:29.2008078Z [36;1mmachine=$(uname -m)[0m
+2026-12-02T21:30:29.2008324Z [36;1mcase "$machine" in[0m
+2026-12-02T21:30:29.2008567Z [36;1m  x86_64) row=crane ;;[0m
+2026-12-02T21:30:29.2008840Z [36;1m  aarch64 | arm64) row=crane-aarch64 ;;[0m
+2026-12-02T21:30:29.2009125Z [36;1m  *)[0m
+2026-12-02T21:30:29.2009543Z [36;1m    echo "::error::install-crane: .github/ci-tools.yaml holds no crane row for a $machine runner" >&2[0m
+2026-12-02T21:30:29.2010041Z [36;1m    exit 1[0m
+2026-12-02T21:30:29.2010248Z [36;1m    ;;[0m
+2026-12-02T21:30:29.2010441Z [36;1mesac[0m
+2026-12-02T21:30:29.2010753Z [36;1mtarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"[0m
+2026-12-02T21:30:29.2011151Z [36;1mci_tools_fetch "$row" "$tarball"[0m
+2026-12-02T21:30:29.2011438Z [36;1mmkdir -p "$RUNNER_TEMP/crane"[0m
+2026-12-02T21:30:29.2011760Z [36;1mtar -xzf "$tarball" -C "$RUNNER_TEMP/crane" crane[0m
+2026-12-02T21:30:29.2012105Z [36;1mecho "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"[0m
+2026-12-02T21:30:29.2040225Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-02T21:30:29.2040582Z env:
+2026-12-02T21:30:29.2040793Z   JOB_TIMEOUT_MINUTES: 22
+2026-12-02T21:30:29.2041057Z   http_proxy: http://127.0.0.1:36281
+2026-12-02T21:30:29.2041349Z   https_proxy: http://127.0.0.1:36281
+2026-12-02T21:30:29.2041617Z   HTTP_PROXY: http://127.0.0.1:36281
+2026-12-02T21:30:29.2041883Z   HTTPS_PROXY: http://127.0.0.1:36281
+2026-12-02T21:30:29.2042119Z   no_proxy: 
+2026-12-02T21:30:29.2042306Z   NO_PROXY: 
+2026-12-02T21:30:29.2042507Z   CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
+2026-12-02T21:30:29.2042775Z   CI_TOOLS_NPM_BASE: http://127.0.0.1:1
+2026-12-02T21:30:29.2043178Z ##[endgroup]
+2026-12-02T21:30:29.3590980Z curl: (22) The requested URL returned error: 504
+2026-12-02T21:30:30.3607455Z curl: (22) The requested URL returned error: 504
+2026-12-02T21:30:30.3640755Z ci-tools: crane: github-release did not serve the bytes (curl exit 22); trying the second source
+2026-12-02T21:30:30.5185600Z curl: (22) The requested URL returned error: 502
+2026-12-02T21:30:31.5201057Z curl: (22) The requested URL returned error: 502
+2026-12-02T21:30:31.5249660Z ##[error]ci-tools: crane: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the pull token request failed (curl exit 22)
+2026-12-02T21:30:31.5252125Z ##[error]Process completed with exit code 1.
+2026-12-02T21:30:31.5256681Z ##[end-action id=base-crane.__run;outcome=failure;conclusion=failure;duration_ms=2326]
