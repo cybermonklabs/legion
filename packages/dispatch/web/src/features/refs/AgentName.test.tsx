@@ -511,7 +511,11 @@ test("a resolution's description parts name who resolved it and leave the reason
 test("the text API names agents by the cached registry titles and fetches nothing", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const client = newClient();
-  client.setQueryData(["agents"], [listed(LISTED_ID, "Planner Bot")]);
+  const emojiId = "fedcba0987654321";
+  client.setQueryData(
+    ["agents"],
+    [listed(LISTED_ID, "Planner Bot"), listed(emojiId, "🚀 rocket planner")]
+  );
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
     const text = useAgentText();
@@ -519,6 +523,7 @@ test("the text API names agents by the cached registry titles and fetches nothin
       <ul>
         <li>{text.label(owned)}</li>
         <li>{text.initials(owned)}</li>
+        <li>{text.initials({ id: emojiId, kind: "session" })}</li>
         <li>{text.sessionText("0123456789abcdef", undefined)}</li>
         <li>{text.sessionText(LISTED_ID, "Stored")}</li>
       </ul>
@@ -530,6 +535,7 @@ test("the text API names agents by the cached registry titles and fetches nothin
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
       "PB",
+      "🚀R",
       "session:01234567…",
       "Planner Bot",
     ]);

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -1531,6 +1532,20 @@ test("a row held after a server edit took it out of the typed search goes once t
   } finally {
     unmount();
     getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("pasting past the Inbox search cap drops an emoji that would be split in the address", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const { unmount } = renderInbox();
+  try {
+    await user.click(await screen.findByRole("searchbox", { name: "Search asks" }));
+    await user.paste(`${"x".repeat(SEARCH_QUERY_MAX - 1)}😀y`);
+    expect(address()).toBe(`/?q=${"x".repeat(SEARCH_QUERY_MAX - 1)}`);
+  } finally {
+    unmount();
     getInbox.mockRestore();
   }
 });

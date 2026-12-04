@@ -20,7 +20,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
-import { capSearchQuery } from "../../lib/query-param";
+import { capSearchQuery } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,

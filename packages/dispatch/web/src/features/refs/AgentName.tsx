@@ -1,4 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { stepCharacters } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -163,7 +164,7 @@ function agentInitials(name: string): string {
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
+    .map((part) => part.slice(0, stepCharacters(part, 0, 1)).toUpperCase())
     .join("");
 }
 

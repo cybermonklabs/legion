@@ -62,6 +62,22 @@ test("a phone strip's issue owner has hidden floor and minimum measures and keep
   }
 });
 
+test("a phone strip keeps an opening emoji whole in both owner measures", () => {
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink fitStrip owner={{ issue: { key: "🚀 Launch", title: "" } }} />
+    </MemoryRouter>
+  );
+  try {
+    const sizes = [...view.container.querySelectorAll("[data-strip-size]")].map((measure) =>
+      measure.getAttribute("data-strip-size")
+    );
+    expect(sizes).toEqual(["🚀…", "🚀 L…"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a short phone owner key measures its whole width and one-character minimum without adding text", () => {
   const key = "TSK-4";
   const view = render(

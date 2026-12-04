@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -18,7 +19,7 @@ const stripTitleWidth = "w-0 min-w-full!";
 
 /** A strip label's floor: its first three characters and "…" ("INF…"). */
 function stripPrefix(label: string): string {
-  return `${label.slice(0, 3)}…`;
+  return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
 }
 
 /** Two invisible copies size the title's grid cell. The minimum, the floor's first character
