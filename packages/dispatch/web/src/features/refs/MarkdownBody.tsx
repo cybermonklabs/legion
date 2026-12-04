@@ -87,7 +87,7 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
  * reads as one line rather than a paragraph of its own. One function, so the sliced painter and
  * the whole-body one cannot drift apart - a pass added to either reaches both.
  */
-function finishBlock(element: HTMLElement): void {
+export function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
     const paragraph = item.firstElementChild;
@@ -222,6 +222,14 @@ function* paintBlockInSlices(
   }
   finishBlock(built);
   yield;
+  yield* attachBlockInSlices(element, built);
+}
+
+/** Attach a finished, off-page body in batches, restoring the previous paint on cancellation. */
+export function* attachBlockInSlices(
+  element: HTMLElement,
+  built: ParentNode
+): Generator<SliceYield> {
   // The reader's own text goes as the first batch of the body arrives, so the element holds one
   // or the other at every moment the engine draws, and the batches fill it from there. What it
   // held waits off the page meanwhile and goes back if this paint is stopped before its last

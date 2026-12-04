@@ -1,5 +1,7 @@
+import type { DispatchReadingSurface } from "@legion/contracts";
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
+  type ComponentType,
   type ReactNode,
   type RefObject,
   useContext,
@@ -17,6 +19,7 @@ import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./Di
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
+  type MarkdownRendering,
   type RawHtml,
   renderWithEngine,
   type SoftBreaks,
@@ -36,8 +39,10 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 /** The same, for a body with no Dispatch pictures. */
 const NO_PICTURES: readonly PictureAnchor[] = [];
+type MarkdownAskHost = { readonly host: AskBlockHost; readonly key: number | string };
+type AskSlots = Pick<AskBlockHost, "header" | "footer">;
 /** The same, for a body with no decision card to mount. */
-const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+const NO_ASK_HOSTS: readonly MarkdownAskHost[] = [];
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -47,7 +52,11 @@ const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
  * nothing is written. Once every shell has paired, it writes each through `applyAskBlockShell`,
  * and only there, because a card is mounted into it.
  */
-function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonly AskBlockHost[] {
+function collectAskHosts(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  kept?: Map<string, AskSlots>
+): readonly MarkdownAskHost[] {
   const shells = element.querySelectorAll<HTMLElement>('section[data-proof-block-type="ask"]');
   if (shells.length === 0) {
     return NO_ASK_HOSTS;
@@ -75,10 +84,28 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
     const { content, footer, header } = slots;
     paired.push({ content, host: { footer, header, key: index, node }, shell: shells[index] });
   }
-  for (const { content, host, shell } of paired) {
+  const next = kept === undefined ? undefined : new Map<string, AskSlots>();
+  const hosts = paired.map(({ content, host, shell }) => {
     applyAskBlockShell(shell, content, host.node);
+    const blockId: unknown = host.node.attrs.blockId;
+    if (next === undefined || typeof blockId !== "string" || blockId === "") {
+      return { host, key: host.key };
+    }
+    shell.setAttribute("data-dispatch-ask-block", blockId);
+    const slots = kept?.get(blockId);
+    if (slots !== undefined) {
+      host.header.replaceWith(slots.header);
+      host.footer.replaceWith(slots.footer);
+    }
+    const current = slots ?? { header: host.header, footer: host.footer };
+    next.set(blockId, current);
+    return { host: { ...host, ...current }, key: blockId };
+  });
+  if (kept !== undefined && next !== undefined) {
+    kept.clear();
+    for (const [id, slots] of next) kept.set(id, slots);
   }
-  return paired.map(({ host }) => host);
+  return hosts;
 }
 
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
@@ -250,8 +277,17 @@ export interface RenderedMarkdownOptions {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
-  /** Called after each render lands; none by default. */
-  onRendered?: () => void;
+  /** Called before replacing the painted body. */
+  onBeforePaint?: () => void;
+  /** Called after each paint lands, whether or not a newer paint is owed. */
+  onRendered?: (state: { isPending: boolean }) => void;
+  /** This body's card alone; Markdown inside a card still uses the app's card context. */
+  documentAsks?: { Card: ComponentType<{ host: AskBlockHost }> };
+  /** A document already decoded by its caller, with no worker parse or second tree read. */
+  prepared?: { engine: MarkdownEngine; parsed: ProseMirrorNode };
+  mermaidSourceOpen?: boolean;
+  /** The reading row of a document mount, forwarded by DocumentView. */
+  surface?: DispatchReadingSurface;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -447,20 +483,28 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    documentAsks,
+    mermaidSourceOpen,
+    onBeforePaint,
     onRendered,
     paintInSlices,
+    prepared,
     rawHtml = "refuse",
     references,
     softBreaks = "space",
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const onBeforePaintRef = useRef(onBeforePaint);
+  onBeforePaintRef.current = onBeforePaint;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
-  const Card = useContext(TextAskCard);
+  const TextCard = useContext(TextAskCard);
+  const DocumentCard = documentAsks?.Card;
+  const keptAskSlots = useRef(new Map<string, AskSlots>());
   const host = useReferenceHost();
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
-  const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  const [askHosts, setAskHosts] = useState<readonly MarkdownAskHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   /** The source the element holds painted, which a pending source keeps rather than replacing
@@ -505,196 +549,212 @@ export function useRenderedMarkdown(
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
-    const cancelRender = renderWithEngine(
+    const renderMarkdown = ({ engine, openMermaidFence, parsed, pending }: MarkdownRendering) => {
+      // Nothing of an answer reaches an element that has gone, or one a newer frame has
+      // already painted: those are the two ways a kept answer stops being worth having.
+      if (root.current !== element || render < paintedRender.current) {
+        return;
+      }
+      if (pending) {
+        setIsPending(true);
+        wasPending.current = true;
+        if (painted.current !== undefined || painting.current !== undefined) {
+          // The paint the reader is reading stays until the answer to this source lands, and
+          // with it every portal mounted into it. A paint still filling the element across
+          // tasks is one of those: nothing but the paint that replaces it, or the unmount,
+          // stops it, so this source's text written here would stand in front of the batches
+          // that paint goes on attaching.
+          return;
+        }
+        element.replaceChildren(document.createTextNode(markdown));
+        setAskHosts(NO_ASK_HOSTS);
+        const { pictures: placeholders, references: anchors } = portalAnchors(
+          element,
+          decorate,
+          references,
+          host
+        );
+        setReferenceAnchors(anchors);
+        setPictureAnchors(placeholders);
+        return;
+      }
+      paintedRender.current = render;
+      // The paint this element was being filled by, and the diagrams of the paint before it,
+      // belong to what is about to be replaced.
+      painting.current?.();
+      painting.current = undefined;
+      drawing.current?.();
+      drawing.current = undefined;
+      onBeforePaintRef.current?.();
+      const replacesPending = wasPending.current;
+      // A frame newer than this source may already be owed, and the element stays marked
+      // pending until its answer lands, so that paint replaces a pending element too.
+      wasPending.current = owed();
+      // Whether this is the paint that first puts this source into the element, which is the
+      // one that may be built across tasks. A repaint of the source the element already shows
+      // - a new decision card, a new `decorate` pass - lands in this commit instead, so the
+      // cards, the links and the pictures mounted into the paint the reader is reading move to
+      // the new one with it rather than a few tasks later. It is the source that decides, not
+      // merely whether anything is painted: an edit of a long comment, and a streamed turn
+      // that grew past a batch after a short paint, are each a different source and each
+      // 16,000 elements, which one `replaceChildren` of holds WebKit's thread for about a
+      // second (`ATTACH_BATCH`).
+      const first = painted.current !== markdown;
+      /** The reader's place, kept for as long as this paint is landing. */
+      let releaseTheirPlace: (() => void) | undefined;
+      // Let go once the correction for the batch that has just landed has been made: the
+      // keeper answers a mutation in the microtask that mutation queued, which is ahead of
+      // this one, and a `disconnect()` in the same task would drop the last batch's own
+      // correction on the floor (`features/doc/readers-place.ts`).
+      const letTheirPlaceGo = (): void => {
+        const release = releaseTheirPlace;
+        if (release === undefined) {
+          return;
+        }
+        releaseTheirPlace = undefined;
+        queueMicrotask(release);
+      };
+      // Everything a surface reads from the element, once the whole body is in it.
+      const finish = (): void => {
+        letTheirPlaceGo();
+        const isPending = owed();
+        setIsPending(isPending);
+        const { pictures: placeholders, references: anchors } = portalAnchors(
+          element,
+          decorate,
+          references,
+          host
+        );
+        setReferenceAnchors(anchors);
+        setPictureAnchors(placeholders);
+        if (engine !== undefined && parsed !== undefined) {
+          drawing.current = drawMermaidDiagrams(
+            element,
+            parsed,
+            markdown,
+            (source) => engine.parse(source, softBreaks, rawHtml),
+            openMermaidFence,
+            { mermaidSourceOpen }
+          );
+        }
+        // Reattach kept slots after inspecting the new document. Their nested Markdown has its
+        // own renderer and must not be read as part of this paint.
+        const kept = DocumentCard === undefined ? undefined : keptAskSlots.current;
+        const hosts =
+          parsed !== undefined && (TextCard !== undefined || DocumentCard !== undefined)
+            ? collectAskHosts(element, parsed, kept)
+            : NO_ASK_HOSTS;
+        if (kept === undefined || hosts.length === 0) keptAskSlots.current.clear();
+        setAskHosts(hosts);
+        if (replacesPending) {
+          for (const listener of [...latePaintListeners]) {
+            listener(element);
+          }
+        }
+        onRenderedRef.current?.({ isPending });
+      };
+      if (engine === undefined || parsed === undefined) {
+        painted.current = undefined;
+        setIsFallback(true);
+        element.replaceChildren(document.createTextNode(markdown));
+        finish();
+        return;
+      }
+      // A paint of an older frame can land after a refused one, and what the element holds
+      // then is formatted, whatever the frame before it was.
+      setIsFallback(false);
+      // Whether this paint is built and attached across tasks, which the document it will put
+      // into the page decides (`paintsAcrossTasks`), not the source the parse worker's own
+      // rule reads.
+      const inSlices =
+        paintInSlices !== undefined &&
+        (prepared !== undefined || first) &&
+        paintsAcrossTasks(parsed)
+          ? paintInSlices
+          : undefined;
+      // Where the reader is, watched for the whole paint, slices and all, and only for the
+      // paint that lands after its own commit and grows the element under them: one that
+      // replaces a pending element, and one built in slices, which a body served from the
+      // engine's cache on a fresh mount is without ever having been pending. A paint that is
+      // neither - every body that reaches the page in one task - measures nothing, so a short
+      // body never lays the page out in this effect.
+      //
+      // The keeper is the page's own (`features/doc/readers-place.ts`): it holds the reader
+      // against whatever scrolls this body - the Inbox's reading column, or the page - it
+      // answers each batch where the batch is seen rather than a frame later, and a scroll
+      // it did not make is the reader's place now, which is what holds a paint to wherever
+      // they scrolled to while it was still landing.
+      if (replacesPending || inSlices !== undefined) {
+        releaseTheirPlace = keepTheReadersPlace(element);
+      }
+      if (inSlices === undefined) {
+        paint(element, parsed, engine.serializer);
+        painted.current = markdown;
+        finish();
+        return;
+      }
+      // The element holds part of a body between the tasks of a sliced paint, so it carries
+      // the pending marker until the last of them whether or not the reader was ever shown
+      // pending text: a body the engine already had the answer for is painted in slices on a
+      // fresh mount without the worker having been waited for at all.
+      setIsPending(true);
+      // `paintAcrossTasks` runs its first slice in this task, so a body that fits in one -
+      // a long paragraph, whose whole tree is fewer nodes than a batch - is done before the
+      // cancel it returns is in hand: `running` is what keeps `painting.current` from being
+      // left holding a paint that is already over.
+      let running = true;
+      const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
+        afterPageBatch() {
+          // The batch that has just arrived is laid out here, while it is all of the page that
+          // is dirty. Left to the engine, the layout of every batch would fall into whichever
+          // task first reads the page's geometry, and in WebKit a list of 8,000 items laid out
+          // in one go is ~700 ms of that task. Laid out a batch at a
+          // time it is a few milliseconds each. The keeper reads that same layout from the
+          // mutation this batch made, so the reader is put back for it without a second one.
+          element.getBoundingClientRect();
+        },
+        done() {
+          running = false;
+          painting.current = undefined;
+          painted.current = markdown;
+          finish();
+        },
+      });
+      if (running) {
+        painting.current = () => {
+          stop();
+          // A paint thrown away part-built keeps nobody's place: the element is about to be
+          // written over by the paint that replaced it, or has left the page.
+          releaseTheirPlace?.();
+          releaseTheirPlace = undefined;
+        };
+      }
+    };
+    if (prepared !== undefined) {
+      renderMarkdown({ ...prepared, openMermaidFence: false, pending: false });
+      return;
+    }
+    return renderWithEngine(
       markdown,
       tree,
       softBreaks,
       rawHtml,
-      ({ engine, openMermaidFence, parsed, pending }) => {
-        // Nothing of an answer reaches an element that has gone, or one a newer frame has
-        // already painted: those are the two ways a kept answer stops being worth having.
-        if (root.current !== element || render < paintedRender.current) {
-          return;
-        }
-        if (pending) {
-          setIsPending(true);
-          wasPending.current = true;
-          if (painted.current !== undefined || painting.current !== undefined) {
-            // The paint the reader is reading stays until the answer to this source lands, and
-            // with it every portal mounted into it. A paint still filling the element across
-            // tasks is one of those: nothing but the paint that replaces it, or the unmount,
-            // stops it, so this source's text written here would stand in front of the batches
-            // that paint goes on attaching.
-            return;
-          }
-          element.replaceChildren(document.createTextNode(markdown));
-          setAskHosts(NO_ASK_HOSTS);
-          const { pictures: placeholders, references: anchors } = portalAnchors(
-            element,
-            decorate,
-            references,
-            host
-          );
-          setReferenceAnchors(anchors);
-          setPictureAnchors(placeholders);
-          return;
-        }
-        paintedRender.current = render;
-        // The paint this element was being filled by, and the diagrams of the paint before it,
-        // belong to what is about to be replaced.
-        painting.current?.();
-        painting.current = undefined;
-        drawing.current?.();
-        drawing.current = undefined;
-        const replacesPending = wasPending.current;
-        // A frame newer than this source may already be owed, and the element stays marked
-        // pending until its answer lands, so that paint replaces a pending element too.
-        wasPending.current = owed();
-        // Whether this is the paint that first puts this source into the element, which is the
-        // one that may be built across tasks. A repaint of the source the element already shows
-        // - a new decision card, a new `decorate` pass - lands in this commit instead, so the
-        // cards, the links and the pictures mounted into the paint the reader is reading move to
-        // the new one with it rather than a few tasks later. It is the source that decides, not
-        // merely whether anything is painted: an edit of a long comment, and a streamed turn
-        // that grew past a batch after a short paint, are each a different source and each
-        // 16,000 elements, which one `replaceChildren` of holds WebKit's thread for about a
-        // second (`ATTACH_BATCH`).
-        const first = painted.current !== markdown;
-        /** The reader's place, kept for as long as this paint is landing. */
-        let releaseTheirPlace: (() => void) | undefined;
-        // Let go once the correction for the batch that has just landed has been made: the
-        // keeper answers a mutation in the microtask that mutation queued, which is ahead of
-        // this one, and a `disconnect()` in the same task would drop the last batch's own
-        // correction on the floor (`features/doc/readers-place.ts`).
-        const letTheirPlaceGo = (): void => {
-          const release = releaseTheirPlace;
-          if (release === undefined) {
-            return;
-          }
-          releaseTheirPlace = undefined;
-          queueMicrotask(release);
-        };
-        // Everything a surface reads from the element, once the whole body is in it.
-        const finish = (): void => {
-          letTheirPlaceGo();
-          setIsPending(owed());
-          let hosts = NO_ASK_HOSTS;
-          if (engine !== undefined && parsed !== undefined && Card !== undefined) {
-            hosts = collectAskHosts(element, parsed);
-          }
-          setAskHosts(hosts);
-          const { pictures: placeholders, references: anchors } = portalAnchors(
-            element,
-            decorate,
-            references,
-            host
-          );
-          setReferenceAnchors(anchors);
-          setPictureAnchors(placeholders);
-          if (engine !== undefined && parsed !== undefined) {
-            drawing.current = drawMermaidDiagrams(
-              element,
-              parsed,
-              markdown,
-              (source) => engine.parse(source, softBreaks, rawHtml),
-              openMermaidFence
-            );
-          }
-          if (replacesPending) {
-            for (const listener of [...latePaintListeners]) {
-              listener(element);
-            }
-          }
-          onRenderedRef.current?.();
-        };
-        if (engine === undefined || parsed === undefined) {
-          painted.current = undefined;
-          setIsFallback(true);
-          element.replaceChildren(document.createTextNode(markdown));
-          finish();
-          return;
-        }
-        // A paint of an older frame can land after a refused one, and what the element holds
-        // then is formatted, whatever the frame before it was.
-        setIsFallback(false);
-        // Whether this paint is built and attached across tasks, which the document it will put
-        // into the page decides (`paintsAcrossTasks`), not the source the parse worker's own
-        // rule reads.
-        const inSlices =
-          paintInSlices !== undefined && first && paintsAcrossTasks(parsed)
-            ? paintInSlices
-            : undefined;
-        // Where the reader is, watched for the whole paint, slices and all, and only for the
-        // paint that lands after its own commit and grows the element under them: one that
-        // replaces a pending element, and one built in slices, which a body served from the
-        // engine's cache on a fresh mount is without ever having been pending. A paint that is
-        // neither - every body that reaches the page in one task - measures nothing, so a short
-        // body never lays the page out in this effect.
-        //
-        // The keeper is the page's own (`features/doc/readers-place.ts`): it holds the reader
-        // against whatever scrolls this body - the Inbox's reading column, or the page - it
-        // answers each batch where the batch is seen rather than a frame later, and a scroll
-        // it did not make is the reader's place now, which is what holds a paint to wherever
-        // they scrolled to while it was still landing.
-        if (replacesPending || inSlices !== undefined) {
-          releaseTheirPlace = keepTheReadersPlace(element);
-        }
-        if (inSlices === undefined) {
-          paint(element, parsed, engine.serializer);
-          painted.current = markdown;
-          finish();
-          return;
-        }
-        // The element holds part of a body between the tasks of a sliced paint, so it carries
-        // the pending marker until the last of them whether or not the reader was ever shown
-        // pending text: a body the engine already had the answer for is painted in slices on a
-        // fresh mount without the worker having been waited for at all.
-        setIsPending(true);
-        // `paintAcrossTasks` runs its first slice in this task, so a body that fits in one -
-        // a long paragraph, whose whole tree is fewer nodes than a batch - is done before the
-        // cancel it returns is in hand: `running` is what keeps `painting.current` from being
-        // left holding a paint that is already over.
-        let running = true;
-        const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
-          afterPageBatch() {
-            // The batch that has just arrived is laid out here, while it is all of the page that
-            // is dirty. Left to the engine, the layout of every batch would fall into whichever
-            // task first reads the page's geometry, and in WebKit a list of 8,000 items laid out
-            // in one go is ~700 ms of that task. Laid out a batch at a
-            // time it is a few milliseconds each. The keeper reads that same layout from the
-            // mutation this batch made, so the reader is put back for it without a second one.
-            element.getBoundingClientRect();
-          },
-          done() {
-            running = false;
-            painting.current = undefined;
-            painted.current = markdown;
-            finish();
-          },
-        });
-        if (running) {
-          painting.current = () => {
-            stop();
-            // A paint thrown away part-built keeps nobody's place: the element is about to be
-            // written over by the paint that replaced it, or has left the page.
-            releaseTheirPlace?.();
-            releaseTheirPlace = undefined;
-          };
-        }
-      },
+      renderMarkdown,
       // The frame the worker is holding is the newest parse a streaming turn can be shown
       // before it pauses, so this element is still given that answer after it has asked for a
       // newer frame (`markdown-engine.ts`).
       { keepAPostedParse: true }
     );
-    return cancelRender;
   }, [
-    Card,
+    DocumentCard,
+    TextCard,
     decorate,
     host,
     markdown,
+    mermaidSourceOpen,
     paint,
     paintInSlices,
+    prepared,
     rawHtml,
     references,
     root,
@@ -742,9 +802,10 @@ export function useRenderedMarkdown(
           key
         )
       ),
-      ...(Card === undefined
-        ? []
-        : askHosts.map((host) => <Card host={host} key={`ask-${host.key}`} />)),
+      ...askHosts.map(({ host, key }) => {
+        const Card = DocumentCard ?? TextCard;
+        return Card === undefined ? null : <Card host={host} key={`ask-${key}`} />;
+      }),
     ],
   };
 }

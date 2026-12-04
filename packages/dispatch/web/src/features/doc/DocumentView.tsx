@@ -1,0 +1,664 @@
+import type { DispatchReadingSurface } from "@legion/contracts";
+import {
+  BLOCK_ID_DOM_ATTR,
+  blockIdOf,
+  type ChangeDecorations,
+  type DocumentJSON,
+  documentFromJSON,
+  drawDisplayTree,
+  findBlockHost,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
+import type { ArtifactBlock, Ask, DisplayTree } from "../../api/types";
+import { newestTimeFirst } from "../../lib/timestamps";
+import { useMargin } from "../margin/margin-context";
+import { attachBlockInSlices, finishBlock } from "../refs/MarkdownBody";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  markdownClassName,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
+import { isPlainClick } from "../refs/picture-lightbox";
+import { RecordIssue } from "../refs/role-holders";
+import type { DocumentOwner } from "../refs/routes";
+import { textSourceOf } from "../refs/text-references";
+import {
+  ATTACH_BATCH,
+  type PaintMarkdownInSlices,
+  useRenderedMarkdown,
+} from "../refs/useRenderedMarkdown";
+import { useTextReferences } from "../refs/useTextReferences";
+import { AskBlockCard } from "./AskBlockCard";
+import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
+import { CHANGED_TEXT_SENTENCE } from "./changed-text";
+import { loadEditorStyles } from "./editor-styles";
+import { embedHighlight, type Highlight } from "./highlight";
+import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
+import { refocusWhenSettled } from "./refocus-when-settled";
+import { compiledBlockSchema } from "./schema";
+import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
+
+/** A document's last batch has landed. A reader can now tell if a block is absent. */
+export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
+const THREAD_ANCHOR = "data-dispatch-thread-anchor";
+const KEPT_ELEMENTS =
+  "[data-dispatch-thread-slot], [data-dispatch-ask-header], [data-dispatch-ask-footer]";
+const PULSE_CLASS = "dispatch-mark-pulse";
+const PULSE_DURATION_MS = 1200;
+const typedBlocks = new Set(compiledBlockSchema.types.map(({ name }) => name));
+
+export interface DocumentViewProps {
+  artifactId: string;
+  issueKey: string | null;
+  owner?: DocumentOwner;
+  mode: "display";
+  text: { markdown: string; tree?: DisplayTree; blocks?: readonly ArtifactBlock[] };
+  surface: DispatchReadingSurface;
+  blockAsks: readonly Ask[];
+  servedAsk?: (blockId: string) => ServedAsk | undefined;
+  readOnly: boolean;
+  rowResolution: boolean;
+  onAskAnswered?: (askId: string) => void;
+  thread?: { blockId: string; markId: string; children: ReactNode };
+  highlight?: Highlight;
+  changeBaseline?: ChangeBaseline;
+  blockReferences?: boolean;
+  onDrawn?: () => void;
+  onRefused?: (reason: string) => void;
+  onHighlightMissing?: (missing: boolean) => void;
+  keepServerAttributes?: boolean;
+}
+
+type CardData = Pick<
+  DocumentViewProps,
+  "blockAsks" | "owner" | "servedAsk" | "readOnly" | "rowResolution" | "surface"
+> & { onAnswered: (askId: string) => void };
+const DocumentCards = createContext<CardData | null>(null);
+
+function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
+  const card = useContext(DocumentCards);
+  if (card === null) throw new Error("A document ask card needs its document.");
+  const blockId = blockIdOf(host.node) ?? "";
+  const storedAnswer =
+    card.surface === "document-version-body" && recordsAnswerState(host.node.attrs);
+  return (
+    <AskBlockCard
+      ask={card.blockAsks.find((ask) => ask.block_id === blockId)}
+      host={host}
+      inBody={false}
+      onAnswered={card.onAnswered}
+      owner={card.owner}
+      readOnly={card.readOnly}
+      rowResolution={card.rowResolution}
+      served={storedAnswer ? undefined : card.servedAsk?.(blockId)}
+    />
+  );
+}
+
+const documentAsks = { Card: DocumentAskCard };
+
+function stripMintedIds(node: DocumentJSON): DocumentJSON {
+  node.content?.forEach(stripMintedIds);
+  if (node.attrs !== undefined && !typedBlocks.has(node.type) && "blockId" in node.attrs) {
+    // Node.toJSON exposes attrs shared with its schema, so only mutate the new JSON object.
+    const attrs = { ...node.attrs };
+    delete attrs.blockId;
+    Object.assign(node, { attrs });
+  }
+  return node;
+}
+
+function sliceDecorations(
+  changes: ChangeDecorations | undefined,
+  childCount: number
+): (from: number, to: number) => ChangeDecorations | undefined {
+  let textStart = 0;
+  let widgetStart = 0;
+  return (from, to) => {
+    if (changes === undefined) return undefined;
+    const text = [];
+    const widgets = [];
+    // The lists from changeMarksAgainst are already in document order. A widget immediately
+    // before a slice belongs to that slice; the last slice also takes end-of-document widgets.
+    while (textStart < changes.text.length && changes.text[textStart].blockIndex < to) {
+      const mark = changes.text[textStart++];
+      text.push({ ...mark, blockIndex: mark.blockIndex - from });
+    }
+    const widgetEnd = to === childCount ? to + 1 : to;
+    while (
+      widgetStart < changes.widgets.length &&
+      changes.widgets[widgetStart].blockIndex < widgetEnd
+    ) {
+      const widget = changes.widgets[widgetStart++];
+      widgets.push({ ...widget, blockIndex: widget.blockIndex - from });
+    }
+    return text.length === 0 && widgets.length === 0 ? undefined : { text, widgets };
+  };
+}
+
+interface Replacement {
+  id: string;
+  from: number;
+  to: number;
+  createdAt: string;
+  content: string;
+}
+
+function newerReplacement(a: Replacement, b: Replacement): boolean {
+  const order = newestTimeFirst(a.createdAt, b.createdAt);
+  return order < 0 || (order === 0 && a.id > b.id);
+}
+
+function replacementWinners(parsed: ProseMirrorNode): Map<string, Replacement> {
+  const ranges = new Map<string, Replacement>();
+  parsed.descendants((node, pos) => {
+    if (!node.isInline) return true;
+    for (const { attrs, type } of node.marks) {
+      if (type.name !== "proofSuggestion" || attrs.kind !== "replace" || attrs.status !== "pending")
+        continue;
+      if (typeof attrs.id !== "string") continue;
+      const range = ranges.get(attrs.id);
+      if (range === undefined) {
+        ranges.set(attrs.id, {
+          id: attrs.id,
+          from: pos,
+          to: pos + node.nodeSize,
+          createdAt: typeof attrs.createdAt === "string" ? attrs.createdAt : "",
+          content: typeof attrs.content === "string" ? attrs.content : "",
+        });
+      } else {
+        range.to = pos + node.nodeSize;
+      }
+    }
+    return false;
+  });
+  const winners = new Map<string, Replacement>();
+  for (const range of ranges.values()) {
+    const key = `${range.from}:${range.to}`;
+    const previous = winners.get(key);
+    if (previous === undefined || newerReplacement(range, previous)) winners.set(key, range);
+  }
+  return new Map(Array.from(winners.values(), (winner) => [winner.id, winner]));
+}
+
+function resolvedComments(tree: DocumentJSON, resolved = new Set<string>()): ReadonlySet<string> {
+  // Proof's comment mark schema only declares id and by. Its served state lives in the JSON.
+  for (const { type, attrs } of tree.marks ?? []) {
+    if (type === "proofComment" && attrs?.resolved === true && typeof attrs.id === "string") {
+      resolved.add(attrs.id);
+    }
+  }
+  for (const node of tree.content ?? []) resolvedComments(node, resolved);
+  return resolved;
+}
+
+function decorateMarks(
+  element: HTMLElement,
+  resolved: ReadonlySet<string>,
+  replacements: ReadonlyMap<string, Replacement>
+): void {
+  const ends = new Map<string, HTMLElement>();
+  for (const span of element.querySelectorAll<HTMLElement>("span[data-proof][data-id]")) {
+    const { id, proof, status, kind } = span.dataset;
+    if (id === undefined) continue;
+    if (proof === "comment" && !resolved.has(id)) span.classList.add("mark-comment");
+    if (proof !== "suggestion") continue;
+    // The editor sheet styles data-kind as well as the pane's classes. Inactive suggestions
+    // keep their ids but must not pick up those editor colors.
+    if (status !== "pending" || (kind === "replace" && !replacements.has(id))) {
+      delete span.dataset.kind;
+      continue;
+    }
+    if (kind === "insert") span.classList.add("mark-insert");
+    if (kind === "delete") span.classList.add("mark-delete");
+    if (kind === "replace") {
+      span.classList.add("mark-replace", "mark-delete");
+      ends.set(id, span);
+    }
+  }
+  for (const [id, end] of ends) {
+    const insert = element.ownerDocument.createElement("span");
+    insert.className = "mark-replace-insert mark-insert";
+    insert.dataset.markId = id;
+    insert.setAttribute("data-dispatch-decoration", "");
+    insert.textContent = replacements.get(id)?.content ?? "";
+    // Equal ranges can have nested spans. Put the new words outside the old marks.
+    let after = end;
+    while (
+      after.nextSibling === null &&
+      after.parentElement?.matches("span[data-proof][data-id]")
+    ) {
+      after = after.parentElement;
+    }
+    after.after(insert);
+  }
+}
+
+function topLevelIds(parsed: ProseMirrorNode): ReadonlySet<string> {
+  const ids = new Set<string>();
+  parsed.forEach((node) => {
+    const id = blockIdOf(node);
+    if (id !== null) ids.add(id);
+  });
+  return ids;
+}
+
+function referenceCounts(
+  blocks: readonly ArtifactBlock[] | undefined,
+  ids: ReadonlySet<string>
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  if (blocks === undefined) return counts;
+  const ordered = [...new Map(blocks.map((block) => [block.id, block])).values()].sort(
+    (a, b) => a.from - b.from || b.to - a.to
+  );
+  for (const [index, block] of ordered.entries()) {
+    if (!ids.has(block.id)) continue;
+    let count = block.references.asks + block.references.comments;
+    if (block.type !== "table") {
+      let coveredByTable = -1;
+      for (let i = index + 1; i < ordered.length && ordered[i].from < block.to; i += 1) {
+        const nested = ordered[i];
+        if (nested.to > block.to || ids.has(nested.id) || nested.to <= coveredByTable) continue;
+        count += nested.references.asks + nested.references.comments;
+        if (nested.type === "table") coveredByTable = nested.to;
+      }
+    }
+    if (count > 0) counts.set(block.id, count);
+  }
+  return counts;
+}
+
+interface KeptFocus {
+  element: HTMLElement;
+  start: number | null;
+  end: number | null;
+}
+
+function saveFocus(root: HTMLElement): KeptFocus | undefined {
+  const element = root.ownerDocument.activeElement;
+  if (
+    !(element instanceof HTMLElement) ||
+    !root.contains(element) ||
+    !element.closest(KEPT_ELEMENTS)
+  ) {
+    return undefined;
+  }
+  const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+  return {
+    element,
+    start: field ? element.selectionStart : null,
+    end: field ? element.selectionEnd : null,
+  };
+}
+
+function restoreFocus(root: HTMLElement, focus: KeptFocus | undefined): void {
+  if (focus === undefined || !root.contains(focus.element)) return;
+  const { element, start, end } = focus;
+  const active = root.ownerDocument.activeElement;
+  if (active !== root.ownerDocument.body && active !== element) return;
+  element.focus({ preventScroll: true });
+  if (
+    start !== null &&
+    end !== null &&
+    (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+  ) {
+    element.setSelectionRange(start, end);
+  }
+}
+
+interface Prepared {
+  engine: MarkdownEngine;
+  parsed: ProseMirrorNode;
+  resolved: ReadonlySet<string>;
+  highlightMissing: boolean;
+}
+
+function prepareDocument(
+  engine: MarkdownEngine,
+  markdown: string,
+  served: DisplayTree | undefined,
+  highlight: Highlight | undefined
+): Prepared {
+  let tree = served as DocumentJSON | undefined;
+  if (tree === undefined) {
+    const parsed = engine.parse(markdown);
+    if (parsed === undefined) throw new Error("The document's Markdown could not be parsed.");
+    tree = stripMintedIds(parsed.toJSON() as DocumentJSON);
+  }
+  const embedded = highlight === undefined ? undefined : embedHighlight(tree, highlight);
+  return {
+    engine,
+    parsed: documentFromJSON(engine.displaySchema, embedded ?? tree),
+    resolved: resolvedComments(tree),
+    highlightMissing: highlight !== undefined && embedded === undefined,
+  };
+}
+
+export function DocumentView(props: DocumentViewProps): ReactNode {
+  const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string }>();
+  useEffect(() => {
+    let mounted = true;
+    void Promise.all([loadEditorStyles(), warmMarkdownRenderer()]).then(
+      () => {
+        const engine = loadedEngine();
+        if (mounted && engine !== undefined) setLoaded({ engine });
+      },
+      (error: unknown) => {
+        if (mounted) setLoaded({ reason: error instanceof Error ? error.message : String(error) });
+      }
+    );
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  const { markdown, tree } = props.text;
+  const { id, by, quote } = props.highlight ?? {};
+  const prepared = useMemo(() => {
+    if (loaded === undefined || "reason" in loaded) return loaded;
+    const highlight =
+      id === undefined || by === undefined || quote === undefined ? undefined : { id, by, quote };
+    try {
+      return prepareDocument(loaded.engine, markdown, tree, highlight);
+    } catch (error) {
+      return { reason: error instanceof Error ? error.message : String(error) };
+    }
+  }, [loaded, markdown, tree, id, by, quote]);
+  const onRefused = useRef(props.onRefused);
+  onRefused.current = props.onRefused;
+  useLayoutEffect(() => {
+    if (prepared !== undefined && "reason" in prepared) onRefused.current?.(prepared.reason);
+  }, [prepared]);
+  return prepared === undefined || "reason" in prepared ? null : (
+    <DrawnDocument {...props} prepared={prepared} />
+  );
+}
+
+function DrawnDocument({
+  artifactId,
+  issueKey,
+  owner,
+  text,
+  surface,
+  blockAsks,
+  servedAsk,
+  readOnly,
+  rowResolution,
+  onAskAnswered,
+  thread,
+  highlight,
+  changeBaseline,
+  blockReferences,
+  onDrawn,
+  onHighlightMissing,
+  prepared,
+}: DocumentViewProps & { prepared: Prepared }): ReactNode {
+  const root = useRef<HTMLDivElement>(null);
+  const article = useRef<HTMLElement>(null);
+  const navigate = useNavigate();
+  const threadBlockId = thread?.blockId;
+  const threadMarkId = thread?.markId;
+  const threadSlot = useMemo(() => {
+    if (threadBlockId === undefined || threadMarkId === undefined) return undefined;
+    const slot = document.createElement("div");
+    slot.className = "not-prose";
+    slot.setAttribute("data-dispatch-thread-slot", "");
+    return slot;
+  }, [threadBlockId, threadMarkId]);
+  const anchor = useRef<HTMLElement | null>(null);
+  const focus = useRef<KeptFocus | undefined>(undefined);
+  const stopFocus = useRef<(() => void) | undefined>(undefined);
+  const highlightId = highlight?.id;
+  const queryClient = useQueryClient();
+  const onAnswered = useCallback(
+    (askId: string) => {
+      void queryClient.invalidateQueries({ queryKey: ["artifact", artifactId] });
+      onAskAnswered?.(askId);
+    },
+    [artifactId, queryClient, onAskAnswered]
+  );
+  const cards = useMemo(
+    () => ({ blockAsks, owner, servedAsk, readOnly, rowResolution, surface, onAnswered }),
+    [blockAsks, owner, servedAsk, readOnly, rowResolution, surface, onAnswered]
+  );
+  const source = useMemo(
+    () => textSourceOf("artifact", artifactId, issueKey),
+    [artifactId, issueKey]
+  );
+  const references = useTextReferences(text.markdown, source);
+  const { engine, parsed, resolved, highlightMissing } = prepared;
+  const ids = useMemo(() => topLevelIds(parsed), [parsed]);
+  const replacements = useMemo(() => replacementWinners(parsed), [parsed]);
+  const activeMarks = useMemo(
+    () => (threadMarkId === undefined ? undefined : new Set([threadMarkId])),
+    [threadMarkId]
+  );
+  const baselineMarkdown = changeBaseline?.markdown;
+  const baselineTree = changeBaseline?.tree;
+  const changes = useMemo(() => {
+    if (baselineMarkdown === undefined) return undefined;
+    const change = changeMarksAgainst({ markdown: baselineMarkdown, tree: baselineTree }, parsed);
+    return change.text.length === 0 && change.widgets.length === 0 ? undefined : change;
+  }, [baselineMarkdown, baselineTree, parsed]);
+  const draw = useCallback(
+    (doc: ProseMirrorNode, decorations: ChangeDecorations | undefined) =>
+      drawDisplayTree(doc, {
+        schema: engine.displaySchema,
+        serializer: engine.serializer,
+        activeMarks,
+        changeDecorations: decorations,
+      }),
+    [activeMarks, engine]
+  );
+  const paint = useCallback(
+    (element: HTMLElement, doc: ProseMirrorNode) => {
+      element.replaceChildren(draw(doc, changes));
+      finishBlock(element);
+    },
+    [changes, draw]
+  );
+  const paintInSlices = useCallback<PaintMarkdownInSlices>(
+    function* (element, doc) {
+      const built = element.ownerDocument.createElement("div");
+      const decorations = sliceDecorations(changes, doc.childCount);
+      for (let from = 0; from < doc.childCount; ) {
+        const nodes = [];
+        const start = from;
+        let size = 0;
+        do {
+          const node = doc.child(from++);
+          nodes.push(node);
+          size += node.nodeSize;
+        } while (from < doc.childCount && size < ATTACH_BATCH);
+        built.append(draw(doc.type.create(doc.attrs, nodes), decorations(start, from)));
+        yield;
+      }
+      finishBlock(built);
+      yield* attachBlockInSlices(element, built);
+    },
+    [changes, draw]
+  );
+  const decorate = useCallback(
+    (element: HTMLElement) => {
+      decorateMarks(element, resolved, replacements);
+      anchor.current = null;
+      if (threadBlockId === undefined || !ids.has(threadBlockId)) return;
+      const block = findBlockHost(element, threadBlockId);
+      // A display serializer can give a top-level block a wrapper (for example a picture).
+      if (block === null) return;
+      let top = block;
+      while (top.parentElement !== null && top.parentElement !== element) top = top.parentElement;
+      const wrapper = element.ownerDocument.createElement("div");
+      wrapper.setAttribute(THREAD_ANCHOR, threadBlockId);
+      top.replaceWith(wrapper);
+      wrapper.append(top);
+      anchor.current = wrapper;
+    },
+    [ids, replacements, resolved, threadBlockId]
+  );
+
+  const counts = useMemo(
+    () => referenceCounts(blockReferences ? text.blocks : undefined, ids),
+    [blockReferences, ids, text.blocks]
+  );
+  const [items, setItems] = useState<readonly BlockReferenceRailItem[]>([]);
+  const measureRail = useCallback(() => {
+    const body = root.current;
+    const frame = article.current;
+    if (body === null || frame === null || !frame.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)) return;
+    const measured: BlockReferenceRailItem[] = [];
+    if (counts.size > 0) {
+      const top = frame.getBoundingClientRect().top;
+      for (const block of body.querySelectorAll<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}]`)) {
+        const id = block.getAttribute(BLOCK_ID_DOM_ATTR);
+        if (id === null) continue;
+        const count = counts.get(id);
+        if (count === undefined || block.closest(KEPT_ELEMENTS) !== null) continue;
+        const shown = block.closest("figure.dispatch-mermaid") ?? block;
+        measured.push({ id, count, top: shown.getBoundingClientRect().top - top });
+      }
+    }
+    setItems((old) =>
+      old.length === measured.length &&
+      old.every((item, i) => {
+        const next = measured[i];
+        return item.id === next.id && item.count === next.count && item.top === next.top;
+      })
+        ? old
+        : measured
+    );
+  }, [counts]);
+  useLayoutEffect(() => {
+    measureRail();
+    const frame = article.current;
+    if (frame === null || counts.size === 0 || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureRail);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [counts, measureRail]);
+  useEffect(() => () => stopFocus.current?.(), []);
+  const focusOn = (readTarget: () => HTMLElement | null) => {
+    const body = root.current;
+    if (body === null) return;
+    stopFocus.current?.();
+    let pulsed: HTMLElement | null = null;
+    let timer: number | undefined;
+    function stopPulse() {
+      pulsed?.classList.remove(PULSE_CLASS);
+      pulsed = null;
+      window.clearTimeout(timer);
+    }
+    const scroll = () => {
+      const target = readTarget();
+      if (target === null) return;
+      target.scrollIntoView({ behavior: "auto", block: "center" });
+      stopPulse();
+      target.classList.add(PULSE_CLASS);
+      pulsed = target;
+      timer = window.setTimeout(stopPulse, PULSE_DURATION_MS);
+    };
+    scroll();
+    const stop = refocusWhenSettled(scroll, body);
+    stopFocus.current = () => {
+      stop();
+      stopPulse();
+    };
+  };
+
+  const { portals } = useRenderedMarkdown(root, text.markdown, text.tree, paint, {
+    decorate,
+    documentAsks,
+    mermaidSourceOpen: true,
+    paintInSlices,
+    prepared,
+    references,
+    surface,
+    onBeforePaint() {
+      if (root.current !== null) focus.current = saveFocus(root.current) ?? focus.current;
+      stopFocus.current?.();
+      article.current?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+    },
+    onRendered({ isPending }) {
+      if (threadSlot !== undefined) {
+        if (anchor.current === null) threadSlot.remove();
+        else anchor.current.append(threadSlot);
+      }
+      if (isPending) return;
+      const body = root.current;
+      if (body !== null) restoreFocus(body, focus.current);
+      focus.current = undefined;
+      article.current?.setAttribute(DOCUMENT_DRAWN_ATTRIBUTE, "true");
+      measureRail();
+      if (body !== null && highlightId !== undefined && !highlightMissing) {
+        focusOn(
+          () =>
+            Array.from(body.querySelectorAll<HTMLElement>("span[data-id]")).find(
+              (span) => span.dataset.id === highlightId
+            ) ?? null
+        );
+      }
+      onHighlightMissing?.(highlightMissing);
+      onDrawn?.();
+    },
+  });
+  const margin = useMargin();
+  useLayoutEffect(() => {
+    const body = root.current;
+    if (body === null) return;
+    const follow = (event: MouseEvent) => {
+      if (event.defaultPrevented || !isPlainClick(event)) return;
+      if (window.getSelection()?.isCollapsed === false) return;
+      const link =
+        event.target instanceof Element ? event.target.closest("a[data-dispatch-ref]") : null;
+      if (link === null || link.closest(KEPT_ELEMENTS) !== null) return;
+      const href = link.getAttribute("href");
+      if (href === null || !href.startsWith("/") || href.startsWith("//")) return;
+      event.preventDefault();
+      navigate(href);
+    };
+    body.addEventListener("click", follow);
+    return () => body.removeEventListener("click", follow);
+  }, [navigate]);
+  return (
+    <DocumentCards.Provider value={cards}>
+      {highlightMissing && onHighlightMissing === undefined ? (
+        <p role="status">{CHANGED_TEXT_SENTENCE}</p>
+      ) : null}
+      <article
+        aria-label="Document"
+        className={`dispatch-doc relative${items.length > 0 ? " pr-12" : ""}`}
+        data-read-only="true"
+        ref={article}
+      >
+        <div className={`${markdownClassName} max-w-none`} ref={root} />
+        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        {threadSlot === undefined ? null : createPortal(thread?.children, threadSlot)}
+        <BlockReferenceRail
+          items={items}
+          onFilterBlock={margin.filterToBlock}
+          onFocusBlock={(id) =>
+            focusOn(() => {
+              const block = root.current === null ? null : findBlockHost(root.current, id);
+              return block?.closest<HTMLElement>("figure.dispatch-mermaid") ?? block;
+            })
+          }
+        />
+      </article>
+    </DocumentCards.Provider>
+  );
+}

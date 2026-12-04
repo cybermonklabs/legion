@@ -11,6 +11,7 @@ import type { BlockSchema } from "../../api/types";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { countDocumentWork } from "./document-counters";
+import { loadEditorStyles } from "./editor-styles";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -72,11 +73,7 @@ export const editorAttributes = {
 // library before its first paint - which is the very thing this `import()` is here to prevent.
 export const createEditor: CreateEditor = async (root, options) => {
   const [{ constructProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
-    Promise.all([
-      import("@legion/proof-editor"),
-      import("./ask-block"),
-      import("@legion/proof-editor/style.css"),
-    ])
+    Promise.all([import("@legion/proof-editor"), import("./ask-block"), loadEditorStyles()])
   );
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).

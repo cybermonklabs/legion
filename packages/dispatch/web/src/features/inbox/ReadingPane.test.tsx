@@ -34,8 +34,8 @@ import type {
   Version,
 } from "../../api/types";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";

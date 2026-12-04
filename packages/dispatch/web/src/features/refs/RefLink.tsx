@@ -389,9 +389,10 @@ function linksReference(reference: TextReference, cited: ReadonlySet<string>): b
   );
 }
 
-/** One node of a run of words a search mark can cut: a text node, or a search mark holding
- *  nothing but text, which is how the serializer draws the highlight over a run (it is the
- *  schema's last mark, so its element is the innermost over the words). */
+const ANCHOR_MARK_SELECTOR = 'span[data-id][data-proof], span[data-id][data-dispatch="ask"]';
+const RUN_MARK_SELECTOR = `${SEARCH_HIGHLIGHT_SELECTOR}, ${ANCHOR_MARK_SELECTOR}`;
+
+/** One node of a run an anchor or search mark can cut: text, or a mark holding only text. */
 interface RunPiece {
   readonly node: ChildNode;
   readonly text: string;
@@ -404,7 +405,7 @@ function runPiece(node: ChildNode): RunPiece | undefined {
   }
   if (
     node instanceof HTMLElement &&
-    node.matches(SEARCH_HIGHLIGHT_SELECTOR) &&
+    node.matches(RUN_MARK_SELECTOR) &&
     Array.from(node.childNodes).every((child) => child instanceof Text)
   ) {
     return { marked: true, node, text: node.textContent ?? "" };
@@ -450,7 +451,7 @@ function referenceLink(reference: TextReference, ...words: Node[]): HTMLAnchorEl
  * search mark at all, is left as it was.
  */
 function linkMarkedReferences(root: HTMLElement, linking: ReferenceLinking): void {
-  if (root.querySelector(SEARCH_HIGHLIGHT_SELECTOR) === null) {
+  if (root.querySelector(RUN_MARK_SELECTOR) === null) {
     return;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
@@ -696,7 +697,7 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
     }
     reached = only;
   }
-  if (reached.querySelector(WORD_FORMATTING_OR_CODE) === null) {
+  if (reached.querySelector(`${WORD_FORMATTING_OR_CODE}, ${ANCHOR_MARK_SELECTOR}`) === null) {
     reached.replaceChildren();
     return { host: reached, wordsKept: false };
   }

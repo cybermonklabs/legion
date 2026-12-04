@@ -16,6 +16,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorHandle, EditorOptions } from "./editor";
 import {
@@ -385,11 +386,11 @@ export function LiveDocumentBody({
     <article
       aria-label="Document"
       className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
-      data-document-drawn={editor !== undefined || undefined}
       data-live-document
       data-read-only={isClosed || schemaReadOnly}
       hidden={pastVersion || admissionHidesEditor}
       onClick={followReference}
+      {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editor !== undefined || undefined }}
       ref={article}
     >
       <div ref={root} />

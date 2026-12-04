@@ -167,7 +167,7 @@ const READING_CONSTRUCTS: readonly ReadingConstruct[] = [
   // with the marks in `refs/PostMarks.tsx`), and hand their caller's `surface` on to the
   // renderer they are made of.
   {
-    elements: ["MarkdownBody", "MarkdownPreview", "PostBody", "PostPreview"],
+    elements: ["DocumentView", "MarkdownBody", "MarkdownPreview", "PostBody", "PostPreview"],
     hooks: [],
     name: "a mount of the body or the preview renderer",
   },
@@ -245,6 +245,7 @@ const RAW_DRAW_ROOT = "packages/dispatch/web/src";
  *  projection draw. Whatever they write of a text is the reading of it - the words a reference
  *  is drawn as, the line a body is cut to - so it is no raw draw of the text. */
 const READER_MODULES: readonly string[] = [
+  "packages/dispatch/web/src/features/doc/DocumentView.tsx",
   "packages/dispatch/web/src/features/refs/MarkdownBody.tsx",
   "packages/dispatch/web/src/features/refs/MarkdownPreview.tsx",
   "packages/dispatch/web/src/features/refs/markdown-engine.ts",
@@ -3232,6 +3233,12 @@ describe("a mount's surface is read from its own attributes", () => {
     expect(mounts(fixture("")).map(mountComplaint)[0]).toBe(
       "fixture.tsx:3: a mount of the body or the preview renderer names no row of DISPATCH_READING_SURFACES in its surface"
     );
+  });
+
+  test("a DocumentView with no surface fails, naming its file and line", () => {
+    expect(mounts("export const Row = () => <DocumentView />;").map(mountComplaint)).toEqual([
+      "fixture.tsx:1: a mount of the body or the preview renderer names no row of DISPATCH_READING_SURFACES in its surface",
+    ]);
   });
 
   test("a mount naming a row that does not name its file fails", () => {
