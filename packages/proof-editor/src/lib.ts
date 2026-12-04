@@ -45,7 +45,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema, listItemKeymap } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
@@ -139,6 +139,7 @@ import {
   setReferencePicker as applyReferencePicker,
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
+import { listTabPlugin } from './list-tab';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -617,6 +618,12 @@ async function theConstruction(
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
+      // Use our list Tab handler; leave the preset's other list shortcuts in place.
+      ctx.update(listItemKeymap.key, (prev) => ({
+        ...prev,
+        SinkListItem: { ...prev.SinkListItem, shortcuts: 'Mod-]' },
+        LiftListItem: { ...prev.LiftListItem, shortcuts: 'Mod-[' },
+      }));
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
@@ -703,6 +710,7 @@ async function theConstruction(
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
+    .use(listTabPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
     .config((ctx) => {

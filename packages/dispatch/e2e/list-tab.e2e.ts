@@ -1,0 +1,539 @@
+import { setLiveSessions } from "./agents";
+import {
+  createAsk,
+  createIssue,
+  createPriority,
+  createProject,
+  getArtifactText,
+  listPriorities,
+} from "./api";
+import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import { askCard } from "./inbox-pane";
+import { asSession } from "./inbox-threads";
+import { refPicker } from "./ref-picker";
+import { expect, type Locator, type Page, test } from "./test";
+
+const keys = ["Tab", "Shift+Tab"] as const;
+const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
+const numbers = "4. First item\n5. **Second item**\n6. Third item\n7. Fourth item\n";
+
+type Item = [text: string, parent: string | null, number?: number];
+
+function listItems(editor: Locator): Promise<Item[]> {
+  return editor.locator("li").evaluateAll((items) => {
+    const words = (item: Element) => item.querySelector(":scope > p")?.textContent ?? "";
+    return items.map((item): Item => {
+      const list = item.parentElement;
+      const parent = list?.closest("li");
+      const row: Item = [words(item), parent ? words(parent) : null];
+      if (list instanceof HTMLOListElement) {
+        row.push(list.start + Array.from(list.children).indexOf(item));
+      }
+      return row;
+    });
+  });
+}
+
+function selectionInEditor(editor: Locator) {
+  return editor.evaluate(() => {
+    const selection = window.getSelection();
+    if (!selection) throw new Error("No browser selection");
+    const point = (node: Node | null, offset: number) => {
+      const paragraph = (node instanceof Element ? node : node?.parentElement)?.closest("p");
+      if (!paragraph || !node) return null;
+      const prefix = document.createRange();
+      prefix.selectNodeContents(paragraph);
+      prefix.setEnd(node, offset);
+      return [paragraph.textContent, prefix.toString().length];
+    };
+    return {
+      anchor: point(selection.anchorNode, selection.anchorOffset),
+      focus: point(selection.focusNode, selection.focusOffset),
+    };
+  });
+}
+
+async function openListSpec(page: Page, spec: string, text: string): Promise<Locator> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec, title: "Editor indentation" });
+  await openSpec(page, key, text);
+  return documentEditor(page);
+}
+
+const flatBullets: Item[] = [
+  ["First item", null],
+  ["Second item", null],
+  ["Third item", null],
+  ["Fourth item", null],
+];
+const flatNumbers: Item[] = [
+  ["First item", null, 4],
+  ["Second item", null, 5],
+  ["Third item", null, 6],
+  ["Fourth item", null, 7],
+];
+
+for (const [spec, expected, target] of [
+  [bullets, flatBullets, "first bullet"],
+  [bullets, flatBullets, "second bullet"],
+  [numbers, flatNumbers, "second numbered item"],
+  [bullets, flatBullets, "range of bullets"],
+] as const) {
+  test(`top-level items stay in their list: ${target}`, async ({ page }) => {
+    const editor = await openListSpec(page, spec, "Fourth item");
+    if (target === "range of bullets") await selectEditorQuote(page, "Second itemThird item");
+    else await placeCaret(page, "after", target === "first bullet" ? "First item" : "Second item");
+    await page.keyboard.press("Shift+Tab");
+    expect.soft(await listItems(editor)).toEqual(expected);
+    await expect(editor).not.toBeFocused();
+  });
+}
+
+test("Tab does not indent the first bullet, alone or in a selection", async ({ page }) => {
+  const editor = await openListSpec(page, bullets, "Fourth item");
+  for (const byRange of [false, true]) {
+    if (byRange) await selectEditorQuote(page, "First itemSecond item");
+    else await placeCaret(page, "after", "First item");
+    await page.keyboard.press("Tab");
+    expect.soft(await listItems(editor)).toEqual(flatBullets);
+    await expect.soft(editor).not.toBeFocused();
+  }
+});
+
+for (const [title, tag, spec, flat, oneNested, severalNested] of [
+  [
+    "bullet items move one level",
+    "ul",
+    bullets,
+    flatBullets,
+    [
+      ["First item", null],
+      ["Second item", "First item"],
+      ["Third item", null],
+      ["Fourth item", null],
+    ],
+    [
+      ["First item", null],
+      ["Second item", "First item"],
+      ["Third item", "First item"],
+      ["Fourth item", null],
+    ],
+  ],
+  [
+    "numbered items renumber without gaps after Tab",
+    "ol",
+    numbers,
+    flatNumbers,
+    [
+      ["First item", null, 4],
+      ["Second item", "First item", 1],
+      ["Third item", null, 5],
+      ["Fourth item", null, 6],
+    ],
+    [
+      ["First item", null, 4],
+      ["Second item", "First item", 1],
+      ["Third item", "First item", 2],
+      ["Fourth item", null, 5],
+    ],
+  ],
+] as const) {
+  test(title, async ({ page }) => {
+    const editor = await openListSpec(page, spec, "Fourth item");
+    const paragraph = editor.locator("li > p", { hasText: "Second item" });
+    const id = await paragraph.getAttribute("data-block-id");
+    if (id === null) throw new Error("The marked paragraph has no block id");
+
+    for (const byRange of [false, true]) {
+      await test.step(byRange ? "several selected siblings" : "one item", async () => {
+        if (byRange) await selectEditorQuote(page, "Second itemThird item");
+        else await placeCaret(page, "after", "Second item");
+        const selection = {
+          anchor: ["Second item", byRange ? 0 : 11],
+          focus: byRange ? ["Third item", 10] : ["Second item", 11],
+        };
+        expect(await selectionInEditor(editor)).toEqual(selection);
+
+        await page.keyboard.press("Tab");
+        expect(await listItems(editor)).toEqual(byRange ? severalNested : oneNested);
+        await expect.soft(editor.locator(`:scope > ${tag}`)).toHaveCount(1);
+        expect.soft(await selectionInEditor(editor), "Tab keeps both endpoints").toEqual(selection);
+        await expect.soft(paragraph).toHaveAttribute("data-block-id", id);
+        await expect.soft(paragraph.locator("strong")).toHaveText("Second item");
+        await expect.soft(editor).toBeFocused();
+
+        await page.keyboard.press("Shift+Tab");
+        expect.soft(await listItems(editor), "the selected items move back out").toEqual(flat);
+        await expect.soft(editor.locator(`:scope > ${tag}`)).toHaveCount(1);
+        expect
+          .soft(await selectionInEditor(editor), "Shift+Tab keeps both endpoints")
+          .toEqual(selection);
+        await expect.soft(paragraph).toHaveAttribute("data-block-id", id);
+        await expect.soft(paragraph.locator("strong")).toHaveText("Second item");
+        await expect(editor).toBeFocused();
+      });
+    }
+  });
+}
+
+test("a continuation paragraph indents its own list item", async ({ page }) => {
+  const spec = "- First item\n- Second item\n\n  More about the second item.\n";
+  const editor = await openListSpec(page, spec, "More about the second item.");
+  await placeCaret(page, "after", "More about the second item.");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ["First item", null],
+    ["Second item", "First item"],
+  ]);
+  await expect(editor.locator("li li > p")).toHaveText([
+    "Second item",
+    "More about the second item.",
+  ]);
+});
+
+test("Tab continues a numbered sublist despite different outer numbers", async ({ page }) => {
+  const spec = "4. First item\n   1. Already nested\n5. Join me\n6. Last item\n";
+  const editor = await openListSpec(page, spec, "Last item");
+  await placeCaret(page, "after", "Join me");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ["First item", null, 4],
+    ["Already nested", "First item", 1],
+    ["Join me", "First item", 2],
+    ["Last item", null, 5],
+  ]);
+  await expect(editor.locator(":scope > ol")).toHaveCount(1);
+  await expect(editor.locator("li > ol")).toHaveCount(1);
+});
+
+for (const [label, spec, expected] of [
+  [
+    "first nested bullet",
+    "- First item\n  - Lift me\n  - Stay nested\n- Last item\n",
+    [
+      ["First item", null],
+      ["Lift me", null],
+      ["Stay nested", "Lift me"],
+      ["Last item", null],
+    ],
+  ],
+  [
+    "middle nested bullet",
+    "- First item\n  - First nested\n  - Lift me\n  - Stay nested\n- Last item\n",
+    [
+      ["First item", null],
+      ["First nested", "First item"],
+      ["Lift me", null],
+      ["Stay nested", "Lift me"],
+      ["Last item", null],
+    ],
+  ],
+  [
+    "numbered item under a bullet",
+    "- First item\n\n  7. Lift me\n  8. Stay nested\n\n- Last item\n",
+    [
+      ["First item", null],
+      ["Lift me", null],
+      ["Stay nested", "Lift me", 7],
+      ["Last item", null],
+    ],
+  ],
+] as const) {
+  test(`Shift+Tab keeps later siblings under the outdented item: ${label}`, async ({ page }) => {
+    const editor = await openListSpec(page, spec, "Last item");
+    await placeCaret(page, "after", "Lift me");
+    await page.keyboard.press("Shift+Tab");
+    expect(await listItems(editor)).toEqual(expected);
+  });
+}
+
+const nestedTable =
+  "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
+for (const [text, key, next] of [
+  ["Left header", "Tab", "Right header"],
+  ["Right cell", "Shift+Tab", "Left cell"],
+  ["Right cell", "Tab", null],
+  ["Left header", "Shift+Tab", null],
+] as const) {
+  test(`table keys do not change list nesting: ${key} in ${text}`, async ({ page }) => {
+    const editor = await openListSpec(page, nestedTable, text);
+    await placeCaret(page, "after", text);
+    await page.keyboard.press(key);
+    expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+    await expect
+      .soft(editor.locator("th, td"))
+      .toHaveText(["Left header", "Right header", "Left cell", "Right cell"]);
+    if (next === null) await expect(editor).not.toBeFocused();
+    else {
+      await expect(editor).toBeFocused();
+      const cell = await page.evaluate(
+        () => window.getSelection()?.anchorNode?.parentElement?.closest("th, td")?.textContent
+      );
+      expect(cell).toBe(next);
+    }
+  });
+}
+
+for (const [label, markdown, selector, text] of [
+  ["heading", "## Inner heading\n", "h2", "Inner heading"],
+  ["quote", "> Quoted text\n", "blockquote", "Quoted text"],
+  ["code block", "```text\ncode text\n```\n", "pre", "code text"],
+] as const) {
+  for (const key of keys) {
+    const title = `nested non-list blocks do not change list nesting: ${key} in a ${label}`;
+    test(title, async ({ page }) => {
+      const child = markdown.trimEnd().replace(/^/gm, "  ");
+      const editor = await openListSpec(page, `- First item\n- Second item\n\n${child}\n`, text);
+      await placeCaret(page, "after", text);
+      await page.keyboard.press(key);
+      expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+      await expect.soft(editor.locator("li").nth(1).locator(selector)).toContainText(text);
+      await expect(editor).not.toBeFocused();
+    });
+  }
+}
+
+test("both keys move focus outside list items and across lists", async ({ page }) => {
+  const spec = [
+    bullets.trimEnd(),
+    "Plain paragraph",
+    "4. Ordered item",
+    "# Plain heading",
+    "> Quoted text",
+    "```text\ncode text\n```",
+  ].join("\n\n");
+  const editor = await openListSpec(page, spec, "code text");
+  const paragraph = editor.locator(":scope > p", { hasText: "Plain paragraph" });
+  for (const key of keys) {
+    for (const [block, text] of [
+      [paragraph, "Plain paragraph"],
+      [editor.locator("h1"), "Plain heading"],
+      [editor.locator("blockquote"), "Quoted text"],
+      [editor.locator("pre"), "code text"],
+    ] as const) {
+      await placeCaret(page, "after", text);
+      await page.keyboard.press(key);
+      await expect.soft(block, key).toHaveText(text);
+      await expect.soft(editor, key).not.toBeFocused();
+    }
+
+    // Both ends are list-item paragraphs, but they do not belong to the same list.
+    await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
+    await page.keyboard.press(key);
+    expect.soft(await listItems(editor), key).toEqual([...flatBullets, ["Ordered item", null, 4]]);
+    await expect.soft(paragraph, key).toHaveText("Plain paragraph");
+    await expect.soft(editor, key).not.toBeFocused();
+  }
+});
+
+for (const [key, option] of [
+  ["Tab", "Second option"],
+  ["Shift+Tab", "First option"],
+] as const) {
+  test(`decision options stay options: ${key}`, async ({ page }) => {
+    const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
+    const editor = await openListSpec(page, spec, option);
+    const decision = editor.locator('[data-proof-block-type="ask"]');
+    await placeCaret(page, "after", option);
+    await page.keyboard.press(key);
+    expect.soft(await listItems(decision)).toEqual([
+      ["First option", null],
+      ["Second option", null],
+    ]);
+    await expect.soft(decision.locator("li li")).toHaveCount(0);
+    await expect(editor).not.toBeFocused();
+  });
+}
+
+test("Tab reads the new caret before indenting", async ({ page }) => {
+  const editor = await openListSpec(page, bullets, "Fourth item");
+  await placeCaret(page, "after", "Second item");
+  await editor.evaluate((root) => {
+    const third = root.querySelectorAll(":scope > ul > li > p")[2]?.firstChild;
+    const selection = window.getSelection();
+    if (!third || !selection) throw new Error("Missing third item or browser selection");
+    // Keep the caret move and Tab in one browser task, before the native selectionchange.
+    selection.collapse(third, third.textContent?.length ?? 0);
+    root.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Tab" })
+    );
+  });
+  expect(await listItems(editor)).toEqual([
+    ["First item", null],
+    ["Second item", null],
+    ["Third item", "Second item"],
+    ["Fourth item", null],
+  ]);
+});
+
+for (const [label, level] of [
+  ["at level 50", 50],
+  ["with descendants already at level 50", 49],
+] as const) {
+  test(`Tab stops at the document nesting limit: ${label}`, async ({ page }) => {
+    const indent = "  ".repeat(level - 1);
+    const ancestors = Array.from(
+      { length: level - 1 },
+      (_, index) => `${"  ".repeat(index)}- Ancestor ${index + 1}\n`
+    );
+    const deepest = level === 50 ? "" : `${indent}  - Deepest child\n`;
+    const spec = `${ancestors.join("")}${indent}- Before target\n${indent}- Target item\n${deepest}`;
+    const editor = await openListSpec(page, spec, "Target item");
+    const depth = () =>
+      editor.getByText("Target item", { exact: true }).evaluate((paragraph) => {
+        let count = 0;
+        for (let parent = paragraph.parentElement; parent; parent = parent.parentElement) {
+          if (parent.tagName === "LI") count++;
+        }
+        return count;
+      });
+    expect(await depth()).toBe(level);
+    if (deepest) await expect(editor).toContainText("Deepest child");
+    await placeCaret(page, "after", "Target item");
+    await page.keyboard.press("Tab");
+    expect(await depth()).toBe(level);
+  });
+}
+
+test("priority description keeps its top-level list item", async ({ page }) => {
+  const priority = await createPriority({
+    description: "- First item\n- **Second item**\n",
+    owner: "alice",
+    title: "Priority indentation",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(editor).toContainText("Second item");
+  await placeCaretAtEnd(editor);
+  await page.keyboard.press("Tab");
+  expect.soft(await listItems(editor)).toEqual([
+    ["First item", null],
+    ["Second item", "First item"],
+  ]);
+  await expect.soft(editor.locator("li li strong")).toHaveText("Second item");
+  await page.keyboard.press("Shift+Tab");
+  expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+  await expect.soft(editor.locator(":scope > ul > li strong")).toHaveText("Second item");
+  await page.keyboard.press("Shift+Tab");
+  expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+  await expect(editor).not.toBeFocused();
+  await editor.getByText("First item", { exact: true }).click();
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+});
+
+test("a priority description saves and reopens a renumbered sublist", async ({ page }) => {
+  const priority = await createPriority({
+    description: "4. First item\n5. **Second item**\n6. Third item\n",
+    owner: "alice",
+    title: "Numbered priority description",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  await expect(editor).toContainText("Third item");
+  await placeCaretAtEnd(editor);
+  await page.keyboard.press("Shift+Home");
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.press("Tab");
+  const nested: Item[] = [
+    ["First item", null, 4],
+    ["Second item", "First item", 1],
+    ["Third item", "First item", 2],
+  ];
+  expect(await listItems(editor)).toEqual(nested);
+  await editor.blur();
+  await expect
+    .poll(
+      async () =>
+        (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description,
+      { timeout: 15_000 }
+    )
+    .toMatch(/\n +1[.)] \*\*Second item\*\*/);
+  await page.reload();
+  await expect(editor).toContainText("Second item");
+  expect(await listItems(editor)).toEqual(nested);
+  await expect(editor.locator("li > ol")).toHaveCount(1);
+  await expect(editor.locator("strong")).toHaveText("Second item");
+  await placeCaretAtEnd(editor);
+  await page.keyboard.press("Shift+Home");
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.press("Shift+Tab");
+  expect(await listItems(editor)).toEqual(flatNumbers.slice(0, 3));
+  await expect(editor.locator(":scope > ol")).toHaveCount(1);
+  await expect(editor.locator("strong")).toHaveText("Second item");
+});
+
+test("the document reference picker takes Tab before list indent", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const candidate = await createIssue({ project: "CORE", title: "Reference destination" });
+  const host = await createIssue({
+    project: "CORE",
+    spec: bullets,
+    title: "List with a reference",
+  });
+  await openSpec(page, host.key, "Fourth item");
+  await placeCaret(page, "after", "Second item");
+  await page.keyboard.type(` #${candidate.key}`);
+  await expect(
+    refPicker(page).getByRole("option", { name: /Reference destination/ })
+  ).toBeVisible();
+  await page.keyboard.press("Tab");
+  const editor = documentEditor(page);
+  await expect(refPicker(page)).toHaveCount(0);
+  await expect
+    .poll(async () => (await getArtifactText(host.primary_artifact_id)).markdown, {
+      timeout: 15_000,
+    })
+    .toContain(`dispatch://${candidate.key}`);
+  await expect(editor.locator("li li")).toHaveCount(0);
+  await expect(editor).toBeFocused();
+});
+
+for (const surface of ["comment", "ask answer", "live view"] as const) {
+  test(`both keys move focus without editing the plain ${surface} draft`, async ({ page }) => {
+    const planner = {
+      capabilities: ["steer"],
+      dir: "/workspaces/planner",
+      last_seen: Date.now(),
+      machine_id: "e2e",
+      roles: [],
+      session_id: "01a0e090-4848-7473-acc5-fc96e6a646d3",
+      title: "Planner",
+    };
+    let field: Locator;
+    if (surface === "live view") {
+      await setLiveSessions([planner]);
+      await page.goto(`/agents/${planner.session_id}/live`);
+      field = page.getByTestId("agent-composer").locator("textarea");
+    } else {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Plain composers" });
+      if (surface === "ask answer") {
+        await setLiveSessions([planner]);
+        const ask = await createAsk(
+          issue.key,
+          { question: "Which release path?" },
+          asSession(planner)
+        );
+        await page.goto("/");
+        field = (await askCard(page, ask.id)).getByLabel("Your answer");
+      } else {
+        await page.goto(`/issues/${issue.key}/conversation`);
+        field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
+      }
+    }
+    for (const draft of ["- First\n- Second", "1. First\n2. Second"]) {
+      await field.fill(draft);
+      for (const key of keys) {
+        await field.focus();
+        await field.evaluate(
+          (element, end) => (element as HTMLTextAreaElement).setSelectionRange(end, end),
+          draft.length
+        );
+        await page.keyboard.press(key);
+        await expect.soft(field, key).toHaveValue(draft);
+        await expect.soft(field, key).not.toBeFocused();
+      }
+    }
+  });
+}
