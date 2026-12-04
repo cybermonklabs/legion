@@ -882,13 +882,6 @@ func TestParseRefVersionReadsTheVersionAReferencePins(t *testing.T) {
 		if ref.Pin != 0 {
 			t.Errorf("ParseRefVersion(%q) = %#v; want no pin on an artifact Ref", raw, ref)
 		}
-		if rest, dispatch := strings.CutPrefix(raw, "dispatch://"); dispatch {
-			if direct, version, ok := parseDispatch(rest); !ok || direct != ref || direct.Pin != 0 || version != want {
-				t.Errorf("parseDispatch(%q) = %#v, %d, %t; want %#v, %d, true", rest, direct, version, ok, ref, want)
-			}
-		} else if direct, version, ok := parseServer(raw, NewOrigins(server)); !ok || direct != ref || direct.Pin != 0 || version != want {
-			t.Errorf("parseServer(%q) = %#v, %d, %t; want %#v, %d, true", raw, direct, version, ok, ref, want)
-		}
 		if located := ExtractAt(raw, NewOrigins(server)); len(located) != 1 || located[0].Ref != ref || located[0].Version != want {
 			t.Errorf("ExtractAt(%q) = %#v; want %#v at version %d", raw, located, ref, want)
 		}

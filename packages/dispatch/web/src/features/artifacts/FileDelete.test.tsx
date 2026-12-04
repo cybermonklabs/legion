@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { realClock } from "../../__tests__/fake-clock";
@@ -61,6 +61,24 @@ function fileArtifact(overrides: Partial<Artifact> = {}): Artifact {
       },
     ],
     ...overrides,
+  };
+}
+
+/** `artifact` with its version `number` deleted, as Dispatch answers it once that version's
+ *  delete has landed: marked deleted by alice, and holding no bytes. */
+function withVersionDeleted(artifact: Artifact, number: number): Artifact {
+  return {
+    ...artifact,
+    versions: (artifact.versions ?? []).map((item) =>
+      item.number === number
+        ? {
+            ...item,
+            deleted_at: "2026-12-01T12:00:00Z",
+            deleted_by: { id: "alice", kind: "user" },
+            sha256: undefined,
+          }
+        : item
+    ),
   };
 }
 
@@ -122,16 +140,19 @@ function testQueryClient(): QueryClient {
 }
 
 /** The file's page at `path` under `queryClient`, signed in as alice, as the app is whenever it
- *  draws a page (`AuthGate`), with `beside` drawn next to it under the same client. */
+ *  draws a page (`AuthGate`), with `beside` drawn next to it under the same client. `page` draws
+ *  the issue's page in place of `FilePage`. */
 function renderFilePage(
   path: string,
   {
     beside = null,
     isClosed = false,
+    page,
     queryClient = testQueryClient(),
   }: {
     readonly beside?: ReactNode;
     readonly isClosed?: boolean;
+    readonly page?: ReactNode;
     readonly queryClient?: QueryClient;
   } = {}
 ) {
@@ -139,7 +160,7 @@ function renderFilePage(
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <FilePage isClosed={isClosed} />
+        {page ?? <FilePage isClosed={isClosed} />}
         <Location />
         {beside}
       </QueryClientProvider>
@@ -458,19 +479,7 @@ test("after a 204 version delete, the version shows its deleted text and other v
   );
   const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockImplementation(
     (_id, number) => {
-      stored = {
-        ...stored,
-        versions: (stored.versions ?? []).map((item) =>
-          item.number === number
-            ? {
-                ...item,
-                deleted_at: "2026-12-01T12:00:00Z",
-                deleted_by: { id: "alice", kind: "user" },
-                sha256: undefined,
-              }
-            : item
-        ),
-      };
+      stored = withVersionDeleted(stored, number);
       return Promise.resolve();
     }
   );
@@ -790,19 +799,7 @@ test.each([
     });
     const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockImplementation(
       (_id, number) => {
-        stored = stored.map((artifact) => ({
-          ...artifact,
-          versions: (artifact.versions ?? []).map((item) =>
-            item.number === number
-              ? {
-                  ...item,
-                  deleted_at: "2026-12-01T12:00:00Z",
-                  deleted_by: { id: "alice", kind: "user" },
-                  sha256: undefined,
-                }
-              : item
-          ),
-        }));
+        stored = stored.map((artifact) => withVersionDeleted(artifact, number));
         return Promise.resolve();
       }
     );
@@ -831,6 +828,233 @@ test.each([
       getArtifactReferences.mockRestore();
       deleteArtifact.mockRestore();
       deleteArtifactVersion.mockRestore();
+    }
+  }
+);
+
+/** The owner's list, `["artifacts", "CORE-1"]`, as the issue's Artifacts tab draws it: each item a
+ *  link to `fileAt`. Each draw adds the names it lists to `drawn`, where one is given. */
+function OwnersList({
+  drawn,
+  fileAt,
+}: {
+  readonly drawn?: string[][];
+  readonly fileAt: string;
+}): ReactNode {
+  const read = useQuery({
+    queryKey: ["artifacts", "CORE-1"],
+    queryFn: () => api.listArtifacts("CORE-1"),
+  });
+  drawn?.push((read.data ?? []).map((item) => item.name));
+  return (
+    <section aria-label="Issue artifacts">
+      <ul>
+        {(read.data ?? []).map((item) => (
+          <li key={item.id}>
+            <Link to={fileAt}>{item.name}</Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * The issue's page as a reader who reaches the file at `fileAt` from its Artifacts tab finds it:
+ * the tab draws the owner's list (`OwnersList`, each draw of it added to `drawn`), and the file's
+ * page draws the file from its own read (`["artifact", id]`), as the issue's page draws it from
+ * the issue's, so there the list is held in the cache and drawn by nothing, unless `listBeside`
+ * draws it beside the file too.
+ */
+function TabThenFilePage({
+  drawn,
+  fileAt,
+  listBeside,
+}: {
+  readonly drawn?: string[][];
+  readonly fileAt: string;
+  readonly listBeside: boolean;
+}): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const file = useQuery({
+    enabled: route?.kind === "artifact",
+    queryKey: ["artifact", "file-1"],
+    queryFn: () => api.getArtifact("file-1"),
+  });
+  if (route?.kind !== "artifact") return <OwnersList drawn={drawn} fileAt={fileAt} />;
+  return (
+    <>
+      {file.data === undefined ? null : (
+        <ArtifactHeader
+          artifact={file.data}
+          highlight={false}
+          isClosed={false}
+          showVersionPicker
+          version={route.version}
+        >
+          <ArtifactBlobView artifact={file.data} version={route.version} />
+        </ArtifactHeader>
+      )}
+      {listBeside ? <OwnersList fileAt={fileAt} /> : null}
+    </>
+  );
+}
+
+// A version delete holds its button until a read of the owner's list begun after the delete
+// answered has landed, and no earlier read ends the hold: where a read of the list sent before the
+// delete - a focus refetch, a stream reconnect's whole-cache refresh - is out across it and answers
+// the version as it stood, where none is out, and where nothing on the file's page draws the list,
+// which the Artifacts tab the reader came from left in the cache. Every read of the list begun
+// after the delete is held until the row lets it land.
+test.each([
+  ["a read of it out across the delete", true, true],
+  ["no read of it out", false, true],
+  ["nothing on the file's page drawing it", false, false],
+] as const)(
+  "a version delete holds its button until a read of the owner's list begun after the delete lands, with %s",
+  async (_case, across, listBeside) => {
+    const user = userEvent.setup();
+    const listKey = ["artifacts", "CORE-1"];
+    const answered = [withVersionDeleted(fileArtifact(), 1)];
+    let deleted = false;
+    // Whether each read of the list began after the delete answered.
+    const begun: boolean[] = [];
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() => {
+      begun.push(deleted);
+      return deleted ? released.then(() => answered) : Promise.resolve([fileArtifact()]);
+    });
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(fileArtifact());
+    const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+      EMPTY_REFERENCES
+    );
+    const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockImplementation(() => {
+      deleted = true;
+      return Promise.resolve();
+    });
+    const view = renderFilePage(artifactsListPath, {
+      page: <TabThenFilePage fileAt={version1Path} listBeside={listBeside} />,
+    });
+    const { promise: acrossAnswered, resolve: answerAcross } = Promise.withResolvers<Artifact[]>();
+
+    try {
+      await user.click(await screen.findByRole("link", { name: "bundle.tar.gz" }));
+      await screen.findByRole("heading", { name: "bundle.tar.gz" });
+      if (across) {
+        listArtifacts.mockImplementationOnce(() => {
+          begun.push(false);
+          return acrossAnswered;
+        });
+        act(() => {
+          void view.queryClient.refetchQueries({ exact: true, queryKey: listKey });
+        });
+      }
+      await user.click(screen.getByRole("button", { name: "Delete version 1" }));
+      const dialogName = "Delete version 1 of bundle.tar.gz?";
+      await user.click(
+        within(screen.getByRole("dialog", { name: dialogName })).getByRole("button", {
+          name: "Delete",
+        })
+      );
+      await waitFor(() => expect(deleteArtifactVersion).toHaveBeenCalledTimes(1));
+      if (across) {
+        // The read sent before the delete answers once the delete's refresh has asked for the
+        // list again, with the version live in it.
+        await waitFor(() =>
+          expect(view.queryClient.getQueryState(listKey)?.isInvalidated).toBe(true)
+        );
+        await act(async () => answerAcross([fileArtifact()]));
+      }
+      await waitFor(() => expect(begun).toContain(true));
+      const held = within(screen.getByRole("dialog", { name: dialogName }));
+      expect(held.getByRole("button", { name: "Deleting…" })).not.toBeNull();
+
+      await act(async () => release());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(view.queryClient.getQueryData<Artifact[]>(listKey)).toEqual(answered);
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      getArtifact.mockRestore();
+      getArtifactReferences.mockRestore();
+      deleteArtifactVersion.mockRestore();
+    }
+  }
+);
+
+// A whole delete takes the file out of the owner's list it goes back to at once, so the Artifacts
+// tab never draws it, not even while the read of the list begun after the delete is still out. A
+// read of the list sent before the delete and out across it, which answers the file as it stood,
+// is cancelled, so its answer puts nothing back as it lands; the read begun after the delete still
+// runs. The file's page draws no list, as the issue's page does not: the tab the reader came from
+// left it in the cache, with the file in it.
+test.each([
+  ["no read of the list out", false],
+  ["a read of the list out across the delete", true],
+] as const)(
+  "a whole delete takes the file out of the cached owner's list at once, with %s",
+  async (_case, across) => {
+    const user = userEvent.setup();
+    const listKey = ["artifacts", "CORE-1"];
+    let deleted = false;
+    // Whether each read of the list began after the delete answered.
+    const begun: boolean[] = [];
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() => {
+      begun.push(deleted);
+      return deleted ? released.then((): Artifact[] => []) : Promise.resolve([fileArtifact()]);
+    });
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(fileArtifact());
+    const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+      EMPTY_REFERENCES
+    );
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+      deleted = true;
+      return Promise.resolve();
+    });
+    const drawn: string[][] = [];
+    const view = renderFilePage(artifactsListPath, {
+      page: <TabThenFilePage drawn={drawn} fileAt={filePath} listBeside={false} />,
+    });
+    const { promise: acrossAnswered, resolve: answerAcross } = Promise.withResolvers<Artifact[]>();
+
+    try {
+      await user.click(await screen.findByRole("link", { name: "bundle.tar.gz" }));
+      await screen.findByRole("heading", { name: "bundle.tar.gz" });
+      if (across) {
+        listArtifacts.mockImplementationOnce(() => {
+          begun.push(false);
+          return acrossAnswered;
+        });
+        act(() => {
+          void view.queryClient.refetchQueries({ exact: true, queryKey: listKey });
+        });
+      }
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      drawn.length = 0;
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+      await waitFor(() =>
+        expect(screen.getByTestId("location").textContent).toBe(artifactsListPath)
+      );
+      expect(view.queryClient.getQueryData<Artifact[]>(listKey)).toEqual([]);
+      if (across) {
+        await act(async () => answerAcross([fileArtifact()]));
+        expect(view.queryClient.getQueryData<Artifact[]>(listKey)).toEqual([]);
+      }
+
+      await waitFor(() => expect(begun).toContain(true));
+      await act(async () => release());
+      await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+      expect(view.queryClient.getQueryData<Artifact[]>(listKey)).toEqual([]);
+      expect(drawn).not.toHaveLength(0);
+      expect(drawn.filter((names) => names.includes("bundle.tar.gz"))).toEqual([]);
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      getArtifact.mockRestore();
+      getArtifactReferences.mockRestore();
+      deleteArtifact.mockRestore();
     }
   }
 );

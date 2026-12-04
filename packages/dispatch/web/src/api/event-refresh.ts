@@ -74,9 +74,10 @@ type WithoutUnreadEnvelope<Event> = Event extends unknown ? Omit<Event, UnreadEn
 type ArtifactRemoval = Extract<DispatchEvent, { type: "artifact.removed" }>;
 
 /** An `artifact.removed` as the rules of this module read it: without the members no rule reads
- *  (`UnreadEnvelope`), and with its artifact narrowed to the two members of it a rule reads, its
- *  id and its slug, which name the reads that hold it and the addresses that name it. */
-type ArtifactRemovalAsRead = Omit<ArtifactRemoval, UnreadEnvelope | "payload"> & {
+ *  (`UnreadEnvelope`) and without its actor, which no rule of an `artifact.removed` reads, and with
+ *  its artifact narrowed to the two members of it a rule reads, its id and its slug, which name the
+ *  reads that hold it and the addresses that name it. */
+type ArtifactRemovalAsRead = Omit<ArtifactRemoval, UnreadEnvelope | "actor" | "payload"> & {
   readonly payload: Omit<ArtifactRemoval["payload"], "artifact"> & {
     readonly artifact: Pick<ArtifactRemoval["payload"]["artifact"], "id" | "slug">;
   };
@@ -90,7 +91,7 @@ type ArtifactRemovalAsRead = Omit<ArtifactRemoval, UnreadEnvelope | "payload"> &
  * delete hands them one it builds of what its delete knows, before the live stream brings
  * Dispatch's (`fileRemovalTargets`).
  */
-export type RefreshedEvent =
+type RefreshedEvent =
   | WithoutUnreadEnvelope<Exclude<DispatchEvent, ArtifactRemoval>>
   | ArtifactRemovalAsRead;
 
@@ -930,7 +931,7 @@ function movesInboxThreads(event: RefreshedEvent, viewer: string | undefined): b
   }
   return (
     logins.some((login) => isViewer(login, viewer)) ||
-    (event.actor.kind === "user" && isViewer(event.actor.id, viewer))
+    ("actor" in event && event.actor.kind === "user" && isViewer(event.actor.id, viewer))
   );
 }
 
@@ -2430,33 +2431,28 @@ export function eventRefreshTargets(
 
 /**
  * The reads the delete of the file or image `artifact` moves - of the whole file, or of its
- * `version` alone - which the tab that made the delete, signed in as `deleter`, reads again itself
+ * `version` alone - which the tab that made the delete reads again itself
  * (`RemoveFile`): every read its `artifact.removed` refreshes once the live stream brings it
  * (`eventRefreshTargets`), by the same rules. Among them are the summary of the file's issue or of
  * the project file, and the names reads of its address, pinned and unpinned, which events alone
  * keep fresh (`EVENT_FRESH`), so without them a tab whose stream is down would go on drawing the
  * deleted file elsewhere in the app, from the summary it holds and the bytes the browser kept.
  *
- * The event is the one Dispatch appends for the delete, as far as the delete knows it: its actor
- * is the person signed in, as Dispatch writes a person who acts at a browser, and its artifact is
- * the one the tab deleted, of which the rules read its id and its slug alone. What the delete
- * cannot know - the event's id, its sequence, its time and whether it wakes anyone - no rule
- * reads (`RefreshedEvent`).
+ * The event is the one Dispatch appends for the delete, as far as the delete knows it: its
+ * artifact is the one the tab deleted, of which the rules read its id and its slug alone. What the
+ * delete cannot know - the event's id, its sequence, its time and whether it wakes anyone - no
+ * rule reads, nor the actor, nor the viewer, which only the per-viewer events and the Replies rule
+ * read (`RefreshedEvent`).
  */
 export function fileRemovalTargets(
   artifact: Artifact,
-  version: number | undefined,
-  deleter: string
+  version: number | undefined
 ): RefreshTarget[] {
-  return eventRefreshTargets(
-    {
-      actor: { id: deleter, kind: "user", proven: true },
-      artifact_id: artifact.id,
-      issue_key: artifact.issue_key,
-      payload: { artifact: { id: artifact.id, slug: artifact.slug }, version },
-      project: artifact.project,
-      type: "artifact.removed",
-    } satisfies Extract<RefreshedEvent, { type: "artifact.removed" }>,
-    deleter
-  );
+  return eventRefreshTargets({
+    artifact_id: artifact.id,
+    issue_key: artifact.issue_key,
+    payload: { artifact: { id: artifact.id, slug: artifact.slug }, version },
+    project: artifact.project,
+    type: "artifact.removed",
+  } satisfies Extract<RefreshedEvent, { type: "artifact.removed" }>);
 }

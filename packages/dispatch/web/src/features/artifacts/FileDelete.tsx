@@ -23,7 +23,6 @@ import { ConfirmDialog } from "../project/ConfirmDialog";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
-import { signedInLogin } from "../writes/write-store";
 import { ARTIFACTS_NOT_LOADED } from "./DocumentWayBack";
 
 /**
@@ -183,18 +182,23 @@ export function RemoveFile({
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
     onSuccess: (_result, { artifact: removed, version: removedVersion }, press: WritePress) => {
+      if (removedVersion === undefined) {
+        // A whole delete goes back to the owner's list, which from then on draws no file: a read
+        // of it out now began before the delete and would put the file back as it lands, so it
+        // is cancelled, and the file is taken out of what the list holds, where it holds any.
+        void queryClient.cancelQueries({ exact: true, queryKey: listKey });
+        queryClient.setQueryData<Artifact[]>(listKey, (items) =>
+          items?.filter((item) => item.id !== removed.id)
+        );
+      }
+      // The button waits on the owner's list, which takes the row away: a read of it begun after
+      // the delete answered, which joins the fetch the refresh below begins rather than sending
+      // another (`refetchJoining`).
+      const list = refetchJoining(queryClient, listKey);
       // Every read the delete moves is read again as its `artifact.removed` reads it, whether or
       // not the live stream is up (`fileRemovalTargets`): the file's own reads and its owner's
-      // list, the summary that lists it and the names reads of its address. With no one signed
-      // in - a sign-out since the press - the sign-out took every read with it (`AuthGate`), and
-      // none is left to read again.
-      const deleter = signedInLogin(queryClient);
-      if (deleter !== undefined) {
-        refreshQueries(queryClient, fileRemovalTargets(removed, removedVersion, deleter));
-      }
-      // The button waits on the owner's list, which takes the row away: the fetch of it that
-      // refresh began, joined rather than sent again.
-      const list = refetchJoining(queryClient, listKey);
+      // list, the summary that lists it and the names reads of its address.
+      refreshQueries(queryClient, fileRemovalTargets(removed, removedVersion));
       onRemoved?.(removed);
       return holdThrough(removed.id, list, press).finally(() => setConfirming(false));
     },

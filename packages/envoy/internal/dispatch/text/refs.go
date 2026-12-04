@@ -722,7 +722,7 @@ func parseServer(raw string, origins Origins) (Ref, int, bool) {
 		// A document page of the issue, which `dispatch search` links to with the item in its query
 		// for an anchored comment or ask.
 		case len(parts) == 3 && parts[2] == "spec":
-			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, versionNumber(query.Get("v")), query, "v", value)
+			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, query, "v", value)
 		// The Decisions tab, a view of the issue's decisions.md: its page names that document,
 		// whatever its fragment, as the dashboard and the agent client read it, and the version it
 		// pins is its `?v=` (versionNumber), as on the spec page.
@@ -740,7 +740,7 @@ func parseServer(raw string, origins Origins) (Ref, int, bool) {
 			if version != "" && !versionPattern.MatchString(version) {
 				return Ref{}, 0, false
 			}
-			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: slug}, versionNumber(version), query, "v", value)
+			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: slug}, query, "v", value)
 		case len(parts) == 4 && (parts[2] == "asks" || parts[2] == "comments" || parts[2] == "messages"):
 			if id, ok := itemSegment(parts[3]); ok {
 				return pageBlock(Ref{Kind: strings.TrimSuffix(parts[2], "s"), IssueKey: key, ID: id}, value), 0, true
@@ -763,24 +763,24 @@ func parseServer(raw string, origins Origins) (Ref, int, bool) {
 	if version != "" && !versionPattern.MatchString(version) {
 		return Ref{}, 0, false
 	}
-	return documentPage(Ref{Kind: "artifact", Project: parts[1], ID: slug}, versionNumber(version), query, "version", value)
+	return documentPage(Ref{Kind: "artifact", Project: parts[1], ID: slug}, query, "version", value)
 }
 
 // documentPage reads a document page of an issue or a project: the item its query names, as
 // documentItem reads it, else the block of the document its `#b-<block id>` fragment names
-// (pageBlock), else the document, with version answered beside the Ref when the page names the
+// (pageBlock), else the document, with the version it pins beside the Ref when the page names the
 // document itself. A `?comment=` or an `?ask=` names that item whatever the fragment: the
 // dashboard writes a document block's fragment beside it, so the fragment there is never a block of
 // the item. A version page (`versionParam` set) is the document whatever its fragment: a version's
 // stored markdown carries no block ids to land on. Extract holds what this names to the bounds in
 // text (pageInBound): a block past them is the document, a document or item past them nothing.
-func documentPage(document Ref, version int, query url.Values, versionParam string, page *url.URL) (Ref, int, bool) {
+func documentPage(document Ref, query url.Values, versionParam string, page *url.URL) (Ref, int, bool) {
 	ref, ok := documentItem(document, query)
 	if !ok || ref.Kind != "artifact" {
 		return ref, 0, ok
 	}
-	if query.Get(versionParam) != "" {
-		return ref, version, true
+	if version := query.Get(versionParam); version != "" {
+		return ref, versionNumber(version), true
 	}
 	return pageBlock(ref, page), 0, true
 }

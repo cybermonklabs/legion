@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -289,18 +288,11 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 // statement of its own, and answers deletedVersionRefusal where a delete took either since an
 // earlier read found it live, nil where both are still live, or the read's own failure.
 func (s *server) refuseVersionDeletedSince(ctx context.Context, artifact model.Artifact, number int) error {
-	var fileDeletedAt, deletedAt *time.Time
-	var fileDeletedBy, deletedBy []byte
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`,
-		       v.deleted_at, v.deleted_by
-		from artifact_versions v
-		join artifacts a on a.id = v.artifact_id
-		where v.artifact_id = $1 and v.number = $2
-	`, artifact.ID, number).Scan(&fileDeletedAt, &fileDeletedBy, &deletedAt, &deletedBy); err != nil {
+	var marks versionMarks
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+versionMarksRead, artifact.ID, number).Scan(marks.after()...); err != nil {
 		return fmt.Errorf("read the mark of version %d of %s again: %w", number, artifact.ID, err)
 	}
-	return deletedVersionRefusal(artifact, number, fileDeletedAt, fileDeletedBy, deletedAt, deletedBy)
+	return deletedVersionRefusal(artifact, number, marks)
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

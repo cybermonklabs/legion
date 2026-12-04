@@ -157,6 +157,14 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
   };
 }
 
+/** Whether a refetch reads `query` again: it is neither disabled, nor static, nor a search held
+ *  after its timeout (`heldAfterSearchTimeout`). `DispatchQueryClient.refetchQueries` reads only
+ *  such a query again, and so does its follow-up once the fetch it waited on settles, and so does
+ *  `refetchJoining`. */
+function refetchable(query: Query): boolean {
+  return !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query);
+}
+
 /**
  * Dispatch's query client: TanStack's, except that no read ever has two requests in flight.
  * `refetchQueries` - and through it `invalidateQueries` and `resetQueries`, which TanStack routes
@@ -261,9 +269,7 @@ export class DispatchQueryClient extends QueryClient {
     const promises = notifyManager.batch(() =>
       this.getQueryCache()
         .findAll(filters)
-        .filter(
-          (query) => !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query)
-        )
+        .filter(refetchable)
         .map((query) => {
           const ended = this.#refetch(query, options);
           return bounded
@@ -300,12 +306,7 @@ export class DispatchQueryClient extends QueryClient {
           // Removed while it waited (a sign-out, garbage collection): nothing renders it now. A
           // fetch waited on that answered a search past the server's bound is not followed up
           // either: such a search is never sent again on its own (`heldAfterSearchTimeout`).
-          if (
-            this.getQueryCache().get(hash) !== query ||
-            query.isDisabled() ||
-            query.isStatic() ||
-            heldAfterSearchTimeout(query)
-          ) {
+          if (this.getQueryCache().get(hash) !== query || !refetchable(query)) {
             return false;
           }
           // A fetch that began after the one waited on was composed after this call: it answers,
@@ -425,31 +426,38 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
 }
 
 /**
- * Reads again every query under `queryKey` that something renders, joining a fetch of it that is
- * already out (`cancelRefetch: false`) rather than ending it or sending another after it, and
- * answers once each read has settled, with an answer or an error. It is for a write whose landing
- * has just asked the refresh scheduler for those reads (`refreshQueries` in `query-refresh.ts`)
- * and holds its control through one of them under a bound of its own (`useListReadBound`'s
- * `holdThrough`): the fetch the scheduler began is the one the write waits on, and where the
- * scheduler holds that fetch back - for its interval, or while the page is hidden - this one
- * begins it, which pays what the scheduler owed. `refetchQueries` would send a second request
- * either way: TanStack's ends the fetch out and sends another, and `DispatchQueryClient`'s sends
- * another once it settles. A fetch the network has paused is waited on until it answers, and one
- * a cancel gives up settles the read.
+ * Reads again the query `queryKey` names, whether something renders it or the cache only holds it,
+ * and answers once a fetch of it begun after the call has settled, with an answer or an error. It
+ * is for a write whose landing asks the refresh scheduler for that read (`refreshQueries` in
+ * `query-refresh.ts`) in the same step, just after this call, and holds its control through the
+ * read under a bound of its own (`useListReadBound`'s `holdThrough`), so that what the read answers
+ * was composed after the write. A fetch out at the call began before the write landed and may
+ * answer what stood before it, so the read lets it settle first. Then, a turn after the call in
+ * any case, it joins the fetch of the query that is out (`cancelRefetch: false`) - the one the
+ * scheduler began, at once or once the fetch out settled - rather than ending it or sending
+ * another after it, and where none is out - the scheduler holds its fetch back, for its interval
+ * or while the page is hidden, and reads no query that nothing renders - it begins one.
+ * `refetchQueries` would send a second request where the scheduler began one: TanStack's ends the
+ * fetch out and sends another, and `DispatchQueryClient`'s sends another once it settles. A fetch
+ * the network has paused is waited on until it answers, and one a cancel gives up settles the read.
  */
 export function refetchJoining(client: QueryClient, queryKey: QueryKey): Promise<void> {
-  const reads = notifyManager.batch(() =>
-    client
-      .getQueryCache()
-      .findAll({ queryKey, type: "active" })
-      .filter((query) => !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query))
-      .map((query) =>
-        query.fetch(undefined, { cancelRefetch: false }).then(
+  const reads = client
+    .getQueryCache()
+    .findAll({ exact: true, queryKey })
+    .filter(refetchable)
+    .map((query) =>
+      (fetchOut(query) ?? Promise.resolve())
+        .then(
           () => undefined,
           () => undefined
         )
-      )
-  );
+        .then(() => query.fetch(undefined, { cancelRefetch: false }))
+        .then(
+          () => undefined,
+          () => undefined
+        )
+    );
   return Promise.all(reads).then(() => undefined);
 }
 

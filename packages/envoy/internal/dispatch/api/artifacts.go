@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1755,15 +1754,14 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var content []byte
 	var contentType, sha *string
 	var size *int64
-	var fileDeletedAt, deletedAt *time.Time
-	var fileDeletedBy, deletedBy []byte
+	var marks versionMarks
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), fileVersionBytesRead, artifact.ID, number).Scan(
-		&content, &contentType, &sha, &size, &fileDeletedAt, &fileDeletedBy, &deletedAt, &deletedBy,
+		marks.after(&content, &contentType, &sha, &size)...,
 	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if refusal := deletedVersionRefusal(artifact, number, fileDeletedAt, fileDeletedBy, deletedAt, deletedBy); refusal != nil {
+	if refusal := deletedVersionRefusal(artifact, number, marks); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -1772,14 +1770,10 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 
 // fileVersionBytesRead reads what serves version $2 of the artifact $1 as a file: the bytes its
 // row holds, their type, the hash its object is stored under and its size, and the file's and
-// version's marks for a racing delete (model.ArtifactMarkOf, serveArtifactVersion).
+// version's marks for a racing delete (versionMarksRead, serveArtifactVersion).
 var fileVersionBytesRead = `
 	select v.content, v.mime, v.sha256, v.size,
-	       ` + model.ArtifactMarkOf("a", "deleted_at") + `, ` + model.ArtifactMarkOf("a", "deleted_by") + `,
-	       v.deleted_at, v.deleted_by
-	from artifact_versions v
-	join artifacts a on a.id = v.artifact_id
-	where v.artifact_id = $1 and v.number = $2`
+	       ` + versionMarksRead
 
 // versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
 // one read; a number the document has no version of has no entry. The change set reads named

@@ -1267,12 +1267,7 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, _ := s.callerProject(r)
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	referencedBy, err = seenReferencedBy(r.Context(), s.deps.Store.Pool, caller, referencedBy)
+	referencedBy, err := seenReferencedBy(r.Context(), s.deps.Store.Pool, who, caller, artifact, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1285,28 +1280,21 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy, Screenshots: screenshots})
 }
 
-// seenReferencedBy is edges without each citing item of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), as artifactScreenshots leaves
-// out such results. A caller whose credential names no project, "", sees every edge with no extra
-// read. Each edge carries its node's own project (refs.ReferencedBy), so one statement reads which
-// of those projects are private.
-func seenReferencedBy(ctx context.Context, q queryer, caller string, edges []model.ReferencedBy) ([]model.ReferencedBy, error) {
-	if caller == "" || len(edges) == 0 {
-		return edges, nil
+// seenReferencedBy is the items citing artifact (refs.ReferencedBy), read as who reads them with
+// origins, without each citing item of a private project that caller, the one project the
+// request's credential names, does not name (seenBy), as artifactScreenshots leaves out such
+// results. A caller whose credential names no project, "", sees every edge with no extra read.
+// Each edge carries its node's own project (refs.ReferencedBy), so one statement reads which of
+// those projects are private: it answers each project once however often the edges name it, and
+// an edge of no project, "", matches no row.
+func seenReferencedBy(ctx context.Context, q queryer, who model.Actor, caller string, artifact model.Artifact, origins text.Origins) ([]model.ReferencedBy, error) {
+	edges, err := refs.ReferencedBy(ctx, q, who, artifact.RefKey, origins)
+	if err != nil || caller == "" || len(edges) == 0 {
+		return edges, err
 	}
-	projects := make([]string, 0, len(edges))
-	seen := make(map[string]struct{}, len(edges))
-	for _, edge := range edges {
-		if edge.Project == "" {
-			continue
-		}
-		if _, listed := seen[edge.Project]; !listed {
-			seen[edge.Project] = struct{}{}
-			projects = append(projects, edge.Project)
-		}
-	}
-	if len(projects) == 0 {
-		return edges, nil
+	projects := make([]string, len(edges))
+	for index, edge := range edges {
+		projects[index] = edge.Project
 	}
 	rows, err := q.Query(ctx, `
 		select key from projects where key = any($1) and visibility = 'private'
