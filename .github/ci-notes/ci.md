@@ -1482,6 +1482,10 @@ conclusion into `conclusion` beside summary.md, and the post step posts failure 
 missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
 check run, so the post step skips a fork's pull request; its job summary still holds the report.
 
+The quality report reads the guide checker and its tests through
+`scripts/tsconfig.guide-layout.json`.
+The guide layout step in `tooling-checks` still runs the tests with Bun.
+
 The tools module's unit tests run in the text-checks job and block like any test; the ones that
 need a real linter skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on
 every pull request reads the real tools.
