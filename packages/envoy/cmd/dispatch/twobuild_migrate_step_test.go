@@ -171,8 +171,7 @@ func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
 	t.Helper()
 	b := unmigratedPair(t, openFirstRolloutBuild(t))
 	old := b.startPrevious(t, nil)
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.binary, b.databaseURL(t), page))
+	b.migrateLane(t, b.binary)
 	old.createProject(t, "TICK", "The earlier build writes asks")
 	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
 	// Phase 1 logs its count, not each ID. Record the actual insert and the null-to-node

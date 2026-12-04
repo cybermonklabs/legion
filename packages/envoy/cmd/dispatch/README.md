@@ -6617,7 +6617,7 @@ Each item below names a path with its method and identity, then its purpose.
   Use this to decide when to send traffic.
   During step-on startup it answers `503` with `{"ready":false,"missing":[...]}`.
   `missing` names each unrecorded embedded migration (`migration <version>_<name>`), unfinished required pass (`pass <name>`, including `pass decisions-phase-1` for this build's missing receipt), missing dashboard build or links (`assets`), or unreadable database (`database`).
-  Once the release prerequisites pass, it reports `registry` while this process waits to register, plus `assets` if its assets disappear during that wait.
+  Once the release prerequisites pass, it reports `registry` while this process waits to register, plus `assets` if its assets disappear during that wait and `database` if its last read failed.
   After the gate opens, or once a step-off server is serving, it answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on the health pool within one second, or `503` with `missing: ["database"]` otherwise.
   It does not recheck release prerequisites or probe the file store or NATS after startup.
 

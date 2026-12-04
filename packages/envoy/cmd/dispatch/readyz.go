@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,8 +107,7 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 	var missing []string
 	switch g.phase {
 	case readinessWaitingForPrerequisites:
-		reported := g.report.Missing
-		missing = reported[:len(reported):len(reported)]
+		missing = slices.Clip(g.report.Missing)
 	case readinessWaitingForRegistration:
 		missing = append(missing, "registry")
 	case readinessWaitingForFinalRead:

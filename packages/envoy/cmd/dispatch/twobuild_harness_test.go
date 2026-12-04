@@ -430,6 +430,14 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	return startDispatchProcessWith(t, dsn, options)
 }
 
+// migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
+// to exit 0 and publish that page.
+func (b *twoBuilds) migrateLane(t *testing.T, binary string) {
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
+}
+
 func (b *twoBuilds) previous() *dispatchProcess { return b.a }
 func (b *twoBuilds) current() *dispatchProcess  { return b.b }
 

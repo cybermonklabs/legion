@@ -77,8 +77,7 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
 		stop(t, old)
-		page := lanePage(t)
-		requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.binary, b.databaseURL(t), page))
+		b.migrateLane(t, b.binary)
 		current := b.startCurrent(t, nil)
 		current.createProject(t, "BACK", "Written by the candidate")
 		before := laneRegistry(t, b.database)
@@ -156,8 +155,7 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := candidateWithLaneMigration(t, "unreadable", `alter table projects rename column name to lane_project_name;`)
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
+	b.migrateLane(t, binary)
 	if code, err := readLaneProjects(old, "[]"); code != http.StatusInternalServerError || err == nil {
 		t.Fatalf("pair verdict after renaming projects.name = %d, %v; want the earlier build's HTTP 500", code, err)
 	}

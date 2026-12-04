@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// bootRepairRetry is the first wait between rounds of unfinished boot repairs.
+// bootRepairRetry is the issue-ask repair's wait between startup attempts and the first wait
+// between rounds of the unfinished one-shot repairs.
 const bootRepairRetry = time.Minute
 
 // bootRepairRetryMaxMultiplier caps the base wait between one-shot repair rounds, before jitter.
@@ -87,7 +88,8 @@ func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.
 // unfinished jobs. A skipped lease or failed pass cannot keep the other jobs from running.
 func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bool) {
 	var finished [len(bootRepairJobs)]bool
-	for multiplier := 1; ctx.Err() == nil; multiplier = min(multiplier*2, bootRepairRetryMaxMultiplier) {
+	backoff := duty.Backoff{First: retry, Max: bootRepairRetryMaxMultiplier * retry}
+	for ctx.Err() == nil {
 		allDone := true
 		for i, job := range bootRepairJobs[:] {
 			if job.periodic || finished[i] || ctx.Err() != nil {
@@ -96,7 +98,7 @@ func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, t
 			finished[i] = try(job)
 			allDone = allDone && finished[i]
 		}
-		if allDone || clk.Sleep(ctx, duty.Jittered(time.Duration(multiplier)*retry)) != nil {
+		if allDone || clk.Sleep(ctx, duty.Jittered(backoff.Next())) != nil {
 			return
 		}
 	}
