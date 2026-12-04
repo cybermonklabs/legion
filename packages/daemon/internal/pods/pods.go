@@ -220,11 +220,13 @@ type IdlePhase struct {
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), and operators read it there.
+// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
+// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
-// StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built
-// before the deployment defined its role, over row, an SQL name of the outbox row: a supervise
+// StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
+// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
+// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
 // start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
 // the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
 // end of a try, and every write that resets the row's attempt clears it too, so the column alone
@@ -390,15 +392,15 @@ type IdleView struct {
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
 	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
 	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
-	// brings a pod of its own (store's idleWaitingRow). A start that waits because the pod was built
-	// before its role (StartWaitsForPodSQL) is no such delivery either: the pod cannot run it, so it
-	// is counted in StartsWaitingForPod instead. The rule reads only whether there is one, so the
-	// store reads only that.
+	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
+	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
+	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads
+	// only whether there is one, so the store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
-	// start waits because the issue's pod was built before the deployment defined them (an outbox
-	// start row StartWaitsForPodSQL holds): only the pod's update round
-	// or its release lets them start.
+	// start waits for the issue's pod, built before the deployment defined them or, for a start on
+	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
+	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
 	StartsWaitingForPod []claim.Role
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

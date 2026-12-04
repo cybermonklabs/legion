@@ -5407,8 +5407,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because the
-// issue's pod was built before the deployment defined them: a supervise start whose
+// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+// issue's pod, built before the deployment defined them or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch: a supervise start whose
 // awaits_pod_since RetryOutbox set (pods.StartWaitsForPodSQL, the one test the idle view and the
 // release read too). Each role once, in the order of its rows. It answers the roles alone; the
 // column holds when each wait began, by the daemon's clock, and no row's last error is read.
@@ -5436,20 +5437,20 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
-// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
-// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
-// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
-// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
-// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
-// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
-// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
-// over the pod, or keep one found open at the boot going, and the walk reads the dates against
-// the moment of a decline of it.
+// StartsWaitingForPodSince is, for each issue of project, each (role, branch) pair whose start row
+// waits for the issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest
+// such row, with when its wait began: the oldest awaits_pod_since of that pair's waiting rows.
+// RetryOutbox writes that column, by the daemon's clock, at the first try of a row that ends in
+// the wait and keeps it at each later one, so it is the moment the wait began; a row's created_at
+// is not, since a start may begin to wait long after its row was queued. It is the daemon's one
+// read of the starts that wait: the walk's, and a launch's reading of a round found open at the
+// boot (internal/daemon's startsWaitingForPod). The roles and branches open a round over the pod,
+// or keep one found open at the boot going, and the walk reads the dates against the moment of a
+// decline of it.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'branch', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role' order by min(id)`, project)
+		group by issue, payload->>'role', coalesce(payload->>'branch', '') order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -5458,7 +5459,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
 		waiting[issue] = append(waiting[issue], start)

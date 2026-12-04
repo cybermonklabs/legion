@@ -4322,13 +4322,15 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
-	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
-	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits for the
+	// issue's pod, built before the deployment defined them or, for a start on a task's own branch,
+	// by a daemon whose shim cannot adopt that branch (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
-	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
-	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
-	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	// StartsWaitingForPodSince is those starts of each issue of project, each role once for each
+	// task branch its waiting starts name ("" for none), in the order of the oldest row of each,
+	// each with when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows
+	// that wait, the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
@@ -4477,12 +4479,13 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
-// rows that wait (Store.StartsWaitingForPodSince).
+// WaitingStart is a role (and optional task branch) whose start row waits because its issue's pod
+// lacks that role or task-branch adoption, and when that wait began: the oldest awaits_pod_since
+// of its start rows that wait (Store.StartsWaitingForPodSince).
 type WaitingStart struct {
-	Role  claim.Role
-	Since time.Time
+	Role   claim.Role
+	Branch string
+	Since  time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.
