@@ -332,7 +332,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		// WarmCodegraphIndexInBackground runs here, never in provisionWorkspace: every outbox
 		// test injects its own `provision`, so only this production closure starts codegraph.
 		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			provisioned, err := workspace.Provision(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request)
+			provisioned, err := workspace.Provision(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 			if err != nil {
 				return workspace.Workspace{}, err
 			}
@@ -340,13 +340,13 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 			return provisioned, nil
 		},
 		remove: func(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
-			return workspace.Remove(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working, store)
+			return workspace.Remove(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working, store)
 		},
 		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
-			return workspace.CheckedOut(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), working)
+			return workspace.CheckedOut(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working)
 		},
 		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request)
+			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 		},
 	}
 }
@@ -3540,6 +3540,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, payload.Role); err != nil {
 			return err
 		}
+		// So does a step of a task on a branch of its own where a daemon below the contract whose
+		// shim adopts a task's branch made the live pod (taskBranchWaitsForItsPod).
+		if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
+			return err
+		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
 		// the old tree's close held its suspension, which that close's row, and the stop the move
@@ -3677,7 +3682,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
-				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask}
+				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
@@ -5811,6 +5816,34 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return nil
 	}
 	return wait.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
+}
+
+// taskBranchWaitsForItsPod is roleWaitsForItsPod's fence for a start of a step on a task's own
+// branch (record.SuperviseRequest.Branch) where the issue's live pod records a maker below the
+// first contract whose shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption), or
+// records none (runtime.IssuePodTaskBranches): that pod's shim cannot adopt the working copy of a
+// task's branch, which the delivery of this start would ask of it. The image the pod runs decides
+// nothing. It answers the same wait in the same words, naming the branch too, which is
+// runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once the pod is gone, the
+// start creates or reaches its claim, whose launch builds the new pod, which records this daemon's
+// contract. The pod's roles keep working in it: the waiting start opens the pod's update round
+// over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's wait does, so the
+// round asks each role to push first and keeps a pod that holds work origin does not hold
+// (roundKeeps). A start on the issue's own branch names no branch and never waits here, and a
+// runtime with no pods answers nothing.
+func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
+	if start.Branch == "" {
+		return nil
+	}
+	branches, ok := r.supervisor.deps.Runtime.(runtime.IssuePodTaskBranches)
+	if !ok {
+		return nil
+	}
+	pod, lacks := branches.PodLacksTaskBranch(issue.Key)
+	if !lacks {
+		return nil
+	}
+	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
 }
 
 // checkLookHolds is the production check a check start row still has a look to start in, nil for

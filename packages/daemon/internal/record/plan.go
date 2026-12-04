@@ -392,6 +392,41 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
+// BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
+// the task that merges and a task with no step of the type implementation, the need's branch for a
+// task with one need, and the task's join branch (claim.JoinBranchSuffix) for any other. A task
+// the plan does not hold, or a need of the task it does not hold, is an error naming it.
+func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
+	task, ok := p.TaskOf(id)
+	if !ok {
+		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	var first PlanTask
+	for i, name := range task.Needs {
+		need, ok := p.TaskOf(name)
+		if !ok {
+			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
+		}
+		if i == 0 {
+			first = need
+		}
+	}
+	merging, _ := p.MergingTask()
+	switch {
+	case len(task.Needs) == 0 || id == merging || !p.implements(id):
+		return issue.DefaultBranch, nil
+	case len(task.Needs) == 1:
+		return first.BranchOf(issue.Key), nil
+	default:
+		return task.BranchOf(issue.Key) + claim.JoinBranchSuffix, nil
+	}
+}
+
+// implements reports whether the task has a step of type implementation.
+func (p StoredPlan) implements(id string) bool {
+	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
+}
+
 // HoldsStarts says whether a task of p holds the start that the open Dispatch children of its issue
 // hold (PlanTask.HeldStart): the one rule by which the workflow reads a wait on children for each
 // task, from the task's own start, rather than from the issue's wait alone (Issue.ChildrenWait).

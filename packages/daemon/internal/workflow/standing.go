@@ -63,12 +63,12 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 // copy line alone: WorkingCopy's for "" and for the issue's own branch, the line of today, and for
 // the branch of a task of its own `Working copy: branch legion/<KEY>.<part>, directory <dir>.`,
 // with the directory dir gives the name of that task's working copy, <KEY>.<part>
-// (workingCopyName), on the repository the issue's record holds for the worker of the issue's
-// phase, as WorkingCopy asks it: the directory the runtime places that working copy at, beside the
-// issue's in the same directory of workspaces (workspace.Location), or of reviewers' clones for the
-// reviewer (workspace.ReviewLocation). A branch of another issue, or of no task, is refused, naming
-// it: no task's row holds one, since record.Store.AssignTaskBranch gives each task a name of its
-// own issue's.
+// (workingCopyName), on the repository the issue's record holds: the directory the runtime places
+// that working copy at, beside the issue's in the same directory of workspaces
+// (workspace.Location), for the reviewer too, since the reviewer's adoption of a task's branch
+// takes that task's working copy in the issue's clone and nothing is built on the reviewer's own
+// clone. A branch of another issue, or of no task, is refused, naming it: no task's row holds one,
+// since record.Store.AssignTaskBranch gives each task a name of its own issue's.
 func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil

@@ -95,9 +95,11 @@ type Runtime interface {
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
-	// actually lives (which under a sandbox is not a directory the daemon can see). This release's
-	// shim adopts the issue's own working copy alone and refuses a task's branch, and its daemon
-	// sends none (shimwire.AdoptWorkingCopy).
+	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
+	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
+	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
+	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
+	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
@@ -268,7 +270,8 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
 // R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
+// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -460,8 +463,10 @@ type IssuePodReader interface {
 // asks each role in it to push first and replaces the pod only once its read of the workspace finds
 // nothing that origin does not hold, or its release replaces it, and the role starts in the new
 // pod (IssuePodRoles). A runtime refuses such a launch with AwaitsPodUpdate, which is also an
-// AwaitingPodRound naming the pod.
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before this role, and only its update round or its release replaces it")
+// AwaitingPodRound naming the pod. A start of a step on a task's own branch whose issue's live pod
+// was made by a daemon whose shim cannot adopt that branch waits for the pod the same way, on its
+// row (IssuePodTaskBranches, internal/daemon's taskBranchWaitsForItsPod).
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built before it could run this role or this task's branch, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch of role into the issue's live pod, which was
 // built before the deployment defined role: an error that is ErrAwaitsPodUpdate, and also an
@@ -489,6 +494,14 @@ func AwaitsPodUpdate(pod Locator, issue string, role claim.Role) error {
 // without role, and that pod's uid. A runtime with no pods (tmux) does not implement it.
 type IssuePodRoles interface {
 	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
+}
+
+// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
+// adopt the working copy of a task's own branch, since the pod records a maker below the first
+// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
+// nothing. A runtime with no pods (tmux) does not implement it.
+type IssuePodTaskBranches interface {
+	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
