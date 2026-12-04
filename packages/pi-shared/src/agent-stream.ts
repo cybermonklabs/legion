@@ -7,6 +7,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamCommand,
+  type AgentStreamConversationFrame,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
@@ -552,7 +553,7 @@ function cardParts(content: unknown): AgentStreamPart[] {
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). */
-function frameFor(entry: RingEntry): AgentStreamFrame {
+function frameFor(entry: RingEntry, hasHistory: boolean): AgentStreamFrame {
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -579,6 +580,7 @@ function frameFor(entry: RingEntry): AgentStreamFrame {
       message: {
         at: message.timestamp,
         id: entry.key.slice(2),
+        ...(hasHistory && { historyTie: historyTie(entry) }),
         parts: cardParts(message.host.content),
         role: "user",
         streaming: false,
@@ -592,6 +594,7 @@ function frameFor(entry: RingEntry): AgentStreamFrame {
     message: {
       at: message.timestamp,
       id: entry.key.slice(2),
+      ...(hasHistory && { historyTie: historyTie(entry) }),
       parts: conversationParts(message.host.content),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
@@ -635,6 +638,7 @@ export class AgentStreamPublisher {
   readonly #history = new Map<string, RingEntry>();
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
+  #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
   /** When each message was last put on the wire, so a token storm costs one frame per
@@ -693,6 +697,9 @@ export class AgentStreamPublisher {
    */
   publishState(subject: string): void {
     if (!this.watched) return;
+    if (this.#conversation !== undefined) {
+      this.#deps.publish(subject, JSON.stringify(this.#conversation));
+    }
     if (this.#settings !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#settingsFrame(this.#settings)));
     }
@@ -714,6 +721,21 @@ export class AgentStreamPublisher {
     this.#historySource = { sessionID, source, hasEarlier, secret: randomBytes(32) };
   }
 
+  /** Set the replay's stable identity before restoring turns. A replacement also tells mounted
+   *  viewers to request the new replay, even when no new turn will be published. */
+  setConversation(subject: string, id: string, changed = false): void {
+    if (this.#conversation?.id === id) return;
+    this.#seq += 1;
+    this.#conversation = {
+      id,
+      kind: "conversation",
+      seq: this.#seq,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(changed && { changed: true as const }),
+    };
+    if (changed && this.watched) this.#deps.publish(subject, JSON.stringify(this.#conversation));
+  }
+
   /** A same-session branch move or `/clear` discards the old turns and invalidates their cursors,
    *  without losing the viewer or settings. Attach the new branch's reader after this. */
   resetConversation(): void {
@@ -722,6 +744,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.clear();
     this.#historySource = undefined;
     this.#historyEvicted = false;
+    this.#conversation = undefined;
   }
 
   /**
@@ -928,7 +951,7 @@ export class AgentStreamPublisher {
       published !== undefined && now - published < AGENT_STREAM_LIMITS.snapshotIntervalMs;
     if (entry.streaming && tooSoon) return true;
     if (this.#history.has(entry.key)) this.#publishedAt.set(entry.key, now);
-    this.#deps.publish(subject, JSON.stringify(frameFor(entry)));
+    this.#deps.publish(subject, JSON.stringify(frameFor(entry, this.#historySource !== undefined)));
     return true;
   }
 
@@ -1104,7 +1127,7 @@ export class AgentStreamPublisher {
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
-      const frame = frameFor(entry);
+      const frame = frameFor(entry, history !== undefined);
       const separated = kept.length > 0 || tail.length > 0;
       const cost = jsonBytes(frame) + (separated ? 1 : 0);
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) break;
@@ -1124,6 +1147,7 @@ export class AgentStreamPublisher {
       frames: kept,
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
+      ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
       ...(earlier === undefined ? {} : { earlier }),
     };
   }
@@ -1201,7 +1225,7 @@ export class AgentStreamPublisher {
             message,
           };
         }
-        const { frame, bytes } = fitHistoryFrame(frameFor(body));
+        const { frame, bytes } = fitHistoryFrame(frameFor(body, true));
         // An unrepresentable identity cannot be shortened without changing the frame's key.
         if (bytes + REPLAY_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes) {
           first = entry;
@@ -1222,8 +1246,9 @@ export class AgentStreamPublisher {
         ...(more && { earlier: historyCursor(history.secret, first) }),
       };
     };
-    if (transcript?.withMessageBodies === undefined) return build();
-    const page = await transcript.withMessageBodies(build);
+    const page = await (transcript?.withMessageBodies === undefined
+      ? build()
+      : transcript.withMessageBodies(build));
     return this.#historySource === history && this.watched ? page : undefined;
   }
 }

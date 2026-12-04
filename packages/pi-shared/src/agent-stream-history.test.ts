@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -119,6 +120,12 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
   expect(first.earlier).toBeUndefined();
   const all = [...ids(first.frames), ...ids(page.frames), ...ids(replay.frames)];
   expect(all.toSorted()).toEqual(transcript.map(({ tag }) => `u10:${tag}`).toSorted());
+  expect(all).not.toEqual(all.toSorted((left, right) => left.localeCompare(right)));
+  const ties = [...first.frames, ...page.frames, ...replay.frames].flatMap((frame) =>
+    frame.kind === "message" ? [frame.message.historyTie] : []
+  );
+  expect(ties).toEqual(all.map((id) => createHash("sha256").update(`m:${id}`).digest("base64url")));
+  expect(ties).toEqual(ties.toSorted());
 });
 
 test("native stream IDs use a host's identity instead of its live or transcript clock", () => {

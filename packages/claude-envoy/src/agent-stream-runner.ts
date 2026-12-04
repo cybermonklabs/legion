@@ -189,7 +189,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
 
-  function attachTranscript(): void {
+  function attachTranscript(changed = false): void {
     restored = false
     restoring = undefined
     transcript = undefined
@@ -199,6 +199,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       options.liveView === false
     ) {
       return
+    }
+    if (!options.followsSessionId) {
+      publisher.setConversation(agentStreamFramesSubject(session), nativeSession, changed)
     }
     transcriptPriorTo = now()
     transcript = createClaudeTranscript({
@@ -358,10 +361,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (!movesRoute && !movesTranscript) return
     if (movesRoute) session = next
     if (movesTranscript) nativeSession = next
-    publisher.reset()
+    if (movesRoute) publisher.reset()
+    else publisher.resetConversation()
     stream.reset()
-    attachTranscript()
+    attachTranscript(!movesRoute)
     seenRows.clear()
+    if (!movesRoute) return
     viewerAttached = false
     commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
     // `reset` dropped the two header frames with the conversation; what the mod already said

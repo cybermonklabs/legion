@@ -147,7 +147,7 @@ interface Running {
 function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
-  options?: Pick<AgentStreamOptions, "now" | "tagFor" | "transcript">,
+  options?: Partial<Pick<AgentStreamOptions, "followsSessionId" | "now" | "tagFor" | "transcript">>,
 ): Running {
   const nats = new FakeNats()
   const mod = fakeLink()
@@ -323,6 +323,79 @@ test("a clear moves the control subject, and the new id replays nothing from bef
     [{ text: "after the clear", type: "text" }],
   ])
   live.runner.stop()
+})
+
+test("a native clear announces an empty chain on a fixed route without waiting for a turn", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) =>
+      JSON.stringify({
+        isSidechain: false,
+        message: { content: [{ text: `turn ${index}`, type: "text" }], role: "user" },
+        parentUuid: index === 0 ? null : `row-${index - 1}`,
+        sessionId: SESSION,
+        timestamp: new Date(at + index).toISOString(),
+        type: "user",
+        uuid: `row-${index}`,
+      }),
+    ).join("\n")}\n`,
+  )
+  let now = at + 1_000
+  const route = "0c3b6f6e-0000-4000-8000-000000000003"
+  const options = {
+    followsSessionId: false,
+    now: () => now,
+    transcript: { configDir, sessionId: SESSION },
+  }
+  const attachedReplay = async (live: Running, reply: string) => {
+    await live.control(route, watchRequest)
+    await live.control(route, replayRequest, reply)
+    await waitFor(async () => live.answered(reply) !== undefined, "the fixed route's replay")
+    const replay = live.answered(reply)
+    if (replay === undefined || !("conversation" in replay) || replay.conversation === undefined) {
+      throw new Error("Expected a conversation on the fixed route")
+    }
+    return { ...replay, conversation: replay.conversation }
+  }
+  const prior = running(undefined, route, options)
+  let id: string
+  try {
+    const replay = await attachedReplay(prior, "_INBOX.fixed-prior")
+    id = replay.conversation.id
+    expect(conversationFrames(replay.frames)).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+  } finally {
+    prior.runner.stop()
+    prior.mod.close()
+  }
+
+  now += 1_000
+  const live = running(undefined, route, options)
+  try {
+    const resumed = await attachedReplay(live, "_INBOX.fixed-resumed")
+    expect(resumed.conversation.id).toBe(id)
+    if (typeof resumed.earlier !== "string") throw new Error("Expected the resumed cursor")
+    const subscriptions = live.nats.subscribes
+    live.mod.moveSession(CLEARED)
+    const notice = live
+      .frames(route)
+      .find((frame) => frame.kind === "conversation" && frame.changed)
+    if (notice?.kind !== "conversation") throw new Error("Expected the native clear notice")
+    expect(notice.id).not.toBe(id)
+    expect(live.nats.subscribes).toBe(subscriptions)
+    await live.control(route, historyRequest(resumed.earlier), "_INBOX.fixed-old")
+    const cleared = await attachedReplay(live, "_INBOX.fixed-cleared")
+    expect(cleared.conversation).toEqual(notice)
+    expect(cleared.earlier).toBeNull()
+    expect(conversationFrames(cleared.frames)).toEqual([])
+    expect(live.answered("_INBOX.fixed-old")).toBeUndefined()
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })
 
 // The link reports a `/clear` once, to the listeners it has then, and the live view starts only

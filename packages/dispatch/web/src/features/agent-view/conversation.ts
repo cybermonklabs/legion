@@ -9,6 +9,7 @@ import type {
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
@@ -62,6 +63,24 @@ export const EMPTY_CONVERSATION: AgentConversation = {
   messages: [],
   results: {},
 };
+
+/** A new chain replaces older turns but keeps frames that arrived after its boundary. */
+export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
+  const { historyMessages: _earlier, ...header } = state;
+  const applied = Object.fromEntries(
+    Object.entries(state.applied).filter(
+      ([key, seq]) => seq > boundary || (!key.startsWith("m:") && !key.startsWith("t:"))
+    )
+  );
+  return {
+    ...header,
+    applied,
+    messages: state.messages.filter(({ id }) => Object.hasOwn(applied, `m:${id}`)),
+    results: Object.fromEntries(
+      Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
+    ),
+  };
+}
 
 /** Where a command's `source` may come from, as the contract lists them. */
 const COMMAND_SOURCES: Record<AgentStreamCommand["source"], true> = {
@@ -139,11 +158,13 @@ function isSettings(frame: Record<string, unknown>): boolean {
  * throw takes the whole page to the route's error screen — on every load, because the session's
  * ring serves the same frame again. A frame that does not check out is dropped instead.
  */
-export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
+export function isRenderableFrame(
+  value: unknown
+): value is Exclude<AgentStreamFrame, { kind: "conversation" }> {
   if (typeof value !== "object" || value === null) return false;
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
-  if (frame.v !== 1 || typeof frame.seq !== "number") return false;
+  if (frame.v !== AGENT_STREAM_PROTOCOL || typeof frame.seq !== "number") return false;
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -186,7 +207,13 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   if (frame.kind !== "message") return false;
   const { message } = frame;
   if (message === undefined || message === null) return false;
-  if (typeof message.id !== "string" || typeof message.at !== "number") return false;
+  if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
+  if (
+    message.historyTie !== undefined &&
+    (typeof message.historyTie !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(message.historyTie))
+  ) {
+    return false;
+  }
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
   if (!Array.isArray(message.parts)) return false;
@@ -211,16 +238,34 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
 }
 
 function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
-  return left.at === right.at ? left.id.localeCompare(right.id) : left.at - right.at;
+  if (left.at !== right.at) return left.at - right.at;
+  // Use the cursor's bytewise order for keyed turns. Keep legacy turns in their own group;
+  // comparing IDs only in mixed pairs would make the order non-transitive.
+  if (left.historyTie !== right.historyTie) {
+    if (left.historyTie === undefined) return 1;
+    if (right.historyTie === undefined) return -1;
+    return left.historyTie < right.historyTie ? -1 : 1;
+  }
+  return (
+    left.id.localeCompare(right.id) || (left.id < right.id ? -1 : left.id === right.id ? 0 : 1)
+  );
 }
 
-export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  return isRenderableFrame(frame) ? applyRenderableFrame(state, frame) : state;
+export function applyFrame(
+  state: AgentConversation,
+  frame: unknown,
+  afterSeq = 0
+): AgentConversation {
+  if (!isRenderableFrame(frame)) return state;
+  if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
+    return state;
+  }
+  return applyRenderableFrame(state, frame);
 }
 
 function applyRenderableFrame(
   state: AgentConversation,
-  frame: AgentStreamFrame
+  frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
 ): AgentConversation {
   if (frame.kind === "tool-result") {
     const key = `t:${frame.result.toolCallId}`;
@@ -286,7 +331,7 @@ export function applyFrames(
   state: AgentConversation,
   frames: readonly unknown[]
 ): AgentConversation {
-  return frames.reduce(applyFrame, state);
+  return frames.reduce<AgentConversation>((current, frame) => applyFrame(current, frame), state);
 }
 
 /** Replays add turns but do not take back a newer live frame. Sequence numbers belong
@@ -296,39 +341,45 @@ export function mergeReplay(
   frames: readonly unknown[]
 ): AgentConversation {
   const replay = applyFrames(EMPTY_CONVERSATION, frames);
-  const applied = { ...state.applied };
+  let applied: Record<string, number> | undefined;
   const accept = (key: string): boolean => {
     const seq = replay.applied[key];
     if (seq === undefined || seq <= (state.applied[key] ?? 0)) return false;
+    applied ??= { ...state.applied };
     applied[key] = seq;
     return true;
   };
-  let messages = state.messages;
-  if (replay.messages.length !== 0) {
-    const byID = new Map(state.messages.map((message) => [message.id, message]));
-    for (const message of replay.messages) {
-      if (!accept(`m:${message.id}`)) continue;
-      const previous = byID.get(message.id);
-      if (previous === undefined || previous.streaming || !message.streaming) {
-        byID.set(message.id, message);
-      }
+  let byID: Map<string, AgentStreamMessage> | undefined;
+  let messagesChanged = false;
+  for (const message of replay.messages) {
+    if (!accept(`m:${message.id}`)) continue;
+    byID ??= new Map(state.messages.map((known) => [known.id, known]));
+    const previous = byID.get(message.id);
+    if (previous === undefined || previous.streaming || !message.streaming) {
+      byID.set(message.id, message);
+      messagesChanged = true;
     }
-    messages = [...byID.values()].sort(compareMessages);
   }
   const incomingResults = Object.entries(replay.results).filter(([id]) => accept(`t:${id}`));
-  const { context: previousContext, ...previous } = state;
-  const context = accept("context") ? replay.context : previousContext;
+  const context = accept("context") ? replay.context : state.context;
+  const commands = accept("commands") ? replay.commands : state.commands;
+  const settings = accept("settings") ? replay.settings : state.settings;
+  if (applied === undefined) return state;
+  const { context: _context, ...previous } = state;
   return {
     ...previous,
     applied,
-    commands: accept("commands") ? replay.commands : previous.commands,
-    messages,
+    commands,
+    messages:
+      messagesChanged && byID !== undefined
+        ? [...byID.values()].sort(compareMessages)
+        : state.messages,
     results:
       incomingResults.length === 0
         ? previous.results
         : { ...previous.results, ...Object.fromEntries(incomingResults) },
     ...(context === undefined ? {} : { context }),
-    ...(replay.settings !== undefined && accept("settings") ? { settings: replay.settings } : {}),
+    ...(settings === undefined ? {} : { settings }),
   };
 }
 

@@ -75,6 +75,9 @@ export interface AgentStreamMessage {
   readonly role: "user" | "assistant";
   /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
   readonly at: number;
+  /** Bounded history tie-breaker, compared bytewise at the same `at`. Absent on older streams
+   *  and on streams without a history reader. It does not change the message's identity. */
+  readonly historyTie?: string;
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**
@@ -168,6 +171,17 @@ export interface AgentStreamSettingsUnreported {
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
+/** Announces the active chain on the frames subject, including when the chain is empty.
+ *  `id` is stable across publisher restarts. `seq` orders announcements, not identities. */
+export interface AgentStreamConversationFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "conversation";
+  readonly seq: number;
+  readonly id: string;
+  /** This publisher observed a replacement rather than just taking up an existing chain. */
+  readonly changed?: true;
+}
+
 /**
  * One frame. Live and replay frames use the session's own monotonic `seq` counter, monotonic
  * across the session's processes too: a session relaunched with `--resume` numbers its frames
@@ -192,6 +206,7 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly result: AgentStreamToolResult;
     }
+  | AgentStreamConversationFrame
   | AgentStreamSettings
   /**
    * The slash commands the session takes from Dispatch, the whole list each time it changes, and
@@ -318,6 +333,8 @@ export interface AgentStreamReplay {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
+  /** The active chain on this route. Older publishers omit it and their replays still merge. */
+  readonly conversation?: AgentStreamConversationFrame;
   /** Omitted without a history source, null at the start, or a cursor for an older page. */
   readonly earlier?: string | null;
 }

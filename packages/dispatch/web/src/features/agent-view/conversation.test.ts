@@ -33,7 +33,7 @@ function message(
   text: string,
   streaming: boolean,
   model?: string
-): AgentStreamFrame {
+): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: {
@@ -71,6 +71,31 @@ describe("the live conversation", () => {
       [{ text: "Last live text", type: "text" }],
       [{ text: "Unseen turn", type: "text" }],
     ]);
+  });
+
+  test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
+    const final = message(10, "a50", 50, "Final", false);
+    const live = applyFrame(EMPTY_CONVERSATION, final);
+    expect(mergeReplay(live, [final])).toBe(live);
+    const later = mergeReplay(live, [message(12, "a50", 50, "Stale tokens", true)]);
+    expect(later.applied["m:a50"]).toBe(12);
+    expect(later.messages).toBe(live.messages);
+    expect(applyFrame(later, message(11, "a50", 50, "Lower seq", false))).toBe(later);
+  });
+
+  test("equal-time pages follow the history tie above their boundary and sort legacy ties separately", () => {
+    const newest = message(10, "a", 50, "replayed", false);
+    const older = message(1, "z", 50, "paged", false);
+    const legacy = [message(5, "r", 50, "legacy r", false), message(4, "b", 50, "legacy b", false)];
+    const tail = { ...newest, message: { ...newest.message, historyTie: "a".repeat(43) } };
+    const head = { ...older, message: { ...older.message, historyTie: "Z".repeat(43) } };
+    for (const order of [
+      [tail, ...legacy],
+      [...legacy, tail],
+    ]) {
+      const state = mergeHistory(mergeReplay(EMPTY_CONVERSATION, order), [head]);
+      expect(toThreadMessages(state).map(({ id }) => id)).toEqual(["z", "a", "b", "r"]);
+    }
   });
 
   test("messages are ordered by the session's own clock, not by arrival", () => {

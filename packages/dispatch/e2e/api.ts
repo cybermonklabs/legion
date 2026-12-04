@@ -1,5 +1,6 @@
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
@@ -1519,11 +1520,7 @@ export function setAgentStreamResponder(
   responding: boolean,
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: { responding }, params: { session_id: sessionID }, query: { as: "responder" } },
-    options
-  );
+  return publishAgentStream(sessionID, { responding }, { as: "responder" }, options);
 }
 
 export function publishAgentStreamFrame(
@@ -1532,11 +1529,7 @@ export function publishAgentStreamFrame(
   as: "frame" | "replay" | "drop" = "frame",
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: frame, params: { session_id: sessionID }, query: as === "frame" ? {} : { as } },
-    options
-  );
+  return publishAgentStream(sessionID, frame, as === "frame" ? {} : { as }, options);
 }
 
 export function publishAgentStreamHistory(
@@ -1546,13 +1539,23 @@ export function publishAgentStreamHistory(
   earlier?: string,
   options: ApiOptions = {}
 ) {
+  return publishAgentStream(
+    sessionID,
+    { earlier, frames, kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+    { as: "history", before },
+    options
+  );
+}
+
+function publishAgentStream(
+  sessionID: string,
+  body: Record<string, unknown>,
+  query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
+  options: ApiOptions
+) {
   return post(
     "/api/v1/agents/{session_id}/stream/_test/publish",
-    {
-      body: { earlier, frames, kind: "history", session_id: sessionID, v: 1 },
-      params: { session_id: sessionID },
-      query: { as: "history", before },
-    },
+    { body, params: { session_id: sessionID }, query },
     options
   );
 }

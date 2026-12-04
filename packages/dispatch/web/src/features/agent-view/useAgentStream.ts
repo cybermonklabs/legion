@@ -1,4 +1,8 @@
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamConversationFrame,
+} from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -18,6 +22,7 @@ import {
   EMPTY_CONVERSATION,
   mergeHistory,
   mergeReplay,
+  resetStreamedTurns,
 } from "./conversation";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
@@ -116,8 +121,26 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
   return "connecting";
 }
 
-/** Neither the relay nor the query cache keeps the transcript. This mounted view merges each
- * replay and requested page into what it has shown for the same session. */
+function pauseHistory(history: History): History {
+  if (!history.canProbe && !history.loading) return history;
+  return { ...history, canProbe: false, loading: false };
+}
+
+function readConversation(value: unknown): AgentStreamConversationFrame | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const frame = value as AgentStreamConversationFrame;
+  return frame.v === AGENT_STREAM_PROTOCOL &&
+    frame.kind === "conversation" &&
+    typeof frame.id === "string" &&
+    frame.id !== "" &&
+    Number.isSafeInteger(frame.seq) &&
+    (frame.changed === undefined || frame.changed === true)
+    ? frame
+    : undefined;
+}
+
+/** The relay and query cache keep no transcript. This mount merges replays and pages for its
+ * active chain, but leaves the abandoned turns behind when the session moves to another. */
 export function useAgentStream(sessionID: string): AgentStreamState {
   const queryClient = useQueryClient();
   const live = liveSocketFor(queryClient);
@@ -134,10 +157,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   }>(null);
   const update = useCallback(
     (change: (previous: Heard) => Heard) =>
-      setSnapshot((previous) => ({
-        scope,
-        heard: change(previous?.scope === scope ? previous.heard : NOTHING_HEARD),
-      })),
+      setSnapshot((previous) => {
+        const last = previous?.scope === scope ? previous.heard : NOTHING_HEARD;
+        const heard = change(last);
+        return heard === last ? previous : { scope, heard };
+      }),
     [scope]
   );
 
@@ -147,17 +171,29 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       current.request?.abort();
       current.request = undefined;
     };
+    let conversation: AgentStreamConversationFrame | undefined;
+    const observeConversation = (next: AgentStreamConversationFrame): boolean => {
+      const replaced =
+        conversation === undefined ? next.changed === true : next.id !== conversation.id;
+      conversation = next;
+      return replaced;
+    };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
         onResponder: ({ responding }) => {
           // The responder event precedes the replay. Only a replay can say a probe is needed.
           stopRead();
-          update((previous) => ({
-            ...previous,
-            answered: true,
-            history: { ...previous.history, canProbe: false, loading: false },
-            responding,
-          }));
+          update((previous) => {
+            const history = pauseHistory(previous.history);
+            if (
+              previous.answered &&
+              previous.responding === responding &&
+              history === previous.history
+            ) {
+              return previous;
+            }
+            return { ...previous, answered: true, history, responding };
+          });
         },
         onReplay: (replay) => {
           if (
@@ -167,46 +203,83 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             !Array.isArray(replay.frames)
           ) {
             console.error("agent view: a replay with no list of frames", replay);
-            update((previous) => ({ ...previous, answered: true }));
+            update((previous) => (previous.answered ? previous : { ...previous, answered: true }));
             return;
           }
           const frames: readonly unknown[] = replay.frames;
+          const next = "conversation" in replay ? readConversation(replay.conversation) : undefined;
+          // The relay can forward frames queued during its replay request after the replay.
+          // An older announcement or replay must not put a discarded chain back.
+          if (next !== undefined && conversation !== undefined && next.seq < conversation.seq) {
+            return;
+          }
+          const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
           const earlier = "earlier" in replay ? replay.earlier : undefined;
           const replayEarlier =
             earlier === null || (typeof earlier === "string" && earlier !== "")
               ? earlier
               : undefined;
           stopRead();
-          update((previous) => ({
-            ...previous,
-            answered: true,
-            conversation: mergeReplay(previous.conversation, frames),
-            history: {
-              ...previous.history,
-              canProbe: previous.responding !== false,
-              cursorReplay:
-                previous.history.earlier === undefined
-                  ? previous.replays + 1
-                  : previous.history.cursorReplay,
-              earlier:
-                previous.history.earlier === undefined ? replayEarlier : previous.history.earlier,
-              loading: false,
-              replayEarlier,
-              unavailable: replayEarlier === undefined && previous.history.unavailable,
-            },
-            replays: previous.replays + 1,
-          }));
+          update((previous) => {
+            const history = boundary === undefined ? previous.history : NOTHING_HEARD.history;
+            const replays = previous.replays + 1;
+            return {
+              ...previous,
+              answered: true,
+              conversation: mergeReplay(
+                boundary === undefined
+                  ? previous.conversation
+                  : resetStreamedTurns(previous.conversation, boundary),
+                frames
+              ),
+              history: {
+                ...history,
+                canProbe: previous.responding !== false,
+                cursorReplay: history.earlier === undefined ? replays : history.cursorReplay,
+                earlier: history.earlier === undefined ? replayEarlier : history.earlier,
+                loading: false,
+                replayEarlier,
+                unavailable: replayEarlier === undefined && history.unavailable,
+              },
+              replays,
+            };
+          });
         },
-        onFrame: (frame) =>
-          update((previous) => ({
-            ...previous,
-            answered: true,
-            conversation: applyFrame(previous.conversation, frame),
-            responding: true,
-          })),
+        onFrame: (frame) => {
+          const next = readConversation(frame);
+          const afterSeq = conversation?.seq;
+          if (next !== undefined) {
+            if (afterSeq !== undefined && next.seq <= afterSeq) return;
+            if (observeConversation(next)) {
+              stopRead();
+              update((previous) => ({
+                ...previous,
+                answered: true,
+                conversation: resetStreamedTurns(previous.conversation, next.seq),
+                history: NOTHING_HEARD.history,
+                responding: true,
+              }));
+              // Replace just this subscription on the shared socket; its reply brings the
+              // new chain's cursor and the turns already in its tail.
+              current.resubscribe();
+              return;
+            }
+          }
+          update((previous) => {
+            const conversation = applyFrame(previous.conversation, frame, afterSeq);
+            if (
+              previous.answered &&
+              previous.responding === true &&
+              conversation === previous.conversation
+            ) {
+              return previous;
+            }
+            return { ...previous, answered: true, conversation, responding: true };
+          });
+        },
         onUnavailable: () => {
           stopRead();
-          update((previous) => ({ ...previous, refused: true }));
+          update((previous) => (previous.refused ? previous : { ...previous, refused: true }));
         },
       });
     let unsubscribe: () => void;
@@ -223,10 +296,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     const off = scope.live.onState(() => {
       if (scope.live.state().state !== "reconnecting") return;
       stopRead();
-      update((previous) => ({
-        ...previous,
-        history: { ...previous.history, canProbe: false, loading: false },
-      }));
+      update((previous) => {
+        const history = pauseHistory(previous.history);
+        return history === previous.history ? previous : { ...previous, history };
+      });
     });
     return () => {
       stopRead();
@@ -250,7 +323,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (current.request !== request) return;
       current.request = undefined;
       if (unavailable !== undefined) {
-        update((previous) => ({ ...previous, history: { ...previous.history, unavailable } }));
+        update((previous) =>
+          previous.history.unavailable === unavailable
+            ? previous
+            : { ...previous, history: { ...previous.history, unavailable } }
+        );
       }
     };
     void api
@@ -284,7 +361,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       const page = await api.getAgentStreamHistory(scope.sessionID, before, request.signal);
       if (current.request !== request) return;
       if (
-        page?.v !== 1 ||
+        page?.v !== AGENT_STREAM_PROTOCOL ||
         page.kind !== "history" ||
         page.session_id !== scope.sessionID ||
         !Array.isArray(page.frames)

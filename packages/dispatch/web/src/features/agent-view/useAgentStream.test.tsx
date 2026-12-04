@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type {
+  AgentStreamConversationFrame,
   AgentStreamFrame,
   AgentStreamHistoryPage,
   AgentStreamReplay,
@@ -90,6 +91,16 @@ function turn(id: string, at: number, seq: number): AgentStreamFrame {
   };
 }
 
+function chain(id: string, seq: number, changed = false): AgentStreamConversationFrame {
+  return { id, kind: "conversation", seq, v: 1, ...(changed && { changed: true as const }) };
+}
+
+function liveFrame(socket: FakeLiveSocket, session: string, data: AgentStreamFrame): void {
+  act(() =>
+    socket.receive({ type: "agent", sub: subscription(socket, session), event: "frame", data })
+  );
+}
+
 function pressEarlier(stream: AgentStreamState): Promise<void> {
   const control = stream.history.control;
   if (control?.kind !== "page" || control.disabled) throw new Error("no earlier turns to load");
@@ -119,6 +130,7 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
 
   const commands = [{ name: "compact", source: "builtin" }] as const;
   replay(first, PLANNER, {
+    conversation: chain("same chain", 19),
     earlier: null,
     frames: [
       turn("kept", 1, 20),
@@ -134,6 +146,7 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   act(() => second.open());
   expect(result.current.replays).toBe(1);
   replay(second, PLANNER, {
+    conversation: chain("same chain", 22),
     earlier: null,
     frames: [turn("new", 2, 23), { kind: "context-cleared", seq: 24, v: 1 }],
   });
@@ -144,6 +157,25 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   ]);
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.conversation.context).toBeUndefined();
+
+  // A rolling downgrade can temporarily serve a replay without a conversation id.
+  replay(second, PLANNER, { frames: [turn("legacy", 3, 25)] });
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+    "kept",
+    "new",
+    "legacy",
+  ]);
+
+  // A branch change while the viewer was away can be discovered from a delayed replay.
+  // Live frames of the new branch can arrive first, even if that smaller replay omits them.
+  act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const third = sockets.latest();
+  act(() => third.open());
+  liveFrame(third, PLANNER, turn("new branch live", 4, 27));
+  replay(third, PLANNER, { conversation: chain("new chain", 26), earlier: null });
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new branch live"]);
+  expect(result.current.conversation.commands).toEqual(commands);
+  expect(result.current.replays).toBe(4);
 });
 
 // The hook watches the session it is given now: another id lets the old subscription go and sends
@@ -345,6 +377,80 @@ test("a history reply in flight is discarded when the view changes session", asy
     });
     expect(result.current.conversation.messages.map((message) => message.id)).toEqual(["reviewer"]);
     expect(result.current.history.pages).toBe(0);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a same-session notice clears turns and results, cancels a pending page, and uses the new cursor", async () => {
+  const fresh = {
+    frames: [turn("new history", 1, 1)],
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  } satisfies AgentStreamHistoryPage;
+  const pending = Promise.withResolvers<typeof fresh>();
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(fresh);
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, {
+      conversation: chain("old", 10),
+      earlier: "old cursor",
+      frames: [
+        turn("abandoned", 3, 11),
+        {
+          kind: "tool-result",
+          result: {
+            at: 4,
+            isError: false,
+            output: "old output",
+            toolCallId: "tool",
+            toolName: "read",
+          },
+          seq: 12,
+          v: 1,
+        },
+      ],
+    });
+    const oldSubscription = subscription(socket, PLANNER);
+    let loading: Promise<void> | undefined;
+    act(() => {
+      loading = pressEarlier(result.current);
+    });
+
+    const notice = chain("new", 20, true);
+    liveFrame(socket, PLANNER, notice);
+    expect(subscription(socket, PLANNER)).not.toBe(oldSubscription);
+    expect(sockets.latest()).toBe(socket);
+    expect(read.mock.calls[0]?.[2].aborted).toBe(true);
+    expect(result.current.conversation.messages).toEqual([]);
+    expect(result.current.conversation.results).toEqual({});
+    expect(result.current.history).toEqual({ control: undefined, pages: 0 });
+
+    replay(socket, PLANNER, {
+      conversation: notice,
+      earlier: "fresh cursor",
+      frames: [turn("new tail", 2, 21)],
+    });
+    // A frame and announcement queued before the replay cannot bring the old chain back.
+    liveFrame(socket, PLANNER, turn("queued old live turn", 4, 19));
+    liveFrame(socket, PLANNER, chain("old", 10, true));
+    await act(async () => {
+      pending.resolve({ ...fresh, frames: [turn("abandoned history", 1, 1)] });
+      await loading;
+    });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new tail"]);
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["old cursor", "fresh cursor"]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "new history",
+      "new tail",
+    ]);
+    expect(result.current.history).toEqual({ control: undefined, pages: 1 });
   } finally {
     read.mockRestore();
   }

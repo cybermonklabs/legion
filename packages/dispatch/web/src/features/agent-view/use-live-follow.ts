@@ -171,7 +171,7 @@ export function useLiveFollow({
   const previousReplays = useRef(replayCount);
   const previousPages = useRef(historyPages);
   const prependPlace = useRef<LivePlace | null>(null);
-  const landingPrepend = useRef<LivePlace | null>(null);
+  const landingPrepend = useRef(false);
   const paddedContent = useRef<HTMLElement | null>(null);
   const anchoredAtEnd = useRef(false);
   // Whether the view is in front, as the listeners below read it: they outlive the render they
@@ -255,7 +255,7 @@ export function useLiveFollow({
       paddedContent.current = null;
     }
     anchoredAtEnd.current = false;
-    landingPrepend.current = null;
+    landingPrepend.current = false;
     putTheBoxAt(viewport, viewport.scrollHeight);
     record(viewport);
     follow();
@@ -333,10 +333,10 @@ export function useLiveFollow({
       // The turn survived: put it back where the reader had it, the compensation
       // `features/shell/ViewportAnchor.tsx` performs for the issue list.
       const wanted = element.getBoundingClientRect().top + place.top;
-      if (landingPrepend.current !== null) {
+      if (landingPrepend.current) {
         // A transcript that fit had no scroll range below this turn. Supply the missing
         // space so the first turn can stay at its old pixel even at the scroll limit.
-        landingPrepend.current = null;
+        landingPrepend.current = false;
         const content = element.firstElementChild;
         const target = element.scrollTop + turn.getBoundingClientRect().top - wanted;
         if (content instanceof HTMLElement) {
@@ -424,9 +424,9 @@ export function useLiveFollow({
     const watcher = new MutationObserver(() => {
       if (
         !pendingRebuild.current ||
-        (landingPrepend.current === null
-          ? showsIds(element, armedIds.current)
-          : !showsIds(element, ids.current))
+        (landingPrepend.current
+          ? !showsIds(element, ids.current)
+          : showsIds(element, armedIds.current))
       ) {
         return;
       }
@@ -453,7 +453,7 @@ export function useLiveFollow({
         return;
       }
       if (
-        landingPrepend.current !== null ||
+        landingPrepend.current ||
         (anchoredAtEnd.current && element.scrollTop === lastScrollTop.current)
       ) {
         return;
@@ -518,7 +518,7 @@ export function useLiveFollow({
     const cameToFront = front && !wasFront.current;
     wasFront.current = front;
     if (!front) {
-      landingPrepend.current = null;
+      landingPrepend.current = false;
       // A view the reader is not looking at: whatever arrives for it is counted, and nothing
       // of its geometry is read, because the shell is laying it out over the page rather than
       // in it. It keeps its place until the reader comes back to it.
@@ -542,12 +542,12 @@ export function useLiveFollow({
       return;
     }
     if (prepend !== null) {
-      landingPrepend.current = prepend;
+      landingPrepend.current = true;
       following.current = false;
       remember(prepend);
       setAtEnd(false);
     }
-    const waitingForPrepend = landingPrepend.current !== null;
+    const waitingForPrepend = landingPrepend.current;
     const follows = !waitingForPrepend && observe(element);
     if (rebuilt || waitingForPrepend) {
       if (contentIds.length === 0) {

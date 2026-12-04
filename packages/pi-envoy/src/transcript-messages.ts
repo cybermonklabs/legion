@@ -9,12 +9,32 @@ function entryField(entry: unknown, field: string): unknown {
   return typeof entry === "object" && entry !== null ? Reflect.get(entry, field) : undefined;
 }
 
+export const AGENT_STREAM_BRANCH_ENTRY = "envoy-stream-branch";
+
 /** A `/clear` cuts the current branch even when a later compaction points farther back. */
 export function transcriptHistoryStart(branch: readonly unknown[]): number {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    if (entryField(branch[index], "type") === "reset_boundary") return index + 1;
+  return branch.findLastIndex((entry) => entryField(entry, "type") === "reset_boundary") + 1;
+}
+
+export function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
+  const id = entryField(branch[start - 1], "id");
+  return typeof id === "string" ? `reset:${id}` : undefined;
+}
+
+/** Read only extension metadata after the latest reset; a marker before it is abandoned. */
+export function transcriptBranchId(branch: readonly unknown[], start: number): string | undefined {
+  for (let index = branch.length - 1; index >= start; index -= 1) {
+    const entry = branch[index];
+    if (
+      entryField(entry, "type") !== "custom" ||
+      entryField(entry, "customType") !== AGENT_STREAM_BRANCH_ENTRY
+    ) {
+      continue;
+    }
+    const id = entryField(entryField(entry, "data"), "id");
+    if (typeof id === "string") return `branch:${id}`;
   }
-  return 0;
+  return undefined;
 }
 
 /** Identify a compaction's hidden records without reading cold message bodies. */

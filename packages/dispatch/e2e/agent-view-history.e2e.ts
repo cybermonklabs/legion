@@ -1,4 +1,8 @@
-import type { AgentStreamFrame } from "@legion/contracts";
+import {
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamConversationFrame,
+  type AgentStreamFrame,
+} from "@legion/contracts";
 
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import {
@@ -20,7 +24,7 @@ const sessionId = session.session_id;
 
 const phone = { height: 844, width: 390 };
 
-function turn(index: number, text: string): AgentStreamFrame {
+function turn(index: number, text: string): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: {
@@ -89,6 +93,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
   await publishAgentStreamFrame(
     sessionId,
     {
+      conversation: { id: "same chain", kind: "conversation", seq: 1, v: AGENT_STREAM_PROTOCOL },
       earlier: beforeReplay,
       frames: [turn(16, "First replayed turn."), checked, result],
       session_id: sessionId,
@@ -141,6 +146,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     // The next replay advertises a cursor at its newer boundary and omits the old tool result.
     // The next press must still use the cursor from the page we already read.
     await rebuildThroughResubscribe(sessionId, {
+      conversation: { id: "same chain", kind: "conversation", seq: 1, v: AGENT_STREAM_PROTOCOL },
       earlier: "before smaller replay",
       frames: [checked, turn(18, "New while reconnecting.")],
       session_id: sessionId,
@@ -178,6 +184,107 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     });
     await expect(thread.getByText("New after reaching the start.")).toBeVisible();
     await expect(turns).toHaveCount(20);
+    await expect(load).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a live branch notice replaces the transcript and its cursor without losing Send or draft @phone", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    sessionId,
+    {
+      conversation: { id: "abandoned", kind: "conversation", seq: 1, v: AGENT_STREAM_PROTOCOL },
+      earlier: "old branch cursor",
+      frames: [turn(16, "A streamed turn from the old branch."), checked, result],
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    },
+    "replay"
+  );
+  await publishAgentStreamHistory(
+    sessionId,
+    "old branch cursor",
+    earlierPage(8, 9),
+    "old page cursor"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    await page.goto(`/agents/${sessionId}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const load = thread.getByRole("button", { name: "Load earlier turns" });
+    const oldTurn = thread.getByText("A streamed turn from the old branch.");
+    const oldPage = thread.getByText(/^Earlier turn 8\./);
+    await expect(oldTurn).toBeVisible();
+    await load.click();
+    await expect(oldPage).toBeVisible();
+    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    await tool.click();
+    await expect(thread.getByTestId("agent-tool-result")).toHaveText("The live tool result.");
+
+    const input = view.getByTestId("agent-composer").locator("textarea");
+    const sent = thread.getByText("My stored Send.", { exact: true });
+    await input.fill("My stored Send.");
+    await view.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(sent).toBeVisible();
+    await input.fill("An unsent draft.");
+    await input.blur();
+
+    const notice = {
+      changed: true,
+      id: "replacement",
+      kind: "conversation",
+      seq: 90,
+      v: AGENT_STREAM_PROTOCOL,
+    } satisfies AgentStreamConversationFrame;
+    const tiedTurn = (index: number, tie: string) => {
+      const frame = turn(index, `Equal-time turn ${index}.`);
+      return {
+        ...frame,
+        message: { ...frame.message, at: 5_000, historyTie: tie.repeat(43) },
+        seq: notice.seq + index,
+      };
+    };
+    await publishAgentStreamFrame(
+      sessionId,
+      {
+        conversation: notice,
+        earlier: "new branch cursor",
+        frames: [tiedTurn(22, "a"), tiedTurn(21, "b")],
+        session_id: sessionId,
+        v: AGENT_STREAM_PROTOCOL,
+      },
+      "replay"
+    );
+    await publishAgentStreamHistory(sessionId, "new branch cursor", [
+      tiedTurn(24, "A"),
+      tiedTurn(20, "B"),
+    ]);
+    // No socket or relay drop: this live frame alone makes the mounted view get the new replay.
+    await publishAgentStreamFrame(sessionId, notice);
+    await expect(thread.getByText("Equal-time turn 22.")).toBeVisible();
+    await expect(oldTurn).toHaveCount(0);
+    await expect(oldPage).toHaveCount(0);
+    await expect(tool).toHaveCount(0);
+    await expect(sent).toBeVisible();
+    await expect(input).toHaveValue("An unsent draft.");
+
+    await load.click();
+    const turns = thread.locator('[data-message-id^="turn-"]');
+    await expect
+      .poll(() =>
+        turns.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute("data-message-id"))
+        )
+      )
+      .toEqual(["turn-24", "turn-20", "turn-22", "turn-21"]);
     await expect(load).toHaveCount(0);
   } finally {
     await context.close();

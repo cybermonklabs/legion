@@ -392,7 +392,9 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   Each press adds one page above the turns shown and keeps your place.
   You can read turns from before a compaction if the host still has them.
   The control goes away at the first turn.
-  While the view is open, reconnecting keeps the turns it showed.
+  While the view is open, reconnecting to the same conversation keeps the turns it showed.
+  If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
+  Messages sent through Dispatch and any unsent text stay in the view.
   If the session runs an older plugin, the view says it cannot send earlier turns.
   You can still send messages and see new replies.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
