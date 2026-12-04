@@ -24,6 +24,12 @@ import (
 // all").
 const wholeCauseNoRendering = "no rendering"
 
+// wholeCauseAbandonReplay marks the whole render an operation makes where an abandon's replay
+// dropped the rendering the write held: the read point held pending work, which that replay
+// retries, so nothing vouches for a rendering of the state it rebuilt (liveWrite.abandoned,
+// dispatch://INFRA-7453, section 6, the abandon boundary).
+const wholeCauseAbandonReplay = "abandon replay"
+
 // wholeCauseIDRepair marks the whole render an operation makes where its block-id repair stamped
 // an id (stampAskBlockIDs): the stamp writes into the blocks of the very tree the write's
 // rendering describes, and a typed block writes its id in its directive, so that rendering no
@@ -32,8 +38,9 @@ const wholeCauseIDRepair = "id repair"
 
 // spliceWritten is the rendering of after, the document an operation's batch left, spliced into
 // held, the rendering the write holds of the document that batch started from, or nil and the
-// cause the splice declined for. repaired says the operation's block-id stamp wrote into the
-// blocks held describes, where no block may be kept.
+// cause the splice declined for. missing is the cause to answer where the write holds no
+// rendering at all (liveWrite.spliceInto). repaired says the operation's block-id stamp wrote
+// into the blocks held describes, where no block may be kept.
 //
 // sparse is the sparse document the batch ran on: the change is read from the stand-ins each
 // tree of the batch shares (pmdoc.SparseRuns), so a block the batch never read is kept by
@@ -43,9 +50,9 @@ const wholeCauseIDRepair = "id repair"
 // The blocks the splice rendered are recorded by id (the recorder's `rendered`), the change's
 // changed and inserted ones and the later lists AgentSplice rendered again beside them, so a path
 // that renders a block it did not touch shows.
-func spliceWritten(held *layoutRendering, sparse *sparseBatch, after *pmdoc.Node, repaired bool) (*renderedTree, string) {
+func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.Node, repaired bool) (*renderedTree, string) {
 	if held == nil || held.layout == nil {
-		return nil, wholeCauseNoRendering
+		return nil, missing
 	}
 	if repaired {
 		return nil, wholeCauseIDRepair

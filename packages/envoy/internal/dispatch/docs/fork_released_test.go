@@ -35,7 +35,7 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 	}
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	// A mark whose author carries more text than a document's anchor marks may hold: the growth
-	// weigh refuses it once the write has moved the fork, so the operation abandons the fork
+	// weigh refuses it once the write has moved its state, so the operation abandons that change
 	// (liveOperation.abandon) and leaves the transaction the update it appended before it.
 	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 
@@ -55,8 +55,11 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		if write.cold {
 			t.Fatal("the transaction forked the store, not the room its browser edits")
 		}
-		if write.tree != nil || len(write.updates) == 0 {
-			t.Fatalf("after the refusal the write holds a rendering = %t and %d appended updates, want no rendering and the first edit's", write.tree != nil, len(write.updates))
+		// The abandon rule of dispatch://INFRA-7453's section 6: the read point held nothing
+		// parked, so the replay of the write's recorded update rebuilds exactly the state its
+		// rendering describes and that rendering stands, with the update the write appended.
+		if write.tree == nil || len(write.updates) == 0 {
+			t.Fatalf("after the refusal the write holds a rendering = %t and %d appended updates, want the rendering it recorded and the first edit's update", write.tree != nil, len(write.updates))
 		}
 		// The room commits a browser's edit, which moves it past the point the transaction read
 		// it at, so the fork the next operation needs cannot be built on that read again.

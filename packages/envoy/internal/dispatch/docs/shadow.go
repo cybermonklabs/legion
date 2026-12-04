@@ -72,12 +72,14 @@ type roomShadow struct {
 	// write's own, whose replay as a remote update would drain a delete parked against it
 	// (fold.go). parked is what the room held parked at that read point, which those rows do
 	// not carry (liveWrite.parked), and updates are the write's own updates, applied over them
-	// as the base's fork held them. measured are the window's classes this shadow has been
+	// as the base's fork held them, split at replayed, the write's last abandon rebuild
+	// (applyWriteUpdates). measured are the window's classes this shadow has been
 	// asked to measure, in seq order with the update each carried: the rows stop at the prefix
 	// and hold none of them, so each measure applies the ones before its own class itself.
 	prefix   persistence.Version
 	parked   []byte
 	updates  [][]byte
+	replayed int
 	measured []shadowRepair
 }
 
@@ -100,13 +102,13 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 	if w.finished || len(w.updates) == 0 || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	prefix, updates := w.versions[0]-1, w.updates
+	prefix, updates, replayed := w.versions[0]-1, w.updates, w.replayed
 	if w.rebuilt {
-		prefix, updates = 0, w.updates[w.rebuiltAt:]
+		prefix, updates, replayed = 0, w.updates[w.rebuiltAt:], max(0, w.replayed-w.rebuiltAt)
 	}
 	w.shadow = &roomShadow{
 		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID,
-		prefix: prefix, parked: w.parked, updates: updates,
+		prefix: prefix, parked: w.parked, updates: updates, replayed: replayed,
 	}
 	return w.shadow
 }
@@ -465,9 +467,11 @@ var errPrefixFolded = errors.New("a compaction folded the rows below a live writ
 // dropped with it: the document's stored rows through the write's prefix (MaterializeAt), which
 // hold everything the write was made on and none of its own rows, decoded as a room's load
 // decodes them (buildFork); then what the room held parked at the write's read point
-// (liveWrite.parked); then the write's own updates, each applied with the parked work left as it
-// was (crdt.WithoutPendingRetry), as the base's fork held them, which ran the write's operations
-// locally: a delete the room parked against the text one of them inserts stayed parked there.
+// (liveWrite.parked); then the write's own updates, applied as the state the write stands on
+// holds them, the boundary of its last abandon rebuild included (applyWriteUpdates), which is
+// how the write's own stored state applies them too: a delete the room parked against the text
+// one of its local operations inserts stayed parked in the base's fork, and one its abandon
+// rebuild replayed did not.
 // It is counted as one decode of a stored history, tagged shadow (the recorder's `loaded`). The
 // caller holds sh.mu.
 func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {
@@ -496,10 +500,8 @@ func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {
 			return nil, fmt.Errorf("apply the read point's parked work to a live write's shadow: %w", err)
 		}
 	}
-	for _, update := range sh.updates {
-		if err := crdt.ApplyUpdateV1With(doc, update, nil, crdt.WithoutPendingRetry()); err != nil {
-			return nil, fmt.Errorf("apply a live write's own update to its shadow: %w", err)
-		}
+	if err := applyWriteUpdates(doc, sh.updates, sh.replayed); err != nil {
+		return nil, fmt.Errorf("rebuild a live write's state for its shadow: %w", err)
 	}
 	return doc, nil
 }

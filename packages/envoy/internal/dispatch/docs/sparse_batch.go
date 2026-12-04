@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/reearth/ygo/crdt"
@@ -452,11 +453,12 @@ func touchedBlockIDs(doc *pmdoc.Node, runs []pmdoc.BlockRun) map[string]struct{}
 }
 
 // streamWriteToken is the document token of the state write's transaction stands at: a streamed
-// pass inside a speculation on the document its operations run on, with the write's own updates
-// as priors and no change of its own, which answers the token a read of that whole state would
-// encode and holds no block of it.
-func (s *Service) streamWriteToken(write *liveWrite) (string, error) {
-	doc, err := s.speculationDocument(write)
+// pass inside a speculation on the document its operations run on, taken by the rule those
+// operations take it by (operationDocument), with the write's own updates as priors and no
+// change of its own, which answers the token a read of that whole state would encode and holds
+// no block of it.
+func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (string, error) {
+	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
 		return "", err
 	}

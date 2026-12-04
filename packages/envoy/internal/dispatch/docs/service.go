@@ -1299,7 +1299,10 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //     of the name ends that load's token): loaded state only, without the parked updates ygo
 //     bounds per room by MaxPendingItems, a count of items and delete ranges, not bytes
 //     (Service.residentBytes);
-//   - SettlementWakeups, the wakes of the waits for a room's appends.
+//   - SettlementWakeups, the wakes of the waits for a room's appends;
+//   - LiveWriteReleases, how many operations of live writes were released, by the cause each was
+//     released for (liveWriteReleaseCauses, dispatch://INFRA-7453's section 6), every cause
+//     listed: a person reads from them how often each one costs a caller a 503.
 type RoomFigures struct {
 	ResidentRooms      int64             `json:"resident_rooms"`
 	RoomRecords        int               `json:"room_records"`
@@ -1316,6 +1319,7 @@ type RoomFigures struct {
 	Preloads           int               `json:"preloads"`
 	ResidentBytes      int64             `json:"resident_bytes"`
 	SettlementWakeups  uint64            `json:"settlement_wakeups"`
+	LiveWriteReleases  map[string]uint64 `json:"live_write_releases"`
 }
 
 // RoomPoolFigures is the room-appends and the rooms pools' PoolFigures.
@@ -1354,6 +1358,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		LiveWriteReleases: s.liveWrites.releasesByCause(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {

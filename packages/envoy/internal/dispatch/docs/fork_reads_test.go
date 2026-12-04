@@ -461,9 +461,12 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 			// refused judges the refusal's error.
 			refused func(t *testing.T, err error)
 			reads   forkReads
-			// abandoned is a refused write that changed the fork, which is dropped with its
-			// rendering; any other keeps both, and the version takes the rendering.
-			abandoned bool
+			// droppedRendering is a refused write whose rendering went with its change: by the
+			// abandon rule of dispatch://INFRA-7453's section 6, that is a write whose read
+			// point held pending work the abandon's replay retries, so nothing vouches for a
+			// rendering of the state it rebuilds. These read points hold none, so every row
+			// here keeps its rendering and the version takes it.
+			droppedRendering bool
 		}{
 			{
 				name: "a mark the growth weigh refuses",
@@ -473,8 +476,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("got %v, want the growth refusal (ErrDocumentTooLarge)", err)
 					}
 				},
-				reads:     forkReads{read: 1},
-				abandoned: true,
+				reads: forkReads{read: 1},
 			},
 			{
 				name: "a mark already written",
@@ -522,8 +524,8 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if refusal.abandoned != (write.tree == nil) {
-						t.Errorf("after the refusal the write holds a rendering = %t, want %t", write.tree != nil, !refusal.abandoned)
+					if refusal.droppedRendering != (write.tree == nil) {
+						t.Errorf("after the refusal the write holds a rendering = %t, want %t", write.tree != nil, !refusal.droppedRendering)
 					}
 					base = readForkReads(service)
 					snapshot, err := service.SnapshotVersion(ctx, artifactID, reuseAlice)
@@ -532,7 +534,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					}
 					version = snapshot.Version.Number
 					want := forkReads{renderingReused: 1}
-					if refusal.abandoned {
+					if refusal.droppedRendering {
 						want = forkReads{read: 1}
 					}
 					requireForkReads(t, "SnapshotVersion after the refusal", readForkReads(service).minus(base), want)

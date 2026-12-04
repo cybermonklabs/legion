@@ -102,6 +102,12 @@ type liveOperation struct {
 	spec     speculation
 	updates  [][]byte
 	recorded bool
+	// touched is what this operation did to the document's own blocks, read from its batch or
+	// from the trees it started from and left (touchedTopLevel). The guard of a write that no
+	// longer runs on the room's own document weighs it against the room's commits since the
+	// read point (refuseStoredStateConflict), and recording the operation folds it into the
+	// write's own record of the blocks its version holds its text of (liveWrite.foldTouched).
+	touched operationTouch
 	// panicked is whether the operation's change panicked (change), which abandon drops the
 	// write's rendering for whatever updates holds.
 	panicked bool
@@ -136,11 +142,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	// Where the room has committed since the write's read point, the operation runs on the
-	// write's stored state rather than on the room (operationDocument).
-	if doc, err = s.operationDocument(ctx, write, doc); err != nil {
-		return liveOperation{}, err
-	}
+	// writeDocument answered the document this operation runs on: the room's own while no
+	// commit has landed since the write's read point, and the write's stored state otherwise
+	// (operationDocument).
 	// Each operation starts holding no result of its own: what the batch of the operation
 	// before it computed is that operation's and never this one's (keepBatchResult,
 	// operationRendering).
@@ -148,28 +152,27 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	return liveOperation{tx: tx, write: write, doc: doc, read: write.forkRead, logger: s.logger}, nil
 }
 
-// abandon, deferred once the operation is open, undoes what an operation that changed the fork but
-// does not reach its record leaves on its write: the fork holds changes its transaction never
-// recorded, so it goes, and the next operation builds it again on the state the transaction's read
-// found (forkLive). An operation that made no update and did not panic changed nothing, since ygo
-// emits an update only for a transaction that changes the document, so the fork stays as the next
-// operation's. One whose change panicked always goes: ygo emits a panicking transaction's update,
-// except when its phase 2 fails before handing the update on (buildPhase2, or a type observer it
-// fires first), which leaves the fork holding a change no update carries, so its updates cannot
-// say what it left. The rendering a joined read would take of the fork (liveWrite.rendering) goes
-// with it, neither of them describing what the transaction records; a panicked change that left
-// the fork as it was costs only that rebuild.
+// abandon, deferred once the operation is open, undoes what an operation that changed the write's
+// state but does not reach its record leaves on it: the state holds changes its transaction never
+// recorded, so the rendering of it goes, and the write records the abandon exactly where the
+// base's operation would have abandoned its fork (abandoned). An operation that made no update
+// and did not panic changed nothing, since ygo emits an update only for a transaction that
+// changes the document, so nothing is abandoned. One whose change panicked always is: ygo emits a
+// panicking transaction's update, except when its phase 2 fails before handing the update on
+// (buildPhase2, or a type observer it fires first), which leaves the write's state holding a
+// change no update carries, so its updates cannot say what it left. What becomes of the
+// rendering a joined read would take (liveWrite.rendering) is the abandon rule's: it stands
+// where the write's recorded updates still describe it, and goes with the read point's where
+// that read point held pending work the rebuild replays (abandoned).
 func (op *liveOperation) abandon() {
 	if !op.panicked && (op.recorded || len(op.updates) == 0) {
 		return
 	}
-	// The rendering describes that fork, so it goes with it (releaseFork), which covers an
-	// operation that recorded the rendering and then failed to version.
-	op.write.releaseFork()
 	// A stamp this failed operation ran (stampAskBlockIDs, registerStampedAskBlocks) staged its
 	// renamed ids and any carried-forward authors on these before refusal - a later operation of
 	// the same transaction must not inherit them as its own.
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.abandoned(op.panicked)
 }
 
 // change runs mutate inside this operation's one speculation (speculateOperation), which leaves
@@ -277,6 +280,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// the transaction's next operation moves the fork, and it records its own, and splices its
 	// blocks into the layout this one leaves (spliceInto).
 	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout, op.write.token = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout, rendered.token
+	op.write.noRenderingCause = ""
 	// The update joins the write's own before the version write runs, so every step of that
 	// write that reads the write's state - the anchor refresh, which streams the document with
 	// the write's updates as priors where the tree it is given holds a block no edit read
@@ -289,6 +293,13 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	op.write.anchorsTree = rendered.tree
 	op.write.versions = append(op.write.versions, version)
 	op.write.renderings = append(op.write.renderings, rendering)
+	// The blocks this operation changed are the write's own from here on: its version renders
+	// them from the write's state and no later commit of the room can be read into them
+	// (refuseStoredStateConflict). The state vector the speculation read is the write's state
+	// vector now, the one its decode check weighs and its version is made on
+	// (ReadPointClockForTest).
+	op.write.foldTouched(op.touched)
+	op.write.spec = op.spec
 	op.recorded = true
 	return nil
 }
@@ -430,9 +441,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// the document it left and the anchor sums its token passes read (liveBatch), so the two
 	// reads below are never made for it.
 	var anchors anchorWatch
-	// touched is what the operation did to the document's own blocks, which the guard of a write
-	// running on its stored state weighs against the room's commits since its read point
-	// (refuseStoredStateConflict).
+	// touched is what the operation did to the document's own blocks, kept on the operation for
+	// the guard of a write that no longer runs on the room's own document
+	// (refuseStoredStateConflict) and for the write's own record of the blocks its version holds
+	// its text of (liveWrite.foldTouched).
 	var touched operationTouch
 	mutateErr := op.change(s, func(txn *crdt.Transaction) error {
 		if batch != nil {
@@ -461,15 +473,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		tree = left
 		return nil
 	})
-	// A later operation of a write that runs on its stored state is released where a commit
-	// since the read point changed a block it touched, or changed the document's own blocks
-	// where this operation changes them too: the base's rebuilt fork releases it there, and
-	// nothing of the write commits.
-	if mutateErr == nil && write.storedState != nil {
+	// What the operation did to the document's own blocks: the batch's own answer, and for every
+	// other write the difference between the tree it started from and the one it left. A later
+	// operation of a write that no longer runs on the room's own document is released where a
+	// commit since the read point changed a block the write's version holds its own text of, or
+	// changed the document's own blocks where the write changes them too: the base's rebuilt
+	// fork releases it there, and nothing of the write commits.
+	if mutateErr == nil {
 		if batch == nil {
 			touched = touchedTopLevel(before.Node(), tree.Node())
 		}
-		if err := s.refuseStoredStateConflict(write, touched.ids, touched.children); err != nil {
+		op.touched = touched
+		if err := s.refuseStoredStateConflict(write, touched); err != nil {
 			return err
 		}
 	}
@@ -2011,11 +2026,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 		}
 		return s.prevalidateOperations(ctx, artifactID, tree, ops)
 	}
-	doc, err := s.speculationDocument(write)
+	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.releasedSinceReadPoint(write, doc); err != nil {
 		return nil, err
 	}
 	var snapshots []tableAnchorSnapshot
@@ -2158,7 +2170,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 	if write == nil {
 		return "", fmt.Errorf("read the document token: the tree holds a block no read of this transaction filled, and the transaction holds no write of %s", artifactID)
 	}
-	return s.streamWriteToken(write)
+	return s.streamWriteToken(ctx, write)
 }
 
 // ApplyOps resolves every requested operation against the document's one Yjs
@@ -2315,7 +2327,7 @@ func heldLayout(write *liveWrite) *pmdoc.Layout {
 	if write == nil {
 		return nil
 	}
-	held := write.spliceInto()
+	held, _ := write.spliceInto()
 	if held == nil {
 		return nil
 	}
@@ -2419,7 +2431,8 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 		}
 	}
 	if write != nil && wrote {
-		result.rendered, result.cause = spliceWritten(write.spliceInto(), sparse, written.Node(), repaired)
+		held, missing := write.spliceInto()
+		result.rendered, result.cause = spliceWritten(held, missing, sparse, written.Node(), repaired)
 	}
 	if write != nil {
 		write.keepBatchResult(&result)

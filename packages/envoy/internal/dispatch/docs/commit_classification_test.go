@@ -2082,6 +2082,7 @@ var nonRoomCommitSites = map[string]string{
 	"storedHistoryHolds":                           "a document of the stored history it folds",
 	"stateTree":                                    "a fresh copy of a read point's encoded state",
 	"Service.writeStoredState":                     "a live write's stored state, rebuilt from the stored rows for a later operation",
+	"applyWriteUpdates":                            "that stored state, and the shadow's rebuild of it, which it applies the write's own updates to",
 	"Service.writeStateDocument":                   "a copy of a live write's state the loss check judges",
 	"Service.lossJudgementDocument":                "that copy, with a cold write's room merged into it",
 	"Service.ReplaceText":                          "a scratch document of the replacement",
