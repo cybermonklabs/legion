@@ -652,9 +652,11 @@ func TestLoopStepPlansTheSameWritesAndReadsTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The step names its mix with -event-mix, as a loop step always has, so runLoad gives the
+	// loop population that same mix (loopMix).
 	cfg := runConfig{
 		sessions: 3, events: 60, requests: 90, warmup: 10 * time.Second, duration: 30 * time.Second,
-		mix: mix, routes: routes, human: 0.1, rngSeed: 5, loop: ls, loopSeedPath: "loopseed.seed.json",
+		mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 5, loop: ls, loopSeedPath: "loopseed.seed.json",
 	}
 	plan := func(c runConfig) ([]eventPlan, []string) {
 		st := newStep(c, ls.seedFile(), log.New(io.Discard, "", 0), 0)
@@ -913,8 +915,10 @@ func TestBothSeedsPlanEachPopulationFromItsOwnSeed(t *testing.T) {
 }
 
 // TestOneSeedDrivesOnePopulation: a step given one seed drives one population at the whole of
-// -events and -requests, on streams 1 and 2, whichever seed it is, and its summary carries no
-// populations key: the two-population split changes nothing for it.
+// -events and -requests, on streams 1 and 2, whichever seed it is, with the mix runLoad checked
+// against that seed: -event-mix for seed.json, and for the loop seed the -loop-event-mix the step
+// names (loopMix). Its summary carries no populations key: the two-population split changes
+// nothing for it.
 func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
@@ -929,18 +933,22 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each config is runLoad's: a step of seed.json alone has loopMix equal to mix, and a step of
+	// the loop seed alone that names -loop-event-mix, with -event-mix at its default, has loopMix
+	// from that flag.
 	for _, c := range []struct {
-		name string
-		cfg  runConfig
-		sf   seedFile
-		want string
+		name    string
+		cfg     runConfig
+		sf      seedFile
+		want    string
+		wantMix string
 	}{
-		{name: "seed.json alone", sf: sf, want: populationBaseline,
+		{name: "seed.json alone", sf: sf, want: populationBaseline, wantMix: mix.Name,
 			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: mix, routes: routes, rngSeed: 1, seedPath: "/loadtest/seed.json"}},
-		{name: "the loop seed alone", sf: ls.seedFile(), want: populationLoop,
+				mix: mix, loopMix: mix, routes: routes, rngSeed: 1, seedPath: "/loadtest/seed.json"}},
+		{name: "the loop seed alone", sf: ls.seedFile(), want: populationLoop, wantMix: loopMix.Name,
 			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: loopMix, routes: routes, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}},
+				mix: mix, loopMix: loopMix, routes: routes, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}},
 	} {
 		st := newStep(c.cfg, c.sf, log.New(io.Discard, "", 0), 0)
 		if len(st.pops) != 1 {
@@ -954,8 +962,8 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 		if p.eventStream != eventStream || p.requestStream != requestStream {
 			t.Fatalf("%s: the population draws on streams %d and %d, want 1 and 2", c.name, p.eventStream, p.requestStream)
 		}
-		if p.mix.Name != c.cfg.mix.Name || p.routes.Source != c.cfg.routes.Source {
-			t.Fatalf("%s: the population draws with mix %q and routes %q", c.name, p.mix.Name, p.routes.Source)
+		if p.mix.Name != c.wantMix || p.routes.Source != c.cfg.routes.Source {
+			t.Fatalf("%s: the population draws with mix %q and routes %q, want mix %q", c.name, p.mix.Name, p.routes.Source, c.wantMix)
 		}
 	}
 	b, err := json.Marshal(summary{})
@@ -964,6 +972,100 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	}
 	if strings.Contains(string(b), "populations") {
 		t.Fatalf("a step that drove one population records populations:\n%s", b)
+	}
+}
+
+// TestLoopOnlyStepDrawsLoopEventMix: a step whose only population is the loop's, and which names
+// -loop-event-mix, sends the writes of that mix, the one runLoad checked against the loop seed,
+// and none of -event-mix's: every write it plans is a kind -loop-event-mix draws, and it plans
+// each of them.
+func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
+	ls := loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// runLoad's config for -loop-seed with -loop-event-mix, -event-mix left at its default.
+	cfg := runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 30 * time.Second,
+		mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
+	st := newStep(cfg, ls.seedFile(), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Time{})
+	if len(st.pops) != 1 || st.pops[0].loop == nil {
+		t.Fatalf("the step drives %d populations, want the loop's alone", len(st.pops))
+	}
+	kinds := map[string]int{}
+	st.planWrites(st.pops[0], func(p eventPlan, in bool) {
+		if in {
+			kinds[p.kind]++
+		}
+	})
+	for kind, n := range kinds {
+		if loopMix.Weights[kind] <= 0 {
+			t.Fatalf("the loop-only step planned %d %s writes: it drew -event-mix %s, not -loop-event-mix %s (planned %v)",
+				n, kind, mix.Name, loopMix.Name, kinds)
+		}
+	}
+	for kind, w := range loopMix.Weights {
+		if w > 0 && kinds[kind] == 0 {
+			t.Fatalf("the loop-only step planned no %s write of -loop-event-mix %s (planned %v)", kind, loopMix.Name, kinds)
+		}
+	}
+}
+
+// TestSummaryConfigRecordsTheMixTheStepDrew: summary.json's config.event_mix is the mix the step's
+// writes were drawn with. A step whose only population is the loop's, and which names
+// -loop-event-mix, records that mix, not -event-mix; a step of seed.json alone records
+// -event-mix; and a step that drives both records the baseline's, -event-mix, each population's
+// own being under populations.
+func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
+	sf, ls := planFixtureSeed(8), loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, _ := twoPopulationStep(t, sf, ls)
+	// Each config is runLoad's: the loop seed alone with -loop-event-mix and -event-mix left at
+	// its default, and seed.json alone, where loopMix is mix.
+	for _, c := range []struct {
+		name string
+		st   *step
+		want string
+	}{
+		{name: "the loop seed alone, naming -loop-event-mix", want: loopEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"},
+				ls.seedFile(), log.New(io.Discard, "", 0), 0)},
+		{name: "seed.json alone", want: defaultEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 1, seedPath: "/loadtest/seed.json"},
+				sf, log.New(io.Discard, "", 0), 0)},
+		{name: "both seeds", want: defaultEventMix, st: both},
+	} {
+		// summary.json's config is this object as it is marshalled.
+		b, err := json.Marshal(c.st.summaryConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded := `"event_mix":{"name":"` + c.want + `"`
+		if drew := c.st.pops[0].mix.Name; drew != c.want || !strings.Contains(string(b), recorded) {
+			t.Errorf("%s: the step's first population drew %q and its config is %s; want both to name %q", c.name, drew, b, c.want)
+		}
 	}
 }
 

@@ -448,10 +448,10 @@ type editorWorkload struct {
 
 // startEditors starts the browser editors (nil in a step without editors): it connects
 // cfg.editors editors, editor i to the (i mod D)-th of the first D seeded specs in key order, as
-// person-<i>, and runs each one's schedule from the step's start to the window's end: updates at
-// cfg.rate a second, open-loop on stream 3+i of the step's RNG seed (openLoop). An update is
-// scheduled whether or not its editor is connected; one whose editor is not connected and synced
-// is counted as not sent. The durable probe reads its floors before the first editor connects.
+// person-<i>, and sends each one's schedule from the step's start to the window's end
+// (planEditor). An update is scheduled whether or not its editor is connected; one whose editor
+// is not connected and synced is counted as not sent. The durable probe reads its floors before
+// the first editor connects.
 func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	cfg := st.cfg.editors
 	if cfg.editors == 0 {
@@ -511,22 +511,21 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
-			// The schedule and the words come from one stream, which every scheduled update
-			// draws from whether or not it is sent, so two runs offer the same arrivals; where an
-			// update lands in the document comes from another. An editor types at its own rate
-			// from the step's start to the window's end: a -schedule's factors multiply the
-			// events and the requests, not the editors (README.md, "Load schedule and recovery").
-			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
+			// Where an update lands in the document comes from a stream of its own (range
+			// editorPositionStreams), which only a sent update draws from, so an update that is
+			// not sent moves neither the schedule nor the words.
+			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, instanceStream(editorPositionStreams, i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: cfg.rate}}
-			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
-				word := words[r.IntN(len(words))]
+			st.planEditor(i, func(next time.Time, in bool, word string) bool {
+				if !sleepUntil(ctx, next) {
+					return false
+				}
 				c := current.Load()
 				if c == nil || !c.synced.Load() {
 					if in {
 						w.stats.add(func(s *editorStats) { s.notSent["disconnected"]++ })
 					}
-					return
+					return true
 				}
 				updates++
 				text, marker := " "+word, ""
@@ -553,10 +552,26 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 						}
 					})
 				}
+				return true
 			})
 		})
 	}
 	return w
+}
+
+// planEditor walks editor i's schedule without a clock and calls fn with each update's arrival,
+// whether it is in the window, and its word: updates at the editors' rate a second, open-loop
+// from the step's start to the window's end on the editor's own stream of the step's RNG seed
+// (range editorUpdateStreams), which also draws each word. Every scheduled update draws its word
+// whether or not it is sent, so one -rng-seed gives one schedule and one sequence of words; fn
+// returns false to end the walk. An editor types at its own rate throughout: a -schedule's
+// factors multiply the events and the requests, not the editors (README.md, "Load schedule and
+// recovery").
+func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
+	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}
+	openLoopPlan(st.cfg.rngSeed, instanceStream(editorUpdateStreams, i), typing, st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
+		return fn(at, in, words[r.IntN(len(words))])
+	})
 }
 
 type editorsSummary struct {

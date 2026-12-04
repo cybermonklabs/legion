@@ -1600,7 +1600,7 @@ document websocket, as the dashboard's editor does
 - The editors connect when the step starts, at the start of the warm-up. An editor whose
   connection ends or fails connects again 1 s later, with a new copy of the document.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
-  (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
+  (stream 2<<32 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
   move the schedule. An update scheduled while its editor is not connected and synced is not sent;
   `not_sent` counts it by reason.
