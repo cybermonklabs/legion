@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -5589,11 +5590,7 @@ function handoffFold(id: string): HTMLElement {
  *  that the page sent no other read. */
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) {
-    await act(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 10);
-      return promise;
-    });
+    await act(setImmediate);
   }
 }
 

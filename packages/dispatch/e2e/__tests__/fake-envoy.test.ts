@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { LegionRole } from "@legion/contracts";
 
@@ -21,13 +20,15 @@ const fakeEnvoyModule = fileURLToPath(new URL("../fake-envoy.ts", import.meta.ur
 /** A fake Envoy of the test's own, listening, and the way to stop it. It is started with no bus,
  *  whatever the shell running the tests exported, so no claim a test asks for reaches a NATS
  *  server another stack's Dispatch reads. */
-async function startFakeEnvoy(): Promise<{
+async function startFakeEnvoy(logFixtureEntry = false): Promise<{
   origin: string;
   port: number;
   stop: () => Promise<void>;
+  entered: (path: string) => Promise<void>;
 }> {
   const env = withoutHarnessPort("fakeEnvoy");
   delete env.DISPATCH_E2E_NATS_URLS;
+  if (logFixtureEntry) env.FAKE_ENVOY_LOG_FIXTURE_ENTER = "1";
   const fake = spawn("bun", [fakeEnvoyModule], { env, stdio: ["ignore", "pipe", "inherit"] });
   const exited = once(fake, "exit");
   const stop = async () => {
@@ -37,18 +38,37 @@ async function startFakeEnvoy(): Promise<{
   try {
     const ready = Promise.withResolvers<number>();
     let output = "";
+    const entry = Promise.withResolvers<void>();
+    let fixturePath: string | undefined;
     fake.stdout.setEncoding("utf8");
     fake.stdout.on("data", (chunk: string) => {
       output += chunk;
       const listening = /fake envoy listener on 127\.0\.0\.1:(\d+)\n/.exec(output);
       if (listening !== null) ready.resolve(Number(listening[1]));
+      if (fixturePath !== undefined && output.includes(`fake envoy entered ${fixturePath}\n`)) {
+        entry.resolve();
+      }
     });
     fake.once("exit", (code) => {
       ready.reject(new Error(`the fake Envoy exited ${code} before it listened: ${output}`));
     });
     fake.once("error", ready.reject);
     const port = await ready.promise;
-    return { origin: `http://127.0.0.1:${port}`, port, stop };
+    return {
+      origin: `http://127.0.0.1:${port}`,
+      port,
+      stop,
+      entered: (path) => {
+        fixturePath = path;
+        if (output.includes(`fake envoy entered ${path}\n`)) entry.resolve();
+        return Promise.race([
+          entry.promise,
+          exited.then(([code]) => {
+            throw new Error(`the fake Envoy exited ${code} before entering ${path}: ${output}`);
+          }),
+        ]);
+      },
+    };
   } catch (error) {
     await stop();
     throw error;
@@ -82,7 +102,7 @@ function entry(session: string, issue: string, role: LegionRole, startedAt: stri
 }
 
 test("an interests seed whose body arrives during a session reseed is kept", async () => {
-  const { origin, port, stop } = await startFakeEnvoy();
+  const { entered, origin, port, stop } = await startFakeEnvoy(true);
   try {
     // The interests PUT's headers go first and its body last, with a whole session reseed in
     // between: `conversation.e2e.ts` and `inbox.e2e.ts` send the two seeds at once, and a client
@@ -104,10 +124,12 @@ test("an interests seed whose body arrives during a session reseed is kept", asy
       }
     ).on("error", answered.reject);
     interestsPut.flushHeaders();
-    // Long enough for the fixture to have entered the handler and be waiting on the body. A
-    // reseed that lands before the handler starts cannot show the loss, so too short a wait
-    // passes a broken fixture, never fails a sound one.
-    await sleep(100);
+    await Promise.race([
+      entered("/__fixture/interests"),
+      answered.promise.then((status) => {
+        throw new Error(`the interests seed answered ${status} before its body was sent`);
+      }),
+    ]);
     const sessions: FakeSession[] = [{ session_id: "e2e-reseeded", title: "Reseeded" }];
     const reseed = await putFixture(origin, "/__fixture/sessions", sessions);
     expect(reseed.status).toBe(200);

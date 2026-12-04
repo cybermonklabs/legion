@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -4427,11 +4428,9 @@ async function pressFor100ms(
   });
 }
 
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
+/** Lets the event loop turn before reading what the last task queued. */
 function afterTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
+  return setImmediate();
 }
 
 /** The checkbox of the List's row `key`. */
@@ -4931,11 +4930,13 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
     const mark = listMark(held.last);
-    act(() => {
-      mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      mark.blur();
+    await onFakeClock(async () => {
+      act(() => {
+        mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+        mark.blur();
+      });
+      await tick(0);
     });
-    await act(afterTask);
     await held.letGo();
     await afterFrameAndTasks();
     await afterFrameAndTasks();

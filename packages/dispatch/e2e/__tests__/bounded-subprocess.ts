@@ -3,8 +3,8 @@
  *  chose, how the pipes are read, the bound that stops a child that is stuck, and the line the
  *  run that started a child prints on its own stderr when that child ends. It also holds the
  *  limit a row states for itself, which is read from the bounds of what that row waits for, and
- *  `whether` and `eventually`, the wait a row makes for a state another process reaches, which
- *  the short bound ends.
+ *  `whether` and `eventually`, the wait a row makes for a state another process reaches. The
+ *  named bound ends that wait; when omitted, it is `short`.
  *
  * That line, and the failure of a child its bound stopped, go to the run's stderr, which CI keeps
  * in a public log, so both name the child as `named` writes it.
@@ -243,37 +243,83 @@ export async function beforeDeadline<T>(
   }
 }
 
-/** Reads `holds` until it answers true, and answers true; answers false once `ended` answers true
- *  first, or once the short bound has passed. A state another process reaches - a write to a
- *  file, a process leaving the table, a log line - raises no event a row can await, so the row
- *  reads it until it is there. The short bound only ends a wait that would not end by itself: a
- *  state that never comes, or a read of `holds` that never settles. Each read races the time
- *  left, so a read still pending at the bound answers false there. A row that waits here, or in
- *  `eventually` below, names `"short"` in its `rowLimit` for each such wait, so the row's clock
- *  fires after this one. The reads are 25 ms apart, a gap no verdict reads: it is only how soon
- *  after its coming a state is seen. */
-export async function whether(
+/** Checks a fact on an interval without starting another read while one is pending. */
+async function pollUntil(
   holds: () => boolean | Promise<boolean>,
-  ended: () => boolean = () => false
+  intervalMs: number,
+  {
+    deadline,
+    ended,
+    first = true,
+  }: {
+    deadline?: number;
+    ended?: (() => boolean) | undefined;
+    first?: boolean;
+  } = {}
 ): Promise<boolean> {
-  const deadline = performance.now() + bounds.short;
-  for (;;) {
-    const answer = await beforeDeadline(holds(), deadline);
-    if (answer === pastDeadline) return false;
-    if (answer) return true;
-    if (ended() || performance.now() > deadline) return false;
-    await Bun.sleep(25);
+  const result = Promise.withResolvers<boolean>();
+  let checking = false;
+  let done = false;
+  const check = async () => {
+    if (done) return;
+    try {
+      if (!checking) {
+        checking = true;
+        const held = await holds();
+        if (done) return;
+        if (held) {
+          done = true;
+          result.resolve(true);
+          return;
+        }
+        checking = false;
+      }
+      if (ended?.()) {
+        done = true;
+        result.resolve(false);
+      }
+    } catch (error) {
+      done = true;
+      result.reject(error);
+    }
+  };
+  // A bounded state poll, not a fixed wait: it stops on the first answer, end, or deadline.
+  const interval = setInterval(check, intervalMs);
+  if (first) void check();
+  try {
+    return deadline === undefined
+      ? await result.promise
+      : (await beforeDeadline(result.promise, deadline)) === true;
+  } finally {
+    done = true;
+    clearInterval(interval);
   }
 }
 
-/** Waits as `whether` does, with no `ended`, and throws naming `what`, the state the row waited
- *  for, where the short bound passed before it came. */
+/** Reads `holds` until it answers true, `ended` answers true first, or the named bound passes.
+ *  The bound ends even a pending read. The 25 ms interval only affects how soon a state is seen. */
+export function whether(
+  holds: () => boolean | Promise<boolean>,
+  endedOrBound?: (() => boolean) | BoundName,
+  bound: BoundName = "short"
+): Promise<boolean> {
+  const name = typeof endedOrBound === "string" ? endedOrBound : bound;
+  return pollUntil(holds, 25, {
+    deadline: performance.now() + bounds[name],
+    ended: typeof endedOrBound === "function" ? endedOrBound : undefined,
+  });
+}
+
+/** Waits as `whether` does, and throws naming `what` if the bound passes before it comes. */
 export async function eventually(
   what: string,
-  holds: () => boolean | Promise<boolean>
+  holds: () => boolean | Promise<boolean>,
+  bound: BoundName = "short"
 ): Promise<void> {
-  if (!(await whether(holds))) {
-    throw new Error(`waited the short bound of ${bounds.short} ms for ${what}, and it never came`);
+  if (!(await whether(holds, bound))) {
+    throw new Error(
+      `waited the ${bound} bound of ${bounds[bound]} ms for ${what}, and it never came`
+    );
   }
 }
 
@@ -627,20 +673,20 @@ function runningAtBound(run: Running, table: readonly Listed[] | undefined): str
 /** The most reads of the process table one kill makes. Each read kills what it finds, so only a
  *  tree that keeps forking faster than it is killed reaches this, or an `unknown` process started
  *  since the child in this process's cgroup that stays unknown, such as one started with an empty
- *  environment: the reads wait on it, `execPause` apart, until this bound (`ownUnknown`).
+ *  environment. The yielding kill checks it at `execPause` intervals; the exit kill reads again
+ *  immediately. Both stop at this bound (`ownUnknown`).
  *  Exported for the row of `bounded-subprocess.test.ts` that counts those reads. */
 export const maxReads = 100;
 
-/** How long a kill waits, in milliseconds, before it reads the table again for an `unknown`
- *  process alone (`stopTree`). No verdict rests on it: the reads end at the first one that finds
+/** How long the yielding kill waits before it reads the table again for an `unknown`
+ *  process alone (`stopTreeYielding`). No verdict rests on it: the reads end at the first one that finds
  *  nothing new and lists no such process, and `maxReads` bounds them. The wait hands the
  *  processor to the exec the kill waits on, which a loaded machine would otherwise share with
  *  this loop. Measured in a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
  *  that waits so missed nothing in 500 runs of the row of `bounded-subprocess.test.ts` whose
  *  child leaves a `setsid sleep` behind, nor in 2 000 runs of the same child in one loop, where
- *  a kill that read the table once missed 2 and 5 (`stopTree`). Exported for the row of
- *  `bounded-subprocess.test.ts` that runs each kill's own `pause` and reads the wait it asks
- *  `Bun.sleepSync` or `Bun.sleep` for. */
+ *  a kill that read the table once missed 2 and 5 (`stopTree`). Exported for the row that
+ *  checks the interval of `stopTreeYielding`'s default pause. */
 export const execPause = 5;
 
 /** One bounded child being waited for, the token its environment carries, and when it started:
@@ -667,15 +713,13 @@ interface Collaborators {
   readonly read?: () => readonly Listed[] | undefined;
   /** Sends SIGKILL to one pid, and may throw where it is gone: `process.kill`. */
   readonly signal?: (pid: number) => void;
-  /** Waits after a read that finds nothing new but lists an `unknown` process that started at or
-   *  after the child and that this kill has not signalled, the `maxReads`-th read too, after
-   *  which no read follows: `Bun.sleepSync(execPause)`. */
+  /** Observes a retry in a scripted kill. The synchronous kill does not pause by default. */
   readonly pause?: () => void;
 }
 
 /** What `stopTreeYielding` reads the process table with, signals a process with and waits with:
  *  `Collaborators`, whose `read` and `pause` may answer a promise, which the kill awaits. Each
- *  defaults to the real one: `processTableYielding`, `process.kill` and `Bun.sleep(execPause)`.
+ *  defaults to the real one: `processTableYielding`, `process.kill` and the next `execPause` tick.
  *  The scripted rows of `bounded-subprocess.test.ts` pass their own, as they do to `stopTree`. */
 interface YieldingCollaborators {
   readonly procfs?: boolean;
@@ -694,9 +738,9 @@ function sigkill(pid: number): void {
 }
 
 /** One kill's loop, as `stopTree` describes it, which both kills run: it yields `"read"` where it
- *  needs the process table, which its driver hands back to `next`, and `"pause"` where it waits
- *  `execPause` before it reads again. `stopTree` answers each in one synchronous pass, and
- *  `stopTreeYielding` awaits each, so the two kills take the same processes in the same order. */
+ *  needs the process table, which its driver hands back to `next`, and `"pause"` where another
+ *  read is due because a process may still be in exec. The synchronous driver reads again
+ *  immediately; the yielding driver waits `execPause`. */
 function* killSteps(
   { child, start, token }: Running,
   fromProc: boolean,
@@ -749,10 +793,10 @@ function* killSteps(
  *  that stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
  *  2 000 runs of the same child in one loop, and at each of those 5 the sleep's process read
  *  empty, in state `R`, at that read; the row failed the same way in CI, in job 133098513525. A
- *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
- *  with those reads missed nothing (`execPause`). An unknown process that started before the
- *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
- *  neither keeps the reads going.
+ *  read made for unknown processes alone waits `execPause` first in the yielding kill; 500 and
+ *  2 000 such runs with those reads missed nothing. The synchronous kill reads again immediately
+ *  because it runs on exit. An unknown process that started before the child cannot carry its
+ *  token, and one this kill signalled is exiting, not exec'ing, so neither keeps the reads going.
  *
  *  The rows of `bounded-subprocess.test.ts` that drive this loop over a scripted table, through
  *  the second argument below, hold each condition of it and of `treeOf` with no clock and no real
@@ -765,11 +809,8 @@ function* killSteps(
  *  `child.kill` alone, with SIGKILL, and what it started by parent pid, a process whose tokens
  *  hold the child's first, last or in the middle, an ended child by its token alone, the one read
  *  where `/proc` is missing, this process never, and a walk that ends where the table lists a
- *  loop of parents. One row hands each kill `read` and `procfs` alone, and stands in for
- *  `process.kill`, `Bun.sleepSync` and `Bun.sleep` instead, so the default `signal` sends
- *  SIGKILL and the default `pause` waits `execPause`. The row whose child leaves a `setsid sleep`
- *  behind does not hold the second read: a kill without it misses that sleep only where the sleep
- *  is caught in its exec, which was 2 of the 500 runs above.
+ *  loop of parents. One row hands each kill `read` and `procfs` alone and records the calls to
+ *  `process.kill` and the interval: both send SIGKILL, and only the yielding kill waits.
  *
  *  Nothing is stopped with SIGSTOP first. A child shares this process's group, and where that
  *  group is orphaned - no member's parent stands in another group of the same session, as under
@@ -798,17 +839,12 @@ function* killSteps(
  *  passes it: each of its fields defaults to the real one (`Collaborators`). `child.kill` is the
  *  child's own, so the rows hand a stand-in child, whose `kill` only records its signal.
  *
- *  It runs in one synchronous pass, its reads of the table and its pauses included, so it holds
- *  this process's event loop until it ends (`processTableYielding`). The exit and signal
- *  listeners call it (`stopAll`), where nothing may wait; `runBounded` calls `stopTreeYielding`. */
+ *  The exit and signal listeners call this synchronous pass (`stopAll`), where nothing may wait.
+ *  Each read of `/proc` gives an exec in progress a chance to finish before the next read.
+ *  `runBounded` calls `stopTreeYielding` instead. */
 export function stopTree(
   run: Running,
-  {
-    procfs: fromProc = procfs,
-    read = processTable,
-    signal = sigkill,
-    pause = () => Bun.sleepSync(execPause),
-  }: Collaborators = {}
+  { procfs: fromProc = procfs, read = processTable, signal = sigkill, pause }: Collaborators = {}
 ): void {
   const steps = killSteps(run, fromProc, signal);
   let step = steps.next();
@@ -816,14 +852,14 @@ export function stopTree(
     if (step.value === "read") {
       step = steps.next(read());
     } else {
-      pause();
+      pause?.();
       step = steps.next();
     }
   }
 }
 
 /** `stopTree`, run with this process's event loop turning: it reads the table with
- *  `processTableYielding`, whose reads wait off the loop, and pauses with `Bun.sleep`, so a
+ *  `processTableYielding`, whose reads wait off the loop, and waits for the next poll tick so a
  *  server this process runs answers while a child's kill reads. It takes what `stopTree` takes,
  *  in the same order (`killSteps`). One thing a turn changes: the runtime may see a running child
  *  exit, and reap it, between the loop's reading of `alive` and its `child.kill`. Bun's
@@ -838,7 +874,10 @@ export async function stopTreeYielding(
     procfs: fromProc = procfs,
     read = processTableYielding,
     signal = sigkill,
-    pause = () => Bun.sleep(execPause),
+    pause = async () => {
+      // A retry needs only one tick; killSteps bounds how many times we can retry.
+      await pollUntil(() => true, execPause, { first: false });
+    },
     observe,
   }: YieldingCollaborators = {}
 ): Promise<void> {

@@ -1,11 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
@@ -20,6 +21,11 @@ import {
   useMarginDrawer,
 } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(realClock);
 
 /** Where the focus is when no element holds it. */
 const PAGE = "the page";
@@ -156,10 +162,8 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
       });
     },
     land: async (state) => {
-      await onFakeClock(async () => {
-        outsideAct(() => handle.set(state));
-        await reactTasks();
-      });
+      outsideAct(() => handle.set(state));
+      await reactTasks();
     },
     redraw: async (next) => {
       props = { ...props, ...next };
@@ -174,13 +178,9 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
   };
 }
 
-/** Waits a task, by which every observer callback and microtask the last change set off has run. */
+/** Runs the tasks a focus hand-off queued after the last change. */
 async function settled(): Promise<void> {
-  await act(async () => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 0);
-    await promise;
-  });
+  await tick(0);
 }
 
 /** Runs `update` as code outside any event does - a write that lands - outside `act`, so React
@@ -202,9 +202,7 @@ function outsideAct(update: () => void): void {
  *  immediates, which the fake clock does not hold. */
 async function reactTasks(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setImmediate(resolve);
-    await promise;
+    await setImmediate();
   }
 }
 
@@ -225,11 +223,11 @@ type Press = "key" | "none" | "pointer";
  *  `key`, Enter where the case names none. */
 async function take(control: HTMLElement, press: Press, key = "{Enter}"): Promise<void> {
   if (press === "pointer") {
-    await userEvent.click(control);
+    await userOnFakeClock().click(control);
     return;
   }
   control.focus();
-  if (press === "key") await userEvent.keyboard(key);
+  if (press === "key") await userOnFakeClock().keyboard(key);
 }
 
 /** Save, which turns disabled while its write is out. Discard, below it, stands nearer, but under
@@ -466,7 +464,7 @@ test("a key the control takes as its act is a press that hands the focus on, and
     const taken = drawBox<readonly ListRow[]>(true, ROWS, rowList);
     try {
       screen.getByRole("button", { name: "Row two" }).focus();
-      await userEvent.keyboard("{Delete}");
+      await userOnFakeClock().keyboard("{Delete}");
       await settled();
       expect(screen.queryByRole("button", { name: "Row two" }), "Delete took no row away").toBe(
         null
@@ -478,7 +476,7 @@ test("a key the control takes as its act is a press that hands the focus on, and
     const left = drawBox<readonly ListRow[]>(true, ROWS, rowList);
     try {
       screen.getByRole("button", { name: "Row two" }).focus();
-      await userEvent.keyboard("{Backspace}");
+      await userOnFakeClock().keyboard("{Backspace}");
       await left.change(ROWS.filter((row) => row.name !== "Row two"));
       expect(focusName(), "Row two, left Backspace, then taken away by another change").toBe(PAGE);
     } finally {
@@ -1035,7 +1033,7 @@ function NewPageRoot(): ReactNode {
 test("Details' own drawer keeps the focus inside it when the control that held it goes", async () => {
   const restore = chromiumLayout();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={detailsDrawerClient()}>

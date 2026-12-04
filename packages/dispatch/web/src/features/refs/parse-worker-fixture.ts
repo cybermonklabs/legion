@@ -1,4 +1,5 @@
 import { onTestFinished } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
 
@@ -52,12 +53,6 @@ let headless: Promise<HeadlessProofEditor> | undefined;
  *  module loaded and registers nothing of it again. */
 const unfinished = new Set<{ giveUp: () => void }>();
 
-function tick(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, 0);
-  });
-}
-
 /** Stands in for one `Worker` the engine created: it takes each body it is posted and emits what
  *  a row tells it to, through both the `onmessage`/`onerror` properties and the listeners, so
  *  the engine is free to use either. */
@@ -70,9 +65,9 @@ export class FakeParseWorker {
 
   constructor(took: (request: ParseRequest, worker: FakeParseWorker) => void) {
     this.took = took;
-    setTimeout(() => {
+    globalThis.setImmediate(() => {
       this.emit("message", { data: { ready: true } });
-    }, 0);
+    });
   }
 
   addEventListener(type: string, listener: Listener): void {
@@ -272,12 +267,12 @@ export function installFakeParseWorker({
         doc = undefined;
       }
       const reply: ParseReply = { doc, id: request.id };
-      await tick();
+      await setImmediate();
       worker.emit("message", { data: reply });
     },
     async crash(index) {
       const { worker } = await sent(index);
-      await tick();
+      await setImmediate();
       worker.emit("error", new Event("error"));
     },
     waitForRequests,
@@ -297,11 +292,10 @@ export function restoreParseWorker(): void {
 /** Lets the tasks already queued run, so a body the engine was about to send has been sent by the
  *  time a row counts what it sent. A row calls it to prove a body was not sent, which no post can
  *  resolve, and only once the engine has loaded: a loaded engine sends a body in the call that asks
- *  for it, or on the one zero-delay task a new worker's ready handshake takes (`FakeParseWorker`),
- *  and zero-delay tasks run in the order they were queued, so the five here run after it however
- *  slow the machine. It counts tasks and races no load; a wait for a body is `waitForRequests`. */
+ *  for it, or on the immediate queued for a new worker's ready handshake (`FakeParseWorker`).
+ *  The queued immediates run in order. A wait for a body is `waitForRequests`. */
 export async function flushTasks(): Promise<void> {
   for (let tries = 0; tries < 5; tries += 1) {
-    await tick();
+    await setImmediate();
   }
 }

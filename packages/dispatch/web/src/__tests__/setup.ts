@@ -34,6 +34,7 @@
 // - web/src/components/DataTable.test.tsx
 // - web/src/components/MultiSelect.test.tsx
 // - web/src/components/Pill.test.tsx
+// - web/src/components/SelectionBar.test.tsx
 // - web/src/components/focus-place.test.ts
 // - web/src/components/useScrollEnds.test.tsx
 // - web/src/draft-matrix.sign-in.test.tsx

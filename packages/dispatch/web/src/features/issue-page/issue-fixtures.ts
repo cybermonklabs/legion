@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { act } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -69,8 +70,6 @@ export async function settleFocus(): Promise<void> {
   await act(async () => {
     await nextFrame();
     await nextFrame();
-    const task = Promise.withResolvers<void>();
-    setTimeout(task.resolve, 0);
-    await task.promise;
+    await setImmediate();
   });
 }

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -1106,7 +1107,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     await user.click(anyway);
     expect(anyway).toHaveFocus();
     await user.click(askBack);
-    await Bun.sleep(20);
+    await act(setImmediate);
     expect(submitted).toEqual([]);
     expect(replyCalls).toEqual([]);
 
@@ -3583,7 +3584,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
     // What holds it is on screen, under the box it was pasted into.
     expect(within(card).getByText("Uploading file…")).toBeTruthy();
     await user.click(answer);
-    await Bun.sleep(20);
+    await act(setImmediate);
     expect(submitted).toEqual([]);
 
     land();

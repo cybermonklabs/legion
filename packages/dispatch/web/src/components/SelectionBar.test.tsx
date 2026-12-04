@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   act,
   type RenderHookResult,
@@ -7,15 +7,17 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
+import { realClock, tick } from "../__tests__/fake-clock";
 import { FootFloat } from "../__tests__/foot-float";
 import { nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { drawOver, layRowsOut, watchMoves } from "../__tests__/laid-out-rows";
+import { userOnFakeClock } from "../__tests__/user";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
 import { ARM_ON_PRESS, holdHandOff, useFocusPlace } from "./focus-place";
@@ -28,6 +30,12 @@ import {
   SelectionBar,
   useLastMarkedPlace,
 } from "./SelectionBar";
+
+// Drive the product's queued focus reads without waiting out a real timer.
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(realClock);
 
 /**
  * Tailwind's own definition of the utility the bar is placed by. happy-dom applies a stylesheet it
@@ -52,7 +60,7 @@ test("nothing is drawn while no row is selected", () => {
 });
 
 test("the count and the actions are drawn, over the list rather than in it", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const presses: string[] = [];
   const style = document.createElement("style");
   style.textContent = PLACEMENT_CSS;
@@ -462,7 +470,7 @@ test("a new returnFocus on every render while the bar stays moves nothing, and t
 });
 
 test("a control that takes itself out of a bar that stays hands the focus to what returnFocus names", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const asked: string[] = [];
   const returnFocus = () => {
     asked.push(screen.queryByRole("toolbar") === null ? "after the bar went" : "with the bar up");
@@ -806,7 +814,7 @@ async function takeOutOfEpic(
   redrawn: boolean,
   focusing: boolean
 ): Promise<Landing> {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   let asked = 0;
   const returnFocus = () => {
     asked += 1;
@@ -1342,8 +1350,8 @@ test("a wheel of the reader's own leaves the focus on the parked mark of a leavi
   }
 });
 
-function afterTask(): Promise<void> {
-  return new Promise((settle) => setTimeout(settle, 0));
+function afterTask(): void {
+  jest.advanceTimersByTime(0);
 }
 
 // INFRA-3135, round 29 (the architect's red team of 2026-11-26 07:3xZ, F2): where the reader's act
@@ -1408,7 +1416,7 @@ function stepKeys(): () => void {
 // leaving row. The landing stays owed so that once both rows are gone, focus moves to the row now
 // at their place instead of falling to the body.
 test("j from the parked mark into another leaving row leaves the landing owed, and it is made once the rows have gone, never on the body", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={2} last="CORE-12" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -1487,7 +1495,7 @@ test.each([
 ] as const)(
   "%s ends what is owed, and the focus stays there once the rows have gone",
   async (what, stays) => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     const laidOut = layRowsOut("[data-row]", 9);
     const view = render(
       <PlacedList count={1} last="CORE-13" leaving={["CORE-13"]} listed={PLACED_KEYS} />
@@ -1669,14 +1677,14 @@ test("a press on another row's own Dismiss while a landing is owed is read after
       own.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       own.focus();
     });
-    // The reader holds the button down as a hand does, well past the task after the press.
-    await act(() => Bun.sleep(100));
+    // Advance past a task after pointerdown while the press is still held.
+    await tick(100);
     act(() => {
       own.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
       own.click();
     });
     view.rerender(page(0, PLACED_KEYS, [...leaving, "CORE-15"]));
-    await act(afterTask);
+    await tick(0);
     expect(focusedName()).toBe("Dismiss CORE-15");
     view.rerender(page(0, without(PLACED_KEYS, "CORE-12", "CORE-13"), ["CORE-15"]));
     expect(focusedName()).toBe("Dismiss CORE-15");
@@ -1760,7 +1768,7 @@ test("window blur ends a press's wait so a later pointerup does not owe the land
 // moves nothing and ends nothing: the landing is still owed, and the commit that takes the press's
 // rows away makes it.
 test("Shift alone on the parked mark of a leaving row moves nothing, and the landing is still made once the rows go", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={2} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -1798,7 +1806,7 @@ test("Shift alone on the parked mark of a leaving row moves nothing, and the lan
 // mark, so the focus goes to the row before it. The reader has moved on, so the rows going then
 // land nothing. The reader holds Shift a moment before the Tab, as a hand does.
 test("Shift+Tab from the parked mark of a leaving row goes to the row before it, and its Tab is the reader's act", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={1} last="CORE-13" leaving={["CORE-13"]} listed={PLACED_KEYS} />
@@ -1886,7 +1894,7 @@ test("Meta alone on the parked mark of a leaving row ends nothing, and the landi
 // Space ticks the parked mark and leaves focus on it without scrolling. The landing stays owed
 // until the commit that takes the departing rows away.
 test("Space on the parked mark of a leaving row ticks it, and the landing is made once the rows go", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={2} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -2996,7 +3004,7 @@ test.each([
 ] as const)(
   "j from the parked mark into another leaving row, where %s, ends on %s",
   async (when, ends) => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     const leaving = ["CORE-11", "CORE-12", "CORE-13"];
     const { end, view } = parkOnLeaving(leaving, 3, { last: "CORE-12" });
     const keys = stepKeys();
@@ -3035,7 +3043,7 @@ function untickList(
 }
 
 async function untickWhileHeld(view: RenderResult): Promise<() => void> {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   pressInBar("Dismiss");
   const answered = holdHandOff();
   view.rerender(untickList(2, PLACED_KEYS, UNTICK_PRESS));
@@ -3084,7 +3092,7 @@ test.each([
 ] as const)(
   "after a click that unticks the row marked last while the press's writes are out, where %s, the bar's going moves nothing",
   async (then) => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     const laidOut = layRowsOut("[data-row]", 9);
     const view = render(untickList(2, PLACED_KEYS));
     const outside = render(<button aria-label="Confirm" type="button" />);

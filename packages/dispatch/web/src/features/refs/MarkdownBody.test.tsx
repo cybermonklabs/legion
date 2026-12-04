@@ -7,7 +7,7 @@ import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, realClock } from "../../__tests__/fake-clock";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -1576,22 +1576,6 @@ function looseText(container: HTMLElement): string {
     .join("");
 }
 
-/** The next task, so a row reads what one slice of a paint left in the element: the task that
- *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
- *
- *  This one stays on the real clock (INFRA-1505). A paint fills one task until its budget runs
- *  out, and that budget is read from `performance.now()` (`useRenderedMarkdown`,
- *  `paintAcrossTasks`), which `jest.useFakeTimers()` freezes: under a fake clock one task
- *  paints the whole body, so the rows below - which read what a single slice left in the
- *  element - would have nothing to read. The rows also drive the parse worker through
- *  `parse-worker-fixture.ts`, whose own `tick` is a zero-delay `setTimeout` that a fake clock
- *  leaves waiting for an advance nothing makes. */
-function nextTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
-}
-
 /** Every count of the body's own paragraphs the element passes through from the call on, in
  *  order and from its own changes rather than from what a task happens to leave; the call it
  *  answers with ends the watch and gives them. */
@@ -1960,6 +1944,7 @@ describe("A long body parsed in the worker", () => {
   // of the batches still arriving behind it, and that is what the reader would read until that
   // frame's answer and its whole paint landed (sjawhar/legion#2519).
   test("writes no text beside a paint filling a freshly mounted element when a frame arrives", async () => {
+    jest.useFakeTimers();
     const worker = installFakeParseWorker();
     const first = paragraphBody("A turn a reader opened while it streamed");
     const grown = `${first}${"y\n\n".repeat(50)}`;
@@ -1975,7 +1960,7 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
       for (let task = 0; task < 50 && topParagraphs(view.container).length === 0; task += 1) {
-        await act(nextTask);
+        await jump(0);
       }
       const landed = topParagraphs(view.container).length;
       expect(landed).toBeGreaterThan(0);
@@ -2002,6 +1987,7 @@ describe("A long body parsed in the worker", () => {
       expect(fallbackMark(view.container)).toBeNull();
     } finally {
       view.unmount();
+      realClock();
     }
   });
 
@@ -2012,6 +1998,7 @@ describe("A long body parsed in the worker", () => {
   // paragraphs the stopped one had put in. Every task of this row leaves the element holding
   // all of that body or a growing part of the new one (sjawhar/legion#2519).
   test("holds none or all of the body it was reading while a part-built paint is replaced", async () => {
+    jest.useFakeTimers();
     const worker = installFakeParseWorker();
     const first = paragraphBody("A body a reader is reading");
     const edited = `${first}${"y\n\n".repeat(50)}`;
@@ -2044,7 +2031,7 @@ describe("A long body parsed in the worker", () => {
         if (seen.at(-1) === paragraphs + 101) {
           break;
         }
-        await act(nextTask);
+        await jump(0);
       }
       expect(seen.at(-1)).toBe(paragraphs + 101);
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
@@ -2054,6 +2041,7 @@ describe("A long body parsed in the worker", () => {
       expect(heldWhenEmptied(changes())).toBe(paragraphs + 1);
     } finally {
       view.unmount();
+      realClock();
     }
   });
 

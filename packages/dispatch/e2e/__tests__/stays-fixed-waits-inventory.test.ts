@@ -221,8 +221,8 @@ function assertNoFixedWaits(lane: string, files: readonly string[]): void {
       sites += 1;
       const text = wait.getText(source).replace(/\s+/g, " ");
       if (allowed.delete(text)) continue;
-      // This timer is the other branch of a race, not a sleep. The future shared
-      // poll's setInterval is not a fixed wait either: it stops when its fact holds.
+      // This timer is the deadline branch of a race. The shared poller's interval
+      // is not a fixed wait either: it clears when the fact holds or the wait ends.
       if (
         file === "e2e/__tests__/bounded-subprocess.ts" &&
         text ===

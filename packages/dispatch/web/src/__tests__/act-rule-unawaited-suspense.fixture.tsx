@@ -4,6 +4,7 @@
 // react@19.2.8 prints this message, and the "without await" one, once per process
 // (`react.development.js`, `didWarnNoAwaitAct`).
 import { test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { render } from "@testing-library/react";
 import { Suspense, use } from "react";
 
@@ -23,5 +24,5 @@ test("a component that suspends inside an act nothing awaits fails its row", asy
       <ReadsPendingText />
     </Suspense>
   );
-  await Bun.sleep(0);
+  await setImmediate();
 });

@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: an armed press is live only until a frame and a task after it, and user-event waits a task after every press it makes, so the click the armed cases make and the commit after it must come in the same task, which user-event has no form for; nor has it one for a key marked as an input method's, at keyCode 229.
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
-import { frameAndTasks, nextFrame } from "../__tests__/frames";
+import { nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
@@ -48,6 +48,19 @@ import { useHeldThroughAnswer } from "./held-press";
 // none at all in Firefox (measured, INFRA-3135 round 7) nor in happy-dom: `lose` fires it as
 // Chromium does before the element goes, and a bare `remove()` is the Firefox case. A `blur()`
 // fires its own.
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(realClock);
+
+/** Let the frame arm the focus task, then run the queued product timers outside `act`. */
+async function frameAndTasks(): Promise<void> {
+  await nextFrame();
+  jest.advanceTimersByTime(0);
+  await Promise.resolve();
+  jest.advanceTimersByTime(0);
+}
 
 /** The page's main content holding one button per label, in the document. */
 function mainOf(...labels: string[]): HTMLElement {
@@ -803,7 +816,6 @@ const LINE = ["One", "Two", "Three"] as const;
 test("an armed press expires at the fallback when no frame arrives", async () => {
   const frameMs = 137;
   setPeriodForTests("frameWait", frameMs);
-  jest.useFakeTimers();
   const frame = spyOn(window, "requestAnimationFrame").mockReturnValue(1);
   try {
     await inMain([], async (main) => {
@@ -824,7 +836,6 @@ test("an armed press expires at the fallback when no frame arrives", async () =>
     });
   } finally {
     frame.mockRestore();
-    realClock();
   }
 });
 
@@ -922,7 +933,6 @@ function underClient(): (props: { children: ReactNode }) => ReactNode {
 // hold ends at the request deadline with the network's reason, and the commit that lets the
 // control go takes it away: the focus goes to the control now at its place, in that same render.
 test("an armed press held offline hands the focus on in the render its hold's end at the request deadline takes its control away", async () => {
-  jest.useFakeTimers();
   const online = onlineManager.isOnline();
   const bound = renderHook(() => useReadBound(HELD_READ), { wrapper: underClient() });
   try {
@@ -952,7 +962,6 @@ test("an armed press held offline hands the focus on in the render its hold's en
   } finally {
     act(() => onlineManager.setOnline(online));
     bound.unmount();
-    realClock();
   }
 });
 
@@ -1164,6 +1173,8 @@ test("an armed press whose write is refused is disarmed, and the focus is not pu
         line.redraw({ disabled: ["Two"], labels: LINE });
         for (const _ of [0, 1]) await frameAndTasks();
         line.redraw({ labels: LINE });
+        // The mutation observer reads that the control is enabled before it queues the frame.
+        await tick(0);
         await frameAndTasks();
         expect(document.activeElement).toBe(document.body);
         // Focused with no press, as the page's own keys put it there, and taken away by an update.
@@ -1183,33 +1194,28 @@ test("an armed press whose write is refused is disarmed, and the focus is not pu
 // of that bound is the press's, and the focus goes to the control now at its place; a refetch
 // once the bound has passed, a frame and a task on, is no doing of the reader's.
 test("an armed press whose hold never ends is disarmed at its bound, and a later refetch leaves the focus on the page", async () => {
-  jest.useFakeTimers();
   const landed: Record<string, string | null> = {};
-  try {
-    const waits = {
-      "a second short of the bound": SEND_DEADLINE_MS + REQUEST_DEADLINE_MS - 1_000,
-      "once the bound has passed": SEND_DEADLINE_MS + REQUEST_DEADLINE_MS,
-    };
-    for (const [named, wait] of Object.entries(waits)) {
-      landed[named] = await inMain([], async (main) => {
-        const line = armedLineIn(main, { labels: LINE });
-        try {
-          clickPress(line.button("Two"));
-          const answered = holdHandOff();
-          jest.advanceTimersByTime(wait);
-          // A press its bound ended ends a frame and a task on.
-          await nextFrame();
-          jest.advanceTimersByTime(0);
-          line.redraw({ labels: ["One", "Three"] });
-          answered();
-          return landing();
-        } finally {
-          line.remove();
-        }
-      });
-    }
-  } finally {
-    realClock();
+  const waits = {
+    "a second short of the bound": SEND_DEADLINE_MS + REQUEST_DEADLINE_MS - 1_000,
+    "once the bound has passed": SEND_DEADLINE_MS + REQUEST_DEADLINE_MS,
+  };
+  for (const [named, wait] of Object.entries(waits)) {
+    landed[named] = await inMain([], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      try {
+        clickPress(line.button("Two"));
+        const answered = holdHandOff();
+        jest.advanceTimersByTime(wait);
+        // A press its bound ended ends a frame and a task on.
+        await nextFrame();
+        jest.advanceTimersByTime(0);
+        line.redraw({ labels: ["One", "Three"] });
+        answered();
+        return landing();
+      } finally {
+        line.remove();
+      }
+    });
   }
   expect(landed).toEqual({
     "a second short of the bound": "Three",
@@ -1231,32 +1237,27 @@ test("each write an armed press's action begins counts its bound from there, and
     "a write begun 50 s on, once the bound from it has passed": [50_000, bound],
     "a write begun once the bound from the press has passed": [bound, 0],
   };
-  jest.useFakeTimers();
   const landed: Record<string, string | null> = {};
-  try {
-    for (const [named, [begun, after]] of Object.entries(writes)) {
-      landed[named] = await inMain([], async (main) => {
-        const line = armedLineIn(main, { labels: LINE });
-        try {
-          clickPress(line.button("Two"));
-          const press = pressOfWrite();
-          const answered = holdHandOff(press);
-          jest.advanceTimersByTime(begun);
-          actionWriteBegins(press);
-          jest.advanceTimersByTime(after);
-          // A press its bound ended ends a frame and a task on.
-          await nextFrame();
-          jest.advanceTimersByTime(0);
-          line.redraw({ labels: ["One", "Three"] });
-          answered();
-          return landing();
-        } finally {
-          line.remove();
-        }
-      });
-    }
-  } finally {
-    realClock();
+  for (const [named, [begun, after]] of Object.entries(writes)) {
+    landed[named] = await inMain([], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      try {
+        clickPress(line.button("Two"));
+        const press = pressOfWrite();
+        const answered = holdHandOff(press);
+        jest.advanceTimersByTime(begun);
+        actionWriteBegins(press);
+        jest.advanceTimersByTime(after);
+        // A press its bound ended ends a frame and a task on.
+        await nextFrame();
+        jest.advanceTimersByTime(0);
+        line.redraw({ labels: ["One", "Three"] });
+        answered();
+        return landing();
+      } finally {
+        line.remove();
+      }
+    });
   }
   expect(landed).toEqual({
     "a write begun 50 s on, a second short of the bound from it": "Three",
@@ -1360,7 +1361,6 @@ test("a later press is not kept live by an earlier write's re-read: it ends a fr
     { wrapper: underClient() }
   );
   const seen: Record<string, boolean> = {};
-  jest.useFakeTimers();
   try {
     const buttonB = view.getByRole("button", { name: "B" });
     act(() => view.getByRole("button", { name: "A" }).click());
@@ -1379,7 +1379,6 @@ test("a later press is not kept live by an earlier write's re-read: it ends a fr
     await tick(0);
   } finally {
     disarm();
-    realClock();
     view.unmount();
   }
   expect(seen).toEqual({
@@ -1431,7 +1430,6 @@ test("with nothing armed, a control taken away by an update leaves the focus on 
 // the focus. The update that then takes it away is no press's doing: the focus stays on the
 // page, and nothing scrolls.
 test("with nothing armed, a hold that ends offline at the request deadline keeps its own rule, and the later loss leaves the focus on the page", async () => {
-  jest.useFakeTimers();
   const online = onlineManager.isOnline();
   const bound = renderHook(() => useReadBound(HELD_READ), { wrapper: underClient() });
   try {
@@ -1464,7 +1462,6 @@ test("with nothing armed, a hold that ends offline at the request deadline keeps
   } finally {
     act(() => onlineManager.setOnline(online));
     bound.unmount();
-    realClock();
   }
 });
 

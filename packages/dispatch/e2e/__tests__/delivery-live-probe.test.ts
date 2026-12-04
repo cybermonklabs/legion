@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   type FakeDispatchServer,
@@ -84,6 +85,7 @@ interface Run {
   readonly ended: () => boolean;
   /** Sends the probe `signal`, as a Ctrl-C does. */
   kill(signal: NodeJS.Signals): void;
+  advanceClock(ms: number): void;
   /** The exit code, once both output streams are read to their end. */
   exited(): Promise<number>;
 }
@@ -142,10 +144,11 @@ async function readLines(
  *  the row still uses. Each of those rows waits for the line it needs through `lineBy` and for the
  *  probe's exit through `exitAfter`, and each of those waits ends at the short bound, failing with
  *  the name of what it waited for. `afterEach` kills the probe after every row. */
-function runProbe(args: readonly string[]): Run {
-  const argv = [process.execPath, probe, ...args];
+function runProbe(args: readonly string[], clock?: { preload: string; onTick: () => void }): Run {
+  const argv = [process.execPath, ...(clock ? ["--preload", clock.preload] : []), probe, ...args];
   const child = Bun.spawn(argv, {
     cwd: dispatchPackage,
+    ...(clock ? { ipc: clock.onTick } : {}),
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -162,6 +165,7 @@ function runProbe(args: readonly string[]): Run {
     ended: watch(exit),
     exited: () => exit,
     kill: (signal) => child.kill(signal),
+    advanceClock: (ms) => child.send(ms),
     lines,
     named: named({ argv, from: import.meta.url }),
     stderr,
@@ -778,64 +782,90 @@ test(
   rowLimit("short")
 );
 
-/** A Dispatch on a loopback port of its own that holds each `/ws/live` upgrade for `holdMs`,
- *  counted from the moment the probe asks for it, as a loaded pod can answer late, and then takes
- *  it. It records the moment it let each upgrade go, and every frame the probe sent, parsed. */
-function heldDispatch(holdMs: number) {
-  const released: number[] = [];
-  const received: LiveClientFrame[] = [];
+/** A Dispatch that takes the upgrade only when the row releases it. */
+function heldDispatch() {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const subscribed = Promise.withResolvers<LiveClientFrame>();
   const server = Bun.serve({
     async fetch(request, srv) {
       if (new URL(request.url).pathname !== "/ws/live") {
         return new Response("not found", { status: 404 });
       }
-      // Real time, since the probe is a process of its own whose clock no fake timer here
-      // reaches; the row reads the order of this release and the probe's open, not this length.
-      await Bun.sleep(holdMs);
-      released.push(Date.now());
+      requested.resolve();
+      await release.promise;
       return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
     },
     hostname: "127.0.0.1",
     port: 0,
     websocket: {
       message(_socket, raw) {
-        received.push(JSON.parse(String(raw)) as LiveClientFrame);
+        subscribed.resolve(JSON.parse(String(raw)) as LiveClientFrame);
       },
     },
   });
-  kills.push(() => server.stop(true));
-  return { received, released, url: `http://127.0.0.1:${server.port}` };
+  kills.push(() => {
+    release.resolve();
+    server.stop(true);
+  });
+  return {
+    release: release.resolve,
+    requested: requested.promise,
+    subscribed: subscribed.promise,
+    url: `http://127.0.0.1:${server.port}`,
+  };
 }
 
-// `--minutes` counts from the socket's first open, not from the dial, so a socket that opens late
-// still gets its whole watch. The Dispatch here holds the upgrade for 2.5 s from the moment the
-// probe asks for it, so the open comes at least 2.5 s after the dial, well past the 600 ms of
-// `--minutes 0.01`, however fast the pod runs the probe. The row reads from the probe's own
-// `open` line that the open came after the hold was let go, and from its `end` line that the
-// watch ran at least 600 ms past that open; and it proves the watch still subscribes, and still
-// ends on its own with exit 0.
+// Move the child clock past the 600 ms watch while the upgrade is held. A watch timed
+// from the dial ends before it can subscribe. A watch timed from the first open gets
+// a full 600 ms after the upgrade, regardless of scheduling in either process.
 test(
   "the watch subscribes and ends on its own when its socket opens late",
   async () => {
-    const dispatch = heldDispatch(2_500);
-    const run = await runProbeToEnd(args(dispatch, TOKEN, "0.01"));
-    expect(run.code).toBe(0);
-    const opens = opensOf(run.stdout);
-    const ends = endsOf(run.stdout);
-    expect(dispatch.released, "the held Dispatch let no upgrade go, or more than one").toHaveLength(
-      1
+    const preload = join(scratch(), "watch-clock.ts");
+    writeFileSync(
+      preload,
+      `import { jest } from "bun:test";
+jest.useFakeTimers();
+process.on("message", (ms) => {
+  jest.advanceTimersByTime(Number(ms));
+  process.send?.("advanced");
+});
+`
     );
-    expect(
-      opens,
-      "the probe wrote no open line, or more than one, for its one connection"
-    ).toHaveLength(1);
-    expect(Date.parse(opens[0].at)).toBeGreaterThanOrEqual(dispatch.released[0]);
-    expect(ends, "the probe wrote no end line when its late-opening watch stopped").toHaveLength(1);
-    expect(
-      Date.parse(ends[0].at) - Date.parse(opens[0].at),
-      "the probe's own clock says its late-opening watch ended before 600 ms had passed since its open"
-    ).toBeGreaterThanOrEqual(600);
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
+    const dispatch = heldDispatch();
+    const advanced = Promise.withResolvers<void>();
+    const run = runProbe(args(dispatch, TOKEN, "0.01"), { preload, onTick: advanced.resolve });
+    const deadline = performance.now() + bounds.short;
+    async function beforeExit<T>(promise: Promise<T>, what: string): Promise<T> {
+      const answer = await beforeDeadline(
+        Promise.race([promise.then((value) => ({ value })), run.exited().then(() => null)]),
+        deadline
+      );
+      if (answer === null || answer === pastDeadline) {
+        throw new Error(
+          `the probe ${answer === null ? "ended" : "timed out"} before ${what}: ${wroteSoFar(run)}`
+        );
+      }
+      return answer.value;
+    }
+
+    await beforeExit(dispatch.requested, "asking for the upgrade");
+    run.advanceClock(1_200);
+    await beforeExit(advanced.promise, "advancing the clock before the upgrade");
+    dispatch.release();
+    expect(await beforeExit(dispatch.subscribed, "subscribing")).toEqual({
+      sub: "probe",
+      type: "subscribe",
+      view,
+    });
+    run.advanceClock(600);
+    expect(await beforeDeadline(run.exited(), deadline), wroteSoFar(run)).toBe(0);
+    const opens = run.lines.filter((line): line is ProbeOpenLine => line.type === "open");
+    const ends = run.lines.filter((line): line is ProbeEndLine => line.type === "end");
+    expect(opens).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    expect(Date.parse(ends[0].at) - Date.parse(opens[0].at)).toBe(600);
   },
   rowLimit("short")
 );
@@ -1001,10 +1031,9 @@ test(
   rowLimit("short", "short")
 );
 
-// A body that arrives in 16 pieces, 0.25 s apart, is read whole and compared. The read gets the
-// page's own deadline, `REQUEST_DEADLINE_MS`, so no stall of the pod between two pieces turns
-// the verdict. That the deadline starts over on the headers and on each piece, so a body longer
-// than the deadline is read whole, is `silence-read.test.ts`'s, on Bun's fake timers.
+// A body sent in 16 pieces on separate event loop turns is read whole and compared.
+// The read gets the page's own deadline, `REQUEST_DEADLINE_MS`. `silence-read.test.ts`
+// proves on a fake clock that the deadline starts over on the headers and each piece.
 test(
   "a --compare read whose body keeps arriving is read whole, however long it takes",
   async () => {
@@ -1019,9 +1048,7 @@ test(
       const encoder = new TextEncoder();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
-          // A real gap between pieces, so the body reaches the probe, a process of its own, as
-          // pieces; no verdict here reads how long the gap took.
-          if (sent > 0) await Bun.sleep(250);
+          if (sent > 0) await setImmediate();
           controller.enqueue(encoder.encode(pieces[sent] ?? ""));
           sent += 1;
           if (sent === pieces.length) controller.close();
@@ -1038,9 +1065,7 @@ test(
       ["/api/v1/delivery/measures", true],
     ]);
   },
-  // The wait for the snapshot line, then the wait for the exit after SIGINT, which covers the
-  // read: about 4 s of pieces, in which any silence fails the probe by name at its 30 s
-  // `--read-within`, inside the short bound.
+  // The wait for the snapshot line, then the wait for the exit after SIGINT and the read.
   rowLimit("short", "short")
 );
 
