@@ -18,7 +18,8 @@ The `dispatch-pgx-in-stores` depguard rule blocks pgx imports outside store pack
 The `lint` job compares the SQL baseline and the pgx exceptions with the change's base.
 A pull request opened before `main` first held the SQL rules registry can add `place`, `dynamic` and `owner` lines for Go holders in its own changed files, and exact pgx baseline globs for its own changed files that import pgx.
 CI logs each such addition with the pull request number and admits nothing when it cannot read the cutoff or the pull request data.
-In `envoy-go-build`, `edited-migrations` checks the `-- replaces:` chain of previously merged migrations and checks each added Dispatch up migration for its owner line, the targets it writes or alters, and its Squawk contract comments.
+In `envoy-go-build`, `edited-migrations` checks the `-- replaces:` chain of previously merged migrations and checks each added Dispatch up migration for its owner line, the objects it writes or alters, and its Squawk contract comments.
+Its owner check is default-deny: a statement kind, an `ALTER TABLE` subtype or a call of a volatile built-in that no rule reads is refused, and so are a `cascade`, `drop owned` and `reassign owned`; `internal/dispatch/tables/sqltree/builtins.txt` records each built-in's volatility and the reason of each volatile one that changes no object.
 The job logs an up migration added by a qualifying pull request and skips its owner check and Squawk run; the table-record check and census still apply.
 If any other up migration was added, the job installs Squawk and runs it on those files with `store/.squawk.toml`.
 

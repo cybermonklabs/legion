@@ -1,6 +1,8 @@
 kind: Changed
 body: |-
   Dispatch CI checks where SQL runs, which module can write each table, and whether new migrations declare an owner and pass Squawk and any required two-build contract tests.
+  A new migration is refused when it changes another owner's object, holds a statement kind or a
+  volatile function call that no rule of the check reads, or uses a cascade.
   Triggers maintain session titles, document search and embedding project keys; the server
   skips the one-time fills for those tables. Search coverage reports the available counts
   while the startup recount runs.

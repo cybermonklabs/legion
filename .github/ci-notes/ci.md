@@ -2756,7 +2756,8 @@ The baseline and migration steps find the cutoff at the first registry addition 
 They use `pull-requests: read` to get `created_at` and the paginated file list for the pull request from the event or merge queue branch.
 Each logs the cutoff and the creation time it reads, and grants no allowance when it cannot read the necessary history or pull request data.
 `edited-migrations` logs and omits the qualifying pull request's own added up migrations from owner checks and from its Squawk file list.
-An added migration may not change another owner's index, sequence, function or policy, or grant or revoke privileges on another owner's object.
+The owner check is default-deny: it refuses a statement kind, an `ALTER TABLE` subtype or a call of a volatile built-in that no rule reads, and a `cascade`, `drop owned` and `reassign owned`.
+An added migration may not change, or grant or revoke privileges on, another owner's object.
 Table records, the census and contract tests for named releases still apply.
 `envoy-go-build` installs and runs Squawk only if that file list is nonempty.
 `dispatch-two-builds` reads admission with the job token in a separate step; the two-build test step takes the resulting base commit and tags without receiving the token.

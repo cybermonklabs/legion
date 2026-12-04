@@ -15,7 +15,10 @@ one that needs another's effect is written after that one has merged.
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
 One migration may write or alter only tables of its owner, or new tables it creates.
-An added migration may not change another owner's index, sequence, function or policy, or grant or revoke privileges on another owner's object.
+The check is default-deny: each statement kind and `ALTER TABLE` subtype it admits has a rule that names the owners of what it changes, and it refuses any other kind, a `cascade`, `drop owned` and `reassign owned`.
+An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
+A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
+Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
 For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.
 Commit the generated file in `internal/dispatch/tables/records/`; it takes its table name, triggers and functions from the migrated schema.
 Replace `owner: TODO` with the owner that writes the table, and set its `class`, `lifecycle` and `as_of` treatment.
