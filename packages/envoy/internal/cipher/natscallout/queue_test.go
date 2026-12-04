@@ -629,19 +629,25 @@ func requireEachAdmittedWithin(t *testing.T, url string, sessions []*session, bo
 	}
 }
 
-// holdOneProbe connects one client at a time until the hub routes one to the closing replica.
-// An admission means the staying replica answered; the hold's entry signal means the closing
-// replica has the request but has not started its decision.
+// holdOneProbe connects one client at a time until the hub routes one to the closing replica,
+// whose hold reports it on entered before any decision can start. A probe whose connect ends
+// without reaching the hold went to the staying replica, and the loop goes on to the next one,
+// whether that replica admitted it or the hub refused it first: what the test needs here is one
+// request held, and the sessions after the hub returns are what it asserts admitted. Each reading
+// takes the hold's report first, since a held probe's client is refused by the hub's own timeout
+// once it has waited that long, and a reading that comes late can find both.
 func holdOneProbe(t *testing.T, url string, probes []*session, sub *nats.Subscription, hold *deliveryHold) {
 	t.Helper()
 	for _, probe := range probes {
 		result := connectSessionInBackground(t, url, probe)
-		held := testwait.Until(t, probe.id+" held by the closing replica or admitted by the staying replica", func() (bool, bool) {
+		held := testwait.Until(t, probe.id+" held by the closing replica or answered without it", func() (bool, bool) {
 			select {
 			case <-hold.entered:
 				return true, true
-			case err := <-result:
-				require.NoError(t, err, "%s was not admitted by the staying replica", probe.id)
+			default:
+			}
+			select {
+			case <-result:
 				return false, true
 			default:
 				return false, false
