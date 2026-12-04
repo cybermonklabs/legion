@@ -329,6 +329,7 @@ var rebuildFields = map[string]string{
 	"helloDuringSend":        built,
 	"heldSend":               built,
 	"unsaved":                built,
+	"tentativeStored":        built,
 	"owedWrite":              built,
 	"rowState":               built,
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",

@@ -162,6 +162,19 @@ type Delivery struct {
 	// that was replaced may still be named by a refusal, which then has nothing to clear.
 	MarkedBy    string
 	ConfirmedAt time.Time
+	// ConfirmedTentatively marks ConfirmedAt as a confirmation that rests on held prompts alone, or
+	// on a send with no answer (sendUnproven): no proof that the task ran once the daemon no
+	// longer holds that prompt or that send (R4, dispatch://INFRA-7662). Memory's pending delivery
+	// never carries it. Each write of a delivery sets it on the copy it hands the store, as memory
+	// derives it at that write (tentative; putDelivery, putClaimAndDelivery and the pause's stop in
+	// putClaimAndPending), and the machine keeps the mark the store last took
+	// (Machine.tentativeStored), so the write after the proof clears it (settle). The claim store
+	// writes pending_task_deliveries.tentative_confirmed_at as ConfirmedAt where it is true and null
+	// where it is false, and reads it back true exactly where that column equals confirmed_at, so a
+	// row a daemon of the release before wrote over with another confirmation reads unmarked. A
+	// claim read back with it is built with its confirmation taken back (takeBackStoredTentative).
+	// It is no field of any API view.
+	ConfirmedTentatively bool
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
 	// go (interrupted) — a death, a displacement, a repoint, a stall, a stale plugin, a held
 	// suspension's stop — so the task is sent behind the sentence that says so from then on: the
@@ -2514,10 +2527,21 @@ func (m *Machine) turnAnswers() (news []byte, inFlight bool) {
 // — the daemon released an idle pod, not the phase, and the role's next wake resumes this session
 // in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the one statement of
 // which sources end the phase. A task of no phase is likewise not the workflow's to end.
+//
+// Before anything else it writes the pending delivery again where the mark of a tentative
+// confirmation the store last took (Machine.tentativeStored) is not the mark memory derives now
+// (tentative): the proof of a tentative confirmation came with no write of the delivery — the
+// send's acknowledgement of a task a turn already confirmed (acked, ackedInTurn), the prompt's
+// result (promptResulted) — so the row would still mark it as no proof a restart or a rebuild
+// reads (takeBackStoredTentative). Such a delivery is unsaved, and the write below carries the
+// mark memory derives.
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
 		return nil
+	}
+	if m.tentativeStored != m.tentative(*p) {
+		m.unsaved = true
 	}
 	if m.unsaved {
 		if err := m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
@@ -2549,6 +2573,18 @@ func (m *Machine) sendUnproven() bool {
 		return false
 	}
 	return m.awaitsResult() || m.send.id == m.claim.Pending.ID
+}
+
+// tentative is the mark of a tentative confirmation (Delivery.ConfirmedTentatively) memory derives
+// for d, a delivery a write hands the store: d is confirmed, and the pending task's confirmation
+// rests on held prompts alone or on a send with no answer (sendUnproven). The two write funnels
+// set it on the copy they write (putDelivery, putClaimAndDelivery), and so does the pause's stop
+// (putClaimAndPending), and settle writes the delivery again where the store's mark differs from
+// it. Every delivery a decision writes is the pending one or takes its place, so the pending
+// task's confirmation is the one to read; a delivery that is unconfirmed, a new task or a
+// take-back, is unmarked.
+func (m *Machine) tentative(d Delivery) bool {
+	return !d.ConfirmedAt.IsZero() && m.sendUnproven()
 }
 
 // promptFailed is a prompt that was acknowledged and then came to nothing: the wait for its turn
@@ -3086,14 +3122,48 @@ func (m *Machine) answered(id string, end holdEnd) {
 // callers are the end of a send with no prompt of the task outstanding (refused): a send that
 // reached no turn, whose failure is written with the take-back, and a send whose prompt is held
 // with no compaction holding it, which runs it before the held entry is added and writes it
-// through writeTakeBack; and the release of a hold whose confirmation rests on held prompts alone
+// through writeTakeBack; the release of a hold whose confirmation rests on held prompts alone
 // (releaseHold), which runs it after the held entries are removed and writes it through
-// writeTakeBack. Every way no outstanding prompt's news is left for copyTurnNews to copy, so the
-// credit goes with the confirmation.
+// writeTakeBack; and the build over a row whose confirmation is marked tentative
+// (takeBackStoredTentative), which runs it with no prompt or send held at all and leaves it
+// unsaved for the next decision to write. Every way no outstanding prompt's news is left for
+// copyTurnNews to copy, so the credit goes with the confirmation.
 func (m *Machine) takeBackUnproven(p *Delivery) (cleared, withClaim bool) {
 	cleared, handshakeMoved := m.takeBackConfirmation(p)
 	untold := m.moveTelling(p.ID, "")
 	return cleared, untold || handshakeMoved
+}
+
+// takeBackStoredTentative is the build's reading of the mark of a tentative confirmation on the
+// row it builds over (Delivery.ConfirmedTentatively), which the restore after a daemon restart
+// (NewMachine) and the rebuild after a refused claim write (rebuild) both make. The machine keeps
+// the row's mark as the one the store holds (Machine.tentativeStored) and drops it from memory's
+// delivery, which never carries one. A marked confirmation rested on held prompts alone, or on a
+// send with no answer (sendUnproven), and the machine built over the row holds neither that prompt
+// nor that send, so it is no proof that the task ran (R4, dispatch://INFRA-7662): it is taken back
+// in memory as R1 takes such a confirmation back (takeBackUnproven), with the handshake's
+// confirmation, the credit of the news its prompt carried and what it told, and one line at Info
+// names the delivery. The next decision writes the take-back: the delivery is unsaved, and since
+// the row still holds the confirmation, every claim write carries the delivery until a write of
+// both lands (carryTakeBack). That write is the confirmation's own take-back, so the store puts
+// back what it told of a person's decisions (the claim store's putBackARetakenConfirmation). The
+// store reads a mark only where it was written with the confirmation the row holds (the claim
+// store's claimSelect), so a mark a daemon of the release before left beside a later confirmation
+// takes nothing back.
+func (m *Machine) takeBackStoredTentative() {
+	p := m.claim.Pending
+	if p == nil {
+		return
+	}
+	m.tentativeStored, p.ConfirmedTentatively = p.ConfirmedTentatively && !p.ConfirmedAt.IsZero(), false
+	if !m.tentativeStored {
+		return
+	}
+	m.log.Info("supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back",
+		"delivery", p.ID)
+	cleared, _ := m.takeBackUnproven(p)
+	m.unsaved = true
+	m.carryTakeBack(cleared)
 }
 
 // writePending writes the pending delivery, with the claim where withClaim says a telling or the
@@ -3398,7 +3468,8 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // Its callers each take a confirmation back with no prompt of the task acknowledged and still
 // outstanding (takeBackPending; letGo, for a confirmation that rests on its own send alone,
 // sendUnproven; takeBackUnproven, for a send that reached no turn, for a send whose prompt becomes
-// held and for the release of a hold, each with no held entry outstanding when it runs), so no
+// held, for the release of a hold and for a build over a row that marks the confirmation tentative
+// (takeBackStoredTentative), each with no held entry outstanding when it runs), so no
 // turn of a prompt that carried news of the approved design can start any more, and the copy of
 // that news goes with the confirmation (Delivery.Carried, copyTurnNews, which writes none with no
 // prompt outstanding): the write that records the take-back ends the credit the copy held, and no
@@ -3421,7 +3492,8 @@ func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved boo
 // unconfirmed adds no obligation, since its stored row holds no confirmation for a restart to
 // retire, so its claim's writes stay free of the delivery's (putClaim); an obligation an earlier
 // take-back set stands until a write of both lands (wroteCarried). A refused write's rebuild drops
-// the obligation with the rest of memory (build).
+// the obligation with the rest of memory (build), and sets it again where the row it reads marks
+// its confirmation tentative, which the build takes back (takeBackStoredTentative).
 func (m *Machine) carryTakeBack(cleared bool) {
 	if cleared {
 		m.carryPending = true
@@ -3442,7 +3514,9 @@ func (m *Machine) carryTakeBack(cleared bool) {
 //     becomes held with no prompt of the task outstanding and no compaction holding it (refused),
 //     and the release of a hold whose confirmation rested on held prompts alone (releaseHold): the
 //     turn that confirmed the task may have been the agent's own run's. writePending writes the
-//     claim with the delivery (putClaimAndPending) when this reports true.
+//     claim with the delivery (putClaimAndPending) when this reports true. And the build over a
+//     row that marks the confirmation tentative (takeBackStoredTentative): the prompt or the send
+//     it rested on is no machine's any more, and settle's write carries the claim.
 //   - takeBackPending, a prompt that came to nothing: a late busy answer, refusal or result that
 //     ran no turn (lateRefused, refusedElsewhere, refusedUnprompted, waitedOutAnswer,
 //     promptResulted), a wait for a turn that ran out (noTurn; it and the answers that charge the

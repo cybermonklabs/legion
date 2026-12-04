@@ -1,0 +1,38 @@
+-- 20261204100329_tentative_confirmation.up.sql — a pending task's confirmation that rests on held
+-- prompts alone, or on a send with no answer, is marked so on its delivery's row (dispatch://INFRA-7662).
+--
+-- pending_task_deliveries.tentative_confirmed_at is the confirmed_at of such a confirmation: a turn
+-- took the task for its own while the only prompts of it outstanding were held past their wait, or
+-- while its send had no answer (supervise's sendUnproven), so nothing yet says the turn was the
+-- task's. Each delivery write of the claim store writes it (putDelivery): the confirmation's
+-- moment where the write marks it (supervise.Delivery.ConfirmedTentatively), null where it does
+-- not, and the write after the proof, the send's acknowledgement or the prompt's result, writes it
+-- null again. The claim read reads a mark only where the column equals confirmed_at (claimSelect),
+-- and the restore after a daemon restart and the rebuild after a refused claim write take such a
+-- confirmation back, since neither holds the prompt or the send it rested on. It is a nullable
+-- timestamptz, null on every row the table holds now: no release before this one marks one.
+--
+-- The release before this one names each column of pending_task_deliveries it reads and writes
+-- (the claim store's claimSelect and putDelivery), so it neither reads nor writes this one. Its
+-- write of a delivery is an insert whose on conflict do update sets its own columns, so it moves
+-- confirmed_at and never this column. So after a rollback that skipped the way back below, and a
+-- roll-forward, a value that release left beside another confirmed_at, a later confirmation or
+-- none, reads as no mark; only a confirmation that release kept as it stood still reads as the
+-- one this release marked.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It deletes no row:
+-- the drop takes each mark with it, so a confirmation this release marked reads, under the release
+-- before, as a confirmation, as every confirmation read there. The drop and the delete of this
+-- migration's row go together: the delete is what makes the version the store reports, its highest
+-- recorded row (store.SchemaVersionTx), that release's own again, and with the row deleted
+-- store.apply runs this file again at the roll-forward, which adds the column again, null on every
+-- row.
+--
+-- begin;
+-- alter table pending_task_deliveries drop column if exists tentative_confirmed_at;
+-- delete from schema_version where version = 20261204100329;
+-- commit;
+alter table pending_task_deliveries add column tentative_confirmed_at timestamptz;

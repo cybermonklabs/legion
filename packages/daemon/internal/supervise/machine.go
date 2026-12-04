@@ -1826,6 +1826,17 @@ type Machine struct {
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
 	// memory alone (letGo): settle writes it, with the claim, before the next decision.
 	unsaved bool
+	// tentativeStored is the mark of a tentative confirmation the claim's delivery row holds as far
+	// as this machine knows (Delivery.ConfirmedTentatively): the row's own mark at the build
+	// (build), and then the mark of each delivery write that landed, which derives it from memory
+	// at that write (tentative; putDelivery, putClaimAndDelivery and the pause's stop in
+	// putClaimAndPending). The store keeps one delivery row for each claim, so the last write that
+	// landed is what the row holds, whichever delivery it wrote. Where memory's mark of the pending
+	// delivery differs from it — the proof of a tentative confirmation came (the send's
+	// acknowledgement, the prompt's result) with no write — settle marks the delivery unsaved and
+	// writes it again. It is memory only: memory's pending delivery never carries the mark, which
+	// only the copy a write hands the store carries.
+	tentativeStored bool
 	// owedWrite is the claim write a decision made and the store did not take, nil for none: the
 	// mark that the stored row is behind what memory holds, and that the write is to be made
 	// again at the head of the claim's next decision (claimWriteFailed, repair). It is a mark of
@@ -2489,11 +2500,19 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
+//
+// A pending delivery whose row marks its confirmation tentative (Delivery.ConfirmedTentatively)
+// holds a confirmation that rested on held prompts alone, or on a send with no answer, which the
+// machine built here no longer holds: no proof the task ran (R4, dispatch://INFRA-7662). It is
+// taken back before askFirst is read (takeBackStoredTentative), so a ready or idle claim's restore
+// asks the agent before it sends the task again, and the machine keeps the row's mark as the one
+// the store holds (Machine.tentativeStored), never on memory's delivery.
 func (m *Machine) build(c Claim) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.tentativeStored = false
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.released, m.heldReleased = releasedPrompts{}, false
@@ -2506,6 +2525,7 @@ func (m *Machine) build(c Claim) {
 	m.wake, m.pluginRelaunch = nil, nil
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	m.takeBackStoredTentative()
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -2524,7 +2544,7 @@ func (m *Machine) build(c Claim) {
 		// delivery in flight), its run marked served, and the turn's end would retire it: a task
 		// destroyed without ever reaching the worker. It stays pending and unconfirmed instead,
 		// and goes when the hold lifts, as it would have had this daemon never restarted.
-		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
+		m.askFirst = m.claim.Pending != nil && m.claim.Pending.ConfirmedAt.IsZero() && !m.claim.openRoundHoldsTask()
 	case StateWorking:
 		m.askFirst = true
 	}
@@ -6626,9 +6646,16 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 // putDelivery writes one delivery of this claim under the claim-write deadline, as putClaim
 // writes the claim row under it. Every delivery write a decision makes goes through it, and it
 // marks nothing and puts nothing to the rule: a delivery write that fails has a mark of its own
-// (saved, settle), and its caller puts the failure to the rule (writeFailed).
+// (saved, settle), and its caller puts the failure to the rule (writeFailed). It writes d with the
+// mark of a tentative confirmation memory derives now (tentative), which memory's delivery never
+// carries, and a write that lands is the mark the store holds (Machine.tentativeStored).
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	d.ConfirmedTentatively = m.tentative(d)
+	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }); err != nil {
+		return err
+	}
+	m.tentativeStored = d.ConfirmedTentatively
+	return nil
 }
 
 // putClaimAndDelivery writes the claim c and the delivery d in the store's one transaction, under
@@ -6645,12 +6672,15 @@ func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 // memory's own, each changed first; and putClaimAndPending, which passes memory's own claim with
 // memory's own pending delivery and is the call that settles both. Each caller puts the failure
 // to the rule itself (claimWriteFailed, writeFailed). A write that lands moves the row to c's
-// state (Machine.rowState), whatever else of c is ahead of memory.
+// state (Machine.rowState), whatever else of c is ahead of memory. d goes with the mark of a
+// tentative confirmation memory derives now (tentative), as putDelivery writes it, and a write
+// that lands is the mark the store holds (Machine.tentativeStored).
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	d.ConfirmedTentatively = m.tentative(d)
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
-	m.rowState = c.State
+	m.rowState, m.tentativeStored = c.State, d.ConfirmedTentatively
 	return nil
 }
 
@@ -6672,7 +6702,9 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // while a take-back obliges a claim write to carry the delivery (carriesPending). Each has a
 // pending delivery by the time it calls, which is what this reads. While a pause's stop is owed,
 // the two rows go through that stop's transaction instead (putStops, Deps.PauseStopped), the
-// delivery carried on the claim it is handed.
+// delivery carried on the claim it is handed with the mark of a tentative confirmation memory
+// derives now (tentative), as putClaimAndDelivery writes it, and a stop that lands is the mark the
+// store holds (Machine.tentativeStored).
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees
@@ -6683,10 +6715,12 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	if len(m.owedStops()) > 0 {
+		pending.ConfirmedTentatively = m.tentative(pending)
 		c.Pending = &pending
 		err := m.putStops(ctx, c)
 		m.publishAnswered(err)
 		if err == nil {
+			m.tentativeStored = pending.ConfirmedTentatively
 			m.wroteCarried()
 		}
 		m.recorded(ctx, err)

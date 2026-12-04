@@ -48,6 +48,12 @@ var _ supervise.Store = (*Store)(nil)
 // (supervise.Delivery.Carried), and whether that turn's result said it ran (supervise.Delivery.Ran),
 // are read beside both (carried_news and carried_ran, design_news_told.go).
 //
+// Whether the delivery's confirmation rests on held prompts alone, or on a send with no answer
+// (supervise.Delivery.ConfirmedTentatively), is read from tentative_confirmed_at
+// (20261204100329_tentative_confirmation) only where it equals confirmed_at: the column is the
+// confirmation it marks, and a daemon of the release before moves confirmed_at and never the
+// column, so a value it left beside another confirmation reads as no mark.
+//
 // The two cause columns are read beside held_for, which says whether a `provider_error` either of
 // them holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three
 // together (storedCause, heldFor).
@@ -76,7 +82,8 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
-	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, coalesce(d.look_id, '')
+	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, coalesce(d.look_id, ''),
+	coalesce(d.tentative_confirmed_at = d.confirmed_at, false)
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -1021,7 +1028,9 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // a confirmation, which the readers of what an audience took read from the row; the write of a
 // final credit (Delivery.Ran) folds it into the told rows (settleDesignNews). Each rendering of its
 // news takes the next mark of the order of opening writes when it is first written, and the copy
-// keeps the mark of the rendering it copies (deliveryMarks).
+// keeps the mark of the rendering it copies (deliveryMarks). The mark of a tentative confirmation
+// (Delivery.ConfirmedTentatively) is written as the confirmation it marks, null for none
+// (tentativeConfirmedAt), on the insert and on the update alike, so every write of the row sets it.
 // All of it is in the caller's transaction, so no row is ever held by a delivery the store does
 // not hold, and no confirmation commits without telling what it confirmed.
 //
@@ -1062,10 +1071,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, retro_run, look_id, news_mark, carried_mark)
+		news_only, round_named, retro_run, look_id, news_mark, carried_mark, tentative_confirmed_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28, nullif($29::text, ''),
-		$30, $31)
+		$30, $31, $32)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1080,13 +1089,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		design_news = excluded.design_news, carried_news = excluded.carried_news,
 		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
 		round_named = excluded.round_named, look_id = excluded.look_id,
-		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark`,
+		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark,
+		tentative_confirmed_at = excluded.tentative_confirmed_at`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed, int64(d.RetroRun),
-		d.LookID, newsMark, carriedMark,
+		d.LookID, newsMark, carriedMark, tentativeConfirmedAt(d),
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1223,7 +1233,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		updateSignalled, updateTold *time.Time
 		repository, repositoryRound string
 		kept, news, carried         []byte
-		ran, newsOnly               bool
+		ran, newsOnly, tentative    bool
 		retries                     *int64
 		note                        *string
 		resume                      []byte
@@ -1258,7 +1268,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &lookID)
+		&newsOnly, &roundNamed, &lookID, &tentative)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1393,6 +1403,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,
+			// Read where tentative_confirmed_at equals confirmed_at (claimSelect).
+			ConfirmedTentatively: tentative,
 		}
 	}
 	return c, nil
@@ -1508,6 +1520,17 @@ func instant(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// tentativeConfirmedAt is d's mark of a tentative confirmation (supervise.Delivery.ConfirmedTentatively)
+// as pending_task_deliveries.tentative_confirmed_at holds it (20261204100329_tentative_confirmation):
+// the confirmation it marks, and null for a delivery that is unmarked or unconfirmed. claimSelect
+// reads it back as a mark only where it equals confirmed_at.
+func tentativeConfirmedAt(d supervise.Delivery) *time.Time {
+	if !d.ConfirmedTentatively {
+		return nil
+	}
+	return instant(d.ConfirmedAt)
 }
 
 // keptDecisions is a delivery's kept-decision record as the column holds it and as the delivery
