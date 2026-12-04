@@ -74,6 +74,14 @@ test("relativeTimeLabel says 'just now' in both forms under a minute", () => {
   expect(relativeTimeLabel(at, NOW, "long")).toBe("just now");
 });
 
+// A date that holds no time (`new Date(NaN)`, what `new Date` makes of a text it cannot parse) is
+// no age at all: every comparison with it is false, so neither "just now" nor a unit says it.
+test("relativeTimeLabel gives no words for a date that holds no time", () => {
+  const at = new Date(Number.NaN);
+  expect(relativeTimeLabel(at, NOW, "short")).toBeUndefined();
+  expect(relativeTimeLabel(at, NOW, "long")).toBeUndefined();
+});
+
 test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", () => {
   const at = new Date(NOW - 45 * MINUTE).toISOString();
   const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);

@@ -635,9 +635,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
 
 function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { comment } = useReferenceData(route, { text: false });
-  if (comment === undefined) {
-    return <Heading>{shortForm(route)}</Heading>;
-  }
+  if (comment === undefined) return <Heading>{shortForm(route)}</Heading>;
   return (
     <>
       <Heading>
@@ -656,9 +654,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
 
 function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { message } = useReferenceData(route, { text: false });
-  if (message === undefined) {
-    return <Heading>{shortForm(route)}</Heading>;
-  }
+  if (message === undefined) return <Heading>{shortForm(route)}</Heading>;
   return (
     <>
       <Heading>
@@ -689,6 +685,12 @@ function PreviewContent({ route }: { route: DispatchReferenceRoute }): ReactNode
       return <BlockPreview route={route} />;
     case "issue":
       return <IssuePreview route={route} />;
+    // A component and the three parties hold no record to preview (`ReferenceTargetKind`).
+    case "component":
+    case "session":
+    case "role":
+    case "person":
+      return undefined;
   }
 }
 
@@ -705,9 +707,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   // the e2e projects cover), and the card has no need for the top layer.
   useLayoutEffect(() => {
     const node = element.current;
-    if (node === null) {
-      return;
-    }
+    if (node === null) return;
     const rect = target.anchor.getBoundingClientRect();
     const height = node.offsetHeight;
     const width = node.offsetWidth;
