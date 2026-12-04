@@ -60,10 +60,12 @@ func TestThePlannedAuthorsDealTheGroupsOverTheVersionsNoReadNames(t *testing.T) 
 }
 
 // issueReadsWritesSchemaDDL is the part of Dispatch's schema the writes' restores read and write
-// (internal/dispatch/store/migrations: 0001_init's artifacts and artifact_versions, the asks
-// columns of 0001, 0007_ask_resolution with its checks, and 20261125163550_asks_node), with the
-// columns they name and no other. A full Dispatch is not this package's to start (loopCheckSchemaDDL).
+// (internal/dispatch/store/migrations: 0001_init's issues, artifacts and artifact_versions, the
+// asks columns of 0001, 0007_ask_resolution with its checks, and 20261125163550_asks_node), with
+// the columns they name and no other. A full Dispatch is not this package's to start
+// (loopCheckSchemaDDL).
 const issueReadsWritesSchemaDDL = `
+create table public.issues (key text primary key, closed_at timestamptz);
 create table public.artifacts (id uuid primary key, ref_key text not null unique);
 create table public.artifact_versions (
   artifact_id uuid not null references public.artifacts(id), number integer not null, markdown text,
@@ -261,5 +263,174 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 		if w.counts[name] != want {
 			t.Errorf("the writes count %d %s, want %d", w.counts[name], name, want)
 		}
+	}
+}
+
+// TestTheWritesUploadToAClosedIssueWithItOpen holds the writes to keeping a closed issue open
+// across its documents' uploads and writeAskStates, against a stub of the stack's upload route
+// that refuses 409 ISSUE_CLOSED while closed_at is set (api's refuseClosed) and whose asynchronous
+// settlement makes an ask of an uploaded ask block only while the issue is still open (docs'
+// reconcileAskBlocks): the writes upload the newest version of the closed issue's document, its
+// ask block's ask is made and set answered, and closed_at is restored to the value it held
+// afterwards. Where the stub fails the upload once the issue is open (500), the step fails with
+// that answer, not the refusal, and closed_at is restored all the same. Its negative control
+// closes the issue right after the upload, before the settlement runs: the settlement makes no
+// ask, and writeAskStates fails naming the document.
+func TestTheWritesUploadToAClosedIssueWithItOpen(t *testing.T) {
+	pool := loopTestDB(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, issueReadsWritesSchemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	askBlock := regexp.MustCompile(`:::ask\{#([^\s}]+)`)
+	closedAt := time.Date(2026, 3, 4, 5, 6, 7, 123456000, time.UTC)
+	for _, row := range []struct {
+		name, issue string
+		// fail is whether the stub fails the upload, 500, once the issue is open.
+		fail bool
+		// closeAfterUpload closes the issue right after writeNewest, before settlement runs.
+		closeAfterUpload bool
+	}{
+		{name: "an upload the route takes", issue: "PRJC-1"},
+		{name: "an upload the route fails", issue: "PRJC-2", fail: true},
+		{name: "negative control: closed right after the upload", issue: "PRJC-3", closeAfterUpload: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ref := row.issue + "/doc-1"
+			// The SQL seed's rows: the closed issue, its document and its version before the upload.
+			if _, err := pool.Exec(ctx, `insert into public.issues values ($1, $2)`, row.issue, closedAt); err != nil {
+				t.Fatal(err)
+			}
+			var docID string
+			if err := pool.QueryRow(ctx, `with document as (insert into public.artifacts values (gen_random_uuid(), $1) returning id),
+				version as (insert into public.artifact_versions (artifact_id, number, markdown) select id, 1, 'x' from document)
+				select id::text from document`, ref).Scan(&docID); err != nil {
+				t.Fatal(err)
+			}
+			var settled sync.WaitGroup
+			defer settled.Wait()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Content string `json:"content"`
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/"+row.issue+"/artifacts" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					http.NotFound(w, r)
+					return
+				}
+				var open bool
+				if err := pool.QueryRow(r.Context(), `select closed_at is null from public.issues where key = $1`, row.issue).Scan(&open); err != nil {
+					t.Errorf("read whether %s is open: %v", row.issue, err)
+				}
+				switch {
+				case !open:
+					w.WriteHeader(http.StatusConflict)
+					fmt.Fprint(w, `{"code":"ISSUE_CLOSED","error":"issue is closed"}`)
+				case row.fail:
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"code":"INTERNAL","error":"the upload failed"}`)
+				default:
+					if _, err := pool.Exec(r.Context(), `insert into public.artifact_versions (artifact_id, number, markdown)
+						select a.id, (select max(number) from public.artifact_versions where artifact_id = a.id) + 1, $2
+						from public.artifacts a where a.ref_key = $1`, ref, body.Content); err != nil {
+						t.Errorf("store the upload of %s: %v", ref, err)
+					}
+					// As docs' reconcileAskBlocks does after the upload commits, settlement opens
+					// an ask for each ask block only while the owner issue is open.
+					settled.Go(func() {
+						time.Sleep(300 * time.Millisecond)
+						var stillOpen bool
+						if err := pool.QueryRow(context.Background(), `select closed_at is null from public.issues where key = $1`, row.issue).Scan(&stillOpen); err != nil {
+							t.Errorf("read whether %s is open for settlement: %v", row.issue, err)
+							return
+						}
+						if !stillOpen {
+							return
+						}
+						for _, match := range askBlock.FindAllStringSubmatch(body.Content, -1) {
+							if _, err := pool.Exec(context.Background(), `insert into public.asks (block_artifact_id, block_id, options, node_kind, node_address)
+								select a.id, $2, '[{"label": "Yes", "description": "one"}]', 'ask', gen_random_uuid()::text
+								from public.artifacts a where a.ref_key = $1`, ref, match[1]); err != nil {
+								t.Errorf("make the ask of block %s of %s: %v", match[1], ref, err)
+							}
+						}
+					})
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprint(w, `{}`)
+				}
+			}))
+			defer srv.Close()
+
+			shapes := []seedShape{{Key: row.issue, Artifacts: []seedArtifact{
+				{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 2, Bytes: 700, TextTarget: true}}}}
+			writes := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: row.issue,
+				Newest: writesText{Number: 2, Bytes: 550, Blocks: []writesBlock{{Type: "paragraph", Bytes: 400}, {Type: "ask", Bytes: 150}}},
+				Asks:   []writesAsk{{State: "answered", Selected: 1, Answer: true, AnsweredBy: true}}}}}
+			askWait := 3 * time.Second
+			if row.closeAfterUpload {
+				askWait = time.Second
+			}
+			w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), pool: pool, shapes: shapes, writes: writes,
+				artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}, askWait: askWait}
+			if err := w.resolveIDs(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err := w.withClosedIssuesOpen(ctx, func() error {
+				if err := w.writeNewest(ctx); err != nil {
+					return err
+				}
+				if row.closeAfterUpload {
+					if err := w.closeReopenedIssues(ctx); err != nil {
+						return err
+					}
+				}
+				return w.writeAskStates(ctx)
+			})
+			settled.Wait()
+			switch {
+			case row.fail:
+				if err == nil || !strings.Contains(err.Error(), "upload "+ref+": 500 ") {
+					t.Errorf("the upload to closed %s the route fails = %v, want its 500, sent with the issue open", row.issue, err)
+				}
+			case row.closeAfterUpload:
+				if err == nil || !strings.Contains(err.Error(), ref) {
+					t.Errorf("writeAskStates after closing %s right after the upload = %v, want a failure naming %s", row.issue, err, ref)
+				}
+				t.Logf("negative control, closed right after the upload: %v", err)
+				var made int
+				if err := pool.QueryRow(ctx, `select count(*) from public.asks where block_artifact_id = $1`, docID).Scan(&made); err != nil {
+					t.Fatal(err)
+				}
+				if made != 0 {
+					t.Errorf("%s holds %d asks after closing right after the upload, want 0", ref, made)
+				}
+			default:
+				if err != nil {
+					t.Errorf("the upload and ask states of closed %s = %v, want them taken with the issue open", row.issue, err)
+				}
+				var state string
+				var answer []byte
+				var nodeKind *string
+				if err := pool.QueryRow(ctx, `select state, answer, node_kind from public.asks where block_artifact_id = $1 and block_id = 't2'`,
+					docID).Scan(&state, &answer, &nodeKind); err != nil {
+					t.Fatalf("read the ask of %s's ask block: %v", ref, err)
+				}
+				if state != "answered" || len(answer) == 0 || nodeKind != nil {
+					t.Errorf("the ask of %s's ask block is state=%q answer=%s node_kind=%v, want answered with an answer and no node", ref, state, answer, nodeKind)
+				}
+				if got := w.counts["uploaded ask blocks' asks set answered"]; got != 1 {
+					t.Errorf("the writes count %d asks set answered, want 1", got)
+				}
+			}
+			var held *time.Time
+			if err := pool.QueryRow(ctx, `select closed_at from public.issues where key = $1`, row.issue).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if held == nil || !held.Equal(closedAt) {
+				t.Errorf("%s's closed_at after the writes is %v, want the %s it held", row.issue, held, closedAt)
+			}
+			if got := w.counts["closed issues reopened for their documents' uploads and closed again"]; got != 1 {
+				t.Errorf("the writes count %d closed issues reopened, want 1", got)
+			}
+		})
 	}
 }

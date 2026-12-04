@@ -183,6 +183,10 @@ type issueReadsWriter struct {
 	artifacts map[artifactRef]*seedArtifact
 	ids       map[artifactRef]string
 	counts    map[string]int
+	// reopened is each closed issue the writes reopened before their upload steps, by the
+	// closed_at it held (reopenClosedIssues), which closeReopenedIssues sets back after
+	// writeAskStates or on failure.
+	reopened map[string]time.Time
 	// uploaded is each version of the shapes an upload made, whose authors writeAuthors sets, and
 	// asked each uploaded document holding ask blocks, whose asks writeAskStates sets, which waits
 	// askWait in all for the settlement to make them.
@@ -263,7 +267,9 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 // (dispatch://INFRA-7290/artifact/facts-contract-md §6): each version of the shapes an upload made
 // takes the authors its shape plans for it (writeAuthors), and each ask the settlement makes of an
 // uploaded ask block the state the capture read of the ask block at its place (writeAskStates);
-// and each steps target's plan and step rows through the daemon's routes.
+// and each steps target's plan and step rows through the daemon's routes. Every closed issue the
+// writes upload a document of is reopened before the uploads and closed again after writeAskStates
+// (withClosedIssuesOpen).
 //
 // No HTTP route leaves a document's live text other than its newest version, since every upload
 // or edit writes a version in the same transaction. So a text target whose live text production
@@ -320,23 +326,45 @@ func runIssueReadsWrites(args []string) error {
 	if err := w.resolveIDs(ctx); err != nil {
 		return err
 	}
+	runStep := func(what string, run func(context.Context) error) error {
+		started := time.Now()
+		if err := run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		fmt.Printf("issue-reads-writes: %s in %s\n", what, time.Since(started).Round(time.Millisecond))
+		return nil
+	}
+	if err := runStep("the served versions' text", w.writeVersions); err != nil {
+		return err
+	}
+	if err := w.withClosedIssuesOpen(ctx, func() error {
+		for _, step := range []struct {
+			what string
+			run  func(context.Context) error
+		}{
+			{"the text targets' newest versions", w.writeNewest},
+			{"the coverage targets' specs and serving blocks", w.writeCoverage},
+			{"the uploaded versions' authors", w.writeAuthors},
+			{"the uploaded ask blocks' states", w.writeAskStates},
+		} {
+			if err := runStep(step.what, step.run); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	for _, step := range []struct {
 		what string
 		run  func(context.Context) error
 	}{
-		{"the served versions' text", w.writeVersions},
-		{"the text targets' newest versions", w.writeNewest},
-		{"the coverage targets' specs and serving blocks", w.writeCoverage},
-		{"the uploaded versions' authors", w.writeAuthors},
-		{"the uploaded ask blocks' states", w.writeAskStates},
 		{"the steps targets' plans and step rows", w.writeSteps},
 		{"the live states no route leaves", w.writeLive},
 	} {
-		started := time.Now()
-		if err := step.run(ctx); err != nil {
-			return fmt.Errorf("%s: %w", step.what, err)
+		if err := runStep(step.what, step.run); err != nil {
+			return err
 		}
-		fmt.Printf("issue-reads-writes: %s in %s\n", step.what, time.Since(started).Round(time.Millisecond))
 	}
 	targets, err := w.readTargets(ctx)
 	if err != nil {
@@ -386,6 +414,132 @@ func (w *issueReadsWriter) resolveIDs(ctx context.Context) error {
 		return fmt.Errorf("%d artifacts of the shapes are not on the stack: was the shape file seeded?", missing)
 	}
 	return nil
+}
+
+// uploadIssues is every issue key the writes upload a document to: each text target's issue
+// (writeNewest) and each coverage target's issue and serving-document holder (writeCoverage).
+func (w *issueReadsWriter) uploadIssues(ctx context.Context) ([]string, error) {
+	documents := map[artifactRef]bool{}
+	issues := map[string]bool{}
+	for _, d := range w.writes.Documents {
+		documents[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = true
+		if d.uploadsNewest() && d.OwnerKind == "issue" {
+			issues[d.Owner] = true
+		}
+	}
+	for _, c := range w.writes.Coverage {
+		if len(c.Requirements) == 0 {
+			continue
+		}
+		spec, specRef, hasPlan := w.coverageSpec(c.Issue)
+		if spec == nil || !spec.TextTarget {
+			continue
+		}
+		if !documents[specRef] || (c.HasPlan && !hasPlan) {
+			issues[c.Issue] = true
+		}
+		if slices.ContainsFunc(c.Requirements, func(r writesRequirement) bool { return r.Checks > 0 || r.PlanTasks > 0 }) {
+			holder, _, err := w.coverageHolder(ctx, c.Issue)
+			if err != nil {
+				return nil, err
+			}
+			issues[holder] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(issues)), nil
+}
+
+// reopenClosedIssues clears closed_at on every closed issue the writes upload a document of
+// (uploadIssues) and remembers each issue's old closed_at in reopened so closeReopenedIssues can
+// restore it.
+//
+// Both the upload route and the asynchronous settlement that follows it require the owner issue
+// to be open: the upload route refuses a closed owner 409 ISSUE_CLOSED (api's refuseClosed: an
+// issue is open while its closed_at is null), and the settlement opens no ask for an uploaded ask
+// block on a closed issue (docs' reconcileAskBlocks: "on a closed issue no ask changes ... A new
+// block opens no ask"), so closing an issue right after its upload leaves writeAskStates waiting
+// for asks that never come. Production's closed issues hold documents whose live state an upload
+// stored, which the run reads as text, so the writes keep them open across the uploads and
+// writeAskStates, then restore each issue's closed_at to the value it held.
+func (w *issueReadsWriter) reopenClosedIssues(ctx context.Context) error {
+	keys, err := w.uploadIssues(ctx)
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `select key, closed_at from public.issues where key = any($1) and closed_at is not null`, keys)
+	if err != nil {
+		return err
+	}
+	reopened := map[string]time.Time{}
+	var toReopen []string
+	var key string
+	var closedAt time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&key, &closedAt}, func() error {
+		reopened[key] = closedAt
+		toReopen = append(toReopen, key)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(toReopen) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `update public.issues set closed_at = null where key = any($1)`, toReopen)
+	if err != nil {
+		return fmt.Errorf("reopen closed issues %s: %w", strings.Join(slices.Sorted(slices.Values(toReopen)), ", "), err)
+	}
+	if int(tag.RowsAffected()) != len(toReopen) {
+		return fmt.Errorf("reopen %d closed issues: updated %d rows", len(toReopen), tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	w.reopened = reopened
+	w.counts["closed issues reopened for their documents' uploads and closed again"] += len(reopened)
+	return nil
+}
+
+// closeReopenedIssues sets closed_at back to the value each reopened issue held, removing each
+// restored issue from reopened. A failure to restore any issue is returned naming that issue,
+// after attempting the rest.
+func (w *issueReadsWriter) closeReopenedIssues(ctx context.Context) error {
+	var errs []error
+	for _, key := range slices.Sorted(maps.Keys(w.reopened)) {
+		closedAt := w.reopened[key]
+		tag, err := w.pool.Exec(ctx, `update public.issues set closed_at = $2 where key = $1`, key, closedAt)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("updated %d rows", tag.RowsAffected())
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("close issue %s again at %s: %w", key, closedAt.Format(time.RFC3339Nano), err))
+			continue
+		}
+		delete(w.reopened, key)
+	}
+	return errors.Join(errs...)
+}
+
+// withClosedIssuesOpen runs body with every closed issue the writes upload a document of reopened
+// (reopenClosedIssues), and closes each again (closeReopenedIssues, under context.WithoutCancel)
+// once body finishes, whether it succeeded or failed, joining any restore error naming the issue.
+func (w *issueReadsWriter) withClosedIssuesOpen(ctx context.Context, body func() error) (err error) {
+	if err := w.reopenClosedIssues(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := w.closeReopenedIssues(context.WithoutCancel(ctx)); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	return body()
 }
 
 // writeVersions gives each served Markdown version writes.json records the structure of text of
@@ -529,17 +683,7 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 		if len(c.Requirements) == 0 {
 			continue
 		}
-		var spec *seedArtifact
-		var specRef artifactRef
-		hasPlan := false
-		for ref, a := range w.artifacts {
-			if ref.ownerKind == "issue" && ref.owner == c.Issue {
-				if a.Primary {
-					spec, specRef = a, ref
-				}
-				hasPlan = hasPlan || a.Role == "plan"
-			}
-		}
+		spec, specRef, hasPlan := w.coverageSpec(c.Issue)
 		if spec == nil || !spec.TextTarget {
 			w.counts["coverage targets with no spec the seed left the newest of (left out)"]++
 			continue
@@ -553,15 +697,11 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 				return err
 			}
 		}
-		holder := c.Issue
-		var child string
-		if err := w.pool.QueryRow(ctx, `select coalesce((select key from public.issues where parent_key = $1 order by number limit 1), '')`,
-			c.Issue).Scan(&child); err != nil {
+		holder, isChild, err := w.coverageHolder(ctx, c.Issue)
+		if err != nil {
 			return err
 		}
-		if child != "" {
-			holder = child
-		} else {
+		if !isChild {
 			w.counts["coverage targets whose serving documents the issue itself holds (a document more than the census)"]++
 		}
 		var checks, tasks []string
@@ -599,6 +739,34 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 		w.counts["coverage targets written"]++
 	}
 	return nil
+}
+
+// coverageSpec returns the primary document (spec) of issue from the shapes, its reference, and
+// whether the shapes already hold a plan document on the issue.
+func (w *issueReadsWriter) coverageSpec(issue string) (spec *seedArtifact, specRef artifactRef, hasPlan bool) {
+	for ref, a := range w.artifacts {
+		if ref.ownerKind == "issue" && ref.owner == issue {
+			if a.Primary {
+				spec, specRef = a, ref
+			}
+			hasPlan = hasPlan || a.Role == "plan"
+		}
+	}
+	return spec, specRef, hasPlan
+}
+
+// coverageHolder returns the issue that holds a coverage target's serving documents: its first
+// seeded child where it has one (isChild true), and the issue itself otherwise.
+func (w *issueReadsWriter) coverageHolder(ctx context.Context, issue string) (holder string, isChild bool, err error) {
+	var child string
+	if err := w.pool.QueryRow(ctx, `select coalesce((select key from public.issues where parent_key = $1 order by number limit 1), '')`,
+		issue).Scan(&child); err != nil {
+		return "", false, err
+	}
+	if child != "" {
+		return child, true, nil
+	}
+	return issue, false, nil
 }
 
 // plannedAuthors is the authors a's shape plans for its version number, by the dealing rule of
