@@ -35,19 +35,26 @@ type RoleClaim struct {
 	// (Registry.RaiseHolderEpochs). The epoch prefix is kept by the renewals and the mark alone:
 	// the adoption and the raise write a raised epoch into it (applyRaisedEpoch). A grant id the
 	// previous build drew carries no prefix, and every one of those writers keeps it whole, since
-	// a raise over it goes to BoundEpoch instead. The random part is what tells a claim granted
-	// again from the claim a release read before its write lost - the delete that frees the
-	// claim and the hand-back's mark alike (RoleClaim.sameGrant, Registry.releaseReadRoleClaim,
+	// a raise over it goes to BoundEpoch and BoundGrantID instead. The random part is what tells a
+	// claim granted again from the claim a release read before its write lost - the delete that
+	// frees the claim and the hand-back's mark alike (RoleClaim.sameGrant, Registry.releaseReadRoleClaim,
 	// Registry.markRoleClaimHandedBack) - which ClaimedAt cannot: a grant stamped in the
 	// millisecond of the claim before it carries that claim's moment.
 	// Empty on a claim an earlier build wrote: that build draws no grant id, and its renewal and
 	// its mark write back a claim decoded without the field, so a record it rewrites loses the
 	// id. Such a claim renews, is adopted, released and marked as it was.
 	GrantID string `json:"grant_id,omitempty"`
-	// BoundEpoch is the holder epoch bound to a claim whose grant_id carries none
-	// (a claim granted by the previous build and renewed by this build). This
-	// build never sets BoundEpoch when GrantID carries an epoch prefix.
+	// BoundEpoch is the holder epoch bound to a claim whose grant_id carries none (a claim
+	// granted by an earlier build and renewed or raised by this build). It counts as the
+	// claim's epoch only while BoundGrantID equals GrantID, so a build that keeps fields it
+	// does not know cannot carry one grant's bound epoch onto a later grant. This build never
+	// sets BoundEpoch or BoundGrantID when GrantID carries an epoch prefix.
 	BoundEpoch uint64 `json:"holder_epoch,omitempty"`
+	// BoundGrantID is the GrantID that BoundEpoch was bound to. A build that keeps JSON fields
+	// it does not know copies holder_epoch onto a new grant it writes over a bound claim; this
+	// field travels with holder_epoch and names the earlier grant, so HolderEpoch ignores the
+	// copied pair once grant_id changes, while epochFloor still counts holder_epoch as a floor.
+	BoundGrantID string `json:"holder_epoch_grant_id,omitempty"`
 	// ClientInstanceID is the client instance of the process that holds the claim, which the
 	// claimant named when it took the role. A session id alone does not name that process: a
 	// second process can resume a live session's id, and it carries a client instance of its
@@ -134,13 +141,28 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 }
 
 // HolderEpoch returns the claim's holder epoch: the numeric prefix of a
-// grant_id of the exact form `<epoch>-<32 lower-case hex>`, else BoundEpoch,
-// else 0.
+// grant_id of the exact form `<epoch>-<32 lower-case hex>`, else BoundEpoch
+// while BoundGrantID equals GrantID (binding holder_epoch to the grant it
+// was set on), else 0.
 func (c RoleClaim) HolderEpoch() uint64 {
 	if ep, _, ok := parseEpochGrantID(c.GrantID); ok {
 		return ep
 	}
-	return c.BoundEpoch
+	if c.BoundGrantID == c.GrantID {
+		return c.BoundEpoch
+	}
+	return 0
+}
+
+// epochFloor returns the highest holder epoch recorded on the claim: the greater
+// of HolderEpoch() and BoundEpoch. Every floor this build raises from or carries
+// onto a delete marker reads it (readRoleRecordFromLeader, renewRoleClaim,
+// RaiseHolderEpochs, releaseReadRoleClaim, releaseReadExpiredRoleClaim), because
+// a new bound epoch or grant must rise above an epoch a former holder's claim
+// carried even when a build that keeps unknown fields copied holder_epoch onto a
+// newer grant whose grant_id no longer matches holder_epoch_grant_id.
+func (c RoleClaim) epochFloor() uint64 {
+	return max(c.HolderEpoch(), c.BoundEpoch)
 }
 
 // sameGrant reports whether c is the grant read is, as the holder's renewals and the adoption
@@ -1332,7 +1354,7 @@ func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleCl
 // stream's leader and returns the standing claim (zero when absent or a delete
 // or purge marker), the revision the next conditional Update must name (0 when
 // absent, the marker's revision for a marker, or the claim's revision for a
-// put), and floorEpoch (the claim's HolderEpoch, or Envoy-Holder-Epoch from a
+// put), and floorEpoch (the claim's epochFloor, or Envoy-Holder-Epoch from a
 // marker, else 0). It is the read SetRoleWithPrevious writes a claim over, its
 // first try and each try after a conflict alike, so that write lands only over
 // the very message read. The claim keeps every key this build does not know
@@ -1357,7 +1379,7 @@ func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (c
 		return RoleClaim{}, 0, 0, err
 	}
 	claim.Revision = leader.Revision
-	return claim, leader.Revision, claim.HolderEpoch(), nil
+	return claim, leader.Revision, claim.epochFloor(), nil
 }
 
 // RoleHolder returns the authoritative session ID for role, read with no deadline of its own. Only

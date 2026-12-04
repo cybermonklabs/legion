@@ -47,8 +47,9 @@
 # GET /v1/roles/<role> of both builds until all three name the holder the step left, at the
 # record's revision (or, after the release, a delete marker and no holder). The head's answer
 # shows the epoch (`holder_epoch`); the base build's cannot, so the epoch the base build read
-# and wrote back is read from the raw record: the `<epoch>-` prefix of its `grant_id` or its
-# `holder_epoch` field, and a delete marker's `Envoy-Holder-Epoch` header. The raw reads are a
+# and wrote back is read from the raw record: the `<epoch>-` prefix of its `grant_id`, else its
+# `holder_epoch` field while `holder_epoch_grant_id` equals `grant_id`, and a delete marker's
+# `Envoy-Holder-Epoch` header. The raw reads are a
 # small Go program this script writes into its run directory and builds with `go build` from the
 # head's module (packages/envoy, the NATS client it already depends on), so no `nats` CLI is
 # needed: `rolerecord <url> record <role>` prints the subject's last message, `dump` copies
@@ -60,7 +61,9 @@
 # claim the base build granted carries no epoch, even where it replaced a claim that carried one,
 # until the head's renewal binds one; with a base that drops the claim fields it does not know,
 # an epoch the base build's renewal dropped comes back higher at the head's next renewal, and with
-# a base that keeps them, the epoch is unchanged after the base build's renewal; and no epoch is
+# a base that keeps them, the epoch is unchanged after the base build's renewal; the head's
+# release leaves Envoy-Holder-Epoch with the released record's floor (the highest of its epoch and
+# raw holder_epoch, where non-zero) while the base build's release leaves none; and no epoch is
 # lower than an epoch the head's answer gave before it.
 #
 # It ends with a restore. Midway through the second order it copies the bucket's records; after
@@ -445,11 +448,12 @@ must() {
 
 # read_raw ROLE reads ROLE's last record from the role bucket's stream (rolerecord) into raw_op,
 # raw_revision, raw_marker_epoch, raw_holder, raw_process, raw_grant, raw_bound (the holder_epoch
-# field, 0 where absent), raw_handed_back, and raw_epoch: the epoch the record carries, from the
-# `<epoch>-` prefix of its grant_id or from holder_epoch, 0 for none. raw_conflict is set for a
-# record that carries an epoch in both places. saw_raw says what it read.
+# field, 0 where absent), raw_bound_grant (the holder_epoch_grant_id field, empty where absent),
+# raw_handed_back, and raw_epoch: the epoch the record carries, from the `<epoch>-` prefix of its
+# grant_id, else from holder_epoch only where holder_epoch_grant_id equals grant_id, else 0.
+# raw_conflict is set for a record that carries an epoch in both places. saw_raw says what it read.
 raw_op='' raw_revision=0 raw_marker_epoch='' raw_holder='' raw_process='' raw_grant='' raw_bound=0
-raw_handed_back=false raw_epoch=0 raw_conflict='' saw_raw=''
+raw_bound_grant='' raw_handed_back=false raw_epoch=0 raw_conflict='' saw_raw=''
 read_raw() {
   local line
   if ! "$work/bin/rolerecord" "$nats_url" record "$1" >"$work/raw.json" 2>"$work/raw.err"; then
@@ -458,13 +462,14 @@ read_raw() {
   fi
   if ! line=$(jq -r '[.op, (.revision // 0 | tostring), (.marker_epoch // ""),
       (.record.holder_session_id // ""), (.record.client_instance_id // ""), (.record.grant_id // ""),
-      (.record.holder_epoch // 0 | tostring), (.record.handed_back // false | tostring)] | join("|")' \
+      (.record.holder_epoch // 0 | tostring), (.record.holder_epoch_grant_id // ""),
+      (.record.handed_back // false | tostring)] | join("|")' \
     "$work/raw.json"); then
     saw_raw="a record jq cannot read: $(cat "$work/raw.json")"
     return 1
   fi
   IFS='|' read -r raw_op raw_revision raw_marker_epoch raw_holder raw_process raw_grant raw_bound \
-    raw_handed_back <<<"$line"
+    raw_bound_grant raw_handed_back <<<"$line"
   saw_raw="$(cat "$work/raw.json")"
   [[ $raw_revision =~ ^[0-9]+$ && $raw_bound =~ ^[0-9]+$ ]] || return 1
   [ -z "$raw_marker_epoch" ] || [[ $raw_marker_epoch =~ ^[1-9][0-9]*$ ]] || return 1
@@ -472,8 +477,11 @@ read_raw() {
   raw_conflict=''
   if [[ $raw_grant =~ ^([1-9][0-9]*)-[0-9a-f]{32}$ ]]; then raw_epoch=${BASH_REMATCH[1]}; fi
   if [ "$raw_bound" != 0 ]; then
-    [ "$raw_epoch" = 0 ] || raw_conflict="grant_id $raw_grant and holder_epoch $raw_bound"
-    raw_epoch=$raw_bound
+    if [ "$raw_epoch" != 0 ]; then
+      raw_conflict="grant_id $raw_grant and holder_epoch $raw_bound (holder_epoch_grant_id ${raw_bound_grant:-none})"
+    elif [ "$raw_bound_grant" = "$raw_grant" ]; then
+      raw_epoch=$raw_bound
+    fi
   fi
 }
 
@@ -546,11 +554,12 @@ show_disagreement() {
 }
 
 # The epochs this run has seen: max_seen is the highest epoch any answer of the head's or any
-# record or marker carried so far. The claim the order drives carries cur_epoch (0 for none),
-# was granted by the cur_grant build, and was written at last_revision with last_grant;
-# dropped is the last epoch a base build's write dropped, and stays 0 with a base build that keeps
-# the claim fields it does not know (base_keeps true).
-max_seen=0 cur_epoch=0 cur_grant='' last_revision=0 last_grant='' dropped=0
+# record or marker carried so far. The claim the order drives carries cur_epoch (0 for none) and
+# epoch floor cur_floor (the highest of its epoch and raw holder_epoch, 0 for none), was granted
+# by the cur_grant build, and was written at last_revision with last_grant; dropped is the last
+# epoch a base build's write dropped, and stays 0 with a base build that keeps the claim fields
+# it does not know (base_keeps true).
+max_seen=0 cur_epoch=0 cur_floor=0 cur_grant='' last_revision=0 last_grant='' dropped=0
 
 # after_step BUILD KIND judges the step of KIND (grant, renew, handback, release) just made
 # through BUILD, against the record and both answers it left.
@@ -565,23 +574,24 @@ after_step() {
   case $kind in
     release)
       want=''
-      if [ "$build" = head ] && [ "$cur_epoch" != 0 ]; then want=$cur_epoch; fi
+      if [ "$build" = head ] && [ "$cur_floor" != 0 ]; then want=$cur_floor; fi
       [ "$raw_marker_epoch" = "$want" ] ||
-        fail "expected the $build build's delete marker to carry Envoy-Holder-Epoch '$want' (the released claim's epoch where the head released a claim that carried one, else none), saw '$raw_marker_epoch'"
+        fail "expected the $build build's delete marker to carry Envoy-Holder-Epoch '$want' (the released record's floor where the head released a record carrying an epoch or raw holder_epoch, else none), saw '$raw_marker_epoch'"
       cur_epoch=0
+      cur_floor=0
       cur_grant=''
       ;;
     grant)
       [ "$raw_grant" != "$last_grant" ] || fail "expected the grant to write a grant_id of its own, saw $raw_grant again"
       if [ "$build" = head ]; then
         [ "$raw_epoch" -gt "$max_seen" ] ||
-          fail "expected the head's grant to carry an epoch above $max_seen, the highest epoch seen before it, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound)"
+          fail "expected the head's grant to carry an epoch above $max_seen, the highest epoch seen before it, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound, holder_epoch_grant_id ${raw_bound_grant:-none})"
       elif ! [[ $raw_grant =~ ^[0-9a-f]{32}$ ]] || [ "$raw_epoch" != 0 ]; then
-        seen="grant_id $raw_grant and holder_epoch $raw_bound"
+        seen="grant_id $raw_grant, holder_epoch $raw_bound and holder_epoch_grant_id ${raw_bound_grant:-none}"
         if [ "$base_keeps" = true ] && [ "$raw_bound" != 0 ] && [ "$raw_bound" = "$cur_epoch" ]; then
           seen+=", the holder_epoch of the claim it replaced, which the base build kept as a field it does not know, so the new grant repeats that claim's epoch"
         fi
-        fail "expected the base build's grant to carry no epoch (a grant_id of 32 hex digits and no holder_epoch), saw $seen"
+        fail "expected the base build's grant to carry no epoch (a grant_id of 32 hex digits and no matching holder_epoch), saw $seen"
       fi
       cur_grant=$build
       cur_epoch=$raw_epoch
@@ -606,12 +616,16 @@ after_step() {
         want=$raw_epoch
       fi
       [ "$raw_epoch" = "$want" ] ||
-        fail "expected the $kind through the $build build to leave the claim of $role carrying epoch $(epoch_text "$want")$why, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound)"
+        fail "expected the $kind through the $build build to leave the claim of $role carrying epoch $(epoch_text "$want")$why, saw $(epoch_text "$raw_epoch") (grant_id $raw_grant, holder_epoch $raw_bound, holder_epoch_grant_id ${raw_bound_grant:-none})"
       if [ "$cur_epoch" != 0 ] && [ "$want" = 0 ]; then dropped=$cur_epoch; fi
       cur_epoch=$want
       ;;
   esac
-  [ "$kind" = release ] || last_grant=$raw_grant
+  if [ "$kind" != release ]; then
+    last_grant=$raw_grant
+    cur_floor=$raw_epoch
+    if [ "$raw_bound" -gt "$cur_floor" ]; then cur_floor=$raw_bound; fi
+  fi
   last_revision=$raw_revision
   [ "$head_epoch" = "$cur_epoch" ] ||
     fail "expected the head's answer to carry holder_epoch $(epoch_text "$cur_epoch"), as the record at revision $raw_revision does, saw $(epoch_text "$head_epoch")"
@@ -683,7 +697,7 @@ run_order() {
   local s1=ses_epoch_two_builds_${n}_one_$$ p1=epoch-two-builds-$n-$$-one-a p2=epoch-two-builds-$n-$$-one-b
   local s2=ses_epoch_two_builds_${n}_two_$$ p3=epoch-two-builds-$n-$$-two
   exp_holder='' exp_process='' exp_handed_back=false
-  cur_epoch=0 cur_grant='' last_revision=0 last_grant='' dropped=0
+  cur_epoch=0 cur_floor=0 cur_grant='' last_revision=0 last_grant='' dropped=0
 
   step "$order: the claim through the $first build"
   register "$first" "$s1" "$p1" "notifications.agent.$s1"

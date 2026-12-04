@@ -39,8 +39,9 @@ type HolderEpochRaise struct {
 
 // RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
 // in one conditional write: grant_id becomes `<raise>-<same id>` where it
-// carried an epoch, else holder_epoch takes the raise, and every key of the
-// claim this build does not know is written back (encodeRoleClaim). A write
+// carried an epoch, else holder_epoch and holder_epoch_grant_id take the raise
+// (rising above claim.epochFloor()), and every key of the claim this build does
+// not know is written back (encodeRoleClaim). A write
 // refused because the claim changed first counts Changed; a record
 // DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
 // whose clock wait outlasts ctx or a write that fails otherwise counts Failed.
@@ -57,7 +58,7 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 			continue
 		}
 		claim := scanned.Claim
-		newEpoch, _, err := r.raiseHolderEpoch(ctx, claim.HolderEpoch())
+		newEpoch, _, err := r.raiseHolderEpoch(ctx, claim.epochFloor())
 		if err != nil {
 			result.Failed++
 			continue

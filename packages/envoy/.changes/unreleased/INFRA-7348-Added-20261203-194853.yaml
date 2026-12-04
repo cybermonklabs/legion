@@ -4,8 +4,9 @@ body: |-
   holder raises: a claim by another session, by another process of the holder's session, a claim
   that names no process, and the adoption of such a claim. A renewal, a read and a hand-back mark
   leave it as it is, and a claim by the holding process keeps it. This build writes it in the
-  claim's `grant_id` as `<epoch>-<random id>`, and binds one in `holder_epoch` to a claim the
-  previous build granted at its next renewal. It never goes down or repeats for its role: a release
+  claim's `grant_id` as `<epoch>-<random id>`, and binds one in `holder_epoch` paired with
+  `holder_epoch_grant_id` (matching the claim's `grant_id`) to a claim the previous build granted at
+  its next renewal. It never goes down or repeats for its role: a release
   and a reap leave a delete marker whose `Envoy-Holder-Epoch` header keeps the deleted claim's
   epoch, a grant waits until its clock passes the epoch of the record it replaces, and
   `envoy-listener raise-holder-epochs` raises each standing claim after a restore of the role bucket

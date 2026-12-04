@@ -107,14 +107,17 @@ func epochDeleteHeader(epoch uint64) nats.Header {
 
 // applyRaisedEpoch writes newEpoch onto claim: into the prefix of grant_id
 // where grant_id already carries an epoch (keeping the same random id and
-// clearing BoundEpoch), else into BoundEpoch (leaving grant_id untouched).
+// clearing BoundEpoch and BoundGrantID), else into BoundEpoch paired with
+// BoundGrantID set to claim.GrantID (leaving grant_id untouched).
 func applyRaisedEpoch(claim *RoleClaim, newEpoch uint64) {
 	if _, randomID, ok := parseEpochGrantID(claim.GrantID); ok {
 		claim.GrantID = formatEpochGrantID(newEpoch, randomID)
 		claim.BoundEpoch = 0
+		claim.BoundGrantID = ""
 		return
 	}
 	claim.BoundEpoch = newEpoch
+	claim.BoundGrantID = claim.GrantID
 }
 
 // raiseHolderEpoch reads the registry clock in microseconds until it reads

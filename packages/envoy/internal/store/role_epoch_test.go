@@ -201,18 +201,50 @@ func putAsTheBase(t *testing.T, reg *Registry, role string, claim baseRoleClaim)
 	}
 }
 
+var baseRoleClaimKeys = JSONKeys(reflect.TypeFor[baseRoleClaim]())
+
+// writeAsKeepingBase writes role's claim the way a previous build that keeps claim fields it does
+// not know writes it: decoding into baseRoleClaim while keeping unknown keys, applying change, and
+// encoding back with those unknown keys intact, conditional on the read revision.
+func writeAsKeepingBase(t *testing.T, reg *Registry, role string, change func(*baseRoleClaim)) {
+	t.Helper()
+	kv := reg.roles().Legacy()
+	entry, err := kv.Get(role)
+	if err != nil {
+		t.Fatalf("keeping previous build's read of %s's claim: %v", role, err)
+	}
+	var claim baseRoleClaim
+	unknown, err := DecodeKeeping(entry.Value(), &claim, baseRoleClaimKeys)
+	if err != nil {
+		t.Fatalf("keeping previous build decodes %s: %v", entry.Value(), err)
+	}
+	change(&claim)
+	data, err := EncodeKeeping(claim, unknown)
+	if err != nil {
+		t.Fatalf("encode keeping previous build's claim %+v: %v", claim, err)
+	}
+	if _, err := kv.Update(role, data, entry.Revision()); err != nil {
+		t.Fatalf("keeping previous build's write of %s's claim: %v", role, err)
+	}
+}
+
 // TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField verifies RoleClaim.HolderEpoch,
 // DecodeRoleClaim, BoundEpoch JSON encoding and sameGrant without starting NATS.
 func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
-	const plainID = "0123456789abcdef0123456789abcdef"
+	const (
+		plainID = "0123456789abcdef0123456789abcdef"
+		otherID = "fedcba9876543210fedcba9876543210"
+	)
 
 	rows := []struct {
-		name      string
-		raw       string
-		wantEpoch uint64
-		wantBound uint64
-		wantGrant string
-		wantHold  string
+		name           string
+		raw            string
+		wantEpoch      uint64
+		wantBound      uint64
+		wantBoundGrant string
+		wantFloor      uint64
+		wantGrant      string
+		wantHold       string
 	}{
 		{
 			name:      "a 32-character id",
@@ -255,20 +287,54 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 			wantHold:  "ses_a",
 		},
 		{
-			name:      "a bound field beside a plain id",
-			raw:       fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":%q,"holder_epoch":1764758400000456}`, plainID),
-			wantEpoch: 1764758400000456,
-			wantBound: 1764758400000456,
-			wantGrant: plainID,
-			wantHold:  "ses_a",
+			name:           "a bound field beside a plain id with matching holder_epoch_grant_id",
+			raw:            fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":%q,"holder_epoch":1764758400000456,"holder_epoch_grant_id":%q}`, plainID, plainID),
+			wantEpoch:      1764758400000456,
+			wantBound:      1764758400000456,
+			wantBoundGrant: plainID,
+			wantFloor:      1764758400000456,
+			wantGrant:      plainID,
+			wantHold:       "ses_a",
 		},
 		{
-			name:      "both forms at once (the id wins)",
-			raw:       fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":"1764758400000789-%s","holder_epoch":1764758400000456}`, plainID),
-			wantEpoch: 1764758400000789,
-			wantBound: 1764758400000456,
-			wantGrant: "1764758400000789-" + plainID,
-			wantHold:  "ses_a",
+			name:           "a bound field beside a plain id with holder_epoch_grant_id naming another grant",
+			raw:            fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":%q,"holder_epoch":1764758400000456,"holder_epoch_grant_id":%q}`, plainID, otherID),
+			wantEpoch:      0,
+			wantBound:      1764758400000456,
+			wantBoundGrant: otherID,
+			wantFloor:      1764758400000456,
+			wantGrant:      plainID,
+			wantHold:       "ses_a",
+		},
+		{
+			name:           "a bound field beside a plain id with holder_epoch_grant_id absent",
+			raw:            fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":%q,"holder_epoch":1764758400000456}`, plainID),
+			wantEpoch:      0,
+			wantBound:      1764758400000456,
+			wantBoundGrant: "",
+			wantFloor:      1764758400000456,
+			wantGrant:      plainID,
+			wantHold:       "ses_a",
+		},
+		{
+			name:           "a bound field beside an empty id with holder_epoch_grant_id absent",
+			raw:            `{"holder_session_id":"ses_a","claimed_at":1000,"holder_epoch":1764758400000456}`,
+			wantEpoch:      1764758400000456,
+			wantBound:      1764758400000456,
+			wantBoundGrant: "",
+			wantFloor:      1764758400000456,
+			wantGrant:      "",
+			wantHold:       "ses_a",
+		},
+		{
+			name:           "both forms at once (the id wins)",
+			raw:            fmt.Sprintf(`{"holder_session_id":"ses_a","claimed_at":1000,"grant_id":"1764758400000789-%s","holder_epoch":1764758400000456}`, plainID),
+			wantEpoch:      1764758400000789,
+			wantBound:      1764758400000456,
+			wantBoundGrant: "",
+			wantFloor:      1764758400000789,
+			wantGrant:      "1764758400000789-" + plainID,
+			wantHold:       "ses_a",
 		},
 		{
 			name:      "a bare session id",
@@ -295,8 +361,18 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 			if claim.BoundEpoch != tc.wantBound {
 				t.Fatalf("BoundEpoch = %d, want %d", claim.BoundEpoch, tc.wantBound)
 			}
+			if claim.BoundGrantID != tc.wantBoundGrant {
+				t.Fatalf("BoundGrantID = %q, want %q", claim.BoundGrantID, tc.wantBoundGrant)
+			}
 			if got := claim.HolderEpoch(); got != tc.wantEpoch {
 				t.Fatalf("HolderEpoch() = %d, want %d (claim %+v)", got, tc.wantEpoch, claim)
+			}
+			wantFloor := tc.wantFloor
+			if wantFloor == 0 {
+				wantFloor = max(tc.wantEpoch, tc.wantBound)
+			}
+			if got := claim.epochFloor(); got != wantFloor {
+				t.Fatalf("epochFloor() = %d, want %d (claim %+v)", got, wantFloor, claim)
 			}
 		})
 	}
@@ -314,7 +390,8 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 		}
 	}
 
-	// BoundEpoch omits holder_epoch in JSON when zero and emits holder_epoch when set.
+	// BoundEpoch and BoundGrantID omit holder_epoch and holder_epoch_grant_id in JSON when zero
+	// and emit them when set.
 	noBound, err := json.Marshal(RoleClaim{HolderSessionID: "ses_a", ClaimedAt: 1000, GrantID: "1764758400000123-" + plainID})
 	if err != nil {
 		t.Fatalf("marshal without BoundEpoch: %v", err)
@@ -322,12 +399,12 @@ func TestARoleClaimsEpochIsReadFromItsGrantIDElseItsBoundField(t *testing.T) {
 	if strings.Contains(string(noBound), "holder_epoch") {
 		t.Fatalf("marshaled claim without BoundEpoch contains holder_epoch: %s", noBound)
 	}
-	withBound, err := json.Marshal(RoleClaim{HolderSessionID: "ses_a", ClaimedAt: 1000, GrantID: plainID, BoundEpoch: 1764758400000456})
+	withBound, err := json.Marshal(RoleClaim{HolderSessionID: "ses_a", ClaimedAt: 1000, GrantID: plainID, BoundEpoch: 1764758400000456, BoundGrantID: plainID})
 	if err != nil {
 		t.Fatalf("marshal with BoundEpoch: %v", err)
 	}
-	if !strings.Contains(string(withBound), `"holder_epoch":1764758400000456`) {
-		t.Fatalf("marshaled claim with BoundEpoch = %s, want holder_epoch field", withBound)
+	if !strings.Contains(string(withBound), `"holder_epoch":1764758400000456`) || !strings.Contains(string(withBound), fmt.Sprintf(`"holder_epoch_grant_id":%q`, plainID)) {
+		t.Fatalf("marshaled claim with BoundEpoch = %s, want holder_epoch and holder_epoch_grant_id fields", withBound)
 	}
 
 	// sameGrant compares the random id when both carry an epoch prefix.
@@ -1587,6 +1664,347 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 				c2, t1.UnixMicro())
 		}
 		ledger.recordRaised(t, "standing holder claim over previous build grant", c2)
+	})
+
+	t.Run("a previous build that keeps unknown keys keeps a bound epoch on renewal, does not repeat it on a new grant, and the next renewal rises above it", func(t *testing.T) {
+		conn, reg, clk := epochRegistry(t, epochBaseTime)
+		registerSessionWithLane(t, reg, holderA, role)
+		registerSessionWithLane(t, reg, holderB, role)
+		ledger := newEpochLedger()
+
+		plainID1 := id.New()
+		putAsTheBase(t, reg, role, baseRoleClaim{
+			HolderSessionID:  holderA,
+			ClaimedAt:        clk.Now().UnixMilli(),
+			GrantID:          plainID1,
+			ClientInstanceID: roleClaimInstance,
+			RenewedAt:        clk.Now().UnixMilli(),
+		})
+		c1 := storedRoleClaim(t, reg, role)
+		ledger.recordNoEpoch(t, "keeping build initial grant", c1)
+
+		// This build renews holderA's claim, binding epoch E to plainID1.
+		t1 := clk.Advance(beat)
+		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
+			t.Fatalf("this build's binding renewal: %+v, %v", renewal, err)
+		}
+		c2 := storedRoleClaim(t, reg, role)
+		boundE := uint64(t1.UnixMicro())
+		if c2.GrantID != plainID1 || c2.BoundEpoch != boundE || c2.BoundGrantID != plainID1 {
+			t.Fatalf("after binding renewal: %+v, want grant_id %q, BoundEpoch %d and BoundGrantID %q", c2, plainID1, boundE, plainID1)
+		}
+		ledger.recordRaised(t, "this build binds epoch E", c2)
+
+		// The keeping build renews holderA's claim (same grant_id, unknown keys kept):
+		// this build reads E unchanged.
+		t2 := clk.Advance(beat)
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			claim.RenewedAt = t2.UnixMilli()
+		})
+		c3 := storedRoleClaim(t, reg, role)
+		if c3.GrantID != plainID1 || c3.RenewedAt != t2.UnixMilli() {
+			t.Fatalf("after keeping build renewal: %+v, want grant_id %q and RenewedAt %d", c3, plainID1, t2.UnixMilli())
+		}
+		ledger.recordSame(t, "keeping build renewal preserves epoch E", c3, true)
+
+		// The keeping build grants the role to holderB with a new plain grant_id,
+		// carrying the unknown keys (holder_epoch and holder_epoch_grant_id) over.
+		t3 := clk.Advance(beat)
+		plainID2 := id.New()
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			*claim = baseRoleClaim{
+				HolderSessionID:  holderB,
+				ClaimedAt:        t3.UnixMilli(),
+				GrantID:          plainID2,
+				ClientInstanceID: roleClaimSecondInstance,
+				RenewedAt:        t3.UnixMilli(),
+			}
+		})
+		c4 := storedRoleClaim(t, reg, role)
+		if c4.HolderSessionID != holderB || c4.GrantID != plainID2 || c4.BoundEpoch != boundE || c4.BoundGrantID != plainID1 {
+			t.Fatalf("after keeping build grant to holderB: %+v, want holder %s, grant_id %q, copied BoundEpoch %d and BoundGrantID %q",
+				c4, holderB, plainID2, boundE, plainID1)
+		}
+		ledger.recordNoEpoch(t, "keeping build grant to another session", c4)
+
+		// This build's next renewal of holderB must bind an epoch strictly above E even
+		// when the renewing listener's clock starts behind E (proving the floor counts
+		// the copied holder_epoch, not only HolderEpoch() which is 0).
+		reg2, clk2 := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
+		waiting := clk2.armWait(4)
+		type renewRes struct {
+			res RoleRenewal
+			err error
+		}
+		done := make(chan renewRes, 1)
+		go func() {
+			res, err := renewRoleClaims(t, reg2, holderB, roleClaimSecondInstance)
+			done <- renewRes{res, err}
+		}()
+		select {
+		case <-waiting:
+		case res := <-done:
+			t.Fatalf("renewal finished without waiting for clock to pass copied floor %d: %+v, %v", boundE, res.res, res.err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for renewal to poll clock behind copied floor %d", boundE)
+		}
+		afterE := t1.Add(time.Microsecond)
+		clk2.Set(afterE)
+		select {
+		case res := <-done:
+			if res.err != nil || len(res.res.Renewed) != 1 {
+				t.Fatalf("renewal after clock passed copied floor: %+v, %v", res.res, res.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for renewal after clock moved past %d", boundE)
+		}
+		c5 := storedRoleClaim(t, reg, role)
+		if c5.GrantID != plainID2 || c5.BoundEpoch != uint64(afterE.UnixMicro()) || c5.BoundGrantID != plainID2 {
+			t.Fatalf("after binding renewal of holderB: %+v, want grant_id %q, BoundEpoch %d and BoundGrantID %q", c5, plainID2, afterE.UnixMicro(), plainID2)
+		}
+		ledger.recordRaised(t, "this build binds epoch above E to holderB", c5)
+	})
+
+	t.Run("a grant and a restore raise over a claim carrying a copied holder_epoch rise above it", func(t *testing.T) {
+		conn, reg, clk := epochRegistry(t, epochBaseTime)
+		registerSessionWithLane(t, reg, holderA, role)
+
+		plainID1 := id.New()
+		putAsTheBase(t, reg, role, baseRoleClaim{
+			HolderSessionID:  holderA,
+			ClaimedAt:        clk.Now().UnixMilli(),
+			GrantID:          plainID1,
+			ClientInstanceID: roleClaimInstance,
+			RenewedAt:        clk.Now().UnixMilli(),
+		})
+		t1 := clk.Advance(beat)
+		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
+			t.Fatalf("binding renewal: %+v, %v", renewal, err)
+		}
+		boundE := uint64(t1.UnixMicro())
+
+		// Keeping build grants over the bound claim, copying holder_epoch E onto plainID2.
+		plainID2 := id.New()
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			*claim = baseRoleClaim{
+				HolderSessionID:  holderB,
+				ClaimedAt:        clk.Advance(beat).UnixMilli(),
+				GrantID:          plainID2,
+				ClientInstanceID: roleClaimSecondInstance,
+				RenewedAt:        clk.Now().UnixMilli(),
+			}
+		})
+
+		// RaiseHolderEpochs on a registry whose clock is behind E must wait past E.
+		raiser, raiseClk := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
+		raiseWaiting := raiseClk.armWait(4)
+		raiseDone := make(chan struct {
+			res HolderEpochRaise
+			err error
+		}, 1)
+		go func() {
+			res, err := raiser.RaiseHolderEpochs(context.Background())
+			raiseDone <- struct {
+				res HolderEpochRaise
+				err error
+			}{res, err}
+		}()
+		select {
+		case <-raiseWaiting:
+		case got := <-raiseDone:
+			t.Fatalf("RaiseHolderEpochs finished without waiting past copied floor %d: %+v, %v", boundE, got.res, got.err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for RaiseHolderEpochs to poll clock behind %d", boundE)
+		}
+		raisedAt := t1.Add(time.Microsecond)
+		raiseClk.Set(raisedAt)
+		select {
+		case got := <-raiseDone:
+			if got.err != nil || got.res != (HolderEpochRaise{Raised: 1}) {
+				t.Fatalf("RaiseHolderEpochs = (%+v, %v), want {Raised: 1}", got.res, got.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for RaiseHolderEpochs after clock passed %d", boundE)
+		}
+		raised := storedRoleClaim(t, reg, role)
+		raisedE := uint64(raisedAt.UnixMicro())
+		if raised.HolderEpoch() != raisedE || raised.GrantID != plainID2 || raised.BoundGrantID != plainID2 {
+			t.Fatalf("after RaiseHolderEpochs: %+v, want HolderEpoch %d and BoundGrantID %q on grant_id %q", raised, raisedE, plainID2, plainID2)
+		}
+
+		// Keeping build grants again onto plainID3, copying raisedE onto a new grant.
+		plainID3 := id.New()
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			*claim = baseRoleClaim{
+				HolderSessionID:  holderA,
+				ClaimedAt:        clk.Advance(beat).UnixMilli(),
+				GrantID:          plainID3,
+				ClientInstanceID: roleClaimInstance,
+				RenewedAt:        clk.Now().UnixMilli(),
+			}
+		})
+		if stood := storedRoleClaim(t, reg, role); stood.HolderEpoch() != 0 || stood.BoundEpoch != raisedE {
+			t.Fatalf("after second keeping grant: %+v, want HolderEpoch 0 and copied BoundEpoch %d", stood, raisedE)
+		}
+
+		// A grant by this build on a registry whose clock is behind raisedE must wait past raisedE.
+		granter, grantClk := secondColdRegistry(t, conn, raisedAt.Add(-5*time.Millisecond))
+		grantWaiting := grantClk.armWait(4)
+		grantDone := make(chan struct {
+			claim RoleClaim
+			err   error
+		}, 1)
+		go func() {
+			_, cl, err := granter.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+				SessionID:        holderB,
+				MachineID:        "host-2",
+				ClientInstanceID: roleClaimSecondInstance,
+				Role:             role,
+			})
+			grantDone <- struct {
+				claim RoleClaim
+				err   error
+			}{cl, err}
+		}()
+		select {
+		case <-grantWaiting:
+		case got := <-grantDone:
+			t.Fatalf("SetRoleWithPrevious finished without waiting past copied floor %d: %+v, %v", raisedE, got.claim, got.err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for SetRoleWithPrevious to poll clock behind %d", raisedE)
+		}
+		grantAt := raisedAt.Add(time.Microsecond)
+		grantClk.Set(grantAt)
+		select {
+		case got := <-grantDone:
+			if got.err != nil {
+				t.Fatalf("SetRoleWithPrevious: %v", got.err)
+			}
+			if got.claim.HolderEpoch() != uint64(grantAt.UnixMicro()) || got.claim.BoundEpoch != 0 || got.claim.BoundGrantID != "" {
+				t.Fatalf("SetRoleWithPrevious wrote %+v, want epoch %d in grant_id with BoundEpoch 0 and BoundGrantID empty", got.claim, grantAt.UnixMicro())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for SetRoleWithPrevious after clock passed %d", raisedE)
+		}
+	})
+
+	t.Run("this build's release and reap of a keeping build's grant keep the copied holder_epoch on the delete marker so the next grant rises above it", func(t *testing.T) {
+		conn, reg, clk := epochRegistry(t, epochBaseTime)
+		registerSessionWithLane(t, reg, holderA, role)
+		registerSessionWithLane(t, reg, holderB, role)
+
+		plainID1 := id.New()
+		putAsTheBase(t, reg, role, baseRoleClaim{
+			HolderSessionID:  holderA,
+			ClaimedAt:        clk.Now().UnixMilli(),
+			GrantID:          plainID1,
+			ClientInstanceID: roleClaimInstance,
+			RenewedAt:        clk.Now().UnixMilli(),
+		})
+		t1 := clk.Advance(beat)
+		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
+			t.Fatalf("binding renewal: %+v, %v", renewal, err)
+		}
+		boundE := uint64(t1.UnixMicro())
+
+		// Keeping build grants over the bound claim to holderB with a new plain grant_id,
+		// copying holder_epoch E and holder_epoch_grant_id plainID1 over.
+		plainID2 := id.New()
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			*claim = baseRoleClaim{
+				HolderSessionID:  holderB,
+				ClaimedAt:        clk.Advance(beat).UnixMilli(),
+				GrantID:          plainID2,
+				ClientInstanceID: roleClaimSecondInstance,
+				RenewedAt:        clk.Now().UnixMilli(),
+			}
+		})
+		if stood := storedRoleClaim(t, reg, role); stood.HolderEpoch() != 0 || stood.BoundEpoch != boundE {
+			t.Fatalf("after keeping grant: %+v, want HolderEpoch 0 and copied BoundEpoch %d", stood, boundE)
+		}
+
+		// This build's release of holderB's claim must leave Envoy-Holder-Epoch == E on the marker.
+		if _, err := reg.Remove(context.Background(), holderB, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+			t.Fatalf("release holderB's claim: %v", err)
+		}
+		marker, err := reg.roles().ReadFromLeader(context.Background(), role)
+		if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != strconv.FormatUint(boundE, 10) {
+			t.Fatalf("marker after release = (%+v, %v), want LeaderMarker with %s=%d", marker, err, roleEpochHeader, boundE)
+		}
+
+		// The next grant on a registry whose clock is behind E must wait past E and rise above E.
+		granter, grantClk := secondColdRegistry(t, conn, t1.Add(-5*time.Millisecond))
+		waiting := grantClk.armWait(4)
+		done := make(chan struct {
+			claim RoleClaim
+			err   error
+		}, 1)
+		go func() {
+			_, cl, err := granter.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+				SessionID:        holderA,
+				MachineID:        "host-2",
+				ClientInstanceID: roleClaimInstance,
+				Role:             role,
+			})
+			done <- struct {
+				claim RoleClaim
+				err   error
+			}{cl, err}
+		}()
+		select {
+		case <-waiting:
+		case got := <-done:
+			t.Fatalf("grant after release finished without waiting past marker floor %d: %+v, %v", boundE, got.claim, got.err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for grant to poll clock behind marker floor %d", boundE)
+		}
+		afterE := t1.Add(time.Microsecond)
+		grantClk.Set(afterE)
+		select {
+		case got := <-done:
+			if got.err != nil {
+				t.Fatalf("grant after release: %v", got.err)
+			}
+			if got.claim.HolderEpoch() != uint64(afterE.UnixMicro()) {
+				t.Fatalf("grant after release wrote epoch %d, want %d (> %d)", got.claim.HolderEpoch(), afterE.UnixMicro(), boundE)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for grant after clock passed %d", boundE)
+		}
+
+		// Also verify the reaper's releaseReadExpiredRoleClaim preserves a copied holder_epoch on its marker.
+		plainID3 := id.New()
+		putAsTheBase(t, reg, role, baseRoleClaim{
+			HolderSessionID:  holderA,
+			ClaimedAt:        clk.Advance(beat).UnixMilli(),
+			GrantID:          plainID3,
+			ClientInstanceID: roleClaimInstance,
+			RenewedAt:        clk.Now().UnixMilli(),
+		})
+		t2 := clk.Advance(beat)
+		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
+			t.Fatalf("second binding renewal: %+v, %v", renewal, err)
+		}
+		boundE2 := uint64(t2.UnixMicro())
+		plainID4 := id.New()
+		writeAsKeepingBase(t, reg, role, func(claim *baseRoleClaim) {
+			*claim = baseRoleClaim{
+				HolderSessionID:  holderB,
+				ClaimedAt:        clk.Advance(beat).UnixMilli(),
+				GrantID:          plainID4,
+				ClientInstanceID: roleClaimSecondInstance,
+				RenewedAt:        clk.Now().UnixMilli(),
+			}
+		})
+		expired := storedRoleClaim(t, reg, role)
+		outcome, err := reg.releaseReadExpiredRoleClaim(context.Background(), role, expired, 0)
+		if err != nil || outcome != ExpiredRoleClaimReleased {
+			t.Fatalf("releaseReadExpiredRoleClaim = (%v, %v), want ExpiredRoleClaimReleased", outcome, err)
+		}
+		reapMarker, err := reg.roles().ReadFromLeader(context.Background(), role)
+		if err != nil || reapMarker.Kind != bus.LeaderMarker || reapMarker.Header.Get(roleEpochHeader) != strconv.FormatUint(boundE2, 10) {
+			t.Fatalf("marker after reap = (%+v, %v), want LeaderMarker with %s=%d", reapMarker, err, roleEpochHeader, boundE2)
+		}
 	})
 }
 

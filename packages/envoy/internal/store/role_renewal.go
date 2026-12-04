@@ -368,8 +368,9 @@ func roleOfTopic(topic string) (string, bool) {
 // process RenewedWithoutProcess. An adoption, and a renewal of a claim that carries no epoch
 // (RoleClaim.HolderEpoch 0, granted by a build before the holder epoch), which binds one to it,
 // also write a raised epoch (raiseHolderEpoch, applyRaisedEpoch): into the grant id's prefix
-// where the grant id carries one, else into BoundEpoch (holder_epoch), with RenewedAt the clock
-// reading that raised it. A raise whose clock wait outlasts ctx writes nothing and is a failure
+// where the grant id carries one, else into BoundEpoch (holder_epoch) paired with BoundGrantID
+// (holder_epoch_grant_id), raising from claim.epochFloor(), with RenewedAt the clock reading
+// that raised it. A raise whose clock wait outlasts ctx writes nothing and is a failure
 // of the renewal (ErrRoleEpochAheadOfClock). HolderSessionID, ClaimedAt, PreviousSessionID and
 // the grant id's random part are the claim's own provenance and are carried over untouched, so a
 // renewal never re-dates a claim, rewrites who took it from whom, or reads as a grant of its own
@@ -427,7 +428,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			if adopting || claim.HolderEpoch() == 0 {
-				newEpoch, nowTime, raiseErr := r.raiseHolderEpoch(ctx, claim.HolderEpoch())
+				newEpoch, nowTime, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
 					return 0, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
 				}
