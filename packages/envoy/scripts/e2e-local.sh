@@ -1215,8 +1215,12 @@ fi
 printf 'lapsed-claim window: the publish was kept for the role, 202 holder_lapsed naming %s, and the claim stands\n' "$session_id"
 
 # The session registers again, with the registration it first made and its own resume point, and
-# claims the role again: its own claim never left it, so the claim answers as the same session's,
-# and that claim hands the session the message kept while it was gone (runKeptRoleDrain).
+# claims the role again: its own claim never left it, so the claim answers as the same session's.
+# The first of those registrations makes the session live again, so it starts a handover of the kept
+# lane of each role whose claim record it read for the session, this role's among them
+# (runKeptRoleDrain), and the claim, which lands, starts one of its own (runTakenRoleDrain);
+# whichever handover walks the lane first once the session is live again (one of those two, or the
+# sweep's) hands the session the message kept while it was gone.
 #
 # The resume point is the cursor the stand-in keeps (session_cursor_file): the stream the frames
 # it took came from, and the sequence of the last one it answered done. A real session sends the
