@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scriptFunctions } from "./script-functions";
 
 const reads = join(import.meta.dir, "answer-runner-kind-reads.sh");
 
@@ -54,6 +55,87 @@ function bash(script: string, args: string[] = [], input = "", env = process.env
 
 const eventStream = (...events: object[]) =>
   events.map((event) => JSON.stringify(event)).join("\n");
+
+const kindFunction = scriptFunctions(join(import.meta.dir, "..", "answer-runner-kind.sh"));
+const readsFunction = scriptFunctions(reads);
+const endpointWatchFunctions = [
+  ...["start_endpoint_watch", "endpoint_watch_running", "stop_endpoint_watch"].map(kindFunction),
+  ...["watch_service_endpoints", "record_service_endpoint_events"].map(readsFunction),
+].join("\n");
+
+function runEndpointWatch(event: object, beforeStop: string, exitsOnItsOwn = false) {
+  const dir = mkdtempSync(join(tmpdir(), "answer-runner-kind-watch."));
+  try {
+    writeFileSync(
+      join(dir, "kubectl"),
+      `#!/bin/bash
+trap 'exit 1' TERM
+printf '%s\\n' "$WATCH_EVENT"
+${
+  exitsOnItsOwn
+    ? "exit 0"
+    : `while ((SECONDS < 8)); do sleep 0.02; done
+printf 'stub did not receive SIGTERM\\n' >&2
+exit 2`
+}
+`,
+      { mode: 0o700 }
+    );
+    const proc = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -Eeuo pipefail
+trap 'printf "watch harness failed at line %s\\n" "$LINENO" >&2; exit 2' ERR
+${endpointWatchFunctions}
+kind_kubeconfig=cluster.conf
+kind_context=kind-proof
+daemon_service=answer-daemon
+evidence=$1
+pod_uid=$2
+endpoint_events=$evidence/endpoint-watch.jsonl
+endpoint_watch_pid=
+start_endpoint_watch
+watch_pid=$endpoint_watch_pid
+trap 'if [[ -e /proc/$watch_pid ]]; then
+  kill "$watch_pid" 2>/dev/null || :
+  wait "$watch_pid" 2>/dev/null || :
+fi
+wait "$endpoint_reader_pid" 2>/dev/null || :' EXIT
+deadline=$((SECONDS + 5))
+until ${beforeStop}; do
+  if ((SECONDS >= deadline)); then
+    printf 'timed out waiting to stop EndpointSlice watch\\n' >&2
+    exit 2
+  fi
+  sleep 0.02
+done
+status=0
+stop_endpoint_watch || status=$?
+[[ ! -e /proc/$watch_pid ]]
+exit "$status"`,
+        "bash",
+        dir,
+        podUID,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          WATCH_EVENT: eventStream(event),
+        },
+      }
+    );
+    return {
+      status: proc.exitCode,
+      stderr: proc.stderr.toString(),
+      events: readFileSync(join(dir, "endpoint-watch.jsonl"), "utf8"),
+      errors: readFileSync(join(dir, "endpoint-watch-errors.log"), "utf8"),
+    };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
 
 function endpointDrop(events: string, start = 0) {
   const recorded = bash('record_service_endpoint_events "$1"', [podUID], events);
@@ -129,6 +211,28 @@ test("EndpointSlice watch command requests JSON events and the captured drop pas
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+test("EndpointSlice watch stops a running kubectl", () => {
+  const watch = runEndpointWatch(readyEvent, '[[ -s "$endpoint_events" ]]');
+  expect(watch).toMatchObject({ status: 0, stderr: "", errors: "" });
+  expect(JSON.parse(watch.events)).toMatchObject({ endpoint_ready: true, event: readyEvent });
+});
+
+test("EndpointSlice watch rejects kubectl that ended on its own", () => {
+  const watch = runEndpointWatch(readyEvent, "[[ ! -e /proc/$watch_pid ]]", true);
+  expect(watch).toMatchObject({ status: 1, stderr: "", errors: "" });
+  expect(JSON.parse(watch.events)).toMatchObject({ endpoint_ready: true, event: readyEvent });
+});
+
+test("EndpointSlice watch rejects a reader that cannot read the stream", () => {
+  const watch = runEndpointWatch(
+    { type: "ERROR", object: { kind: "Status" } },
+    '[[ -s "$evidence/endpoint-watch-errors.log" ]]'
+  );
+  expect(watch).toMatchObject({ status: 1, stderr: "", events: "" });
+  expect(watch.errors).toContain("unexpected EndpointSlice watch event");
+  expect(watch.errors).not.toContain("stub did not receive SIGTERM");
 });
 
 test("EndpointSlice fails when only the Service GET showed an outage", () => {

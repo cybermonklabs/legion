@@ -115,15 +115,24 @@ release_resources() (
   docker rm -fv "$rig" "$pg" >/dev/null 2>&1
   rm -rf -- "$work"
 )
+endpoint_watch_running() {
+  local stat
+  { IFS= read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+  stat=${stat##*) }
+  [[ ${stat%% *} != [ZX] ]]
+}
 stop_endpoint_watch() {
   [ -n "$endpoint_watch_pid" ] || return 0
-  local watch_status=0 read_status=0
+  local watch_running=0 read_status=0
+  endpoint_watch_running "$endpoint_watch_pid" && watch_running=1
   kill "$endpoint_watch_pid" 2>/dev/null || :
-  wait "$endpoint_watch_pid" 2>/dev/null || watch_status=$?
+  # kubectl catches SIGTERM and exits 1, or 0 if its watch returns first.
+  # It also exits 0 when the API server closes the watch.
+  wait "$endpoint_watch_pid" 2>/dev/null || :
   # Drain events already sent by kubectl before judging the watch log.
   wait "$endpoint_reader_pid" || read_status=$?
   endpoint_watch_pid=
-  [[ $watch_status == 143 && $read_status == 0 ]]
+  [[ $watch_running == 1 && $read_status == 0 ]]
 }
 cleanup() {
   local rc=$?
