@@ -874,6 +874,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 
 
 def held(path, info):
@@ -931,14 +932,18 @@ def tree(first=None):
     return files or "git lists none"
 
 
+t0 = time.monotonic()
+_driver_phases = []  # (name, start, end); flushed to the engine once it is imported
+
+_s = time.monotonic()
 before = tree()
+_driver_phases.append(("the first reading of the tree", _s, time.monotonic()))
 
 opened = []
 sys.addaudithook(lambda event, args: opened.append(args[0]) if event == "open" and isinstance(args[0], str) else None)
 
 import contextlib
 import secrets
-import time
 import warnings
 
 token = secrets.token_hex(16)
@@ -949,19 +954,25 @@ mode = os.environ["CI_FILTERS_MODE"]
 with contextlib.ExitStack() as stop:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        _eng = time.monotonic()
         import ci_filter_coverage
         ci_filter_coverage.OPENED = opened
         ci_filter_coverage.TREE_FILES = list(before) if isinstance(before, dict) else None
+        ci_filter_coverage.PHASE_T0 = t0
+        for _p in _driver_phases:
+            ci_filter_coverage.record_phase(*_p)
         # Fork the Go test parse before the go-command threads below start (ci_ts_listing.start,
         # start_early), so its process forks from a thread-free parent; main() submits the files to
         # it once the table has loaded. stop_parse ends it on every way out, before the second
         # reading of the tree, as stop_early ends the go pool.
         ci_filter_coverage.start_parse()
         stop.callback(ci_filter_coverage.stop_parse)
+        ci_filter_coverage.record_phase("the engine import and start_parse", _eng, time.monotonic())
         if mode == "generate":
             import ci_ts_listing
             ci_ts_listing.COMPILER = "tsgo"
             ci_ts_listing.start()
+        _early_started = time.monotonic()
         ci_filter_coverage.start_early()
         stop.callback(ci_filter_coverage.stop_early)
         started = time.monotonic()
@@ -972,6 +983,13 @@ with contextlib.ExitStack() as stop:
             ci_filter_coverage.print_annotation(exc.annotation())
             sys.exit(1)
         loaded = time.monotonic() - started
+        ci_filter_coverage.record_phase("the table load (import ci_job_reads)", started, started + loaded)
+        import go_build_tags
+        _tbl_end = started + loaded
+        _tag_times = [(s, e) for s, e in go_build_tags.GO_TIMES if s < _tbl_end]
+        if _tag_times:
+            ci_filter_coverage.record_phase("the build-tag go commands go_build_tags runs at import",
+                                            min(s for s, _ in _tag_times), max(e for _, e in _tag_times))
         progress = ci_filter_coverage.early_progress()
         import ci_workflow_rules
         import ci_report_rule
@@ -984,7 +1002,12 @@ with contextlib.ExitStack() as stop:
     for import_warning in caught:
         ci_filter_coverage.print_import_warning(import_warning)
     status = ci_filter_coverage.main()
+_s = time.monotonic()
 after = tree(before if isinstance(before, dict) else None)
+ci_filter_coverage.record_phase("the second reading of the tree", _s, time.monotonic())
+_early = getattr(ci_filter_coverage, "EARLY", None)
+if _early is not None and _early.early_ends:
+    ci_filter_coverage.record_phase("the early go list -deps commands", _early_started, max(_early.early_ends))
 
 written = []
 if mode == "write":
@@ -1023,5 +1046,8 @@ if problems and mode == "generate":
             os.remove(path)
         except FileNotFoundError:
             pass
+if mode == "generate":
+    for _line in ci_filter_coverage.phase_lines():
+        print(_line, flush=True)
 sys.exit(1 if problems else status)
 '

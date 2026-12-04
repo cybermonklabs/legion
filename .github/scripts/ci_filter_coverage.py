@@ -488,6 +488,7 @@ class Session:
     early: dict = field(default_factory=dict)
     pool: ThreadPoolExecutor | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    early_ends: list = field(default_factory=list)
 
     def __post_init__(self):
         self.tmp = tempfile.mkdtemp(prefix="check-ci-filters-")
@@ -622,7 +623,14 @@ class Session:
         with self.lock:
             if key in self.cache or key in self.early:
                 return
-            self.early[key] = self.pool.submit(self.command, run_, args)
+            self.early[key] = self.pool.submit(self._run_early, run_, args)
+
+    def _run_early(self, run_: Run, args: list) -> subprocess.CompletedProcess:
+        """Run an early listing's go command and record when it ended, so the step's phase log can
+        show the window of the `go list -deps` commands begun while the table loaded."""
+        result = self.command(run_, args)
+        self.early_ends.append(time.monotonic())
+        return result
 
     def prefetch(self, runs) -> int:
         """Run, at once, the go commands closure() asks of each of `runs` - its listings and its
@@ -677,6 +685,33 @@ def background_priority() -> None:
             os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
         except OSError:
             pass
+
+# ---------------------------------------------------------------- phase timing
+# The changes job's generate step prints one line per phase of its work, so a run's log shows
+# where its 26-to-36 s go (dispatch://INFRA-5794, the architect's decision). PHASE_T0 is the start
+# of the process that prints the lines, set by the driver (check-ci-filters.sh); each phase is
+# recorded as (name, start, end) in time.monotonic() seconds, and phase_lines() renders them
+# relative to PHASE_T0. It is instrumentation that adds no work the run waits on and leaves every
+# output file unchanged.
+PHASE_T0: float | None = None
+PHASES: list = []
+PHASES_LOCK = threading.Lock()
+
+
+def record_phase(name: str, start: float, end: float) -> None:
+    """Record a phase's wall-clock window for the step's log."""
+    with PHASES_LOCK:
+        PHASES.append((name, start, end))
+
+
+def phase_lines() -> list:
+    """Each recorded phase as a `ci-filters phase:` line, relative to PHASE_T0 and in start order;
+    none until the driver sets PHASE_T0."""
+    if PHASE_T0 is None:
+        return []
+    return [f"ci-filters phase: {name}: {end - start:.1f} s, from {start - PHASE_T0:.1f} s "
+            f"to {end - PHASE_T0:.1f} s"
+            for name, start, end in sorted(PHASES, key=lambda phase: phase[1])]
 
 
 # The session whose pool begins each Run's `go list -deps` as run() declares it (start_early);
@@ -4907,6 +4942,7 @@ class BackgroundParse:
         self._child.close()  # the parent writes and reads its own end only
         self._done = False
         self._reads: dict = {}
+        self._submitted_at = None
 
     @staticmethod
     def _worker(conn) -> None:
@@ -4925,10 +4961,12 @@ class BackgroundParse:
     def submit(self, files: list, scanned: set) -> None:
         """Hand the parse the files to read; main() calls it once the table has loaded, before the
         walk's go commands, so the parse runs beside them."""
+        self._submitted_at = time.monotonic()
         self._parent.send((list(files), list(scanned)))
 
     def _collect(self, take_opens: bool) -> dict:
         if not self._done:
+            wait_start = time.monotonic()
             if not self._parent.poll(PARSE_TIMEOUT):
                 self._process.terminate()
                 raise ParseError(f"the Go test parse worker (pid {self._process.pid}) did not "
@@ -4942,6 +4980,10 @@ class BackgroundParse:
             if take_opens:
                 OPENED.extend(opened)
             self._reap()
+            if self._submitted_at is not None:
+                end = time.monotonic()
+                record_phase("the Go test parse", self._submitted_at, end)
+                record_phase("the wait for the Go test parse", wait_start, end)
         return self._reads
 
     def result(self) -> dict:
@@ -6502,7 +6544,9 @@ def check() -> int:
         if mode == "generate":
             import ci_ts_listing
             listing = beside.submit(ci_ts_listing.listed_files, {g.filter for g in data.GATES}, listed_problems)
+        walk_start = time.monotonic()
         gate_files, report = gate_read_sets(session, data, files, expander, unreduced)
+        record_phase("the walk's go commands (gate_read_sets)", walk_start, time.monotonic())
         problems += session.problems
         session.problems = []
         # A branch made before the filters were computed keeps the committed filters file when it
@@ -6513,15 +6557,21 @@ def check() -> int:
                                                              "which moves what a branch added here into its gates and "
                                                              "deletes it"))
         if mode == "generate":
+            ts_wait = time.monotonic()
             listed = listing.result()
+            ts_end = time.monotonic()
+            record_phase("the TypeScript listing", ci_ts_listing.STARTED_AT, ts_end)
+            record_phase("the wait for the TypeScript listing", ts_wait, ts_end)
             problems += listed_problems
     excluded = {name: list(kept.patterns) for name, kept in data.EXCLUDED.items()}
     selection = Selection(excluded, {name: quantifier or "some-with-excludes" for name in excluded}, files)
+    cf_start = time.monotonic()
     try:
         computed = compute_filters(data, gate_files, listed, files, expander, selection)
     except ValueError as exc:
         problems.append(error(None, f"cannot compute the filters: {exc}"))
         computed = {}
+    record_phase("the computation of the filters", cf_start, time.monotonic())
     filters = {name: c.patterns for name, c in computed.items()}
     quantifiers = {name: quantifier for name in filters}
     # Rule 6: the generated filters exclude with `!`, which only `some-with-excludes` reads as an
@@ -6550,7 +6600,9 @@ def check() -> int:
         # parse's reads reach the inputs and there is nothing to drain.
         pass
     elif mode != "generate" or generate_runs_read_check(filters, quantifier):
+        rc_start = time.monotonic()
         check_declared_reads(data, session, expander, files, unreduced, problems)
+        record_phase("the read check of rules 28 and 29", rc_start, time.monotonic())
     elif _PARSE is not None:
         # The generate mode leaves the read check to the ci-filters job (the fast path): it uses
         # none of the parse's reads, so it drains it, adding none of its opens to the inputs.
@@ -6581,6 +6633,7 @@ def check() -> int:
         Path(out).write_text(render_filters(computed))
         Path(out + ".inputs").write_text("".join(f"{path}\n" for path in engine_inputs()))
         Path(out + PACKAGES_SUFFIX).write_text(json.dumps(packages, sort_keys=True) + "\n")
+        record_phase("the package map and the write of the outputs", started, time.monotonic())
         print(f"wrote {len(computed)} filters to {out}: {sum(len(c.positives) for c in computed.values())} "
               f"patterns, {sum(len(c.listed) for c in computed.values())} listed files and "
               f"{sum(len(c.negations) for c in computed.values())} `!` patterns; and the map of "

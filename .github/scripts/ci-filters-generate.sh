@@ -71,6 +71,15 @@ head_root=$PWD
 # changes job's timeout-minutes in ci.yaml adds up the job's steps.
 LIMIT=${CI_FILTERS_LIMIT:-300}
 
+# phase <name> <start-epoch> <end-epoch>: one `ci-filters phase:` line per phase of this step, so a
+# run's log shows where its time goes (dispatch://INFRA-5794). Times are relative to phase_started,
+# this process's start, to one decimal; the generation and comparison it wraps keep their own lines.
+phase_started=$(date +%s.%N)
+phase() {
+  awk -v n="$1" -v s="$2" -v e="$3" -v t0="$phase_started" \
+    'BEGIN { printf "ci-filters phase: %s: %.1f s, from %.1f s to %.1f s\n", n, e - s, s - t0, e - t0 }'
+}
+
 # every_filter <first line>: a filters file whose every filter is `'**'`, under that first line,
 # with the step's output every_filter=true, which hands every step gated on the list `all`.
 every_filter() {
@@ -95,6 +104,7 @@ every_filter() {
 # its new path, since --no-renames reads it as the old path deleted and the new one added. With no
 # base, a base that cannot be read, or a diff that fails, nothing is handed over and the engine
 # falls open, running the check as it did before the mode skipped it.
+w1_start=$(date +%s.%N)
 created_file=
 base=${CI_FILTERS_BASE:-}
 if [ -n "$base" ]; then
@@ -107,11 +117,15 @@ if [ -n "$base" ]; then
     export CI_FILTERS_CREATED="$created_file"
   fi
 fi
+phase "the base fetch and the created-files diff" "$w1_start" "$(date +%s.%N)"
 
 started=$(date +%s)
+w2_start=$(date +%s.%N)
 timeout -k 15 "$LIMIT" .github/scripts/check-ci-filters.sh generate "$computed"
 status=$?
+w2_end=$(date +%s.%N)
 echo "the filter generation took $(($(date +%s) - started)) s and exited $status"
+phase "this tree's generation" "$w2_start" "$w2_end"
 # The engine has read the created files; the generate run above was their one reader.
 [ -z "$created_file" ] || rm -f "$created_file"
 if [ "$status" -ne 0 ] || [ ! -s "$computed" ]; then
@@ -173,6 +187,7 @@ base_started=$(date +%s)
 # fills): the same command over the same tree, run there by the base's own Go and Bun, so the
 # generation below would write the same file. A directory that names another commit, or holds no
 # filters, is not read.
+w3_start=$(date +%s.%N)
 cached=${CI_FILTERS_BASE_COMPUTED:-}
 base_sha=$(git rev-parse --verify -q "$base^{commit}" 2>/dev/null || true)
 if [ -n "$cached" ] && [ -n "$base_sha" ] && [ -s "$cached/ci-filters.yaml" ] &&
@@ -208,7 +223,9 @@ else
     exit 0
   fi
 fi
+phase "the base tree's filters" "$w3_start" "$(date +%s.%N)"
 
+w4_start=$(date +%s.%N)
 python3 - "$computed" "$scratch/base.yaml" "$out" "${GITHUB_STEP_SUMMARY:-}" <<'PY' || force_every_filter "the computed filters could not be compared with the base tree's"
 import sys
 
@@ -254,4 +271,5 @@ if changed:
         out += ["  - '**'"] if name in changed else [f"  - '{p.replace(chr(39), chr(39) * 2)}'" for p in head[name]]
     open(out_path, "w").write("\n".join(out) + "\n")
 PY
+phase "the comparison with the base tree" "$w4_start" "$(date +%s.%N)"
 exit 0
