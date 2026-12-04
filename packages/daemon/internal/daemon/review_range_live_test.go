@@ -1,10 +1,11 @@
 //go:build e2e
 
 // The live proof's driver for the commit a later review round is told: the task the daemon prompts
-// the reviewer with in its second review round holds `Last reviewed commit: <sha>.` on its own line, the head the
-// reviewer's own deciding review of the first round read, a review whose footer names the entry of
-// that round (record.PhaseRow.ReviewedHead, which workflow's review writes and workflow's
-// namingTheReviewRound names), and the task of the first round names `none` in that sentence.
+// the reviewer with in its second review round holds `Last reviewed commit: <sha>.` at the start of
+// its last line, before the entry's sentence, the head the reviewer's own deciding review of the
+// first round read, a review whose footer names the entry of that round
+// (record.PhaseRow.ReviewedHead, which workflow's review writes and workflow's namingTheReviewRound
+// names), and the task of the first round names `none` in that sentence.
 // scripts/e2e/review-range.sh builds this driver with `-tags e2e` and owns the nats-server and the
 // PostgreSQL it runs against.
 //

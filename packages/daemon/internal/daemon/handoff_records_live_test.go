@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -444,7 +445,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine("test", rewritten.version))
+	task := reviewer.awaitPhasePrompt(phase.Reviewing, "kind: "+string(texts.PhaseAssignment)+"\n", handoffLine("test", rewritten.version))
 	r.note("the reviewer's shim was prompted: %q", task.Message)
 	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", rewritten.version, rewritten.id)) || !strings.Contains(meta, tester.session) {
@@ -1105,10 +1106,12 @@ func holdsAll(text string, parts []string) bool {
 }
 
 // handoffLine is the part of a task that names the handoff of word at version: the two fields of
-// its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a line of its
-// own.
+// its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a whole line
+// with the new lines around it, so a task naming handoff_version: 21 does not hold the part of
+// version 2. A field follows handoff_version in each task this part is waited for in:
+// tester_verdict after a tester's pass, handoff_commit after an implementer's completion.
 func handoffLine(word string, version int) string {
-	return fmt.Sprintf("handoff_phase: %s\nhandoff_version: %d", word, version)
+	return fmt.Sprintf("\nhandoff_phase: %s\nhandoff_version: %d\n", word, version)
 }
 
 // complete posts a completion for this claim with a grant minted for it now, as the `legion`

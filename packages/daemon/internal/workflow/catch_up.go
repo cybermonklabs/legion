@@ -730,18 +730,26 @@ func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, proj
 	for _, member := range members {
 		recorded[member.Key] = true
 	}
-	var unrecorded []string
+	type parentRow struct {
+		parent string
+		row    record.DispatchIssueRow
+	}
+	var unrecorded []parentRow
 	for _, parent := range parents {
 		for _, child := range children[parent] {
 			if !recorded[child.Key] && claim.KeyOfProject(project, child.Key) {
-				unrecorded = append(unrecorded, child.Key)
+				unrecorded = append(unrecorded, parentRow{parent: parent, row: child})
 			}
 		}
 	}
 	if len(unrecorded) == 0 {
 		return nil, nil
 	}
-	elsewhere, err := store.IssuesOf(ctx, tx, project, unrecorded)
+	keys := make([]string, len(unrecorded))
+	for i, child := range unrecorded {
+		keys[i] = child.row.Key
+	}
+	elsewhere, err := store.IssuesOf(ctx, tx, project, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -749,11 +757,9 @@ func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, proj
 		recorded[other.Key] = true
 	}
 	var unreleased []texts.UnreleasedChild
-	for _, parent := range parents {
-		for _, child := range children[parent] {
-			if !recorded[child.Key] && claim.KeyOfProject(project, child.Key) && record.ChildOpen(child, nil) {
-				unreleased = append(unreleased, texts.UnreleasedChild{Key: child.Key, Parent: parent, Status: child.Status})
-			}
+	for _, child := range unrecorded {
+		if !recorded[child.row.Key] && record.ChildOpen(child.row, nil) {
+			unreleased = append(unreleased, texts.UnreleasedChild{Key: child.row.Key, Parent: child.parent, Status: child.row.Status})
 		}
 	}
 	return unreleased, nil

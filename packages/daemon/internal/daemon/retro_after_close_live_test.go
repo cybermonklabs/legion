@@ -561,9 +561,9 @@ func (r *retroLive) closedInRetro() {
 }
 
 // merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
-// while the issue is open, names the test root's architect as where a requirement it finds unmet
-// goes and says that one another open child carries is pending; the retro completes; the child closes
-// by its merge at merging, and no retro task follows that close.
+// while the issue is open, carries `phase: retro`, `findings_to` naming the test root's architect's
+// role topic, and no `closed` field; the retro completes; the child closes by its merge at merging,
+// and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
