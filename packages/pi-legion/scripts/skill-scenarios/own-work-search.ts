@@ -41,6 +41,7 @@ import {
   type Comment,
   type Compare,
   findings,
+  JudgeFailure,
   type Pull,
   type PullSnapshot,
   pullBodyAt,
@@ -1113,8 +1114,11 @@ export async function search(dir: string, date: string, maxDays = searchMaxDays)
             }
             group.add(`${facts.issue} #${facts.pull.number}`);
             const verdict = verdicts[index];
-            if (verdict?.status === "rejected") throw verdict.reason;
-            applyJudgment(candidate, verdict?.value);
+            if (verdict?.status === "rejected") {
+              if (!(verdict.reason instanceof JudgeFailure)) throw verdict.reason;
+              note("judge", `${facts.issue} #${facts.pull.number}: ${verdict.reason.message}`);
+            }
+            applyJudgment(candidate, verdict?.status === "fulfilled" ? verdict.value : undefined);
             const rebuiltCandidate =
               !candidate.evidence.some(
                 ({ kind }) => kind === "own-work-3" || kind === "own-pass"
