@@ -3,12 +3,11 @@ import { describe, expect, test } from "bun:test";
 import { type Box, type MapArrow, type RoutedArrow, routeArrows } from "./issue-map-arrows";
 
 /**
- * The routing of the issue map's arrows (dispatch://INFRA-7670/spec#b-r-arrows, plan task t4a), on
- * the layout the map draws (plan task t4b): each lane has a gutter of 48 px at its left, between
- * its columns and at its right, and a channel of 16 px above it, between its rows and below it.
- * Each row reads the route back out of its SVG path and holds it to the rule: horizontal and
- * vertical segments only, and no segment within 4 px of a card or an obstacle other than the
- * arrow's own two ends.
+ * The routing of the issue map's arrows, on the layout the map draws: each lane has a gutter of
+ * 48 px at its left, between its columns and at its right, and a channel of 16 px above it,
+ * between its rows and below it. Each row reads the route back out of its SVG path and holds it
+ * to the rule: horizontal and vertical segments only, and no segment within 4 px of a card or an
+ * obstacle other than the arrow's own two ends.
  */
 
 const GUTTER = 48;
@@ -231,14 +230,12 @@ function alongLength(first: string, second: string): number {
   return total;
 }
 
-/** The x of each vertical segment of a path. */
 function verticalXs(d: string): number[] {
   return segmentsOf(readPath(d).points)
     .filter(([a, b]) => a[0] === b[0])
     .map(([a]) => a[0]);
 }
 
-/** The y of each horizontal segment of a path. */
 function horizontalYs(d: string): number[] {
   return segmentsOf(readPath(d).points)
     .filter(([a, b]) => a[1] === b[1])
@@ -329,8 +326,7 @@ const headUnderItsFrom: MapCase = {
   arrows: [{ from: "A", to: "B" }],
 };
 
-/** The loop seed of verification.md: P, Q and S in the only column of L's lane, joined by the
- *  four arrows the seed's links lift to. */
+/** P, Q and S in the only column of L's lane, joined by four loop arrows. */
 const loopSeed: MapCase = {
   lanes: [{ head: "L", columns: [["P", "Q", "S"]] }],
   arrows: [
@@ -341,8 +337,7 @@ const loopSeed: MapCase = {
   ],
 };
 
-/** C1, in the lower lane, waits on B2, in the last column of the upper lane: the seed's arrow from
- *  B2 to C1. */
+/** C1, in the lower lane, waits on B2, in the last column of the upper lane. */
 const lastColumnToALaterLane: MapCase = {
   lanes: [
     { head: "B", columns: [["B1"], ["B2"]] },

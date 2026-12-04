@@ -1,16 +1,16 @@
 /**
- * Where the issue map's arrows run (dispatch://INFRA-7670/spec#b-r-arrows). Pure: it takes the
- * boxes the map measured and answers an SVG path for each arrow; it reads and draws nothing.
+ * Where the issue map's arrows run. Pure: it takes the boxes the map measured and answers an SVG
+ * path for each arrow; it reads and draws nothing.
  *
  * The map stands its cards in lanes and columns with free space between them: a gutter of
  * `gutter` px between two columns, at the left of each lane's head and first column and at the
  * right of its last column, and a channel of `channel` px between two rows and above and below
  * each lane. An arrow leaves the right side of its `from` card at its middle and enters its `to`
  * card from the left at its middle; an arrow between two cards of one loop group, which stand in
- * one column (spec R6), enters from the right. Between its ends it runs only through the free
- * space, in horizontal and vertical segments, and no segment comes within 4 px of a card or an
- * obstacle other than its own two ends. Among valid routes the shortest wins, and a route pays
- * more for each px it runs along a segment of an arrow routed before it, so two arrows stay apart.
+ * one column, enters from the right. Between its ends it runs only through the free space, in
+ * horizontal and vertical segments, and no segment comes within 4 px of a card or an obstacle
+ * other than its own two ends. Among valid routes the shortest wins, and a route pays more for
+ * each px it runs along a segment of an arrow routed before it, so two arrows stay apart.
  * It does not pay for running along an arrow that shares its `from` or its `to` card, nor along
  * another arrow's segment out of or into the point it starts or ends at, where two arrows cannot
  * stay apart. Between routes of one cost, the one with fewer corners wins, then the one nearer
@@ -30,8 +30,8 @@ export interface Box {
 export interface MapArrow {
   readonly from: string;
   readonly to: string;
-  /** True where the two ends are cards of one loop group, which stand in one lane and one column
-   *  (spec R6): the arrow then enters its `to` card from the right. Absent is false. */
+  /** True where the two ends are cards of one loop group, which stand in one lane and one column:
+   *  the arrow then enters its `to` card from the right. Absent is false. */
   readonly loop?: boolean;
 }
 
@@ -259,12 +259,10 @@ class StateHeap {
   }
 }
 
-/** Adds each laid segment of `group` to a set, once. */
 function gather(into: Set<Laid>, group: readonly Laid[] | undefined): void {
   for (const segment of group ?? []) into.add(segment);
 }
 
-/** Appends `segment` to the group `key` names in `groups`. */
 function file(groups: Map<string, Laid[]>, key: string, segment: Laid): void {
   const group = groups.get(key);
   if (group === undefined) groups.set(key, [segment]);
