@@ -1912,6 +1912,7 @@ test("a row with no issue carries no mark", async ({ browser }) => {
     for (const id of [docThread, agent, ...marked.map(([row]) => row)]) {
       await selectRow(page, id);
       await page.locator(`[data-inbox-dismiss="${id}"]`).first().click();
+      await page.mouse.move(0, 0);
       await expect(inboxRow(page, id), id).toHaveCount(0);
     }
     await page.goto("/?show=dismissed");
