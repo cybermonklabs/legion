@@ -43,6 +43,7 @@ func requireNotListed(t *testing.T, err error, reason string) {
 // cluster's ServiceAccount, refused as an account no entry lists. A Google entry names no issuer,
 // and a subject no entry lists is refused from every issuer.
 func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
 	const stranger = "system:serviceaccount:example-ns:stranger"
 	now := time.Now()
 	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount+" listener/example-hub/*="+listenerAccount+"=first,second"+
@@ -83,6 +84,7 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 // its entry names is answered with the edge's grant (natsgrant.Edge), and its token of another
 // issuer is refused as an account no entry lists, never answered with that grant.
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	services, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+"=first", namedIssuers(t))
 	require.NoError(t, err)
@@ -109,6 +111,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 // "service not listed: <account>" with " as user stepdown" for the stepdown user, and names no
 // issuer.
 func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
+	t.Parallel()
 	const both = "system:serviceaccount:example-ns:example-legion"
 	now := time.Now()
 	services, err := config.ParseNATSServices("jsread/-/*="+both+" stepdown/-/*="+both+"=second", namedIssuers(t))

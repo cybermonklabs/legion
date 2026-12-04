@@ -42,7 +42,7 @@ var (
 	ErrPodIdentity      = errors.New("the projected token does not identify this pod")
 	// ErrPodTokenExpired is a pod token whose expiry has passed, wrapped with the expiry the token
 	// names: the launcher or renewer presents the pod's current token with the same key, where
-	// ErrPodIdentity is a token for another pod, or no token of this cluster at all. An expired
+	// ErrPodIdentity is a token for another pod, or no token of a trusted cluster at all. An expired
 	// token is reported as expired whatever else is wrong with it (oidc.Verifier reads a failed
 	// token's claims before blaming its signature), so its pod UID, which nothing verified, is
 	// never compared.
@@ -831,9 +831,9 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // same pod is an enrollment of its own. A slot is valid only on a pod enrollment (ErrInvalidSlot);
 // a pod's runtime id is always the pod UID its projected token proves, whichever slot it enrolls.
 // A pod token past its expiry is ErrPodTokenExpired, naming that expiry; one whose check reached
-// no verdict because the issuer's key set could not be read is no refusal, and its error matches
-// oidc.ErrIssuerUnavailable (verifyPodToken); any other token that does not prove this pod is
-// ErrPodIdentity. Under a token login, whose whole authorization is the
+// no verdict because the issuer's discovery document or key set could not be read is no refusal,
+// and its error matches oidc.ErrIssuerUnavailable (verifyPodToken); any other token that does not
+// prove this pod is ErrPodIdentity. Under a token login, whose whole authorization is the
 // deployment's settings, the pod must be one of two (podUnderTokenLogin): the login's own pod,
 // when the token proves the login's own account (ErrPodSelfEnrollOnly for any other pod of it),
 // or a pod of an account BROKER_SERVICES binds to the login's service, or to a service
@@ -2078,10 +2078,11 @@ type Renewal struct {
 // expiry) and requires it to name a pod UID. Create and Renew both call it before any transaction
 // opens, so the issuer's key-set fetch on an unknown key id never holds a row lock or a pooled
 // connection. A token past its expiry is ErrPodTokenExpired, naming that expiry. A check that
-// reached no verdict because the issuer's key set could not be read is no refusal of the token:
-// its error is the verifier's, matching oidc.ErrIssuerUnavailable and carrying the key set's wait
-// (oidc.RetryAfter), never ErrPodIdentity. Every other failure, and a broker with no
-// BROKER_K8S_OIDC_ISSUER, is ErrPodIdentity.
+// reached no verdict because the issuer's discovery document or key set could not be read is no
+// refusal of the token: its error is the verifier's, matching oidc.ErrIssuerUnavailable and
+// carrying the key set's wait where a read of the key set failed (oidc.RetryAfter), never
+// ErrPodIdentity. Every other failure, and a broker with no BROKER_K8S_OIDC_ISSUER, is
+// ErrPodIdentity.
 func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodClaims, error) {
 	if s.Pod == nil {
 		return identity.PodClaims{}, fmt.Errorf("%w: a pod's token needs BROKER_K8S_OIDC_ISSUER", ErrPodIdentity)
@@ -2106,9 +2107,9 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 // row is locked) and required to name the pod UID (runtime_id) and the service-account subject the
 // enrollment recorded at Create, else ErrPodIdentity and the lease stays where it was. A token from
 // another pod or account never renews this one. A token whose check reached no verdict because the
-// issuer's key set could not be read renews nothing and refuses nothing: its error matches
-// oidc.ErrIssuerUnavailable (verifyPodToken). A machine session renews on its proof alone; a
-// token on its renewal is ErrPodIdentity.
+// issuer's discovery document or key set could not be read renews nothing and refuses nothing:
+// its error matches oidc.ErrIssuerUnavailable (verifyPodToken). A machine session renews on its
+// proof alone; a token on its renewal is ErrPodIdentity.
 //
 // A machine's own session renews only while the launcher credential that enrolled it is still
 // live — ErrMachineLoginEnded otherwise — which is the one thing a session proof cannot say:

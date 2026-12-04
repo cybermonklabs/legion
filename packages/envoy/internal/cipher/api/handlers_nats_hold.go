@@ -81,7 +81,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		noteIssuerUnavailable(w, "verify the operator's platform token", err)
-		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's key set could not be read: send it again after Retry-After", nil)
+		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After", nil)
 		return caller{}, false
 	case err != nil:
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token does not verify as a platform token of the NATS audiences", nil)

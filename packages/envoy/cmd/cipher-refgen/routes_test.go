@@ -174,7 +174,7 @@ func TestTheServiceClassRefusesAnUnreadableIssuer503(t *testing.T) {
 		t.Fatalf("no serviceAuth class among %+v", a.classes)
 	}
 	class := a.classes[i]
-	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's key set could not be read: send it again after Retry-After"
+	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
 	if !slices.ContainsFunc(class.Refusals, func(o outcome) bool {
 		return o.Status == http.StatusServiceUnavailable && o.Code == code && slices.Equal(o.Messages, []string{sentence})
 	}) {

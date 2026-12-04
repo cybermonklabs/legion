@@ -194,7 +194,7 @@ func (c Config) issuerAudience() error {
 	return nil
 }
 
-// audienceClash refuses an audience of this cluster's tokens that two settings name, naming both:
+// audienceClash refuses an audience of the clusters' tokens that two settings name, naming both:
 // an audience BROKER_K8S_OIDC_AUDIENCE lists that BROKER_POD_REGISTRATION_AUDIENCE,
 // BROKER_EXCHANGE_K8S_AUDIENCE or BROKER_NATS_K8S_AUDIENCE names too, one audience listed alone
 // included, and a registration audience equal to the exchange's or the NATS auth service's, each

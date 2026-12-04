@@ -458,7 +458,7 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	}
 	return &Refusal{
 		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
-		Message:    "the broker could not check the subject or actor token, because its issuer's key set could not be read: send it again after Retry-After",
+		Message:    "the broker could not check the subject or actor token, because its issuer's discovery document or key set could not be read: send it again after Retry-After",
 		RetryAfter: ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(validation.Inner)),
 	}
 }

@@ -71,10 +71,12 @@ type Deps struct {
 	// admits no registration at all.
 	PodRegistrars PodRegistrars
 	// PodRegistrationTokens verifies a registration's pod token at
-	// BROKER_POD_REGISTRATION_AUDIENCE, against the cluster issuer and key set Enroll.Pod verifies
-	// the audiences BROKER_K8S_OIDC_AUDIENCE lists with (cmd/cipherd builds both on one
-	// oidc.Keys). Only POST /v1/oauth/exchange/pod-sessions reads it, beside Enroll.Pod, so no
-	// other route accepts a token of that audience. Nil is a broker with no such audience, whose
+	// BROKER_POD_REGISTRATION_AUDIENCE, each against the issuer of BROKER_K8S_OIDC_ISSUER its iss
+	// names, as Enroll.Pod verifies the audiences BROKER_K8S_OIDC_AUDIENCE lists: cmd/cipherd takes
+	// both from the Kubernetes provider (identityboot.Open), whose verifiers read each issuer's
+	// discovery document and key set through one oidc.IssuerSet, so the two share each issuer's
+	// reads. Only POST /v1/oauth/exchange/pod-sessions reads it, beside Enroll.Pod, so no other
+	// route accepts a token of that audience. Nil is a broker with no such audience, whose
 	// registration route accepts the listed audiences alone.
 	PodRegistrationTokens identity.PodVerifier
 	// Policy is the live agent-secret policy, which POST /v1/secrets/{name}/reread rereads one
@@ -417,9 +419,9 @@ const (
 // authenticate proves who r comes from, as route's authentication requires, or writes the
 // refusal. A bad or missing credential is a 401; a store that cannot answer is a 503 naming it,
 // never mistaken for a bad credential; and an identity token whose check reached no verdict,
-// because its issuer's key set could not be read, is no bad credential either: 503
-// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on the NATS
-// writer hold's routes. A route a ServiceAccount token authenticates — one a
+// because its issuer's discovery document or key set could not be read, is no bad credential
+// either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
+// the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
 // bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
@@ -1044,24 +1046,24 @@ func answerUnavailable(w http.ResponseWriter, code, op string) {
 	writeError(w, http.StatusServiceUnavailable, code, op+" failed: a dependency the broker needs is unavailable")
 }
 
-// refuseIssuerUnavailable answers a token check that reached no verdict because the key set of
-// the token's issuer could not be read (oidc.ErrIssuerUnavailable): 503 ISSUER_UNAVAILABLE, with
-// the ERROR line every 503 writes and Retry-After (noteIssuerUnavailable). It is no refusal of the
-// token, which may be sound: the caller sends it again once the wait has passed. op names the
-// check in that line.
+// refuseIssuerUnavailable answers a token check that reached no verdict because the discovery
+// document or the key set of the token's issuer could not be read (oidc.ErrIssuerUnavailable):
+// 503 ISSUER_UNAVAILABLE, with the ERROR line every 503 writes and Retry-After
+// (noteIssuerUnavailable). It is no refusal of the token, which may be sound: the caller sends it
+// again once the wait has passed. op names the check in that line.
 func refuseIssuerUnavailable(w http.ResponseWriter, op string, err error) {
 	noteIssuerUnavailable(w, op, err)
 	writeError(w, http.StatusServiceUnavailable, "ISSUER_UNAVAILABLE",
-		"the broker could not check the token, because its issuer's key set could not be read: send it again after Retry-After")
+		"the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After")
 }
 
 // noteIssuerUnavailable is the part of an answer to err, a token check that reached no verdict
-// because the issuer's key set could not be read, that every route writes before its own body
-// (refuseIssuerUnavailable's, the NATS writer hold's): the ERROR line of op (logUnavailable), and
-// Retry-After, the key set's FailureSpacing that err carries or oidc.DefaultKeysFailureSpacing
-// for one that carries none (oidc.RetryAfterOrDefault), in whole seconds rounded up and at
-// least 1 (ratelimit.RetryAfterSeconds). The set reads the issuer again no sooner than that, so a
-// caller asking sooner is answered the same failure.
+// because the issuer's discovery document or key set could not be read, that every route writes
+// before its own body (refuseIssuerUnavailable's, the NATS writer hold's): the ERROR line of op
+// (logUnavailable), and Retry-After, the key set's FailureSpacing that err carries or
+// oidc.DefaultKeysFailureSpacing for one that carries none (oidc.RetryAfterOrDefault), in whole
+// seconds rounded up and at least 1 (ratelimit.RetryAfterSeconds). The set reads the issuer again
+// no sooner than that, so a caller asking sooner is answered the same failure.
 func noteIssuerUnavailable(w http.ResponseWriter, op string, err error) {
 	logUnavailable(op, err)
 	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))

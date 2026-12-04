@@ -201,9 +201,9 @@ type PodClaims struct {
 	Subject, PodUID, Issuer string
 }
 
-// PodVerifier verifies the cluster's projected service-account tokens: Verify a pod's own token,
-// bound to its pod, for enrollment and renewal; VerifyAccount a service's token, bound to a pod or
-// to none, for its token login.
+// PodVerifier verifies projected service-account tokens, each against the issuer its iss names:
+// Verify a pod's own token, bound to its pod, for enrollment and renewal; VerifyAccount a
+// service's token, bound to a pod or to none, for its token login.
 type PodVerifier interface {
 	Verify(ctx context.Context, raw string) (PodClaims, error)
 	VerifyAccount(ctx context.Context, raw string) (AccountClaims, error)

@@ -32,8 +32,9 @@ type Boot struct {
 	// Pods verifies a pod's enrollment token and a service's login token at the pod provider's
 	// own audience; nil on a broker told about no cluster.
 	Pods identity.PodVerifier
-	// PodRegistration verifies a registration's pod token at BROKER_POD_REGISTRATION_AUDIENCE, on
-	// the cluster's key set; nil on a broker with no such audience.
+	// PodRegistration verifies a registration's pod token at BROKER_POD_REGISTRATION_AUDIENCE,
+	// against the issuer its iss names, on the key sets Pods reads; nil on a broker with no such
+	// audience.
 	PodRegistration identity.PodVerifier
 	// Issuers is the pod provider's issuers, BROKER_K8S_OIDC_ISSUER's in its order: what the
 	// enrollment service and the request machine read the issuer a credential or an enrollment

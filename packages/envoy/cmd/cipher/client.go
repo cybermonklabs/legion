@@ -132,10 +132,10 @@ func (c *client) route(path string) string { return c.baseURL.Raw() + path }
 // RetryAfter is the wait a 503's Retry-After names (serverwait.Read), read as at most
 // maxRetryAfter, and zero for every other answer and for a 503 that names none. The broker answers
 // 503 ISSUER_UNAVAILABLE, refusing nothing, when it could not check the token a call carries
-// because the key set of the token's issuer could not be read, and asks for the spacing of its
-// reads of that set: enroll --pod waits it out (podOutages), and renew waits at least it before its
-// next renewal (renewLoop). It is a span this client reads and prints itself, which no credential
-// the address carries can fill, so it is read whatever the address.
+// because the discovery document or the key set of the token's issuer could not be read, and asks
+// for the spacing of its reads of that set: enroll --pod waits it out (podOutages), and renew
+// waits at least it before its next renewal (renewLoop). It is a span this client reads and prints
+// itself, which no credential the address carries can fill, so it is read whatever the address.
 type apiError struct {
 	Status     int
 	Code       string
@@ -155,8 +155,8 @@ type apiError struct {
 const maxRetryAfter = time.Minute
 
 // issuerUnavailable is the code the broker answers 503 with when it could not check the token a
-// call carries because the key set of the token's issuer could not be read
-// (internal/cipher/api, refuseIssuerUnavailable).
+// call carries because the discovery document or the key set of the token's issuer could not be
+// read (internal/cipher/api, refuseIssuerUnavailable).
 const issuerUnavailable = "ISSUER_UNAVAILABLE"
 
 // Error is the broker's message and code, and the answer id to quote when it named one; where
