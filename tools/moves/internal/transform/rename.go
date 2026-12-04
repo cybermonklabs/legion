@@ -302,7 +302,8 @@ func newPath(moved map[string]string, p string) string {
 // source of m, where a second application of m would move it again. It names the first such path
 // by new place, then old path, and the first source in m's order that the new place is at or
 // under, so one tree always names the same path. It fires on the map's own apply, whose author
-// can still split the map, and on a carry, where a branch added the path under a merged map.
+// can still split the map, and on a carry, where a branch added the path under a merged map or
+// the merge base holds a path the target branch deleted before the map merged.
 func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
 	var old, place, source string
 	for o, p := range moved {
@@ -321,8 +322,8 @@ func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error 
 		Subject: refuse.Path(place),
 		Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
 			m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
-		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and run legion-carry again",
-			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source)),
+		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and run legion-carry again; if %s is already gone on the target branch, first merge into your branch the target branch's commit just before map %s, then run legion-carry again",
+			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), refuse.Path(old), m.ID),
 	}
 }
 
