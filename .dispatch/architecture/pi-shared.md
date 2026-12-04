@@ -22,4 +22,7 @@ An adapter that reads a journal separately can supply a position or correct an e
 The same ring replaces a conversation when a host changes its selected history without changing the session ID.
 It keeps the latest clearing frame in replay so late frames cannot restore abandoned rows.
 
+`src/startup-turn.ts` defines the journal tag for an operator-launched controller start.
+That tag is not a Dispatch message ID.
+
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.

@@ -830,7 +830,7 @@ export interface PiApi {
   readonly sendUserInput?: (
     text: string,
     options?: {
-      readonly deliverAs?: "aside";
+      readonly deliverAs?: "aside" | "followUp";
       readonly tag?: string;
       /** `"outside"` when the text is a person's own turn the extension relays, a bridge's typed
        *  Send: the host hands it on to the prompt, skill or built-in the input runs, and a prompt

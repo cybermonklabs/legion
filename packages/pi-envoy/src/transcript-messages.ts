@@ -1,11 +1,13 @@
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
 export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
-export type UserTurnOrigin = "legion-daemon" | "interactive" | "dispatch" | "rpc" | "ordinary";
+export type LegionTurnOrigin = "legion-controller" | "legion-daemon";
+export type UserTurnOrigin = LegionTurnOrigin | "interactive" | "dispatch" | "rpc" | "ordinary";
 
 export interface UserTurnOriginRecord {
   readonly message_entry_id: string;
@@ -127,6 +129,10 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   );
 }
 
+export function isControllerStartTurn(turn: NativeUserTurn): boolean {
+  return turn.role === "user" && turn.tag === CONTROLLER_START_TAG;
+}
+
 export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
   const entry = fields(raw);
   if (entry?.type === "message" && nativeUserTurn(entry.message)) return entry.message;
@@ -224,6 +230,10 @@ export class UserTurnOrigins {
       this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
     if (observed !== undefined) observed.bound = true;
     const existing = this.#written.get(id);
+    // The controller tag is already durable; it needs no second journal record.
+    if (!dispatch && existing !== "dispatch" && isControllerStartTurn(message)) {
+      return "legion-controller";
+    }
     if (existing !== undefined) return dispatch ? "dispatch" : existing;
     const newTerminalTurn =
       this.#historicalTerminalTurns !== undefined && !this.#historicalTerminalTurns.has(id);
@@ -235,12 +245,16 @@ export class UserTurnOrigins {
   }
 }
 
-function daemonTurn(entry: unknown, message: NativeUserTurn): AgentStreamEvent | undefined {
+function legionTurn(
+  entry: unknown,
+  message: NativeUserTurn,
+  origin: LegionTurnOrigin
+): AgentStreamEvent | undefined {
   const id = transcriptEntryId(entry);
   if (id === undefined) return undefined;
   return {
     id: `omp:${id}`,
-    origin: "Legion daemon",
+    origin: origin === "legion-controller" ? "Legion controller" : "Legion daemon",
     role: "event",
     timestamp: message.timestamp,
     get content(): ConversationContent {
@@ -252,6 +266,9 @@ function daemonTurn(entry: unknown, message: NativeUserTurn): AgentStreamEvent |
 function customEventOrigin(message: Record<string, unknown>): string | undefined {
   if (isDisplayedEnvoyCard(message)) return undefined;
   switch (message.customType) {
+    case "instruction-section-notice":
+      // The host copies changed sections of its base system prompt into this notice.
+      return undefined;
     case "async-result":
       return "Oh My Pi background result";
     case "legion-workspace-recreated":
@@ -500,17 +517,21 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
 }
 
 /** Project one journal record, sharing the ordinary message keys with live notifications. */
-export function transcriptMessage(raw: unknown, daemon = false): unknown {
+export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
   if (ordinaryStreamMessage(message)) {
-    return daemon && nativeUserTurn(message) ? daemonTurn(entry, message) : message;
+    return legionOrigin !== undefined && nativeUserTurn(message)
+      ? legionTurn(entry, message, legionOrigin)
+      : message;
   }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
     const typed = typedSkillMessage(entry, custom);
-    if (typed !== undefined) return daemon ? daemonTurn(entry, typed) : typed;
+    if (typed !== undefined) {
+      return legionOrigin === undefined ? typed : legionTurn(entry, typed, legionOrigin);
+    }
   }
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
@@ -537,7 +558,7 @@ export function transcriptMessage(raw: unknown, daemon = false): unknown {
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
-  isDaemon?: (entry: unknown) => boolean
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
 ): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
   const messages: unknown[] = [];
   let hasDispatchFirst = false;
@@ -552,7 +573,7 @@ export function transcriptMessages(
     break;
   }
   for (const entry of live) {
-    const message = transcriptMessage(entry, isDaemon?.(entry));
+    const message = transcriptMessage(entry, legionOriginOf?.(entry));
     if (message !== undefined) messages.push(message);
   }
   return { hasDispatchFirst, messages };

@@ -209,6 +209,7 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   type SessionIdentityContext,
   subagentSessionCheck,
@@ -268,7 +269,9 @@ import { gatedLogger } from "../src/stop-gates";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   DISPATCH_FIRST_ENTRY,
+  isControllerStartTurn,
   journalUserTurn,
+  type LegionTurnOrigin,
   type NativeUserTurn,
   nativeUserTurn,
   ordinaryStreamMessage,
@@ -1739,7 +1742,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         { deliverAs: "steer", triggerTurn: false }
       );
     },
-    matchTurn: (message) => matchInjectedUserTurn(sessionID, message),
+    matchTurn: (message) => matchStreamTurn(sessionID, message, false),
     turnWithdrawn: (turnSessionID, messageID) => {
       dropInjectedUserTurn(turnSessionID, messageID);
       typedPictures.withdraw(messageID);
@@ -3185,16 +3188,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       : legionRoleClaimBridge().managedSessions.has(session) ||
         readBranch().some(isLegionManagedEntry);
 
-  // The pinned RPC host tags a Dispatch Send. Never offer an untagged daemon prompt to
-  // the legacy text matcher, even if the two inputs contain the same words.
-  const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) =>
-    daemonRpc && nativeUserTurn(message) && messageTag(message) === undefined
-      ? undefined
-      : matchInjectedUserTurn(session, message);
+  // Neither an untagged daemon RPC prompt nor a tagged controller start may use the legacy
+  // text matcher, even if a pending Send contains the same words.
+  const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
+    const tag = messageTag(message);
+    if (tag === CONTROLLER_START_TAG) return undefined;
+    if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
+    return matchInjectedUserTurn(session, message);
+  };
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
     const tag = messageTag(message);
-    return tag !== undefined && handled.has(tag) ? tag : undefined;
+    return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
   };
 
   const writeUserTurnOrigin = (
@@ -3213,7 +3218,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  const isDaemonTurn = (
+  const legionTurnOrigin = (
     stream: AgentStreamPublisher,
     context: SessionContext,
     session: string,
@@ -3221,11 +3226,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     turn: NativeUserTurn,
     managed: boolean,
     dispatch: boolean
-  ): boolean => {
+  ): LegionTurnOrigin | undefined => {
     const origin = agentStreamUserOrigins
       .get(stream)
       ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
-    return origin === "legion-daemon" || (origin === undefined && managed);
+    if (origin === "legion-controller" || origin === "legion-daemon") return origin;
+    return origin === undefined && managed ? "legion-daemon" : undefined;
   };
 
   const projectStreamBranch = (
@@ -3239,17 +3245,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const managed = managedStreamSession(session, () => branch);
     const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
       const turn = journalUserTurn(entry);
-      return (
-        turn !== undefined &&
-        isDaemonTurn(
-          stream,
-          context,
-          session,
-          entry,
-          turn,
-          managed,
-          dispatchIdOf(turn) !== undefined
-        )
+      if (turn === undefined) return undefined;
+      return legionTurnOrigin(
+        stream,
+        context,
+        session,
+        entry,
+        turn,
+        managed,
+        dispatchIdOf(turn) !== undefined
       );
     });
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
@@ -3327,7 +3331,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       const dispatchIdOf = (message: unknown) => {
         const live = replace ? undefined : matchStreamTurn(session, message, daemonRpc);
-        if (live !== undefined || messageTag(message) === undefined) return live;
+        const tag = messageTag(message);
+        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
       };
@@ -3351,10 +3356,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const entry = branch[index];
           const turn = journalUserTurn(entry);
           const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
-          const daemon =
-            turn !== undefined &&
-            isDaemonTurn(stream, context, session, entry, turn, managed, dispatch !== undefined);
-          const message = transcriptMessage(entry, daemon);
+          const origin =
+            turn === undefined
+              ? undefined
+              : legionTurnOrigin(
+                  stream,
+                  context,
+                  session,
+                  entry,
+                  turn,
+                  managed,
+                  dispatch !== undefined
+                );
+          const message = transcriptMessage(entry, origin);
           if (message === undefined) continue;
           stream.record(
             subject,
@@ -3742,19 +3756,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "role" in message &&
         message.role === "custom"
       ) {
-        matchInjectedUserTurn(host, message);
+        matchStreamTurn(host, message, false);
       }
       return false;
     }
     const stream = agentStreamOf(host);
+    const controllerStart = userTurn !== undefined && isControllerStartTurn(userTurn);
     const daemonRpc =
       userTurn !== undefined &&
+      !controllerStart &&
       context.mode === "rpc" &&
       managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
       if (dispatch !== undefined) origin = "dispatch";
+      else if (controllerStart) origin = "legion-controller";
       else if (daemonRpc) origin = "legion-daemon";
       else if (context.mode === "tui") origin = "interactive";
       else if (context.mode === "rpc") origin = "rpc";
@@ -3764,8 +3781,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // The host can add context after the context hook and before its first response snapshot.
     recordStreamBranchEvents(host, context);
-    // Daemon turns and typed skills have journal entry ids, not notification timestamp keys.
-    if (ordinary && (!daemonRpc || dispatch !== undefined)) {
+    // Legion turns and typed skills have journal entry ids, not notification timestamp keys.
+    if (ordinary && (dispatch !== undefined || (!controllerStart && !daemonRpc))) {
       stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
     }
     return true;

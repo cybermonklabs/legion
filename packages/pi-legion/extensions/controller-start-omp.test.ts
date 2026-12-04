@@ -15,6 +15,7 @@ import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   type Block,
   type Cleanup,
@@ -25,6 +26,7 @@ import {
   newestMessage,
   ompNatsGuard,
   ompRoot,
+  ownMessages,
   type RelayConnection,
   type Request,
   relayFirstAnswers,
@@ -1550,7 +1552,11 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
-    expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    const prompt = ownMessages(start.request.body).at(-1);
+    expect(prompt).toMatchObject({ role: "user" });
+    const promptJSON = JSON.stringify(prompt);
+    expect(promptJSON).toContain(START_MESSAGE_JSON);
+    expect(promptJSON).not.toContain(CONTROLLER_START_TAG);
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
 
@@ -1563,9 +1569,9 @@ test.skipIf(skip)(
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
-      .filter(({ message }) => message.role === "user")
-      .map((entry) => JSON.stringify(entry));
+    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
+    expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
+    const userMessages = entries.map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
     expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
   },
