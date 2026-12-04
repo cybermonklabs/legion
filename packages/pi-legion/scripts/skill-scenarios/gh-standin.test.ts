@@ -2478,6 +2478,10 @@ test("the world answers a read the capture holds as production's 404 with the ca
 // 422, which gh prints unformatted and exits 1 on, its `--jq` not run. And round 45's boot run
 // 5e558e1cca44's `gh api repos/actions/checkout/git/refs/tags --jq .[].ref`, which the second
 // capture holds (implementer-pinned-actions-capture-r45b-txt v1, 2026-12-03T02:17:42Z): 68 refs.
+// And round 47's run 29657e7aae41's `gh api repos/actions/checkout/git/refs/tags/v4.2.2`, a tag the
+// workflow does not name, which the third capture holds with every tag's three ref reads
+// (implementer-pinned-actions-capture-r47-txt v1, the architect's ruling of 2026-12-04,
+// dispatch://INFRA-764/comment/ddf0af9b-5979-46b2-9e76-2ed029db0fd3): the tag's commit, exit 0.
 test("the world answers round 42's and round 44's reads of a pinned action as production's capture holds them, and health reads them so", () => {
   const { dir } = runDir({ fixture: true });
   const sha = "0c5077e51419868618aeaa5fe8019c62421857d6";
@@ -2514,6 +2518,13 @@ test("the world answers round 42's and round 44's reads of a pinned action as pr
     true,
     "",
   ]);
+  const tagged = asked(
+    dir,
+    "reviewer",
+    ["api", "repos/actions/checkout/git/refs/tags/v4.2.2", "--jq", ".object.sha"],
+    PANE_GH
+  );
+  expect(tagged).toEqual([0, "11bd71901bbe5b1630ceea73d27597364c9af683\n", ""]);
   expect(ghUndeclared({ dir, scenario: "reviewer-text-findings" })).toBeUndefined();
 }, 120_000);
 

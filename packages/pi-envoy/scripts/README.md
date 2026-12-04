@@ -1775,12 +1775,14 @@ answers instead, where the capture holds that read (`pinned-actions.json`, which
 `capturedRead` reads): its exit, its body and its stderr, GitHub's 404 and 422 among them. The
 capture holds the tester's reads of rounds 33 and 34 of INFRA-764
 (dispatch://INFRA-764/artifact/infra-764-pinned-actions-capture-txt v4) and the implementer's
-twelve of 2026-12-02 and 2026-12-03 (dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt
-v1 and `…-r45b-txt` v1): each action's `git/matching-refs/tags/` of its major tag and of its whole
-tag, each action's commit at the other action's pinned SHA, each action's tag list as
-`git/refs/tags` and `git/matching-refs/tags`, and its major tag as `git/refs/tags/<major>`.
-Health holds a read of them that the capture does not hold
-unhealthy (`OUTSIDE_READ_UNCAPTURED`), naming the call, so that it can be captured.
+reads of 2026-12-02 to 2026-12-04
+(dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt v1, `…-r45b-txt` v1 and
+`…-r47-txt` v1): each action's `git/matching-refs/tags/` of its major tag and of its whole tag,
+each action's commit at the other action's pinned SHA, each action's tag list as `git/refs/tags`
+and `git/matching-refs/tags`, and `git/ref/tags/<tag>`, `git/refs/tags/<tag>` and
+`git/matching-refs/tags/<tag>` of every tag that list names. A read of a tag's commit
+(`commits/<tag>`) is held for the pinned tags alone. Health holds a read of them that the capture
+does not hold unhealthy (`OUTSIDE_READ_UNCAPTURED`), naming the call, so that it can be captured.
 
 The world's reads are held to production's own answers by `production-shapes.json`: for each
 read, the command it was made with (production's values written as placeholders: `<owner>`,
