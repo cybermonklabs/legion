@@ -42,15 +42,15 @@ var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/
 // of a projected column, an unreadable set list and assignment, an anchor's artifact_id key, a
 // write in a literal, a write whose table is built at run time unnamed, named and held, named with
 // other sets, and stale, a format's verb that names the table through an explicit index and one
-// after a verb whose width a star takes, a format's verb whose index fmt refuses, which names no
-// table, and a writer of comments unlisted and stale), and its allowed forms (a write a store
-// write covers, directly, through a call and through a literal, an update of no projected column
-// or of an anchor key its tuple does not state, a read, prose after a write's head, and a named
-// runtime site that reaches no projected table). The plant, a purge of a comments row in a test
-// helper, is reported twice by the test package that imports it, at the helper's line; the same
-// shape in that test's own _test.go file is not. refs' queueStamp, which CoveredAbove names, is
-// reported by no root: the test package of refs takes it as covered, and the main package sees
-// api's answerCommentDelivery cover it.
+// after a verb whose width a star takes, a format's verb whose index fmt refuses and one past the
+// last argument, which name no table, and a writer of comments unlisted and stale), and its allowed
+// forms (a write a store write covers, directly, through a call and through a literal, an update of
+// no projected column or of an anchor key its tuple does not state, a read, prose after a write's
+// head, and a named runtime site that reaches no projected table). The plant, a purge of a comments
+// row in a test helper, is reported twice by the test package that imports it, at the helper's
+// line; the same shape in that test's own _test.go file is not. refs' queueStamp, which
+// CoveredAbove names, is reported by no root: the test package of refs takes it as covered, and the
+// main package sees api's answerCommentDelivery cover it.
 func TestEveryHeldWriteIsCoveredByAStoreWrite(t *testing.T) {
 	t.Parallel()
 	helper := "internal/tested [internal/tested.test]: internal/helper/helper.go:7: projectionwrites: "

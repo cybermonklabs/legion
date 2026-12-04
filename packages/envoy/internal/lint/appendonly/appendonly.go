@@ -567,6 +567,9 @@ func (e evaluation) formatted(call *ast.CallExpr, at int) []built {
 	for _, format := range e.value(call.Args[at]) {
 		made := []built{nil}
 		var reading sqltext.Printf
+		if !call.Ellipsis.IsValid() {
+			reading = sqltext.NewPrintf(len(arguments))
+		}
 		for _, piece := range format {
 			from := 0
 			for i := 0; i < len(piece.text); i++ {

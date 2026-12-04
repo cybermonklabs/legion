@@ -28,6 +28,7 @@ func run(kind string) {
 func formats() error {
 	_ = fmt.Sprintf("delete from %q", tuples)                             // want `^appendonly: delete from "graph_tuples": `
 	_ = fmt.Sprintf("%[2]s %[1]s where kind = $1", tuples, "delete from") // want `^appendonly: delete from graph_tuples: `
+	_ = fmt.Sprintf("/* %[9]s */ delete from %s where kind = $1", tuples) // want `^appendonly: delete from graph_tuples: `
 	_ = fmt.Sprintf("delete from %d", 3)                                  // allowed: a number names no table
 	_ = "delete from " + string(tuples)                                   // want `^appendonly: delete from graph_tuples: `
 	return fmt.Errorf("truncate %v", schemaTable())                       // allowed: a call's result the analyzer cannot see
