@@ -165,6 +165,9 @@ import (
 //     SpliceSum(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) ([32]byte, bool, string):
 //     sha256.Sum256 of the markdown AgentSplice answers for that change, with AgentSplice's ok
 //     and cause.
+//     FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error):
+//     P3's quote locator for a caller that tries another locator after a miss - FindQuote's
+//     range, and a miss that names no nearest block and reads no whole document.
 //     The sparse document of section 6, which the base cannot build at all (it has no stand-in),
 //     so every one of these is head only. SparseStandIn(index, size int) *Node: the block a sparse
 //     document stands in for the live document's top-level block index, size ProseMirror positions

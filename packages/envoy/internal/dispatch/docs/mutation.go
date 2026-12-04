@@ -136,7 +136,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	if err := s.releasedSinceReadPoint(write, doc); err != nil {
+	// Where the room has committed since the write's read point, the operation runs on the
+	// write's stored state rather than on the room (operationDocument).
+	if doc, err = s.operationDocument(ctx, write, doc); err != nil {
 		return liveOperation{}, err
 	}
 	// Each operation starts holding no result of its own: what the batch of the operation
@@ -374,7 +376,7 @@ func (s *Service) applyLiveBatch(ctx context.Context, artifactID string, actor m
 // start from - the operation reads none for it - and answers the sparse document the batch
 // started from, the document it left, and the anchor-mark sums of the two, read by the token
 // passes rather than by a walk of trees whose untouched blocks hold no mark (anchorWatch).
-type liveBatch func(txn *crdt.Transaction) (before, after pmdoc.ValidDocument, anchors anchorWatch, err error)
+type liveBatch func(txn *crdt.Transaction) (before, after pmdoc.ValidDocument, anchors anchorWatch, touched operationTouch, err error)
 
 // liveMutation is what one live operation writes. It runs inside that operation's one
 // speculation (speculateOperation), so it takes the speculation's transaction in place of a
@@ -428,13 +430,17 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// the document it left and the anchor sums its token passes read (liveBatch), so the two
 	// reads below are never made for it.
 	var anchors anchorWatch
+	// touched is what the operation did to the document's own blocks, which the guard of a write
+	// running on its stored state weighs against the room's commits since its read point
+	// (refuseStoredStateConflict).
+	var touched operationTouch
 	mutateErr := op.change(s, func(txn *crdt.Transaction) error {
 		if batch != nil {
-			start, left, watch, err := batch(txn)
+			start, left, watch, wrote, err := batch(txn)
 			if err != nil {
 				return err
 			}
-			before, tree, anchors = start, left, watch
+			before, tree, anchors, touched = start, left, watch, wrote
 			return nil
 		}
 		before, startErr = s.readOperationTree(txn)
@@ -455,6 +461,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		tree = left
 		return nil
 	})
+	// A later operation of a write that runs on its stored state is released where a commit
+	// since the read point changed a block it touched, or changed the document's own blocks
+	// where this operation changes them too: the base's rebuilt fork releases it there, and
+	// nothing of the write commits.
+	if mutateErr == nil && write.storedState != nil {
+		if batch == nil {
+			touched = touchedTopLevel(before.Node(), tree.Node())
+		}
+		if err := s.refuseStoredStateConflict(write, touched.ids, touched.children); err != nil {
+			return err
+		}
+	}
 	// The rendering of the document the operation started from is taken only when something
 	// needs it: a failure to classify, or the content comparison of a write that changed the
 	// document. It is often known without rendering anything - the rendering the operation
@@ -2201,7 +2219,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	err = s.applyLiveBatch(ctx, artifactID, actor, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, error) {
+	err = s.applyLiveBatch(ctx, artifactID, actor, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
 		return s.runEditBatch(ctx, artifactID, txn, ops, precondition, snapshots, nil, &outcome)
 	})
 	if err != nil {
@@ -2231,7 +2249,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 // (dispatch://INFRA-7453, section 6).
 func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt.Transaction, ops []model.EditOp,
 	precondition *model.EditPrecondition, snapshots []tableAnchorSnapshot, validate operationValidator,
-	outcome *EditOutcome) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, error) {
+	outcome *EditOutcome) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
 	none := pmdoc.ValidDocument{}
 	fragment := txn.GetXmlFragment(fragmentName)
 	// The clock the write has reached, read inside the speculation before it writes: the line
@@ -2239,7 +2257,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	since := txn.StateVector()[authoredClient(ctx, artifactID)]
 	sparse, err := s.newSparseBatch(txn, fragment, heldLayout(joinedLiveWrite(ctx, artifactID)))
 	if err != nil {
-		return none, none, anchorWatch{}, err
+		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	start := sparseBatchTree(sparse)
 	// The token of the live document and, in the same pass, the anchor marks its text carries,
@@ -2247,16 +2265,16 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	beforeMarks, beforeSum := anchorMarkSum()
 	before, err := sparse.tokenWithMarks(beforeMarks)
 	if err != nil {
-		return none, none, anchorWatch{}, err
+		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	if precondition != nil {
 		if before, err = sparse.checkPrecondition(before, *precondition); err != nil {
-			return none, none, anchorWatch{}, adviseRemovedPreconditionBlock(start, ops, err)
+			return none, none, anchorWatch{}, operationTouch{}, adviseRemovedPreconditionBlock(start, ops, err)
 		}
 	}
 	if len(snapshots) > 0 {
 		if err := verifyTableAnchors(start, ops, snapshots, before); err != nil {
-			return none, none, anchorWatch{}, err
+			return none, none, anchorWatch{}, operationTouch{}, err
 		}
 	}
 	// Block addressing (delete/move by id, whole-text delete) needs every block identified; a
@@ -2264,20 +2282,20 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	// persist through the update below.
 	stamped, repaired, err := stampSparseAskBlockIDs(sparse)
 	if err != nil {
-		return none, none, anchorWatch{}, err
+		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	batch, err := applyBatch(start, ops, validate, before)
 	if err != nil {
-		return none, none, anchorWatch{}, err
+		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	if precondition != nil {
 		if err := requirePreconditionCoverage(start, ops, *precondition, before); err != nil {
-			return none, none, anchorWatch{}, err
+			return none, none, anchorWatch{}, operationTouch{}, err
 		}
 	}
-	verdict, written, anchors, err := s.finishBatch(ctx, artifactID, sparse, batch, len(ops), repaired, since, stamped, beforeSum())
+	verdict, written, anchors, touched, err := s.finishBatch(ctx, artifactID, sparse, batch, len(ops), repaired, since, stamped, beforeSum())
 	if err != nil {
-		return none, none, anchorWatch{}, err
+		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	*outcome = verdict
 	// The document the batch started from is the sparse one, whose stand-ins the blocks it read
@@ -2285,9 +2303,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	// off it (applyLiveOperation).
 	startValid, err := pmdoc.ValidateDocument(sparse.doc, "the sparse document")
 	if err != nil {
-		return none, none, anchorWatch{}, documentSchemaError(err)
+		return none, none, anchorWatch{}, operationTouch{}, documentSchemaError(err)
 	}
-	return startValid, written, anchors, nil
+	return startValid, written, anchors, touched, nil
 }
 
 // heldLayout is the layout of the rendering write holds of the document its next batch starts
@@ -2342,9 +2360,9 @@ func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, error) {
 // one; a declined splice reads every block the batch did not read and renders the document
 // whole, counted with the decline's cause.
 func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sparseBatch, batch editBatch, ops int,
-	repaired bool, since uint64, stamped []stampedAsk, beforeSum int) (EditOutcome, pmdoc.ValidDocument, anchorWatch, error) {
-	refuse := func(err error) (EditOutcome, pmdoc.ValidDocument, anchorWatch, error) {
-		return EditOutcome{}, pmdoc.ValidDocument{}, anchorWatch{}, err
+	repaired bool, since uint64, stamped []stampedAsk, beforeSum int) (EditOutcome, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
+	refuse := func(err error) (EditOutcome, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
+		return EditOutcome{}, pmdoc.ValidDocument{}, anchorWatch{}, operationTouch{}, err
 	}
 	next := batch.tree
 	if _, err := pmdoc.EnsureBlockIDsSparse(next, sparse.census); err != nil {
@@ -2363,7 +2381,8 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 		return refuse(err)
 	}
 	runs, _ := sparse.runs(next)
-	if err := recordInsertedText(ctx, artifactID, "", sparse.fragment, since, touchedBlockIDs(next, runs), batch.writes, func() error {
+	touched := sparse.touchedBlocks(next, runs)
+	if err := recordInsertedText(ctx, artifactID, "", sparse.fragment, since, touched.ids, batch.writes, func() error {
 		if err := pmdoc.UpdateDocumentBlocks(sparse.txn, sparse.fragment, valid, runs); err != nil {
 			return err
 		}
@@ -2409,8 +2428,23 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 		// A declined splice renders the document whole, which needs every block of it: the
 		// blocks the batch never read are read here, once, and the trees it left hold them from
 		// then on, since every tree of the batch shares its stand-ins.
+		//
+		// That render is made here and once: its markdown and offsets are the bytes the
+		// read-back names its blocks from, and its layout and markdown are the rendering the
+		// operation leaves, which takes it rather than rendering the document again
+		// (operationRendering). A write with no rendering of its own renders nothing here: it
+		// holds no batch result to take, and the operation renders what it left.
 		if err := sparse.fillAll(); err != nil {
 			return refuse(err)
+		}
+		if write != nil {
+			done := wholeRenderAt("writtenRendering", result.cause)
+			markdown, offsets, layout, renderErr := writtenRendering(nil, write.forkRead.warm(), written)
+			done()
+			if renderErr != nil {
+				return refuse(renderErr)
+			}
+			result.rendered = &renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}
 		}
 	}
 	// A batch that left the document as it was wrote nothing to read back, so it pays for no
@@ -2425,8 +2459,9 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 		// (renderWholeForTest, section 4's control).
 		s.renderWholeForTest("read-back", written)
 		if result.rendered != nil {
-			// The read-back names its blocks from the bytes and offsets the splice wrote, so
-			// the edit renders the document nowhere (the plan's section 6, the read-back row).
+			// The read-back names its blocks from the bytes and offsets the splice wrote, or
+			// from the one whole render a declined splice made above, so the edit renders the
+			// document once at most (the plan's section 6, the read-back row).
 			outcome.Written, err = batch.readBackOf(written, result.rendered.markdown, result.rendered.offsets)
 		} else {
 			done := wholeRenderAt("read-back", result.cause)
@@ -2437,7 +2472,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 			return refuse(err)
 		}
 	}
-	return outcome, written, anchors, nil
+	return outcome, written, anchors, touched, nil
 }
 
 // applyOpsUnconditional preserves the precondition-free edit path's existing validation and
@@ -2455,7 +2490,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	var outcome EditOutcome
-	err := s.applyLiveBatch(ctx, artifactID, actor, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, error) {
+	err := s.applyLiveBatch(ctx, artifactID, actor, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
 		return s.runEditBatch(ctx, artifactID, txn, ops, nil, nil, func(tree *batchTree, op model.EditOp) error {
 			return s.validateTableEditAnchors(ctx, artifactID, tree, op)
 		}, &outcome)
@@ -3192,7 +3227,12 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// person (MoveApprovalAsk). A move over versions written while the issue was closed names
 		// the editor a closed issue's settlement kept, where this version names SettlementActor only
 		// because it adds none of that editor's text (versionWrite.keptEditor).
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
+
+		// The move's keep-turn rule and the carry both weigh this version against a stored one,
+		// and both read the blocks the edit never read through one reader, so a block the two
+		// weigh is read once (Service.carryBlockReader).
+		read := s.carryBlockReader(ctx, artifactID, tree)
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, rendered, read, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		// A human's approval carries to the version this writes by carryApproval's rules: his
@@ -3201,7 +3241,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// that text with the questions the close withdrew and the reopen opened again. It runs
 		// after the move, so an open request already names this version when the carry answers
 		// it in his name.
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, eventSink(ctx)); err != nil {
+		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, read, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

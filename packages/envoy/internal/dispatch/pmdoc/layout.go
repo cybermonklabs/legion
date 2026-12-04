@@ -40,6 +40,12 @@ type Layout struct {
 	// against (Layout.FootnoteLabels), kept in place of a read of every block that holds a
 	// definition. A document whose blocks define none holds none.
 	labels []blockLabels
+	// footnotes is what the readers of l's blocks take the document's footnote labels as: the
+	// set a render of one of them escapes against and the keys a parse of one of them reads its
+	// calls against, both a function of labels alone and both made once for the document
+	// (layoutFootnotes), by the render or the splice that recorded the layout, so an edit of a
+	// document defining thousands of labels builds neither again (INFRA-7453's plan, P4).
+	footnotes layoutFootnotes
 	// charges is, for each top-level block whose tables' spans charged the budget, the cells it
 	// charged, in document order: a splice gives a block it renders again the budget its old
 	// charge held, and the document's spanCells is the sum of them. A document with no spanned
@@ -189,7 +195,7 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 			l.flags[index] |= blockVerbatimText
 		}
 	}
-	l.measure(written, r.b.Bytes())
+	l.measure(written, r.b.Bytes(), r.footnoteLabels)
 }
 
 // Since is the schema version the document l was recorded with needs, DocumentSince of its whole
@@ -612,21 +618,32 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if cause != "" {
 		return &splicedRendering{cause: cause}, nil
 	}
+	// The new document defines the labels the old one defines, in the same order, where the
+	// change leaves every definition alone (spliceChange.labelsKept), so the set every block it
+	// renders escapes against and the keys every block it measures reads its calls against are
+	// the ones the layout holds, built once for the document (P4). A change that touches a
+	// definition reads the new labels' own.
+	footnotes := l.footnotes
+	switch {
+	case !change.labelsKept:
+		footnotes = footnotesOf(change.labels)
+	case !footnotes.made:
+		footnotes = footnotesOf(l.FootnoteLabels())
+	}
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
+	next.footnotes = footnotes
 	s := &splicer{
-		l:        l,
-		markdown: markdown,
-		offsets:  offsets,
-		read:     read,
-		r:        &renderer{footnoteLabels: footnoteLabelsOf(change.labels), spanBudget: maxSpanCells - l.spanCells},
-		next:     next,
-		touched:  change.touched,
-		moved:    change.moved,
-		agent:    agent,
-		// The new document's labels, which every block the splice measures reads its calls
-		// against (labelKeys), as a whole render of that document reads them.
-		labels: change.labels,
+		l:         l,
+		markdown:  markdown,
+		offsets:   offsets,
+		read:      read,
+		r:         &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:      next,
+		touched:   change.touched,
+		moved:     change.moved,
+		agent:     agent,
+		footnotes: footnotes,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {
@@ -684,12 +701,19 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 }
 
 // spliceChange is what one pass over the runs reads of a change before a byte of the new document
-// is written (readChange): the new document's footnote labels, the blocks the splice renders and
-// the kept blocks whose place as the document's first the change changed.
+// is written (readChange): whether the change leaves the document's footnote labels as they
+// stand and, where it does not, the labels it leaves, the blocks the splice renders and the kept
+// blocks whose place as the document's first the change changed.
 type spliceChange struct {
-	labels  []string
-	touched []touchedBlock
-	moved   []movedFirstBlock
+	// labelsKept says the change renders no block that defines a footnote label and leaves no
+	// block that defined one, so the new document defines the labels the old one defines, in
+	// document order: the kept blocks are every block that defines one and they keep their
+	// order. The splice then takes the set and the keys the layout holds (Layout.footnotes) and
+	// labels is empty, so a change beside thousands of definitions lists none of them.
+	labelsKept bool
+	labels     []string
+	touched    []touchedBlock
+	moved      []movedFirstBlock
 }
 
 // movedFirstBlock is a kept block the change made the document's first or left no longer first:
@@ -700,19 +724,19 @@ type movedFirstBlock struct {
 	flags blockFlags
 }
 
-// readChange is what the splice must know of runs before it writes: the footnote labels the
-// document defines after the change, in document order, the blocks it changed and inserted, read
-// once each and kept for the render, the kept blocks whose place as the first the change changed,
-// and the cause of a decline the change takes before a byte of it is written. The labels are the
-// ones render reads from the document as written (definedFootnoteLabels over asWritten): a kept
+// readChange is what the splice must know of runs before it writes: whether the change leaves
+// the document's footnote labels as they stand and, where it does not, the labels the document
+// defines after it, in document order, the blocks it changed and inserted, read once each and
+// kept for the render, the kept blocks whose place as the first the change changed, and the
+// cause of a decline the change takes before a byte of it is written. The labels are the ones
+// render reads from the document as written (definedFootnoteLabels over asWritten): a kept
 // block's are the ones the layout keeps, so no block the change leaves alone is read for them
 // (P4), and a changed or inserted block's are read as it now stands. A label added or removed
 // declines (G4), as do a deleted block that charged span cells (G6), an old block other than the
 // first that the change makes first and that is a rule (G3), and a block that does not read (G8).
 func (l *Layout) readChange(runs []BlockRun, read func(index int) (*Node, error)) (spliceChange, string) {
-	before := l.FootnoteLabels()
-	var change spliceChange
-	old, index, at := 0, 0, 0
+	change := spliceChange{labelsKept: true}
+	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
@@ -723,10 +747,6 @@ func (l *Layout) readChange(runs []BlockRun, read func(index int) (*Node, error)
 						return spliceChange{}, cause
 					}
 					change.moved = append(change.moved, moved)
-				}
-				var labels []string
-				if labels, at = l.labelsFrom(at, old+block); len(labels) > 0 {
-					change.labels = append(change.labels, labels...)
 				}
 			}
 			old, index = old+run.Blocks, index+run.Blocks
@@ -739,10 +759,11 @@ func (l *Layout) readChange(runs []BlockRun, read func(index int) (*Node, error)
 				written := asWritten(node)
 				labels := FootnoteDefinitionLabels(written)
 				change.touched = append(change.touched, touchedBlock{node: node, written: written, labels: labels})
-				change.labels = append(change.labels, labels...)
+				change.labelsKept = change.labelsKept && len(labels) == 0
 				index++
 			}
 			if run.Edit == BlockChanged {
+				change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 				old += run.Blocks
 			}
 		case BlockDeleted:
@@ -751,13 +772,62 @@ func (l *Layout) readChange(runs []BlockRun, read func(index int) (*Node, error)
 					return spliceChange{}, causeSpansPastTheBudget
 				}
 			}
+			change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 			old += run.Blocks
 		}
 	}
-	if !sameLabels(before, change.labels) {
+	if change.labelsKept {
+		return change, ""
+	}
+	change.labels = l.spliceLabels(runs, change.touched)
+	if !sameLabels(l.FootnoteLabels(), change.labels) {
 		return spliceChange{}, causeLabelChanged
 	}
 	return change, ""
+}
+
+// definesLabels reports whether any of old blocks [from, to) holds a footnote definition, whose
+// labels the layout keeps for it (blockHoldsFootnoteDefinition, Layout.measure): the blocks the
+// change leaves behind, whose labels the new document keeps only where the change keeps them.
+func (l *Layout) definesLabels(from, to int) bool {
+	for _, flags := range l.flags[from:to] {
+		if flags&blockHoldsFootnoteDefinition != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// spliceLabels is the footnote labels the document defines after the change runs makes, in
+// document order: a kept block's as the layout keeps them, and a changed or inserted block's as
+// readChange read them off that block (touched, in document order). Only a change that renders
+// or leaves behind a definition is read for them (spliceChange.labelsKept).
+func (l *Layout) spliceLabels(runs []BlockRun, touched []touchedBlock) []string {
+	var labels []string
+	old, at, took := 0, 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			for block := range run.Blocks {
+				var kept []string
+				if kept, at = l.labelsFrom(at, old+block); len(kept) > 0 {
+					labels = append(labels, kept...)
+				}
+			}
+			old += run.Blocks
+		case BlockChanged, BlockInserted:
+			for range run.Blocks {
+				labels = append(labels, touched[took].labels...)
+				took++
+			}
+			if run.Edit == BlockChanged {
+				old += run.Blocks
+			}
+		case BlockDeleted:
+			old += run.Blocks
+		}
+	}
+	return labels
 }
 
 // labelsFrom is the footnote labels old block index defines, as the render that wrote it recorded
@@ -824,6 +894,43 @@ func footnoteLabelsOf(labels []string) footnoteLabelSet {
 	return set
 }
 
+// layoutFootnotes is a document's footnote labels as the readers of its blocks take them: the
+// set a render of one of them escapes against (footnoteLabelSet) and the keys a parse of one of
+// them reads its calls against (FootnoteLabelKeys), each built once for the document, where the
+// render or the splice that recorded the layout had the labels in hand. made says they were
+// built: a layout no render handed them to builds them on demand and keeps neither, since a
+// Layout is never modified once made.
+type layoutFootnotes struct {
+	set  footnoteLabelSet
+	keys FootnoteLabelKeys
+	made bool
+}
+
+// footnotesOf is the set and the keys of a document defining labels, in document order.
+func footnotesOf(labels []string) layoutFootnotes {
+	return layoutFootnotes{set: footnoteLabelsOf(labels), keys: KeyFootnoteLabels(labels), made: true}
+}
+
+// footnoteSet is the label set a render of one of l's blocks escapes against: the one the render
+// that recorded l wrote with (definedFootnoteLabels), kept there, and the labels l keeps read
+// into a set here for a layout that holds none.
+func (l *Layout) footnoteSet() footnoteLabelSet {
+	if l != nil && l.footnotes.made {
+		return l.footnotes.set
+	}
+	return footnoteLabelsOf(l.FootnoteLabels())
+}
+
+// footnoteKeys is the keys of the footnote labels l's document defines (KeyFootnoteLabels),
+// which a parse of one of its blocks reads that block's calls against: made once for the
+// document, so a write that reads several of its blocks keys the labels no second time.
+func (l *Layout) footnoteKeys() FootnoteLabelKeys {
+	if l != nil && l.footnotes.made {
+		return l.footnotes.keys
+	}
+	return KeyFootnoteLabels(l.FootnoteLabels())
+}
+
 // splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
 // taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
 // far, the list markers of the new blocks so far, and what one pass over the runs read of the
@@ -852,11 +959,15 @@ type splicer struct {
 	agent bool
 	// cause is why the splice declined, "" while it has not.
 	cause string
-	// labels is the new document's footnote labels, in document order, and keys is their keys,
-	// made at the first block the splice measures (labelKeys), keyed saying they are made.
-	labels []string
-	keys   FootnoteLabelKeys
-	keyed  bool
+	// footnotes is the new document's footnote labels as its readers take them, the set every
+	// block it renders escapes against and the keys every block it measures reads its calls
+	// against: the ones the old layout holds where the change leaves every definition alone
+	// (spliceChange.labelsKept), which is the same document's, and the new labels' own
+	// otherwise. The new layout takes them, so no later reader of it keys them again.
+	footnotes layoutFootnotes
+	// atLabels is how far the splice has read the old layout's labels while it carries its kept
+	// blocks (splicer.carry), which it carries in document order.
+	atLabels int
 	// scan is what the readers of the document's text carry into the next block the splice
 	// writes (blockCarry): the fence open where it begins and whether the document's front
 	// matter is still open there. The splice keeps what the layout recorded for the blocks it

@@ -273,10 +273,12 @@ func (s *Service) askBlockNodes(rendered renderedTree, write *liveWrite, wanted 
 // readTopLevelBlocks reads each top-level block of tops from the state write's operations left,
 // inside one speculation on the document they ran on with the write's own updates as priors,
 // which restores that document (pmdoc.ReadBlockInTransaction). The blocks are the caller's own:
-// the read copies what it reads.
+// the read copies what it reads. Several readers of a version's blocks go through it - the
+// version's ask strip (askBlockNodes) and the approval carry (Service.carryBlockReader) - so
+// its refusals name the read itself and no one of them.
 func (s *Service) readTopLevelBlocks(write *liveWrite, tree *pmdoc.Node, tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	if write == nil {
-		return nil, fmt.Errorf("the version's ask strip reads a block the transaction never read, and the transaction holds no write")
+		return nil, fmt.Errorf("a block read of the version reads a block the transaction never read, and the transaction holds no write")
 	}
 	doc, err := s.speculationDocument(write)
 	if err != nil {
@@ -288,7 +290,7 @@ func (s *Service) readTopLevelBlocks(write *liveWrite, tree *pmdoc.Node, tops ma
 		for top := range tops {
 			live, stands := tree.Children[top].LiveIndex()
 			if !stands || live < 0 || live >= len(children) {
-				return fmt.Errorf("%w: the version's ask strip stands top-level block %d for no live block", pmdoc.ErrStandIn, top)
+				return fmt.Errorf("%w: a block read of the version stands top-level block %d for no live block", pmdoc.ErrStandIn, top)
 			}
 			element, isElement := children[live].(*crdt.YXmlElement)
 			if !isElement {

@@ -10,10 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The derived read of a document's block index (dispatch://INFRA-7453, section 8). A pass over
@@ -155,6 +152,16 @@ func (i BlockIndex) droppedBlocks() ([]string, bool) {
 	return i.derived.deleted, true
 }
 
+// derivedIDs is the ids a derived read found this version changed, dropped or holds no node
+// for, and false for a whole read, which compared nothing: a pass over such a read places every
+// node of the version, as it writes every block's row (blockPlacements).
+func (i BlockIndex) derivedIDs() (map[string]struct{}, bool) {
+	if i.derived == nil {
+		return nil, false
+	}
+	return i.derived.blocks, true
+}
+
 // holdsRows reports whether the index holds a row of the document, which a derived read counts as
 // it streams and a whole read reads off the rows it holds.
 func (i BlockIndex) holdsRows() bool {
@@ -164,27 +171,23 @@ func (i BlockIndex) holdsRows() bool {
 	return i.derived.rows
 }
 
-// deriveBlocks streams the stored rows of the document in block-id order and compares each of the
-// version's blocks with the row the index holds for it, recording on the index the rows of the
-// blocks the pass must read and the ids the version no longer holds.
+// deriveBlocks streams the stored rows of the document, compares each of the version's blocks
+// with the row the index holds for it and records on the index the ids the pass must read and
+// the ids the version no longer holds. The stream reads of each row only what the comparison
+// reads - the block's id and its state - and in no order: each row finds its block of the
+// version through the permutation (blockPositionOf), so the database neither sorts the
+// document's rows nor joins them to anything, and the rows of the blocks the comparison found a
+// difference at are read whole afterwards, in one statement for those ids alone
+// (storedBlocksOf).
 func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) error {
 	order, nodes := blockIDOrder(blocks)
 	defer putBlockIDOrder(order)
 	i.derived.nodes = nodes
 	i.derived.rows = len(queued.blocks) > 0 || len(queued.dropped) > 0
 	var sums blockSummer
-	at := 0
-	// standing is the version's block the merge stands at: the first holder of the next id in
-	// byte order, the one uniqueBlocks keeps, and false once the merge has passed them all.
-	standing := func() (model.ArtifactBlock, bool) {
-		for at < len(order) && at > 0 && blocks[order[at-1]].ID == blocks[order[at]].ID {
-			at++
-		}
-		if at >= len(order) {
-			return model.ArtifactBlock{}, false
-		}
-		return blocks[order[at]], true
-	}
+	// The blocks of the version a stored row named, a bit a block: what is left are the blocks
+	// the index holds no row for, which the version writes afresh.
+	matched := make([]uint64, (len(blocks)+63)/64)
 	rows, err := q.Query(ctx, derivedBlocksQuery, artifactID)
 	if err != nil {
 		return fmt.Errorf("stream the blocks of %s: %w", artifactID, err)
@@ -194,25 +197,15 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, ma
 		raw := rows.RawValues()
 		id, state := raw[0], raw[1]
 		i.derived.rows = true
-		// The blocks of the version the stream has passed: the index holds no row for them.
-		for {
-			block, held := standing()
-			if !held || compareIDBytes(block.ID, id) >= 0 {
-				break
-			}
-			i.derived.blocks[block.ID] = struct{}{}
-			at++
-		}
-		block, held := standing()
-		version := held && compareIDBytes(block.ID, id) == 0
-		if version {
-			at++
+		position, held := blockPositionOf(blocks, order, id)
+		if held {
+			matched[position/64] |= 1 << (position % 64)
 		}
 		if _, dropped := queued.dropped[string(id)]; dropped {
 			// An earlier indexing of this transaction deleted the id, so the index no longer
 			// holds the row the stream reads. A version that holds the id again writes it afresh.
-			if version {
-				i.derived.blocks[block.ID] = struct{}{}
+			if held {
+				i.derived.blocks[blocks[position].ID] = struct{}{}
 			}
 			continue
 		}
@@ -220,53 +213,67 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, ma
 			// The row that indexing left stands for the stored one; deriveQueued compares it.
 			continue
 		}
-		if !version {
+		if !held {
 			i.derived.deleted = append(i.derived.deleted, string(id))
 			continue
 		}
-		if !sums.differs(markdown[block.From:block.To], state) {
-			continue
-		}
-		if err := i.deriveStoredRow(rows, block.ID); err != nil {
-			return err
+		block := blocks[position]
+		if sums.differs(markdown[block.From:block.To], state) {
+			i.derived.blocks[block.ID] = struct{}{}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("stream the blocks of %s: %w", artifactID, err)
 	}
 	rows.Close()
-	for {
-		block, held := standing()
-		if !held {
-			break
+	for at, position := range order {
+		if at > 0 && blocks[order[at-1]].ID == blocks[position].ID {
+			continue
 		}
-		i.derived.blocks[block.ID] = struct{}{}
-		at++
+		if matched[position/64]&(1<<(position%64)) == 0 {
+			i.derived.blocks[blocks[position].ID] = struct{}{}
+		}
+	}
+	if err := i.readDerivedRows(ctx, q, artifactID); err != nil {
+		return err
 	}
 	i.deriveQueued(markdown, blocks, order, queued, &sums)
 	return nil
 }
 
-// deriveStoredRow reads the row the stream stands at whole and records it as the row of a block
-// the pass must read: its sum, the time it was written and whether it names the block's node,
-// with the version its text last changed in where another renderer version stored that version or
-// none stamped it (pmdoc.OtherRenderer), which makes the block a respell candidate (PlanBlocks).
-// A derived read decodes a row only where the comparison found a difference.
-func (i *BlockIndex) deriveStoredRow(rows pgx.Rows, blockID string) error {
-	var id, state string
-	var held storedBlock
-	var changedVersion int
-	var stamp *int
-	if err := rows.Scan(&id, &state, &held.joined, &changedVersion, &stamp); err != nil {
-		return fmt.Errorf("scan the stored row of block %q: %w", blockID, err)
+// readDerivedRows reads the rows the index holds of the blocks the comparison named, and of no
+// others: each one's sum, the time it was written and whether it names the block's node, with the
+// version its text last changed in where another renderer version stored that version or none
+// stamped it (pmdoc.OtherRenderer), which makes the block a respell candidate (PlanBlocks). A
+// block the version writes afresh has no row and answers none.
+func (i *BlockIndex) readDerivedRows(ctx context.Context, q Queryer, artifactID string) error {
+	if len(i.derived.blocks) == 0 {
+		return nil
 	}
-	held.sum, held.named = blockRowState(state)
-	i.blocks[id] = held
-	i.derived.blocks[id] = struct{}{}
-	if pmdoc.OtherRenderer(stamp) {
-		i.respellable[id] = changedVersion
+	stored, respellable, err := storedBlocksOf(ctx, q, artifactID, slices.Sorted(maps.Keys(i.derived.blocks)))
+	if err != nil {
+		return err
 	}
+	maps.Copy(i.blocks, stored)
+	maps.Copy(i.respellable, respellable)
 	return nil
+}
+
+// blockPositionOf is the position among blocks of the first block holding the stored id, found
+// through the permutation of the version's blocks by id (blockIDOrder), which the merge reads
+// where the raw bytes of the row stand (compareIDBytes): a row of a block the version no longer
+// holds finds none.
+func blockPositionOf(blocks []model.ArtifactBlock, order []int32, id []byte) (int, bool) {
+	at, found := slices.BinarySearchFunc(order, id, func(position int32, id []byte) int {
+		return compareIDBytes(blocks[position].ID, id)
+	})
+	if !found {
+		return 0, false
+	}
+	for at > 0 && blocks[order[at-1]].ID == blocks[order[at]].ID {
+		at--
+	}
+	return int(order[at]), true
 }
 
 // deriveQueued compares the version's blocks with the rows an earlier indexing of this
@@ -311,30 +318,19 @@ func blockOfID(blocks []model.ArtifactBlock, order []int32, id string) (model.Ar
 	return blocks[order[at]], true
 }
 
-// derivedBlocksQuery is the statement the derived read streams: every row of the document in
-// block-id order, in the byte order Go compares ids in, which is what lets the merge walk the
-// rows and the version's blocks together (the column's default collation sorts `a` before `A`,
-// the reverse, migration 0049). The second column carries the two things the comparison reads of
-// a row - the sha256 of its text and whether it names the block's node - as one text, so the
-// merge reads them out of the raw bytes the connection holds and decodes nothing per row.
+// derivedBlocksQuery is the statement the derived read streams: the id and the state of every
+// row of the document, in whatever order the database reads them. The state carries the two
+// things the comparison reads of a row - the sha256 of its text and whether it names the block's
+// node - as one text, so the merge reads a row out of the raw bytes the connection holds and
+// decodes nothing per row, and it is all the stream reads: the rows of the blocks it finds a
+// difference at are read whole in a statement of their own (storedBlocksOf), so the database
+// joins nothing to the document's rows and sorts none of them.
 const derivedBlocksQuery = `
 	select b.block_id,
-	       b.text_sha256 || case when b.node_kind is not null and b.node_address is not null then '1' else '0' end,
-	       b.created_at, b.changed_version, v.renderer_version
+	       b.text_sha256 || case when b.node_kind is not null and b.node_address is not null then '1' else '0' end
 	from document_blocks b
-	left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
 	where b.artifact_id = $1
-	order by b.block_id collate "C"
 `
-
-// blockRowState reads the row state derivedBlocksQuery carries: the sha256 of the block's text as
-// document_blocks stores it, and whether the row names the block's node.
-func blockRowState(state string) (sum string, named bool) {
-	if len(state) != len(blockSumHex{})+1 {
-		return state, false
-	}
-	return state[:len(blockSumHex{})], state[len(blockSumHex{})] == '1'
-}
 
 // blockSummer hashes a block's text into one buffer it keeps, so a pass over a document's blocks
 // allocates nothing for the blocks it hashes: the conversion to bytes a hash of a string makes

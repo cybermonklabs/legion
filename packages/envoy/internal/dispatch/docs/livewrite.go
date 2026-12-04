@@ -241,6 +241,16 @@ type liveWrite struct {
 	// scope is this write's registration on the goroutine that opened it, which says the whole
 	// renders made inside pmdoc for it are its own (enterBlockWork).
 	scope *blockWorkScope
+	// registration is what the room's commits have done since this write's read point, kept on
+	// the room instance's rendering state and ended with the write (liveWriteRegistration). It
+	// is nil for a cold write and for a read no room stood behind.
+	registration *liveWriteRegistration
+	// storedState is the write's read point with its own updates applied, built once from the
+	// store, the room's updates its transaction stored, the work the room held parked at the
+	// read point and the write's updates (Service.writeStoredState). A later operation runs on
+	// it where the room has committed since the read point, which is the state the base's fork
+	// held; it is nil while the write's operations still run on the room's own document.
+	storedState *crdt.Doc
 }
 
 // forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
@@ -592,9 +602,13 @@ func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
 	seq := write.state.creditSeq.Load()
 	state := s.renderingOf(live)
 	var held *layoutRendering
-	point, read, settles, err := s.atPoint(write.artifactID, live, func(roomPoint, *crdt.ApplyView) {
+	point, read, settles, err := s.atPoint(write.artifactID, live, func(at roomPoint, _ *crdt.ApplyView) {
 		if state != nil {
 			held = state.rendering
+			// The write registers on the room's state under the write lock this read holds, so
+			// every commit from here on is one its later operations know about
+			// (liveWriteRegistration).
+			write.registration = state.registerLiveWrite(at.seq)
 		}
 		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
 			(*hook)(write.artifactID)
@@ -1129,7 +1143,10 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	// The write is over, so nothing more a render reaches belongs to it (enterBlockWork).
 	leaveBlockWork(write)
 	write.releaseFork()
+	// The write is over, so the room's commits are nobody's to record (liveWriteRegistration).
+	s.endWriteRegistration(write)
 	write.private, write.pointRendering, write.parked = nil, nil, nil
+	write.storedState, write.registration = nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	state := write.state

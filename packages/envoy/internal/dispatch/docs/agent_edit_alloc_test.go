@@ -88,6 +88,14 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// Not parallel: its last row measures allocation, which the tests beside it would add to.
 	markdown := proseFixture1MiB(t)
 	service, artifactID := editCostRoom(t, markdown)
+	// The version createDocument wrote stamps no renderer version, and the first edit after such
+	// a version reads and renders it whole (the plan's section 6, the cause `other renderer`).
+	// These rows measure the edit's own work, so the latest version is this build's before them.
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	// One record of the document's renders serves every row: the package allows one record at a
+	// time and takes it away when the test ends (countRenders), so each row reads the renders
+	// made since the row before it.
+	renders := countRenders(t)
 	for index, row := range []struct {
 		name    string
 		cold    bool
@@ -110,7 +118,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 			t.Fatalf("%s: load the document's room: %v", row.name, err)
 		}
 		edited := editCostBlockHolding(t, service, artifactID, phrase)
-		renders := countRenders(t)
+		made := len(renders())
 		base := readForkReads(service)
 
 		outcome, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: phrase, With: phrase + " firmly"}}, precondition)
@@ -118,7 +126,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 			t.Fatalf("%s: the edit answered %v, want it taken", row.name, err)
 		}
 		reads := readForkReads(service).minus(base)
-		rendered := renders()
+		rendered := renders()[made:]
 		if reads.read != 1 {
 			failAsExpectedAtBase(t, "fork reads", row.name,
 				"the edit, its version and its read-back read the fork %d times, want one (row %d of %d)", reads.read, index+1, 4)
@@ -169,6 +177,19 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("load the document's room: %v", err)
 		}
+		// editCostRoom seeds the document's text alone (SeedText), which writes no version and
+		// so indexes no block, where every route that writes a document's text writes a version
+		// and indexes it (WriteDocumentText). One edit before the measured one fills that index,
+		// so the measured edit's own index compares its blocks with the rows a version left, as
+		// an edit of a stored document does; without it the measurement is the document's first
+		// indexing, which writes a row for every block and costs the document, not the change.
+		if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands untouched", With: "Bravo paragraph stands aside"}}, nil); err != nil {
+			t.Fatalf("the edit that fills the footnote row's block index answered %v, want it taken", err)
+		}
+		// What is measured is the edit's own allocation: an edit on a version no renderer
+		// version stamped reads and renders that version whole, which allocates in proportion
+		// to the document and not to the change (the plan's section 6, `other renderer`).
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 		edited := editCostBlockHolding(t, service, artifactID, "Alpha paragraph holds")
 		want, wantErr := editCostAnswer(t, editCostText(t, service, artifactID), ops...)
 		if wantErr != nil {

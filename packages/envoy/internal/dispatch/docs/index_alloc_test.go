@@ -18,7 +18,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -70,6 +69,7 @@ func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
 	}
 
 	editIndexLayoutSources(t)
+	editIndexWonFence(t)
 }
 
 // editIndexAllocGrowth is how much more the larger document's index allocated than the smaller
@@ -123,19 +123,6 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
 		}
 	})
-}
-
-// editIndexLatestVersion is the document's latest version and the time it was written at.
-func editIndexLatestVersion(t *testing.T, f *editIndexFixture, artifactID string) (int, time.Time) {
-	t.Helper()
-	var number int
-	var at time.Time
-	if err := f.database.Pool.QueryRow(context.Background(), `
-		select number, created_at from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&number, &at); err != nil {
-		t.Fatalf("read the latest version of %s: %v", artifactID, err)
-	}
-	return number, at
 }
 
 // editIndexAllocDocument is the measured document: two paragraphs that mention a target, and
@@ -281,7 +268,7 @@ func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID stri
 		t.Fatalf("begin the index of %s: %v", artifactID, err)
 	}
 	defer tx.Rollback(ctx)
-	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks)
+	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, false)
 	if err != nil {
 		t.Fatalf("read the block index of %s: %v", artifactID, err)
 	}
@@ -304,4 +291,71 @@ func editIndexLayoutOwe(t *testing.T, f *editIndexFixture, artifactID string) {
 	if err := oweDocumentIndex(context.Background(), f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
 		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
 	}
+}
+
+// editIndexWonFence holds the index that writes a version's blocks to the same bound: the rows
+// the measured passes above leave to the pass that wrote them - the edit's own write indexed its
+// version, so a pass over that version again loses the revision fence and writes nothing - are
+// written here, by a pass that wins it. What such a pass states of a document's blocks, their
+// rows, their nodes, where each one sits and the links each holds, is the work of the blocks the
+// version changed and of no others, so the two documents' passes allocate within
+// editIndexAllocBudget of each other as the measured passes above do.
+func editIndexWonFence(t *testing.T) {
+	t.Helper()
+	measured := map[int]uint64{}
+	for _, paragraphs := range editIndexAllocSizes {
+		measured[paragraphs] = editIndexWonFenceMeasure(t, paragraphs)
+	}
+	if grown := editIndexAllocGrowth(measured); grown > editIndexAllocBudget {
+		t.Errorf("the index of an edit that writes its version's blocks allocates %d bytes over %d untouched paragraphs and %d over %d, %d bytes apart, want them within %d",
+			measured[editIndexAllocSizes[1]], editIndexAllocSizes[1], measured[editIndexAllocSizes[0]], editIndexAllocSizes[0], grown, editIndexAllocBudget)
+	}
+}
+
+// editIndexWonFenceMeasure is editIndexAllocMeasure for a pass that wins the revision fence and
+// writes what it plans: the document is left owing its block index after the edit
+// (oweDocumentIndex), which is the state a version past the write's bound, a re-index and the
+// backfill leave, so the pass measured here indexes the edited version rather than standing
+// behind the write that indexed it already. Each attempt runs in a transaction of its own, which
+// is rolled back, so every one of them writes the same rows over the same stored ones, and each
+// reads back the version it recorded there: a pass that lost the fence writes nothing, and would
+// leave this row measuring no index at all.
+func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
+	t.Helper()
+	f := newEditIndexFixture(t)
+	artifactID := f.document(t, editIndexAllocDocument(paragraphs))
+	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+		{Op: "replace", Find: "Alpha paragraph cites", With: "Alpha paragraph now cites"},
+	}, nil); err != nil {
+		t.Fatalf("the edit of the %d-paragraph document: %v", paragraphs, err)
+	}
+	editIndexLayoutOwe(t, f, artifactID)
+	markdown, blocks, err := f.service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
+	}
+	version, versionAt := editIndexLatestVersion(t, f, artifactID)
+	index := func() {
+		ctx := context.Background()
+		tx, err := f.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil); err != nil {
+			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
+		}
+		var indexed bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)
+		`, artifactID, version).Scan(&indexed); err != nil {
+			t.Fatalf("read what the measured index of the %d-paragraph document wrote: %v", paragraphs, err)
+		}
+		if !indexed {
+			t.Fatalf("the measured index of version %d of the %d-paragraph document recorded no version: it lost the revision fence and wrote nothing",
+				version, paragraphs)
+		}
+	}
+	index()
+	return editCostAllocated(editIndexAllocAttempts, index)
 }

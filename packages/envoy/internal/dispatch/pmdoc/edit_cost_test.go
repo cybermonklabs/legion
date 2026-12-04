@@ -3133,6 +3133,78 @@ func TestTheSplicedSumEqualsTheWholeRendersSum(t *testing.T) {
 	}
 }
 
+// TestTheBareQuoteAnswersWhatTheQuoteAnswers holds LiveFinder.QuoteBare, which an edit asks
+// where it tries another locator after a miss (docs' resolveEditQuote): over every shape of the
+// corpus, over the quotes its textblocks hold, a quote no document holds, one that opens with a
+// list item's marker and one written as a heading, each with every occurrence and with near, its
+// range is Quote's wherever Quote finds one; a quote that matches nothing and an occurrence out
+// of range are a miss errors.Is reads as ErrTargetNotFound, holding Quote's count of the matches
+// and no nearest block; and an ambiguity is Quote's own answer. It runs at the head alone: the
+// method is the head's.
+func TestTheBareQuoteAnswersWhatTheQuoteAnswers(t *testing.T) {
+	t.Parallel()
+	probe := editCostProbe(t)
+	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
+	bare := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error)](t, probe, "FindQuoteBare")
+	zero, one := 0, 1
+	found, missed, ambiguous := 0, 0, 0
+	check := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, near *int) {
+		t.Helper()
+		for _, occurrence := range []*int{nil, &zero, &one} {
+			for _, hint := range []*int{nil, near} {
+				want, wantErr := findQuote(doc, fragment, quote, occurrence, hint)
+				got, err := bare(doc, fragment, quote, occurrence, hint)
+				var missing, wantMissing *ErrQuoteNotFound
+				switch {
+				case wantErr == nil:
+					found++
+					if got != want || err != nil {
+						t.Errorf("%s: the bare quote %q (occurrence %v, near %v): %s; the quote answers %s", name, quote, deref(occurrence), deref(hint), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+					}
+				case errors.As(wantErr, &wantMissing):
+					missed++
+					switch {
+					case !errors.As(err, &missing) || !errors.Is(err, ErrTargetNotFound):
+						t.Errorf("%s: the bare quote %q (occurrence %v) misses with %v; want a miss errors.Is reads as ErrTargetNotFound", name, quote, deref(occurrence), err)
+					case len(missing.Nearest) > 0:
+						t.Errorf("%s: the bare quote %q names the nearest blocks %v; want none", name, quote, missing.Nearest)
+					case missing.Matches != wantMissing.Matches:
+						t.Errorf("%s: the bare quote %q matched %d places; the quote %d", name, quote, missing.Matches, wantMissing.Matches)
+					}
+				default:
+					ambiguous++
+					if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
+						t.Errorf("%s: the bare quote %q (occurrence %v, near %v): %s; the quote answers %s", name, quote, deref(occurrence), deref(hint), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+					}
+				}
+			}
+		}
+	}
+	shapes := 0
+	for _, shape := range editCostCorpus(t) {
+		doc, fragment := yjsDocument(t, shape.tree)
+		tree, err := Read(fragment)
+		if err != nil {
+			t.Fatalf("%s: read: %v", shape.name, err)
+		}
+		quotes, positions := textblockQuotes(tree, 8)
+		near := Size(tree) / 2
+		for index, quote := range quotes {
+			check(t, shape.name, doc, fragment, quote, &positions[min(index/3, len(positions)-1)])
+		}
+		for _, quote := range []string{"the", "no text of any document holds this quote", "- deploy", "## Title"} {
+			check(t, shape.name, doc, fragment, quote, &near)
+		}
+		shapes++
+	}
+	t.Logf("shapes: %d, quotes found: %d, missed: %d, ambiguous: %d", shapes, found, missed, ambiguous)
+	for name, count := range map[string]int{"found": found, "missed": missed, "ambiguous": ambiguous} {
+		if count == 0 {
+			t.Errorf("no quote was %s, so that answer is never compared", name)
+		}
+	}
+}
+
 // TestTheBlocksSinceEqualsDocumentSince holds the layout's since: the larger of the root node's
 // since and the largest block since the layout keeps is DocumentSince of the whole tree, over the
 // corpus before and after each single-block change, insert and delete, and on the future-block

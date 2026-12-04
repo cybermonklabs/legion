@@ -334,14 +334,14 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	stale := index.stand.stale()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now)
+	nodes := indexing.indexedNodes(version.Blocks)
+	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, now)
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
 	statement, err := indexing.planBlockNodes(ctx, q, stale, nodes, texts, version, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, writer)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, writer)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -375,32 +375,117 @@ func droppedWith(dropped map[string]struct{}, deleted []string) map[string]struc
 	return with
 }
 
+// versionNodes is the blocks of a version the index keys a row for, read off the version's
+// rendered blocks where they stand: each block whose id the index can key (blockIDIndexable) and
+// that is the first block of the version holding that id, which is the node GET …/blocks
+// addresses by it, as uniqueBlocks keeps them. A pass over a document of thousands of blocks
+// holds no copy of them and no set of their ids: the ids a version repeats are the only ones it
+// keeps, and almost every version repeats none.
+type versionNodes struct {
+	blocks []model.ArtifactBlock
+	refKey string
+	// repeated is, for each id more than one block of the version holds, the position of the
+	// first block holding it (repeatedBlockIDs).
+	repeated map[string]int
+	// every says every block of the version counts, whatever its id: the reading a mention's
+	// excerpt takes, which shows the innermost block holding the mention and not the innermost
+	// node (MentionExcerpts, everyBlock).
+	every bool
+}
+
+// everyBlock is the view in which every block of a version counts, the nodes of the index and
+// the blocks it keys no row for alike.
+func everyBlock(blocks []model.ArtifactBlock) versionNodes {
+	return versionNodes{blocks: blocks, every: true}
+}
+
+// node reports whether the block at position is a node of the index.
+func (n versionNodes) node(position int) bool {
+	if n.every {
+		return true
+	}
+	block := n.blocks[position]
+	if !blockIDIndexable(block.ID) {
+		return false
+	}
+	first, repeated := n.repeated[block.ID]
+	return !repeated || first == position
+}
+
+// fits reports whether the address the block at position would take is inside the store's key
+// bound (blockIDFits), which the pass asks of a block as it reaches it rather than of every
+// block at once.
+func (n versionNodes) fits(position int) bool {
+	return blockIDFits(n.refKey, n.blocks[position].ID)
+}
+
+// id is the block id at position.
+func (n versionNodes) id(position int) string {
+	return n.blocks[position].ID
+}
+
 // indexedNodes is the step of a pass that reads the version's render (blocks): it answers the
-// version's unique blocks (uniqueBlocks) and, beside each, whether its address fits the store's
-// key (blockFits), which every later step reads rather than asking again, and it logs a warning
+// version's nodes (versionNodes), which every later step walks in place, and it logs a warning
 // naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, []bool) {
+func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) versionNodes {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	nodes, long, longest := uniqueBlocks(blocks)
+	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: repeatedBlockIDs(blocks)}
+	long, longest, unaddressable := 0, 0, 0
+	for position, block := range blocks {
+		if !blockIDIndexable(block.ID) {
+			// An id past the key's bound is reported, so the plan can log it; an empty one and
+			// one a Postgres text[] cannot hold are skipped in silence (uniqueBlocks).
+			if block.ID != "" && text.Storable(block.ID) {
+				long, longest = long+1, max(longest, len(block.ID))
+			}
+			continue
+		}
+		if nodes.node(position) && !nodes.fits(position) {
+			unaddressable++
+		}
+	}
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
 			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
 	}
-	fits, unaddressable := blockFits(refKey, nodes)
 	if unaddressable > 0 {
 		slog.Warn("dispatch: block addresses past the bound are no nodes of the store; their rows carry no node address and the pass states no fact about them",
 			"artifact", artifactID, "version", version, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
 	}
-	return nodes, fits
+	return nodes
 }
 
-// planBlockTexts is the step of a pass that compares each of the version's blocks (nodes, with
-// fits whether each one's address fits the store's key) with the row the index holds of it,
-// reading its text out of markdown: it records on the indexing the blocks whose text this
-// version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
-// origins) and texts, and the blocks it deleted, and answers what the later steps read of them
-// (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
+// repeatedBlockIDs is, for each id more than one block of blocks holds, the position of the
+// first block holding it, which is the node the index keys (uniqueBlocks). It reads the ids
+// through a permutation of the blocks by id, which the passes share (blockIDOrder), rather than
+// through a set of every id, so a version whose ids are distinct - almost every one - keeps
+// nothing at all.
+func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
+	order, _ := blockIDOrder(blocks)
+	defer putBlockIDOrder(order)
+	var repeated map[string]int
+	for at := 1; at < len(order); at++ {
+		id := blocks[order[at]].ID
+		if blocks[order[at-1]].ID != id {
+			continue
+		}
+		if repeated == nil {
+			repeated = map[string]int{}
+		}
+		if _, held := repeated[id]; !held {
+			repeated[id] = int(order[at-1])
+		}
+	}
+	return repeated
+}
+
+// planBlockTexts is the step of a pass that compares each of the version's blocks (nodes) with
+// the row the index holds of it, reading its text out of markdown: it records on the indexing
+// the blocks whose text this version changed, with their types, sums, excerpts (BlockExcerpt,
+// around the dashboard URLs of origins) and texts, and the blocks it deleted, and answers what
+// the later steps read of them (blockTexts). now is the transaction's now(), the time a row the
+// pass inserts is dated by.
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes versionNodes, now time.Time) blockTexts {
 	stored := maps.Clone(index.blocks)
 	b.firstIndexing = !index.holdsRows()
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -416,7 +501,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// renders, so the index holds it as respellable no longer.
 	held := maps.Clone(index.blocks)
 	if held == nil {
-		held = make(map[string]storedBlock, len(nodes))
+		held = make(map[string]storedBlock, len(index.blocks))
 	}
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -431,7 +516,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
 	// block this version writes a row for takes a string of its own.
 	var sums blockSummer
-	for position, block := range nodes {
+	for position, block := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
 		// A derived index compared every block of the version with the row it holds for it
@@ -441,13 +529,14 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if !index.derives(block.ID) {
 			continue
 		}
+		fits := nodes.fits(position)
 		body := markdown[block.From:block.To]
 		sum := sums.of(body)
 		if kept && !previous.named {
-			nodeless = append(nodeless, nodelessBlock{id: block.ID, joined: previous.joined, fits: fits[position]})
+			nodeless = append(nodeless, nodelessBlock{id: block.ID, joined: previous.joined, fits: fits})
 		}
 		if kept && previous.sum == string(sum) {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits[position]}
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, named: fits}
 			continue
 		}
 		hexSum := string(sum)
@@ -455,7 +544,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, named: fits[position]}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, named: fits}
 		excerpt := BlockExcerpt(body, origins)
 		if storedAt, other := respellable[block.ID]; other {
 			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
@@ -464,7 +553,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, hexSum)
 		b.excerpts = append(b.excerpts, excerpt)
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
-		written = append(written, writtenBlock{fits: fits[position], inserted: !kept})
+		written = append(written, writtenBlock{fits: fits, inserted: !kept})
 	}
 	// In id order, so the rows this pass writes and the facts it states come in an order a
 	// reader of the log can predict, which a map's iteration would not give. A derived index
@@ -1145,18 +1234,39 @@ type storedBlock struct {
 // writes a node and a membership for every row that names none (PlanBlocks) and a second read of
 // the same rows would cost a scan of the document for every version.
 func storedBlocks(ctx context.Context, q Queryer, artifactID string) (map[string]storedBlock, map[string]int, error) {
+	return readStoredBlocks(ctx, q, artifactID, nil)
+}
+
+// storedBlocksOf is storedBlocks for the blocks ids names and no others: the read a derived pass
+// makes of the rows it found a difference at (BlockIndex.readDerivedRows), which is in
+// proportion to what the version changed and not to what the document holds.
+func storedBlocksOf(ctx context.Context, q Queryer, artifactID string, ids []string) (map[string]storedBlock, map[string]int, error) {
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	return readStoredBlocks(ctx, q, artifactID, ids)
+}
+
+// readStoredBlocks reads the rows of the document's blocks, all of them where ids is nil and
+// those ids names otherwise.
+func readStoredBlocks(ctx context.Context, q Queryer, artifactID string, ids []string) (map[string]storedBlock, map[string]int, error) {
+	named := ""
+	args := []any{artifactID}
+	if ids != nil {
+		named, args = " and b.block_id = any($2::text[])", append(args, ids)
+	}
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.text_sha256, b.created_at, b.node_kind is not null and b.node_address is not null,
 		       b.changed_version, v.renderer_version
 		from document_blocks b
 		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-		where b.artifact_id = $1
-	`, artifactID)
+		where b.artifact_id = $1`+named+`
+	`, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the blocks of %s: %w", artifactID, err)
 	}
 	defer rows.Close()
-	stored := make(map[string]storedBlock)
+	stored := make(map[string]storedBlock, len(ids))
 	var respellable map[string]int
 	for rows.Next() {
 		var id string
@@ -1209,7 +1319,7 @@ type heldTarget struct {
 // pointer from its typed block (pointerPairs), a mention from the innermost of nodes holding its
 // start. A mention no block holds, and an external URL, write none; nor does a block's mention of
 // a target its own pointers account for (PlanBlocks).
-func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []Pointer) []blockPair {
+func blockPairs(nodes versionNodes, located []text.Located, pointers []Pointer) []blockPair {
 	pairs, pointed := pointerPairs(nodes, pointers)
 	pairs = slices.Grow(pairs, len(located))
 
@@ -1228,7 +1338,7 @@ func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []
 		if !ok {
 			continue
 		}
-		held := heldTarget{blockID: nodes[holders[i]].ID, target: target}
+		held := heldTarget{blockID: nodes.id(holders[i]), target: target}
 		if counts[held] == 0 {
 			mentions = append(mentions, held)
 		}
@@ -1257,7 +1367,7 @@ func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []
 // from that holder. A holder with no offset (a list item, a table cell) is never a node, so a typed
 // block after it is the id's node and keeps its pointers. One whose block is no node (an id past
 // the bound, say) or not its own writes nothing and is charged against no mention.
-func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair, map[heldTarget]int) {
+func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[heldTarget]int) {
 	if len(pointers) == 0 {
 		return nil, nil
 	}
@@ -1266,14 +1376,22 @@ func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair,
 		kind string
 	}
 	written := make(map[pointerKey]struct{}, len(pointers))
-	nodeTypes := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		nodeTypes[node.ID] = node.Type
+	// The type of the node under each id a pointer names, and of no other block: a map of every
+	// block's type would cost the document rather than the pointers it holds.
+	nodeTypes := make(map[string]string, len(pointers))
+	for _, pointer := range pointers {
+		nodeTypes[pointer.Block] = ""
+	}
+	for position, block := range nodes.blocks {
+		if typ, named := nodeTypes[block.ID]; !named || typ != "" || !nodes.node(position) {
+			continue
+		}
+		nodeTypes[block.ID] = block.Type
 	}
 	pairs := make([]blockPair, 0, len(pointers))
 	pointed := make(map[heldTarget]int, len(pointers))
 	for _, pointer := range pointers {
-		if typ, ok := nodeTypes[pointer.Block]; !ok || typ != pointer.BlockType {
+		if typ := nodeTypes[pointer.Block]; typ == "" || typ != pointer.BlockType {
 			continue
 		}
 		target, _ := TargetOf(pointer.Target)
@@ -1644,21 +1762,26 @@ func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, lo
 	return nodes, long, longest
 }
 
-// innermostBlocks names, for each start (ascending), the index of the tightest block whose
-// [From, To) holds it, or -1. blocks are in document order, each parent before its children.
-func innermostBlocks(blocks []model.ArtifactBlock, starts []int) []int {
+// innermostBlocks names, for each start (ascending), the position among the version's blocks of
+// the tightest node whose [From, To) holds it, or -1. The nodes are walked where they stand
+// (versionNodes), in document order, each parent before its children.
+func innermostBlocks(nodes versionNodes, starts []int) []int {
 	holders := make([]int, len(starts))
 	stack := make([]int, 0, 8)
 	next := 0
 	for i, start := range starts {
-		for next < len(blocks) && blocks[next].From <= start {
-			for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= blocks[next].From {
+		for next < len(nodes.blocks) && nodes.blocks[next].From <= start {
+			if !nodes.node(next) {
+				next++
+				continue
+			}
+			for len(stack) > 0 && nodes.blocks[stack[len(stack)-1]].To <= nodes.blocks[next].From {
 				stack = stack[:len(stack)-1]
 			}
 			stack = append(stack, next)
 			next++
 		}
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= start {
+		for len(stack) > 0 && nodes.blocks[stack[len(stack)-1]].To <= start {
 			stack = stack[:len(stack)-1]
 		}
 		holders[i] = -1

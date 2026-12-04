@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -208,4 +209,22 @@ func serviceMethodForTest(service *Service, name string) (reflect.Value, bool) {
 		return reflect.Value{}, false
 	}
 	return method, true
+}
+
+// stampLatestVersionRenderer writes renderer as the renderer version of every stored version of
+// artifactID, so a row chooses whether its latest version is this build's, another build's or
+// no build's (pmdoc.OtherRenderer): the version createDocument wrote stamps none.
+//
+// A row whose subject is the edit's own work stamps this build's renderer version before the
+// edit it measures: the first edit after a version no renderer version stamped, or another's,
+// reads and renders that version whole, which is work of the re-read and not of the edit (the
+// plan's section 6, `other renderer`). The rows that measure that re-read keep the stamp their
+// fixture was built with.
+func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID string, renderer int) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1
+	`, artifactID, renderer); err != nil {
+		t.Fatalf("stamp the stored versions with renderer version %d: %v", renderer, err)
+	}
 }

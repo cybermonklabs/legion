@@ -63,15 +63,17 @@ type blockElements struct {
 }
 
 // measure records what each top-level block of written, the document as the render wrote it,
-// measures in markdown, the bytes it wrote: the labels each definition block defines, the counts
-// of each block's bytes, the cells the parser pads reading each block's own rendering, the
-// question blocks it declares and the state the readers of the document's text carry into it
-// (recordCarry). A document holding text the renderer writes as it stands (blockVerbatimText) is
-// measured whole by every caller instead (measuredBlocks): such text can change how the blocks
-// after it read, so no block of it is measured by its own bytes. What a block declares and what
-// it carries is recorded for such a document too: the carried state is how a block-local read of
-// it stands where the document's own read stands.
-func (l *Layout) measure(written *Node, markdown []byte) {
+// measures in markdown, the bytes it wrote: the labels each definition block defines, which it
+// keeps beside the set the render escaped against (escaped, the renderer's own
+// definedFootnoteLabels) and the keys they key to, so no reader of the document keys them again
+// (layoutFootnotes); the counts of each block's bytes, the cells the parser pads reading each
+// block's own rendering, the question blocks it declares and the state the readers of the
+// document's text carry into it (recordCarry). A document holding text the renderer writes as it
+// stands (blockVerbatimText) is measured whole by every caller instead (measuredBlocks): such
+// text can change how the blocks after it read, so no block of it is measured by its own bytes.
+// What a block declares and what it carries is recorded for such a document too: the carried
+// state is how a block-local read of it stands where the document's own read stands.
+func (l *Layout) measure(written *Node, markdown []byte, escaped footnoteLabelSet) {
 	l.measuredBlocks = true
 	for _, flags := range l.flags {
 		if flags&blockVerbatimText != 0 {
@@ -86,7 +88,8 @@ func (l *Layout) measure(written *Node, markdown []byte) {
 			l.labels = append(l.labels, blockLabels{block: int32(index), labels: labels})
 		}
 	}
-	keys := KeyFootnoteLabels(l.FootnoteLabels())
+	l.footnotes = layoutFootnotes{set: escaped, keys: KeyFootnoteLabels(l.FootnoteLabels()), made: true}
+	keys := l.footnotes.keys
 	carry := blockCarry{}
 	for index, block := range written.Children {
 		own := string(markdown[l.start(index):l.ends[index]])
@@ -104,39 +107,35 @@ func (l *Layout) measure(written *Node, markdown []byte) {
 func (s *splicer) measure(written *Node, start int) {
 	index := len(s.next.ends) - 1
 	own := string(s.r.b.Bytes()[start:])
-	s.next.blocks = append(s.next.blocks, measureBlock(written, own, index == 0, s.labelKeys()))
+	s.next.blocks = append(s.next.blocks, measureBlock(written, own, index == 0, s.footnotes.keys))
 	s.next.recordUncreatable(index, written)
 	s.next.recordApproval(index, written)
 	s.scan = s.next.recordCarry(index, s.scan, own)
-}
-
-// labelKeys is the keys of the new document's footnote labels (splicer.labels), made once for
-// the splice: the document defines the same labels before and after (G4), each under the block
-// that now defines it.
-func (s *splicer) labelKeys() FootnoteLabelKeys {
-	if !s.keyed {
-		s.keys, s.keyed = KeyFootnoteLabels(s.labels), true
-	}
-	return s.keys
 }
 
 // carry takes old block old's record, labels, uncreatable elements, question blocks and carried
 // state into the new layout, under the index the new document gives the block, markdown being the
 // block's own bytes. A block the change made the document's first, or left no longer first, is
 // measured again: front matter is recognised there and nowhere else, so its bytes read otherwise.
+//
+// The labels are read through a cursor (atLabels) rather than a scan of every definition block:
+// a splice carries its kept blocks in document order, and the layout keeps the labels in that
+// order too, so a document defining thousands of them costs each kept block one step
+// (INFRA-7453's plan, P4).
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	if old < len(s.l.blocks) {
 		record := s.l.blocks[old]
 		if (old == 0) != (index == 0) {
-			record = measured(record, markdown, index == 0, s.labelKeys())
+			record = measured(record, markdown, index == 0, s.footnotes.keys)
 		}
 		s.next.blocks = append(s.next.blocks, record)
 	}
-	for _, labels := range s.l.labels {
-		if labels.block == int32(old) {
-			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: labels.labels})
-		}
+	for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
+		s.atLabels++
+	}
+	for at := s.atLabels; at < len(s.l.labels) && s.l.labels[at].block == int32(old); at++ {
+		s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
 	}
 	for _, elements := range s.l.uncreatable {
 		if elements.block == int32(old) {

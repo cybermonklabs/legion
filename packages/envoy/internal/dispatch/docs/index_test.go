@@ -604,6 +604,17 @@ func editIndexRows() []editIndexRow {
 			markdown: mentions,
 			custom:   editIndexOwedIndexEdit,
 		},
+		{
+			// The same document owing its index, with the write's bound admitting it (the
+			// architect's decision, dispatch://INFRA-7453/comment/3595f870-970f-4d37-aa03-dc81bfa8d697):
+			// the edit's own request indexes its version whole, as a version write of an owed
+			// document did before this build's per-block index, since the stored rows of such a
+			// document are a version's no pass has filled the index for. Its copy's rows are
+			// its own request's, and they are the whole pass's.
+			name:     "an edit of a document owing its index within the write's bound",
+			markdown: mentions,
+			custom:   editIndexOwedWithinBoundEdit,
+		},
 	}
 	return append(rows, editIndexMoreRows()...)
 }
@@ -648,6 +659,74 @@ func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string
 			break
 		}
 	}
+}
+
+// editIndexOwedWithinBoundEdit is the within-the-bound owed-index row's own writes: the document
+// left owing its block index, the agent edit after it, and the pass that owes the index, which
+// has nothing left to do for the copy whose own request indexed its version.
+//
+// Where the write's bound admits the document, that request indexes the version whole
+// (indexDocument), and this reads the version back from document_indexed_versions to say so. The
+// copy the fixture gives a bound of zero (editIndexFixture.indexing, the whole pass's copy)
+// hands its blocks on instead, and the pass that owes the index indexes the same version whole,
+// which is why the two copies hold one index. The recorder says, at the head, that the work was
+// counted with the cause the state gives it, whichever of the two the write took.
+func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := oweDocumentIndex(ctx, f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
+		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
+	}
+	bound := f.service.blockIndexBound
+	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+		{Op: "replace", Find: "Bravo paragraph cites", With: "Bravo paragraph now cites"},
+	}, nil); err != nil {
+		t.Fatalf("the edit of %s: %v", artifactID, err)
+	}
+	if work, held := readBlockWork(t, f.service); held {
+		owed := false
+		for _, whole := range work.Whole {
+			if whole.Cause == "owed index" {
+				owed = true
+			}
+		}
+		if !owed {
+			t.Errorf("the edit of %s counted the whole work %+v, want a row with the cause %q", artifactID, work.Whole, "owed index")
+		}
+	}
+	if bound > 0 {
+		version, _ := editIndexLatestVersion(t, f, artifactID)
+		var indexed bool
+		if err := f.database.Pool.QueryRow(ctx, `
+			select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)
+		`, artifactID, version).Scan(&indexed); err != nil {
+			t.Fatalf("read the indexed versions of %s: %v", artifactID, err)
+		}
+		if !indexed {
+			t.Errorf("the edit of %s left version %d unindexed, want the request that wrote it to index a document owing its index within the write's bound of %d blocks",
+				artifactID, version, bound)
+		}
+	}
+	for range 4 {
+		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
+}
+
+// editIndexLatestVersion is the document's latest version and the time it was written at. It
+// stands in this file, which both builds compile, because the rows here read it and the race
+// build leaves out the file that measures allocation (index_alloc_test.go's `!race` tag).
+func editIndexLatestVersion(t *testing.T, f *editIndexFixture, artifactID string) (int, time.Time) {
+	t.Helper()
+	var number int
+	var at time.Time
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select number, created_at from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&number, &at); err != nil {
+		t.Fatalf("read the latest version of %s: %v", artifactID, err)
+	}
+	return number, at
 }
 
 // editIndexLongIDBlock is a typed block whose id is longer than the store's key holds

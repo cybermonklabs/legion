@@ -51,6 +51,11 @@ type editWorkRow struct {
 	// refused says the row's batch is one the service refuses, so the run holds the recorder and
 	// not the edit's answer.
 	refused bool
+	// eitherAnswer says the row's assertion is on the recorder whatever the service answered: a
+	// guarded document is one some of the guarded rows' batches are refused on, as this tree's
+	// own operations refuse them (TestAGuardedEditRendersWholeAndSaysSo holds each row to that
+	// answer), and the work the attempt made is the row's subject either way.
+	eitherAnswer bool
 	// before is a committed edit the row makes before the one it reads the recorder for.
 	before []model.EditOp
 	// across says the row's assertion is over its `before` edit and its own edit together: the
@@ -58,6 +63,13 @@ type editWorkRow struct {
 	// edits did between them - one whole render of a stored version across both, and none at
 	// the second - reads the recorder after each and sums the two (blockWork.plus).
 	across bool
+	// rereads says the row's subject is the re-read of a stored version, so its fixture keeps
+	// the renderer stamp it was built with. Every other row's latest version is stamped with
+	// this build's renderer version before the edit it measures: the version createDocument
+	// wrote stamps none, and the first edit after a version no renderer version stamped - or
+	// another build's - reads and renders that version whole (the plan's section 6, the cause
+	// `other renderer`), which is work of the re-read and not of the edit the row is about.
+	rereads bool
 	// between runs between the row's first operation, committed on its own, and the rest.
 	between func(t *testing.T, service *Service, artifactID string)
 	// after runs after the row's edit and before the recorder is read.
@@ -70,6 +82,9 @@ type editWorkRow struct {
 func (row editWorkRow) run(t *testing.T) {
 	t.Helper()
 	service, artifactID := row.room(t)
+	if !row.rereads {
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	}
 	ops := row.ops(t, service, artifactID)
 	if row.between != nil && len(ops) > 1 {
 		if _, err := editCostApply(service, artifactID, ops[:1], nil); err != nil {
@@ -102,7 +117,7 @@ func (row editWorkRow) run(t *testing.T) {
 		}
 	}
 	outcome, err := editCostApply(service, artifactID, ops, precondition)
-	if err != nil && !row.refused {
+	if err != nil && !row.refused && !row.eitherAnswer {
 		t.Fatalf("the row's edit answered %v, want it taken", err)
 	}
 	if err == nil && row.refused {
@@ -211,7 +226,7 @@ func editWorkGuardedRows() []editWorkRow {
 			ops: func(*testing.T, *Service, string) []model.EditOp { return guarded.ops },
 			// A guarded document is one some of these cases refuse outright; the row holds the
 			// recorder either way, which is what it is here for.
-			refused: false,
+			eitherAnswer: true,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
 				if len(work.Whole) == 0 {
@@ -238,6 +253,9 @@ func editWorkTouchedBlockRows() []editWorkRow {
 		"Bravo paragraph stands after it.\n"
 	const list = "1. deploy\n\nAn untouched paragraph stands beside the list.\n"
 	const growth = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
+	// The id of the list block the list-item selector's row reads, taken while the list stands:
+	// its row's ops name it, and its check, which runs on the document the edit left, holds it.
+	var listBlock string
 	return []editWorkRow{
 		{
 			name:         "TestAConditionalTableEditReadsOnlyItsTable/the table's cell replaced",
@@ -246,7 +264,9 @@ func editWorkTouchedBlockRows() []editWorkRow {
 			ops:          editWorkReplace("cell", "value"),
 			check: func(t *testing.T, service *Service, artifactID string, work blockWork) {
 				t.Helper()
-				editWorkOnlyBlocks(t, "the conditional table edit's read", work.Read, editWorkBlockHolding(t, service, artifactID, "cell"))
+				// The edit rewrote the cell, so the table is named by a phrase it left as it
+				// was: a block is read from the document the service holds now.
+				editWorkOnlyBlocks(t, "the conditional table edit's read", work.Read, editWorkBlockHolding(t, service, artifactID, "| Column |"))
 				editWorkNoWhole(t, "the conditional table edit", work)
 			},
 		},
@@ -263,7 +283,15 @@ func editWorkTouchedBlockRows() []editWorkRow {
 			},
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
-				editWorkNoWhole(t, "the refused mixed batch", work)
+				// The first operation's find matches nothing, and a miss names the document's
+				// nearest blocks from a whole read of it (wholeCauseLocatorMiss): that read is
+				// the batch's own work, and the refused batch makes no other.
+				for _, whole := range work.Whole {
+					if whole.Cause == "locator miss" {
+						continue
+					}
+					t.Errorf("the refused mixed batch read or rendered the document whole at %s (cause %q), want the locator's miss alone", whole.Site, whole.Cause)
+				}
 			},
 		},
 		{
@@ -289,11 +317,17 @@ func editWorkTouchedBlockRows() []editWorkRow {
 		{
 			name: "TestAListItemSelectorEditsWithoutAWholeRead/the item selected by its marker",
 			room: editWorkRoom(list),
-			ops:  editWorkReplace("5. deploy", "ship"),
-			check: func(t *testing.T, service *Service, artifactID string, work blockWork) {
+			ops: func(t *testing.T, service *Service, artifactID string) []model.EditOp {
+				t.Helper()
+				// The item's replacement leaves plain text where the list stood, which is a
+				// block of the document's own: the list the edit reads is named before it.
+				listBlock = editWorkBlockHolding(t, service, artifactID, "1. deploy")
+				return []model.EditOp{{Op: "replace", Find: "5. deploy", With: "ship"}}
+			},
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
 				editWorkNoWhole(t, "the list-item selector's edit", work)
-				editWorkOnlyBlocks(t, "the list-item selector's read", work.Read, editWorkBlockHolding(t, service, artifactID, "ship"))
+				editWorkOnlyBlocks(t, "the list-item selector's read", work.Read, listBlock)
 			},
 		},
 		{
@@ -310,7 +344,11 @@ func editWorkTouchedBlockRows() []editWorkRow {
 			check: func(t *testing.T, service *Service, artifactID string, work blockWork) {
 				t.Helper()
 				editWorkNoWhole(t, "the move in place", work)
-				editWorkOnlyBlocks(t, "the move in place's read", work.Read, editWorkBlockHolding(t, service, artifactID, "Bravo paragraph"))
+				// The move names where it goes by a quote, so the block holding that quote is
+				// read beside the block it moves; the third paragraph is neither.
+				editWorkOnlyBlocks(t, "the move in place's read", work.Read,
+					editWorkBlockHolding(t, service, artifactID, "Bravo paragraph"),
+					editWorkBlockHolding(t, service, artifactID, "Alpha paragraph"))
 			},
 		},
 	}

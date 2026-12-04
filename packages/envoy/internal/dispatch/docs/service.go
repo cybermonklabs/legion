@@ -599,6 +599,10 @@ type Service struct {
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
+	// liveWrites counts what the later operations of live writes did where the room committed
+	// since their read point: the stored-state paths they took and the releases they met
+	// (liveWriteCounts).
+	liveWrites liveWriteCounts
 	// instances lists, for each resident room document, what that instance records about the
 	// durable history behind it (*roomInstance): the updates whose writes can have recorded a
 	// pending author, and the durable version the instance stands at, keyed by a weak pointer to

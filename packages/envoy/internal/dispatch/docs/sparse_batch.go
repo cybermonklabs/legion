@@ -51,6 +51,9 @@ type sparseBatch struct {
 	layout *pmdoc.Layout
 	// filled counts the blocks read into the document, for the batch's own bookkeeping.
 	filled int
+	// ids is the block id of each live top-level block the read-back has had to name, read off
+	// the element's own attribute and kept so no index is read twice (blockIDOfStandIn).
+	ids map[int]string
 }
 
 // newSparseBatch is the sparse document of the document fragment holds, read inside txn: three
@@ -241,6 +244,144 @@ func holdsBlockID(doc *pmdoc.Node, blockID string) bool {
 	return found
 }
 
+// blockIDOfStandIn is the block id the live document carries at the top-level index block stands
+// for, and "" for a node that stands for none: the read-back names an untouched block it must
+// place a move against without reading it (blockIDNamer).
+func (b *sparseBatch) blockIDOfStandIn(block *pmdoc.Node) string {
+	index, stands := block.LiveIndex()
+	if !stands {
+		return ""
+	}
+	return b.blockIDOfLive(index)
+}
+
+// blockIDOfLive is the block id the live document's top-level block index carries, and "" where
+// it carries none or the document has no block there. It reads the element's own block-id
+// attribute, which holds no block of the document and costs one attribute, and keeps what it
+// read so no index is read twice.
+func (b *sparseBatch) blockIDOfLive(index int) string {
+	if index < 0 || index >= len(b.elements) {
+		return ""
+	}
+	if id, held := b.ids[index]; held {
+		return id
+	}
+	element := b.elements[index]
+	if element == nil {
+		return ""
+	}
+	id := ""
+	if value, held := element.GetAttributeValue(pmdoc.BlockIDAttr); held {
+		id, _ = value.(string)
+	}
+	if b.ids == nil {
+		b.ids = make(map[int]string)
+	}
+	b.ids[index] = id
+	return id
+}
+
+// operationTouch is what one change did to the document's own blocks: the id of each top-level
+// block it changed, inserted or deleted, and whether it changed the fragment's own children -
+// an insertion or a deletion, which a move is both of. A deleted block is named by the live
+// document's own id at its index, since the new document holds it nowhere.
+//
+// It is what the stored-state guard weighs against the room's commits
+// (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
+// (recordInsertedText).
+func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) operationTouch {
+	out := operationTouch{ids: map[string]struct{}{}}
+	name := func(block *pmdoc.Node) {
+		if id, _ := block.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			out.ids[id] = struct{}{}
+		}
+	}
+	index, live := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case pmdoc.BlockKept:
+			index += run.Blocks
+			live += run.Blocks
+		case pmdoc.BlockDeleted:
+			out.children = true
+			for range run.Blocks {
+				if id := b.blockIDOfLive(live); id != "" {
+					out.ids[id] = struct{}{}
+				}
+				live++
+			}
+		case pmdoc.BlockChanged:
+			for range run.Blocks {
+				if index < len(doc.Children) {
+					name(doc.Children[index])
+				}
+				index++
+				live++
+			}
+		default:
+			out.children = true
+			for range run.Blocks {
+				if index < len(doc.Children) {
+					name(doc.Children[index])
+				}
+				index++
+			}
+		}
+	}
+	return out
+}
+
+// operationTouch is what one operation did to the document's own blocks: the ids it changed,
+// inserted or deleted, and whether it changed the fragment's own children. A later operation of
+// a write running on its stored state is released where a commit since the read point touched
+// any of them (Service.refuseStoredStateConflict).
+type operationTouch struct {
+	ids      map[string]struct{}
+	children bool
+}
+
+// touchedTopLevel is operationTouch over two whole trees, for an operation that read the document
+// whole: a block id one tree holds and the other does not, and a block whose node changed, with
+// the children changed where the two lists of ids differ.
+func touchedTopLevel(before, after *pmdoc.Node) operationTouch {
+	out := operationTouch{ids: map[string]struct{}{}}
+	if before == nil || after == nil {
+		return out
+	}
+	was := make(map[string]*pmdoc.Node, len(before.Children))
+	for _, child := range before.Children {
+		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			was[id] = child
+		}
+	}
+	stands := make(map[string]struct{}, len(after.Children))
+	for index, child := range after.Children {
+		id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
+		if id == "" {
+			out.children = true
+			continue
+		}
+		stands[id] = struct{}{}
+		held, kept := was[id]
+		if !kept {
+			out.children, out.ids[id] = true, struct{}{}
+			continue
+		}
+		if held != child && !child.Equal(held) {
+			out.ids[id] = struct{}{}
+		}
+		if index >= len(before.Children) || before.Children[index] != held {
+			out.children = true
+		}
+	}
+	for id := range was {
+		if _, held := stands[id]; !held {
+			out.children, out.ids[id] = true, struct{}{}
+		}
+	}
+	return out
+}
+
 // fillWritten reads every block of doc the change marks changed or inserted that the batch has
 // not read, and records each block the operation copied: a move leaves an untouched block
 // standing where the runs read it as a deletion and an insertion, and only a block the edit read
@@ -337,6 +478,11 @@ func (s *Service) streamWriteToken(write *liveWrite) (string, error) {
 type editLocator interface {
 	// Quote is the range of a quote's match, as pmdoc.QuoteFinder.Find answers it.
 	Quote(quote string, occurrence, near *int) (pmdoc.Range, error)
+	// QuoteBare is Quote's range for a match, and for a miss or an occurrence out of range the
+	// refusal alone, with none of the words a whole read of the document names it with: the
+	// caller that tries another locator next asks for it rather than paying for a miss it
+	// throws away (resolveEditQuote).
+	QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error)
 	// ListItem is the range of the item a quote opening with a list marker selects.
 	ListItem(quote string, occurrence *int) (pmdoc.Range, error)
 	// Heading is the range of the heading a `heading:` anchor names.
@@ -348,6 +494,12 @@ type editLocator interface {
 type wholeLocator struct {
 	valid  pmdoc.ValidDocument
 	quotes *pmdoc.QuoteFinder
+}
+
+// QuoteBare is QuoteFinder.Find over the whole tree, which the tree already holds: the finder
+// names the miss from the tree it has, at no cost of its own.
+func (w wholeLocator) QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error) {
+	return w.quotes.Find(quote, occurrence, near)
 }
 
 // Quote is QuoteFinder.Find over the whole tree.
@@ -401,6 +553,14 @@ func (l sparseLocator) count() {
 		countLocatorWholeRead(reads - *l.counted)
 		*l.counted = reads
 	}
+}
+
+// QuoteBare is the range of a quote's match, with no whole read for a miss or an occurrence out
+// of range.
+func (l sparseLocator) QuoteBare(quote string, occurrence, near *int) (pmdoc.Range, error) {
+	r, err := l.finder.QuoteBare(quote, occurrence, near)
+	l.count()
+	return r, err
 }
 
 // Quote is the range of a quote's match over the document the finder answers over.

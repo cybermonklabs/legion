@@ -118,6 +118,17 @@ func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	return found, err
 }
 
+// FindQuoteBare is P3's quote locator for a caller that tries another locator after a miss: the
+// range Quote answers, and a miss that names no nearest block.
+func (editCostPrimitives) FindQuoteBare(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).QuoteBare(quote, occurrence, near)
+	})
+	return found, err
+}
+
 // FindListItem is P3's list-item selector, which the edit route asks after a quote missed.
 func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
 	var found Range

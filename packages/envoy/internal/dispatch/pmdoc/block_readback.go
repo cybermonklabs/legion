@@ -210,7 +210,7 @@ func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) 
 	if padding > maxSpanCells {
 		return false
 	}
-	labels := KeyFootnoteLabels(l.FootnoteLabels())
+	labels := l.footnoteKeys()
 	padding = kept
 	for _, index := range touched {
 		if index < 0 || index >= len(after.Children) {
@@ -274,7 +274,7 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 	if !kept {
 		return false, true
 	}
-	labels := KeyFootnoteLabels(l.FootnoteLabels())
+	labels := l.footnoteKeys()
 	for _, index := range touched {
 		if index < 0 || index >= len(after.Children) {
 			return false, false
@@ -373,7 +373,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last int) ([][]*Node, bool) {
 	if first < 0 || last >= len(doc.Children) || last < first {
 		return nil, false
 	}
-	labels := KeyFootnoteLabels(l.FootnoteLabels())
+	labels := l.footnoteKeys()
 	padding := 0
 	for index, record := range l.blocks {
 		if index >= first && index <= last {

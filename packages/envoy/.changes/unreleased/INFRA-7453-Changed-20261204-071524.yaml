@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  An agent's edit of a document now costs memory and work in proportion to the change it makes,
+  not to the size of the document. An edit used to copy the whole document, read the whole tree,
+  render it twice and write the tree back whole. It now runs each of its operations as a
+  speculation on the live document, which leaves that document as it was; it reads only the
+  top-level blocks its operations touch, taking the block ids, the positions and the document
+  token it needs from streamed passes that hold no block; and it renders the blocks it changed
+  into the rendering the room already holds and writes only those blocks back.
+
+  The version the edit's settlement writes is written from that same rendering, and each step of
+  the write reads the blocks the edit touched: the document's block index is compared against the
+  stored rows as they stream rather than read whole, the version's mentions are resolved in the
+  blocks the edit changed, an ask block is read only where a version may not keep its stored
+  attributes, the open anchors are refreshed from one streamed pass, and a version compared
+  against the latest or the approved version renders that version at most once per room.
+
+  An edit of a document holding markdown the renderer writes as it stands - front matter, inline
+  HTML, an attribute written as it stands, or a code span across lines - still renders the whole
+  document, because such text can change how the blocks after it read. Each committed agent edit
+  logs one `dispatch: agent edit` line with the whole reads and renders it made and the cause of
+  each, so an operator can see which edits still pay for the whole document.
+time: 2026-12-04T07:15:24Z
+custom:
+    Issue: INFRA-7453

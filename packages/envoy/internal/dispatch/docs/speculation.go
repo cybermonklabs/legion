@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -46,13 +47,16 @@ const maxClientDraws = 3
 var errClientCollided = errors.New("the document already holds the write's client")
 
 // speculationDocument is the document write's operations speculate on: the room's own document
-// for a warm write, and the private document a cold write decoded from the store (coldFork).
+// for a warm write, the private document a cold write decoded from the store (coldFork), and the
+// write's stored state once a commit has landed since its read point (writeStoredState).
 //
 // A warm write's room must still be the instance its read point names. A room that was replaced
 // while the write was open - one that failed and reloaded, one that retired - holds none of the
-// state the write was made on, so the operation is released (errForkReleased); the write's
-// stored state belongs here, in dispatch://INFRA-7453's later-operation step.
+// state the write was made on, so the operation is released (errForkReleased).
 func (s *Service) speculationDocument(write *liveWrite) (*crdt.Doc, error) {
+	if write.storedState != nil {
+		return write.storedState, nil
+	}
 	if write.cold {
 		if write.private == nil {
 			return nil, errForkReleased
@@ -70,16 +74,191 @@ func (s *Service) speculationDocument(write *liveWrite) (*crdt.Doc, error) {
 }
 
 // releasedSinceReadPoint is errForkReleased where the room has committed anything since write's
-// read point, and nil otherwise. It is the one place this step decides that: an operation of a
-// warm write runs on the room's document only while the room stands where the write read it, and
-// dispatch://INFRA-7453's later-operation step runs the operation on the write's stored state
-// here instead, by element id against the commits the room's registration counted. A cold write
-// speculates on its own document, which no room commits into.
+// read point and the write has no stored state to run on, and nil otherwise. An operation of a
+// warm write runs on the room's document only while the room stands where the write read it;
+// once a commit has landed, operationDocument builds the write's stored state - the read point
+// with the write's own updates, which is the state the base's fork held - and the operations run
+// there. A cold write speculates on its own document, which no room commits into.
 func (s *Service) releasedSinceReadPoint(write *liveWrite, doc *crdt.Doc) error {
-	if write.cold || !write.opened {
+	if write.cold || !write.opened || write.storedState != nil {
 		return nil
 	}
 	if s.committedSince(write.artifactID, doc, write.point) {
+		return errForkReleased
+	}
+	return nil
+}
+
+// operationDocument is the document this operation speculates on, answered as the operation
+// opens: the room's own document while no commit at all has landed since the write's read point,
+// and the write's stored state otherwise (dispatch://INFRA-7453, section 6, "A later operation of
+// the same write"). Once an operation has taken the stored state every later one takes it too:
+// the write's state is there and nowhere else.
+//
+// A write with no registration on the room - one whose room held no rendering state at its read
+// point - and one whose registration a failed commit note left incomplete are released, as every
+// commit since the read point released them before: nothing says what those commits touched.
+func (s *Service) operationDocument(ctx context.Context, write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
+	if write.storedState != nil {
+		return write.storedState, nil
+	}
+	if write.cold || !write.opened || !s.committedSince(write.artifactID, live, write.point) {
+		return live, nil
+	}
+	held := write.registration
+	if held == nil {
+		s.liveWrites.releasedNoRegistration.Add(1)
+		return nil, errForkReleased
+	}
+	if held.unknown {
+		s.liveWrites.releasedUnknownCommit.Add(1)
+		return nil, errForkReleased
+	}
+	held.kindTheRest()
+	s.liveWrites.countStoredStatePath(held)
+	doc, err := s.writeStoredState(ctx, write)
+	if err != nil {
+		return nil, err
+	}
+	s.log().Info("dispatch: a live write runs on its stored state",
+		"room", write.artifactID, "commits", held.commits,
+		"parked", held.parked, "changed_fragment", held.changedFragment, "margin_only", held.marginOnly)
+	return doc, nil
+}
+
+// blockWorkWriteState tags the decode of the write's stored state, which the recorder holds in
+// `loaded`.
+const blockWorkWriteState = "write's stored state"
+
+// writeStoredState is the write's stored state, built once and kept for its later operations: the
+// read point's state with the write's own updates, in the order the plan names (section 6, "A
+// later operation of the same write") - the committed rows, through the head the write read under
+// the document's advisory lock, which it holds from its read to its commit so no other append
+// commits meanwhile; the room's updates through the read point that those rows lack, which this
+// transaction stored ahead of its own appends (Ledger.flushThrough) and has not committed; the
+// work the room held parked at the read point, encoded inside the write's first speculation
+// (liveWrite.parked); and the write's own updates.
+//
+// The decode is counted (the recorder's `loaded`, tagged blockWorkWriteState). The write's author
+// becomes the client the rebuilt document takes, as the base's rebuildFork takes it: a document
+// whose clock a non-local apply advanced gets a client of its own.
+func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	loaded, err := s.persistence.Load(ctx, write.artifactID)
+	if err != nil {
+		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: read the document's rows for a live write's stored state: %w", ErrServiceUnavailable, err)
+	}
+	currentBlockWork().loadedState(blockWorkWriteState)
+	doc, err := buildFork(write.clientID, loaded.Update)
+	loaded.Update = nil
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode the document's rows for a live write's stored state: %w", ErrDocumentUnloadable, err)
+	}
+	apply := func(what string, update []byte) error {
+		if len(update) == 0 {
+			return nil
+		}
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			return fmt.Errorf("%w: apply %s to a live write's stored state: %w", ErrServiceUnavailable, what, err)
+		}
+		return nil
+	}
+	if write.flushed != nil {
+		for _, class := range write.flushed.classes {
+			if err := apply("the room's updates through the read point", class.update); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := apply("the read point's parked work", write.parked); err != nil {
+		return nil, err
+	}
+	for _, update := range write.updates {
+		if err := apply("the write's own update", update); err != nil {
+			return nil, err
+		}
+	}
+	write.clientID = doc.ClientID()
+	write.storedState = doc
+	return doc, nil
+}
+
+// endWriteRegistration takes write's registration off the room instance that holds it, which the
+// write does when it ends however it ends (finishLiveWrite).
+func (s *Service) endWriteRegistration(write *liveWrite) {
+	if write.registration == nil {
+		return
+	}
+	if live := s.srv.GetDoc(write.artifactID); live != nil {
+		s.renderingOf(live).endLiveWrite(write.registration)
+	}
+	write.registration = nil
+}
+
+// liveWriteCounts is what the later operations of live writes did: liveWriteStoredStatePaths, one
+// counter for each kind of commit a write saw before it took its stored state, and
+// liveWriteReleases, one for each cause a later operation was released for
+// (dispatch://INFRA-7453, section 6).
+type liveWriteCounts struct {
+	// storedStateParked, storedStateChangedFragment and storedStateMarginOnly count the writes
+	// that took their stored state, by the kinds of commit each had seen (the plan's three): one
+	// that left work parked, one that changed the fragment, and one that changed only the
+	// margin. A write that saw several kinds is counted under each.
+	storedStateParked          atomic.Uint64
+	storedStateChangedFragment atomic.Uint64
+	storedStateMarginOnly      atomic.Uint64
+	// releasedNoRegistration counts the later operations released because no registration stood
+	// on the room, releasedUnknownCommit those released because a failed commit note left one
+	// incomplete, releasedTouchedBlock those released because a commit changed a block the
+	// operation touched, and releasedFragmentChildren those released because the operation and a
+	// commit both changed the fragment's own children.
+	releasedNoRegistration   atomic.Uint64
+	releasedUnknownCommit    atomic.Uint64
+	releasedTouchedBlock     atomic.Uint64
+	releasedFragmentChildren atomic.Uint64
+}
+
+// countStoredStatePath counts one write taking its stored state, by each kind of commit its
+// registration saw.
+func (c *liveWriteCounts) countStoredStatePath(held *liveWriteRegistration) {
+	if held.parked > 0 {
+		c.storedStateParked.Add(1)
+	}
+	if held.changedFragment > 0 {
+		c.storedStateChangedFragment.Add(1)
+	}
+	if held.marginOnly > 0 {
+		c.storedStateMarginOnly.Add(1)
+	}
+}
+
+// refuseStoredStateConflict releases an operation that ran on the write's stored state and
+// touched a top-level block a commit since the read point changed, or changed the fragment's own
+// children where such a commit changed them too (errForkReleased, the 503 the base's rebuilt
+// fork answers). touched is the top-level block ids the operation changed, inserted or deleted,
+// and children whether it changed the fragment's own children.
+//
+// It runs for an operation on the stored state alone: one on the room's own document ran on the
+// state every commit left.
+func (s *Service) refuseStoredStateConflict(write *liveWrite, touched map[string]struct{}, children bool) error {
+	held := write.registration
+	if write.storedState == nil || held == nil {
+		return nil
+	}
+	for id := range touched {
+		if _, changed := held.touched[id]; changed {
+			s.liveWrites.releasedTouchedBlock.Add(1)
+			s.log().Info("dispatch: release a live write whose operation touched a block the room changed",
+				"room", write.artifactID, "block", id)
+			return errForkReleased
+		}
+	}
+	if children && held.children {
+		s.liveWrites.releasedFragmentChildren.Add(1)
+		s.log().Info("dispatch: release a live write whose operation and a commit both changed the document's blocks",
+			"room", write.artifactID)
 		return errForkReleased
 	}
 	return nil

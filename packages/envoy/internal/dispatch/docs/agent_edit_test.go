@@ -1996,18 +1996,6 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 	}
 }
 
-// stampLatestVersionRenderer writes renderer as the renderer version of every stored version of
-// artifactID, so a row chooses whether its latest version is this build's, another build's or
-// no build's (pmdoc.OtherRenderer): the version createDocument wrote stamps none.
-func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID string, renderer int) {
-	t.Helper()
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		update artifact_versions set renderer_version = $2 where artifact_id = $1
-	`, artifactID, renderer); err != nil {
-		t.Fatalf("stamp the stored versions with renderer version %d: %v", renderer, err)
-	}
-}
-
 // The recorder sees a whole render wherever one is made: a render put at the read-back's place
 // and one put at writtenRendering's place each show in `whole` (section 4's control). Head only:
 // the recorder and the sites it counts are the head's (section 3); at the base this test fails

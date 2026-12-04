@@ -141,14 +141,17 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 // which indexes no blocks: migration 0122's trigger left the document owed when the version's row
 // was inserted, for the block-index reconciliation, which reads the document itself.
 //
-// An edit of a document whose latest version still owes its block index to a pass after the
-// commit indexes as that deferred path does (dispatch://INFRA-7453's spec v18,
-// documentIndexOwed): this version's blocks go to the pass that already owes the document's,
-// which indexes the latest version whole, rather than being written over an index no pass has
-// filled. That work is counted with the cause `owed index`, which is what says why this write
-// handed its blocks on. The state is read here, where every version write passes, and not on the
-// route above: writeVersionTx calls this with its rendering and no bound, so an agent edit would
-// otherwise never meet it.
+// A version write of a document whose latest version still owes its block index to a pass after
+// the commit indexes that version whole (dispatch://INFRA-7453's spec v18, documentIndexOwed):
+// the whole plan over all of its blocks against the stored rows, which is what this write did
+// before this build's per-block index, because an owed document's stored rows are the rows of a
+// version no pass has filled the index for and a plan that derives its blocks from them derives
+// them from stale ones. A document holding more blocks than a write indexes in its own request
+// leaves them to the pass that already owes it, as it does on every other route (the bound
+// above). Either way the work is counted with the cause `owed index`, which is what says why
+// this write read the document whole or handed its blocks on. The state is read here, where
+// every version write passes, and not on the route above: writeVersionTx calls this with its
+// rendering and no bound, so an agent edit would otherwise never meet it.
 //
 // That trigger's mark is the null version, which the release before this one reads and drains
 // too, so during a roll a pod of that release can index this version first and write its rows
@@ -157,15 +160,18 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 // reconciliation then indexes the version after it, names every row's node and states what each
 // projects (refs.PlanBlocks).
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	owed := false
 	if rendered.tree != nil {
-		owed, err := documentIndexOwed(ctx, tx, artifactID, s.markingRule)
-		if err != nil {
+		var err error
+		if owed, err = documentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
 		if owed {
-			s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: the document already owes one",
-				"artifact", artifactID, "version", version)
 			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
+		}
+		if blocks := len(rendered.offsets); owed && blocks > s.blockIndexBound {
+			s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: the document already owes one and holds more blocks than a write indexes in its own request",
+				"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)
 			rendered = renderedTree{}
 		}
 	}
@@ -176,7 +182,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
 		return changes, graphstore.Uncaused{}, err
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), &rendered)
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), &rendered, owed)
 }
 
 // offsetBlocks is the blocks a render's offsets name, as the block index takes them, each with the
@@ -226,11 +232,20 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // blocks already stand - writes no block, and it leaves that row owed for the next pass, as it
 // leaves the block index's own mark (refs.BlockIndexing.Queue writes nothing for it).
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered *renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, rendered, false)
+}
+
+// indexVersion is indexRenderedVersion, with whole saying the pass reads the document's index
+// and its text whole rather than deriving what the version changed: the index of a document that
+// owes its block index to a pass after the commit (indexDocument), whose stored rows are the
+// rows of a version no pass has filled the index for and so say nothing of what this version
+// changed.
+func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, rendered *renderedTree, whole bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	index, err := s.versionBlockIndex(ctx, tx, artifactID, markdown, blocks)
+	index, err := s.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, whole)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -271,18 +286,19 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 // the stored rows hold it otherwise.
 //
 // A pass that holds the version's blocks derives it against those rows rather than reading every
-// one of them (refs.DeriveBlockIndex): it streams them in block-id order and keeps the rows of
-// the blocks the version changed, dropped or holds no node for, which is the work the plan then
-// does. That pass is counted `streamed`, never `whole`: it reads and allocates nothing in
-// proportion to the document. A pass with no block list - a document this build cannot read,
-// which the reconciliation indexes from its stored markdown alone - has nothing to compare the
-// rows with and reads them whole (refs.ReadBlockIndexOver).
-func (s *Service) versionBlockIndex(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) (refs.BlockIndex, error) {
+// one of them (refs.DeriveBlockIndex): it streams them and keeps the rows of the blocks the
+// version changed, dropped or holds no node for, which is the work the plan then does. That pass
+// is counted `streamed`, never `whole`: it reads and allocates nothing in proportion to the
+// document. Two passes read the rows whole instead (refs.ReadBlockIndexOver): one with no block
+// list - a document this build cannot read, which the reconciliation indexes from its stored
+// markdown alone - which has nothing to compare the rows with, and one over a document that owes
+// its block index (whole), whose rows no pass has filled.
+func (s *Service) versionBlockIndex(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock, whole bool) (refs.BlockIndex, error) {
 	var queued refs.BlockIndex
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		queued = ledger.blockIndexes[artifactID]
 	}
-	if len(blocks) == 0 {
+	if whole || len(blocks) == 0 {
 		return refs.ReadBlockIndexOver(ctx, tx, artifactID, queued)
 	}
 	s.blockWork().streamedPass(indexWholeSite)

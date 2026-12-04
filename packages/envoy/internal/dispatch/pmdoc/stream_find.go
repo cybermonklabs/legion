@@ -200,6 +200,42 @@ func (f *LiveFinder) topLevel(visit func(pos, end int) bool) error {
 // answers. A quote written with an ATX marker (`## Title`) matches whole headings alone, at any
 // depth, as the finder matches it.
 func (f *LiveFinder) Quote(quote string, occurrence, near *int) (Range, error) {
+	found, pick, err := f.quoteChoice(quote, occurrence, near)
+	if err != nil || pick == nil {
+		return found, err
+	}
+	// A miss names the document's nearest blocks, an occurrence out of range names them and its
+	// count, and an ambiguity carries the text around every match, each of which the whole tree
+	// answers.
+	return f.wholeQuote(quote, occurrence, near)
+}
+
+// QuoteBare is Quote for a caller that tries another locator after a miss and never writes what
+// the miss says: the range Quote answers wherever it finds one, and a miss that names no nearest
+// block, which is what a dressed miss reads the whole document for (nearestBlocks). It is
+// *ErrQuoteNotFound, as Quote's miss is, so errors.Is reads it as ErrTargetNotFound and
+// errors.As tells a quote that matched nothing (Matches 0) from an occurrence out of range
+// (Matches, the count the streaming pass kept) - the one thing a caller decides its next locator
+// by (docs' resolveEditQuote, which asks ListItem next for a quote opening with a list marker).
+// Those two are the answers Quote gives that need no whole read beyond their nearest blocks.
+//
+// An ambiguity is Quote's own, and reads the document as Quote does: the text around every match
+// is what a caller reports and what the streaming pass does not keep.
+func (f *LiveFinder) QuoteBare(quote string, occurrence, near *int) (Range, error) {
+	found, pick, err := f.quoteChoice(quote, occurrence, near)
+	switch {
+	case err != nil || pick == nil:
+		return found, err
+	case pick.count == 0 || occurrence != nil:
+		return Range{}, &ErrQuoteNotFound{Matches: pick.count}
+	}
+	return f.wholeQuote(quote, occurrence, near)
+}
+
+// quoteChoice is what a streaming pass makes of quote's matches: the range it chooses, with a nil
+// pick, and the pick it kept where the answer is the miss, the occurrence out of range or the
+// ambiguity the whole tree names (quotePick.choice).
+func (f *LiveFinder) quoteChoice(quote string, occurrence, near *int) (Range, *quotePick, error) {
 	needle, headings := quote, false
 	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
 		needle, headings = quote[len(marker):], true
@@ -213,15 +249,18 @@ func (f *LiveFinder) Quote(quote string, occurrence, near *int) (Range, error) {
 	// matches anything.
 	if !headings || strings.TrimSpace(needle) != "" {
 		if err := f.cascade(needle, pick, target); err != nil {
-			return Range{}, err
+			return Range{}, nil, err
 		}
 	}
 	if found, ok := pick.choice(); ok {
-		return found, nil
+		return found, nil, nil
 	}
-	// A miss names the document's nearest blocks, an occurrence out of range names them and its
-	// count, and an ambiguity carries the text around every match, each of which the whole tree
-	// answers.
+	return Range{}, pick, nil
+}
+
+// wholeQuote is QuoteFinder.Find of quote over the document read whole, which the answers a
+// streaming pass cannot dress are taken from.
+func (f *LiveFinder) wholeQuote(quote string, occurrence, near *int) (Range, error) {
 	finder, err := f.wholeFinder()
 	if err != nil {
 		return Range{}, err

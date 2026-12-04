@@ -4,6 +4,7 @@ package pmdoc
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -140,6 +141,29 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	t.Logf("P3 locating a quote of %d bytes on the 1 MiB document: %d bytes, %.0f allocations, beside %d bytes to read its candidate block", len(quote), bytes, allocations, candidate)
 	if bytes > editCostAllocBound+candidate {
 		t.Errorf("locating a quote on a document of %d bytes allocates %d bytes in one call; want at most %d, the bound beyond the %d bytes its candidate block's read allocates", len(markdown), bytes, editCostAllocBound+candidate, candidate)
+	}
+	// The bare quote, which an edit asks where it tries another locator after a miss: its miss
+	// names no nearest block, so it reads no whole document and costs no more than its hit.
+	bareQuote := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error)](t, probe, "FindQuoteBare")
+	const noQuote = "no text of the generated document holds this quote"
+	bareHit, _ := allocatedBytes(func() {
+		if _, err := bareQuote(doc, fragment, quote, nil, nil); err != nil {
+			t.Fatalf("the bare quote of the 1 MiB document: %v", err)
+		}
+	})
+	bareMiss, allocations := allocatedBytes(func() {
+		if _, err := bareQuote(doc, fragment, noQuote, nil, nil); !errors.Is(err, ErrTargetNotFound) {
+			t.Fatalf("the bare quote of a quote the 1 MiB document does not hold: %v; want a miss", err)
+		}
+	})
+	dressedMiss, _ := allocatedBytes(func() {
+		if _, err := findQuote(doc, fragment, noQuote, nil, nil); !errors.Is(err, ErrTargetNotFound) {
+			t.Fatalf("the quote of a quote the 1 MiB document does not hold: %v; want a miss", err)
+		}
+	})
+	t.Logf("P3 missing on the 1 MiB document: %d bytes bare, %.0f allocations, against %d bytes for its hit and %d bytes for the miss that names the nearest blocks", bareMiss, allocations, bareHit, dressedMiss)
+	if bareMiss > bareHit {
+		t.Errorf("a bare miss on a document of %d bytes allocates %d bytes in one call; want at most the %d bytes its hit allocates", len(markdown), bareMiss, bareHit)
 	}
 	bytes, allocations = allocatedBytes(func() {
 		first, last, err := rangeBlocks(doc, fragment, located)

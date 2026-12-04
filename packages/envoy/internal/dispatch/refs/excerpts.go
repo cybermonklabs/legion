@@ -35,7 +35,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 	for i, mention := range located {
 		starts[i] = mention.Offset
 	}
-	holders := innermostBlocks(blocks, starts)
+	holders := innermostBlocks(everyBlock(blocks), starts)
 	excerpts := make(map[Target]model.GraphExcerpt)
 	for i, mention := range located {
 		if holders[i] < 0 {

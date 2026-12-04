@@ -118,19 +118,8 @@ func renderingProblem(service *Service, write *liveWrite) string {
 		// nothing here to compare the rendering with.
 		return ""
 	}
-	if !write.tree.EqualWithBlockIDs(fresh) {
-		return "the write's tree is not its state's"
-	}
-	held, err := json.Marshal(write.tree)
-	if err != nil {
-		return fmt.Sprintf("encode the write's tree: %v", err)
-	}
-	read, err := json.Marshal(fresh)
-	if err != nil {
-		return fmt.Sprintf("encode the state's tree: %v", err)
-	}
-	if !bytes.Equal(held, read) {
-		return "the write's tree encodes otherwise than its state's"
+	if problem := writeTreeProblem(write.tree, fresh); problem != "" {
+		return problem
 	}
 	markdown, offsets, err := documentMarkdownWithOffsets(fresh)
 	if err != nil {
@@ -143,6 +132,70 @@ func renderingProblem(service *Service, write *liveWrite) string {
 		return fmt.Sprintf("the write's %d block offsets are not its state's %d", len(write.offsets), len(offsets))
 	}
 	return ""
+}
+
+// writeTreeProblem is what is wrong with held, the tree the write holds of the state its
+// operations left, against fresh, a whole read of that state, or "" where it describes it.
+//
+// An agent edit's batch leaves a sparse tree: the blocks it wrote and the blocks it read are
+// nodes of its own, and every other top-level block is a stand-in holding none of its block's
+// content (dispatch://INFRA-7453, section 6). Such a tree is compared block by block - a written
+// or filled block against the fresh read's block at the same index, whole and by its encoding,
+// and a stand-in by the index it stands for and the ProseMirror positions it takes against the
+// fresh block standing there. A tree holding no stand-in is compared whole, as it always was.
+func writeTreeProblem(held, fresh *pmdoc.Node) string {
+	if !holdsUnreadBlock(held) {
+		if !held.EqualWithBlockIDs(fresh) {
+			return "the write's tree is not its state's"
+		}
+		return encodingProblem(held, fresh)
+	}
+	if fresh == nil || len(held.Children) != len(fresh.Children) {
+		return "the write's tree holds another number of blocks than its state's"
+	}
+	for index, child := range held.Children {
+		block := fresh.Children[index]
+		if !child.Unfilled() {
+			if !child.EqualWithBlockIDs(block) {
+				return fmt.Sprintf("the write's block %d is not its state's", index)
+			}
+			if problem := encodingProblem(child, block); problem != "" {
+				return problem
+			}
+			continue
+		}
+		stands, ok := child.LiveIndex()
+		if !ok || stands != index {
+			return fmt.Sprintf("the write's block %d stands for block %d of its state", index, stands)
+		}
+		if topLevelSize(child) != topLevelSize(block) {
+			return fmt.Sprintf("the write's stand-in for block %d takes %d positions and its state's block takes %d",
+				index, topLevelSize(child), topLevelSize(block))
+		}
+	}
+	return ""
+}
+
+// encodingProblem is what is wrong with the encoding of held against fresh, or "".
+func encodingProblem(held, fresh *pmdoc.Node) string {
+	first, err := json.Marshal(held)
+	if err != nil {
+		return fmt.Sprintf("encode the write's tree: %v", err)
+	}
+	second, err := json.Marshal(fresh)
+	if err != nil {
+		return fmt.Sprintf("encode the state's tree: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		return "the write's tree encodes otherwise than its state's"
+	}
+	return ""
+}
+
+// topLevelSize is the ProseMirror positions block takes as a document's own child, which is what
+// a stand-in stands for.
+func topLevelSize(block *pmdoc.Node) int {
+	return pmdoc.Size(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }
 
 // writeStateTreeForCheck is the whole tree of the state write's operations left, read for the

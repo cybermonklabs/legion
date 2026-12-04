@@ -730,6 +730,21 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
+	// sparse is the sparse document the batch ran on, and nil for a batch that ran on a tree
+	// read whole: the read-back names an untouched block by the id the live document carries
+	// there rather than by reading it (blockIDNamer).
+	sparse *sparseBatch
+}
+
+// blockIDNamer is how the read-back names a top-level block the batch never read: the id the
+// live document carries at that block's own index, read off the element's own attribute and
+// never by reading the block. A batch that ran on a tree read whole names none: every block of
+// such a tree carries its id.
+func (b editBatch) blockIDNamer() blockIDNamer {
+	if b.sparse == nil {
+		return nil
+	}
+	return b.sparse.blockIDOfStandIn
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -861,7 +876,7 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 // (readBackMatch); and the range of each block it prints is filled by one pass over the
 // rendering's offsets, with nothing held for the blocks it does not print.
 func (b editBatch) readBackOf(written pmdoc.ValidDocument, markdown string, offsets []pmdoc.BlockOffset) (string, error) {
-	match := matchReadBackBlocks(b.beforeTree, written.Node())
+	match := matchReadBackBlocks(b.beforeTree, written.Node(), b.blockIDNamer())
 	// The blocks the read-back prints the markdown of, by their place in the document, and the
 	// ranges those blocks hold in the new markdown.
 	var printed []int
@@ -941,16 +956,21 @@ type readBackMatch struct {
 	moved   map[string]bool
 	first   []documentBlock
 	removed map[string][]documentBlock
+	// name gives a top-level child carrying no id of its own the id the live document holds
+	// there, which is an unfilled stand-in of a sparse document (blockIDNamer).
+	name blockIDNamer
 }
 
 // matchReadBackBlocks matches the document's own blocks on either side of the batch
-// (readBackMatch).
-func matchReadBackBlocks(before, written *pmdoc.Node) readBackMatch {
-	if blockIDsStandAlike(before, written) {
-		return readBackMatch{inPlace: true, written: written, before: before}
+// (readBackMatch). name gives an untouched stand-in of a sparse document the block id the live
+// document carries there, so a move is named after the block it stands behind whether or not the
+// edit read that block.
+func matchReadBackBlocks(before, written *pmdoc.Node, name blockIDNamer) readBackMatch {
+	if blockIDsStandAlike(before, written, name) {
+		return readBackMatch{inPlace: true, written: written, before: before, name: name}
 	}
-	match := readBackMatch{after: documentBlockNodes(written)}
-	was := documentBlockNodes(before)
+	match := readBackMatch{after: documentBlockNodes(written, name), name: name}
+	was := documentBlockNodes(before, name)
 	match.held = make(map[string]*pmdoc.Node, len(was))
 	order := make(map[string]int, len(was))
 	for index, block := range was {
@@ -978,8 +998,7 @@ func (m readBackMatch) count() int {
 func (m readBackMatch) at(index int) (documentBlock, *pmdoc.Node, bool) {
 	if m.inPlace {
 		child := m.written.Children[index]
-		id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-		return documentBlock{id: id, node: child}, m.before.Children[index], true
+		return documentBlock{id: namedBlockID(child, m.name), node: child}, m.before.Children[index], true
 	}
 	block := m.after[index]
 	prior, kept := m.held[block.id]
@@ -996,13 +1015,13 @@ func (m readBackMatch) at(index int) (documentBlock, *pmdoc.Node, bool) {
 // held in its place, rather than against the last holder of the id a map keyed by id would keep:
 // a block no operation touched is the very node that tree held there, and the read-back names it
 // as untouched rather than printing it because another block shares its id.
-func blockIDsStandAlike(before, written *pmdoc.Node) bool {
+func blockIDsStandAlike(before, written *pmdoc.Node, name blockIDNamer) bool {
 	if before == nil || written == nil || len(before.Children) != len(written.Children) {
 		return false
 	}
 	for index, child := range written.Children {
-		id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-		was, _ := before.Children[index].Attrs[pmdoc.BlockIDAttr].(string)
+		id := namedBlockID(child, name)
+		was := namedBlockID(before.Children[index], name)
 		if id == "" || id != was {
 			return false
 		}
@@ -1053,15 +1072,34 @@ func (b documentBlock) named(did string) string {
 	return b.id + " " + b.node.Type + ": " + did
 }
 
+// blockIDNamer answers the block id of a top-level child that carries none of its own: an
+// unfilled stand-in of an agent edit's sparse document, whose block the edit never read
+// (sparseBatch.blockIDOfStandIn). It is nil for a tree read whole, where every block carries its
+// own id.
+type blockIDNamer func(block *pmdoc.Node) string
+
+// namedBlockID is the id child carries, or the one name gives it where it carries none.
+func namedBlockID(child *pmdoc.Node, name blockIDNamer) string {
+	if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		return id
+	}
+	if name == nil {
+		return ""
+	}
+	return name(child)
+}
+
 // documentBlockNodes are the document's own blocks, its root's children, in document order. A
-// child carrying no id is left out: nothing can match it against the other tree.
-func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
+// child carrying no id is named by name, the live document's own ids for a sparse document's
+// stand-ins, and left out where that names none either: nothing can match it against the other
+// tree.
+func documentBlockNodes(tree *pmdoc.Node, name blockIDNamer) []documentBlock {
 	if tree == nil {
 		return nil
 	}
 	blocks := make([]documentBlock, 0, len(tree.Children))
 	for _, child := range tree.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := namedBlockID(child, name); id != "" {
 			blocks = append(blocks, documentBlock{id: id, node: child})
 		}
 	}
@@ -1382,8 +1420,17 @@ func (t *batchTree) refuseMisreadWrite(next *pmdoc.Node) error {
 	if err := t.sparse.fillAll(); err != nil {
 		return err
 	}
+	done := wholeRenderAt("RefuseMisreadWrite", wholeCauseBlocksUndecided)
+	defer done()
 	return pmdoc.RefuseMisreadWrite(t.node, next)
 }
+
+// wholeCauseBlocksUndecided marks the whole renders a read-back check makes where the blocks
+// cannot decide it: a change that gives the document another first block, a padding budget the
+// blocks cannot sum, a layout that does not read the change. The check then runs exactly as the
+// base runs it, over both whole documents (pmdoc.Layout.RefuseMisreadWrite,
+// pmdoc.Layout.AgreeWithReadBack).
+const wholeCauseBlocksUndecided = "the blocks do not decide the read-back"
 
 // agreeWithReadBack settles what a block replacement wrote to what its markdown reads back as,
 // over the blocks first to last it has already restricted its changes to: for an agent edit's
@@ -1403,6 +1450,8 @@ func (t *batchTree) agreeWithReadBack(before pmdoc.ValidDocument, after *pmdoc.N
 	if err := t.sparse.fillAll(); err != nil {
 		return after
 	}
+	done := wholeRenderAt("AgreeWithReadBack", wholeCauseBlocksUndecided)
+	defer done()
 	return settleAccepted(before, after, found, with)
 }
 
@@ -1497,6 +1546,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		unchanged:  unchanged,
 		operations: len(ops),
 		written:    written,
+		sparse:     start.sparse,
 	}, nil
 }
 
@@ -2205,7 +2255,10 @@ func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r 
 	if err != nil {
 		return pmdoc.Range{}, false, err
 	}
-	r, err = finder.Quote(quote, occurrence, nil)
+	// The bare answer first: a miss it gives names none of the document's nearest blocks, which
+	// the list-item selector below makes no use of, so a quote that selects an item by its
+	// marker costs no read of the document at all (editLocator.QuoteBare).
+	r, err = finder.QuoteBare(quote, occurrence, nil)
 	if err == nil {
 		return r, false, nil
 	}
@@ -2219,9 +2272,17 @@ func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r 
 		// answer; a selection of nothing leaves the miss as text.
 		var selectMissing *pmdoc.ErrQuoteNotFound
 		if !errors.As(selectErr, &selectMissing) || selectMissing.Matches > 0 {
-			err = selectErr
+			return pmdoc.Range{}, false, describeQuoteError(tree, field, quote, selectErr)
 		}
 	}
+	// Every locator missed, so the quote is answered again over the whole document: a match the
+	// streaming passes do not make is the whole finder's to make (pmdoc.LiveFinder.Quote reads
+	// it once), and a miss there carries the words the base names it with.
+	again, dressed := finder.Quote(quote, occurrence, nil)
+	if dressed == nil {
+		return again, false, nil
+	}
+	err = dressed
 	return pmdoc.Range{}, false, describeQuoteError(tree, field, quote, err)
 }
 

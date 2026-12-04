@@ -433,9 +433,13 @@ func editIndexMoreRows() []editIndexRow {
 		},
 		{
 			// Paragraph A says only `See #q1`; the edit removes the answered q1 ask block, so
-			// A's block_refs row is removed and its graph tuple retracted.
-			name:     "the answered ask a paragraph points to removed",
-			markdown: "See #q1\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\" state=\"answered\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n",
+			// A's block_refs row is removed and its graph tuple retracted. A paragraph stands
+			// after the ask so that the delete leaves two blocks: a document of fewer than two
+			// blocks is one the splice declines and renders whole (pmdoc.Layout.Splice's G2,
+			// `fewer than two blocks`), which is not what this row is about.
+			name: "the answered ask a paragraph points to removed",
+			markdown: "See #q1\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\" state=\"answered\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\n" +
+				"Bravo paragraph closes the document.\n",
 			ops: func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp {
 				return []model.EditOp{{Op: "delete", Block: "q1"}}
 			},
@@ -586,11 +590,15 @@ func editWorkMoreRows() []editWorkRow {
 	return []editWorkRow{
 		{
 			// TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion: a browser commit
-			// into the room between the batch's two operations.
+			// into the room between the batch's two operations. The commit rewrites a block the
+			// operations do not touch, as that test's parked commit does: a block the browser
+			// adds carries no id of its own, and the edit's id stamp would then write into the
+			// blocks the write's rendering describes and render the document whole
+			// (wholeCauseIDRepair), which is not what this row is about.
 			name: "TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion/a browser commit between the operations",
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
-				return editCostRoom(t, body)
+				return editCostRoom(t, body+"\nCharlie paragraph stands apart from the two.\n")
 			},
 			ops: func(*testing.T, *Service, string) []model.EditOp {
 				return []model.EditOp{
@@ -601,10 +609,7 @@ func editWorkMoreRows() []editWorkRow {
 			between: func(t *testing.T, service *Service, artifactID string) {
 				t.Helper()
 				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-					tree.Children = append(tree.Children, &pmdoc.Node{
-						Type:     "paragraph",
-						Children: []*pmdoc.Node{{Type: "text", Text: "A paragraph the browser parked."}},
-					})
+					tree.Children[2].Children[0].Text = "Charlie paragraph the browser parked."
 					return tree
 				})
 			},
@@ -647,7 +652,13 @@ func editWorkMoreRows() []editWorkRow {
 			name: "TestAColdWritesLossVerdictLoadsNothingWhenTheHeadIsItsOwn/a warm edit with no other append",
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
-				return editCostRoom(t, body)
+				service, artifactID := editCostRoom(t, body)
+				// The row measures a warm write, which loads nothing: with no room resident the
+				// write forks cold and its load is the cold fork's own.
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				return service, artifactID
 			},
 			ops: func(*testing.T, *Service, string) []model.EditOp {
 				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
@@ -683,11 +694,14 @@ func editWorkMoreRows() []editWorkRow {
 			// Two edits under an approved version older than the latest one, which another
 			// renderer version stored: the latest version each edit compares against is this
 			// build's, and the approved version is rendered once across the two.
-			name:   "the re-read cache/two edits under an approved version older than the latest",
-			room:   editWorkApprovedBeforeTheLatest(body),
-			ops:    func(*testing.T, *Service, string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}} },
-			before: []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
-			across: true,
+			name: "the re-read cache/two edits under an approved version older than the latest",
+			room: editWorkApprovedBeforeTheLatest(body),
+			ops: func(*testing.T, *Service, string) []model.EditOp {
+				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			},
+			before:  []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
+			across:  true,
+			rereads: true,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
 				const what = "the two edits under an approved version older than the latest"
@@ -699,7 +713,8 @@ func editWorkMoreRows() []editWorkRow {
 		{
 			// The re-read cache: a latest version no renderer version stamped is read and
 			// rendered once, as an older-stamped one is (the plan's section 6, raw line 217).
-			name: "the re-read cache/an edit on an unstamped latest version",
+			name:    "the re-read cache/an edit on an unstamped latest version",
+			rereads: true,
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
 				// createDocument stamps no renderer version on the version it writes.
@@ -715,7 +730,8 @@ func editWorkMoreRows() []editWorkRow {
 		},
 		{
 			// The same for a latest version an older renderer version stamped.
-			name: "the re-read cache/an edit on an older-stamped latest version",
+			name:    "the re-read cache/an edit on an older-stamped latest version",
+			rereads: true,
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
 				service, artifactID := editCostRoom(t, body)
@@ -734,8 +750,9 @@ func editWorkMoreRows() []editWorkRow {
 			// A version that is both the latest and the approved one is rendered once, at the
 			// latest compare, and the approval compare that follows is a hit (the plan's
 			// section 6, raw lines 228 and 230).
-			name: "the re-read cache/an approved latest version another renderer stored",
-			room: editWorkApprovedUnderAnotherRenderer(body),
+			name:    "the re-read cache/an approved latest version another renderer stored",
+			rereads: true,
+			room:    editWorkApprovedUnderAnotherRenderer(body),
 			ops: func(*testing.T, *Service, string) []model.EditOp {
 				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
 			},
@@ -750,14 +767,41 @@ func editWorkMoreRows() []editWorkRow {
 			// Two edits under that same approval: the version is rendered at the first edit's
 			// latest compare, and every approval compare after it is a hit, whatever version
 			// each edit's own latest compare meets.
-			name:   "the re-read cache/two edits under an approved version another renderer stored",
-			room:   editWorkApprovedUnderAnotherRenderer(body),
-			ops:    func(*testing.T, *Service, string) []model.EditOp { return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}} },
-			before: []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
-			across: true,
+			name: "the re-read cache/two edits under an approved version another renderer stored",
+			room: editWorkApprovedUnderAnotherRenderer(body),
+			ops: func(*testing.T, *Service, string) []model.EditOp {
+				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			},
+			before:  []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}},
+			across:  true,
+			rereads: true,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
 				editWorkCausedRenders(t, "the two edits under an approved version another renderer stored", work, "approved version", 0)
+			},
+		},
+		{
+			// A carry verdict reached through a marked check: the browser marks a check the
+			// approved version holds unmarked and rewrites the paragraph, and the agent
+			// restores the paragraph, so the version the edit writes differs from the
+			// approved one in the marks that check gained alone. The verdict compares the
+			// approved version's one render with the edit's own rendering, the marked
+			// check's block re-rendered neutralised and spliced into it, so it renders no
+			// whole document of its own (the plan's section 6, raw line 228).
+			name: "the re-read cache/a carry verdict through a marked check",
+			room: editWorkMarkedCheckApproved,
+			ops: func(*testing.T, *Service, string) []model.EditOp {
+				return []model.EditOp{{Op: "replace", Find: editWorkCheckBrowserParagraph, With: editWorkCheckApprovedParagraph}}
+			},
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				const what = "the edit whose carry verdict runs through a marked check"
+				editWorkCausedRenders(t, what, work, "approved version", 1)
+				for _, whole := range work.Whole {
+					if whole.Cause != "approved version" {
+						t.Errorf("%s read or rendered the document whole at %s (cause %q), want the approved version's one render alone", what, whole.Site, whole.Cause)
+					}
+				}
 			},
 		},
 	}
@@ -777,6 +821,32 @@ func editWorkCausedRenders(t *testing.T, what string, work blockWork, cause stri
 	if renders != want {
 		t.Errorf("%s recorded %d whole renders with the cause %q (%v), want %d", what, renders, cause, work.Whole, want)
 	}
+}
+
+// The paragraphs of editWorkMarkedCheckApproved: the one the approved version holds, which the
+// row's edit restores, and the one the browser left in its place.
+const (
+	editWorkCheckApprovedParagraph = "Intro paragraph stands as the approval found it."
+	editWorkCheckBrowserParagraph  = "Intro paragraph stands as the browser left it."
+)
+
+// editWorkMarkedCheckApproved is a room whose document holds a paragraph and one check block,
+// whose settled version alice approved with that check unmarked, and whose live document the
+// browser has left with the check marked and the paragraph rewritten: an edit of it that
+// restores the paragraph writes a version whose whole change since the approved one is the
+// marks the check gained, which the carry weighs through checkMarksCase
+// (TestAnApprovalCarriesOverAnUntouchedMarkedCheck).
+func editWorkMarkedCheckApproved(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, artifactID := editCostRoom(t, editCostChecksDocument(editWorkCheckApprovedParagraph, "", firstWords))
+	settleNow(service, artifactID)
+	approveStoredVersion(t, serviceStore(service), artifactID, editCostVersions(t, service, artifactID), "alice")
+	browser, err := pmdoc.Parse(editCostChecksDocument(editWorkCheckBrowserParagraph, gainedMarks, firstWords))
+	if err != nil {
+		t.Fatalf("parse the browser's text: %v", err)
+	}
+	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return browser })
+	return service, artifactID
 }
 
 // editWorkApprovedUnderAnotherRenderer is a room whose document holds markdown, whose settled

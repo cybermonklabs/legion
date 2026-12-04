@@ -155,7 +155,7 @@ func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
 	if !l.measuredBlocks {
 		return parseRenderingWhole(markdown, l, touched)
 	}
-	keys := KeyFootnoteLabels(l.FootnoteLabels())
+	keys := l.footnoteKeys()
 	var nodes []*Node
 	for _, index := range touched {
 		if index < 0 || index >= len(l.ends) {

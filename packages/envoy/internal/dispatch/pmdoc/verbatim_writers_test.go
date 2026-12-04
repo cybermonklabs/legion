@@ -34,12 +34,12 @@ var verbatimWritersContract = []string{
 // inventory's blocks hold it: a block of a later front-matter node, since verbatimBlock builds
 // the block alone and this test reads it as a later one.
 var verbatimWriterOfField = map[verbatimField]string{
-	{owner: "frontmatter"}:                         "later front matter",
-	{owner: "html", attribute: "value"}:            "inline html",
-	{owner: "code_block", attribute: "language"}:   "attribute written as it stands",
-	{owner: "link", attribute: "title"}:            "attribute written as it stands",
-	{owner: "image", attribute: "title"}:           "attribute written as it stands",
-	{owner: "inlineCode"}:                          "code span across lines",
+	{owner: "frontmatter"}:                       "later front matter",
+	{owner: "html", attribute: "value"}:          "inline html",
+	{owner: "code_block", attribute: "language"}: "attribute written as it stands",
+	{owner: "link", attribute: "title"}:          "attribute written as it stands",
+	{owner: "image", attribute: "title"}:         "attribute written as it stands",
+	{owner: "inlineCode"}:                        "code span across lines",
 }
 
 // The writers of a block are named exactly where the cause flags it, each once and in the

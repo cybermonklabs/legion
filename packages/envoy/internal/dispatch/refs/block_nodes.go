@@ -46,19 +46,6 @@ func blockIDFits(refKey, blockID string) bool {
 	return len(refKey)+len("#")+len(blockID) <= MaxBlockNodeBytes
 }
 
-// blockFits is whether each block's address fits the store's key, and how many do not.
-func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
-	fits := make([]bool, len(nodes))
-	past := 0
-	for index, block := range nodes {
-		fits[index] = blockIDFits(refKey, block.ID)
-		if !fits[index] {
-			past++
-		}
-	}
-	return fits, past
-}
-
 // blockNode is one block's node as a version's index writes it: project-visible, in state, in the
 // project of the document that holds it, made by the version's writer at its time, and with no
 // cause yet - graphstore.Caused gives it the version's event. A node already there keeps its
@@ -169,7 +156,7 @@ func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q Queryer,
 	stale bool,
-	nodes []model.ArtifactBlock,
+	nodes versionNodes,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
@@ -292,15 +279,18 @@ func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
 	q Queryer,
 	index BlockIndex,
-	nodes []model.ArtifactBlock,
-	fits []bool,
+	nodes versionNodes,
 	writer model.Actor,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
-	if len(nodes) == 0 {
+	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents := placeBlocks(nodes, fits)
+	places, err := b.placements(ctx, q, index)
+	if err != nil {
+		return nil, nil, err
+	}
+	placed, parents := placeBlocks(nodes, places)
 	if len(placed) == 0 {
 		return nil, placement, nil
 	}
@@ -312,11 +302,11 @@ func (b *BlockIndexing) planBlockParents(
 	b.placedParents = make([]*string, len(placed))
 	wanted := make([]blockFarEnd, len(placed))
 	for position, block := range placed {
-		b.placedIDs[position] = nodes[block].ID
+		b.placedIDs[position] = nodes.id(block)
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
 		if parents[position] >= 0 {
-			b.placedParents[position] = &nodes[parents[position]].ID
-			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes[parents[position]].ID)}
+			b.placedParents[position] = &nodes.blocks[parents[position]].ID
+			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes.id(parents[position]))}
 		}
 	}
 	// Each placed block's difference, by its place among them: the ones an earlier indexing of
@@ -361,6 +351,95 @@ func (b *BlockIndexing) planBlockParents(
 		tuples = append(tuples, parentTuple(address, wanted[position].kind, wanted[position].id, b.versionAt, writer, true))
 	}
 	return tuples, placement, nil
+}
+
+// blockPlacements is which blocks of a version a pass states a part_of for: every node of it for
+// a whole pass, which compared nothing and so knows nothing of what moved, and for a derived
+// pass (DeriveBlockIndex) the blocks whose place in the document may have moved since the index
+// was written -
+//
+//   - the blocks the version changed, which the pass writes rows for anyway, a block whose row
+//     names no node among them (its row learns the address of its node in the projection);
+//   - the blocks the index holds under one of those, which a block the version took out of its
+//     container is among: its own text did not move, and the container's did;
+//   - the blocks the version now holds inside one of those, which a block the version put into a
+//     container is among.
+//
+// A block whose place moved is in one of the three: the container it left and the container it
+// entered both hold other bytes than they held, so both are blocks the version changed, and a
+// block that stayed where it was in a container that stayed where it was did not move. Every
+// other placement stands as the index holds it, and the pass neither writes its row nor reads
+// what the store says of it. Placing a block the store already places the same way writes no row
+// and states nothing (queueBlockParents, heldBlockParentDifferences), so the set may be wider
+// than what moved and is never narrower.
+type blockPlacements struct {
+	all      bool
+	derived  map[string]struct{}
+	children map[string]struct{}
+}
+
+// places reports whether the pass states the part_of of the block id, whose parent in this
+// version is parent ("" for a block the document itself holds).
+func (p blockPlacements) places(id, parent string) bool {
+	if p.all {
+		return true
+	}
+	if _, changed := p.derived[id]; changed {
+		return true
+	}
+	if _, moved := p.children[id]; moved {
+		return true
+	}
+	if parent == "" {
+		return false
+	}
+	_, into := p.derived[parent]
+	return into
+}
+
+// placements is the blocks this pass places (blockPlacements), read through q: every node for a
+// pass over a whole read of the index, and otherwise the blocks the version changed with the
+// blocks the index holds under them, which one statement reads for the changed ids alone, and
+// the blocks an earlier indexing of this transaction placed under one of them, which that
+// indexing holds rather than the tables (BlockIndex.placed).
+func (b *BlockIndexing) placements(ctx context.Context, q Queryer, index BlockIndex) (blockPlacements, error) {
+	derived, held := index.derivedIDs()
+	if !held {
+		return blockPlacements{all: true}, nil
+	}
+	places := blockPlacements{derived: derived, children: make(map[string]struct{}, len(derived))}
+	if len(derived) == 0 {
+		return places, nil
+	}
+	ids := slices.Sorted(maps.Keys(derived))
+	rows, err := q.Query(ctx, `
+		select block_id from document_blocks
+		where artifact_id = $1::uuid and parent_block_id = any($2::text[])
+	`, b.artifactID, ids)
+	if err != nil {
+		return blockPlacements{}, fmt.Errorf("read the blocks of %s the index holds under the blocks it changed: %w", b.artifactID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return blockPlacements{}, fmt.Errorf("scan a block of %s under a block it changed: %w", b.artifactID, err)
+		}
+		places.children[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return blockPlacements{}, fmt.Errorf("read the blocks of %s the index holds under the blocks it changed: %w", b.artifactID, err)
+	}
+	prefix := b.refKey + "#"
+	for id, far := range index.placed {
+		if far.kind != BlockNodeKind || !strings.HasPrefix(far.id, prefix) {
+			continue
+		}
+		if _, under := derived[strings.TrimPrefix(far.id, prefix)]; under {
+			places.children[id] = struct{}{}
+		}
+	}
+	return places, nil
 }
 
 // queueBlockParents queues the projection of every placed block's parent into document_blocks.
@@ -611,32 +690,48 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 // writer appends cannot drift.
 func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
 	nodes, _, _ = uniqueBlocks(blocks)
-	fits, _ := blockFits(refKey, nodes)
-	placed, parents = placeBlocks(nodes, fits)
+	placed, parents = placeBlocks(versionNodes{blocks: nodes, refKey: refKey}, blockPlacements{all: true})
 	return nodes, placed, parents
 }
 
-// placeBlocks is PlaceBlocks over a version's unique blocks and whether each one's address fits
-// the store's key. A block whose address is no key of the store is no node of it: nothing is
-// stated about the block itself, and a block it holds is placed in the nearest block above it
-// that is a node, or in the document.
-func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []int) {
-	held := blockParents(nodes)
-	placed = make([]int, 0, len(nodes))
-	parents = make([]int, 0, len(nodes))
-	for index := range nodes {
-		if !fits[index] {
+// placeBlocks is PlaceBlocks over a version's nodes, read where they stand (versionNodes): the
+// position among the version's blocks of each block the pass places, in document order, and
+// beside each the position of the block that holds it, -1 for a block the document holds. A
+// block whose address is no key of the store is no node of it: nothing is stated about the block
+// itself, and a block it holds is placed in the nearest block above it that is a node, or in the
+// document. places says which of them this pass states a part_of for (blockPlacements), which is
+// every node for a whole pass.
+//
+// It walks the version's blocks once, keeping the blocks open above the one it stands at: each
+// block ends where its own range ends, so a block the stack's top no longer holds is popped
+// before the block is placed. Nothing it holds grows with the document's blocks, only with their
+// nesting.
+func placeBlocks(nodes versionNodes, places blockPlacements) (placed, parents []int) {
+	open := make([]int, 0, 8)
+	for position := range nodes.blocks {
+		if !nodes.node(position) {
 			continue
 		}
+		for len(open) > 0 && nodes.blocks[open[len(open)-1]].To <= nodes.blocks[position].From {
+			open = open[:len(open)-1]
+		}
 		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
-				parent = above
+		for above := len(open) - 1; above >= 0; above-- {
+			if nodes.fits(open[above]) {
+				parent = open[above]
 				break
 			}
 		}
-		placed = append(placed, index)
-		parents = append(parents, parent)
+		if nodes.fits(position) {
+			held := ""
+			if parent >= 0 {
+				held = nodes.id(parent)
+			}
+			if places.places(nodes.id(position), held) {
+				placed, parents = append(placed, position), append(parents, parent)
+			}
+		}
+		open = append(open, position)
 	}
 	return placed, parents
 }
@@ -822,25 +917,26 @@ func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[stri
 // gone itself): a block another release's version dropped after the store last stated the
 // document. That release deleted the block's row and stated nothing, so its node stands, and it is
 // gone exactly as a block the rows dropped is, by the version that does not hold it.
-func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, deleted []string) []string {
+func goneSinceStated(held map[string][]heldLink, nodes versionNodes, deleted []string) []string {
 	if len(held) == 0 {
 		return nil
 	}
-	holds := make(map[string]struct{}, len(nodes)+len(deleted))
-	for _, block := range nodes {
-		holds[block.ID] = struct{}{}
-	}
-	for _, id := range deleted {
-		holds[id] = struct{}{}
-	}
-	var gone []string
+	// The ids the store states, taken down to the ones the version does not hold: what this
+	// keeps is the store's statement, which a stale pass reads in proportion to what the store
+	// holds of the document, and not a set of the version's blocks.
+	gone := make(map[string]struct{}, len(held))
 	for id := range held {
-		if _, kept := holds[id]; !kept {
-			gone = append(gone, id)
+		gone[id] = struct{}{}
+	}
+	for position, block := range nodes.blocks {
+		if nodes.node(position) {
+			delete(gone, block.ID)
 		}
 	}
-	slices.Sort(gone)
-	return gone
+	for _, id := range deleted {
+		delete(gone, id)
+	}
+	return slices.Sorted(maps.Keys(gone))
 }
 
 // unheldLinks retracts each link the store states now out of a block of the document (held) that
@@ -883,26 +979,4 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 		}
 	}
 	return retracted
-}
-
-// blockParents names, for each block, the index of the tightest block of the same document
-// that holds it, or -1 for a block at the document's top level. blocks are in document order,
-// each parent before its children, which is the order innermostBlocks walks too; over a
-// block's own From that helper answers the block itself, because it pushes every block
-// starting at or before the offset before it reads the top of its stack, so the parent is the
-// entry below the block on the stack and not the top of it.
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
-	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
-			stack = stack[:len(stack)-1]
-		}
-		parents[index] = -1
-		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
-		}
-		stack = append(stack, index)
-	}
-	return parents
 }
