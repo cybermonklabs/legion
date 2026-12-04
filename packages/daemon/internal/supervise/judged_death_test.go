@@ -20,7 +20,7 @@ import (
 // runtime reported gone, read neither way, with the store refusing the take-back: died recorded
 // the death it judged (EndedWork.Died) and returned before deciding it, so the claim stands
 // working over the dead process, the task still confirmed, charged nothing. Another claim's wake
-// waits ahead of any relaunch, so a relaunch raised later parks where its queue says.
+// waits ahead of any relaunch, so a relaunch raised later is delayed where its queue says.
 func judgedOverARefusedTakeBack(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := pacedHarness(t, wakeRate)
@@ -162,7 +162,7 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 // report says, has its death decided with no record: it held nothing (recordEnd). After a
 // restart, a report read as outside goes to died as a later report of that death (judgedDeath),
 // and nothing records the end over an end already decided, neither died nor the let-go of the
-// relaunch it raises, whether that relaunch parks behind the restart's wave or runs in the
+// relaunch it raises, whether that relaunch is delayed behind the restart's wave or runs in the
 // report's own decision: the decision's finding that the end ended nothing worth recording
 // stands, though the store now refuses the read of that activity, in the second row through the
 // relaunch's let-go and its ready. Recorded again, the end would read as a process that ran a
@@ -179,10 +179,10 @@ func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t 
 	for _, row := range []struct {
 		name string
 		// atOnce is whether the pacer has credit after the restart, so the relaunch runs in the
-		// report's decision, with the activity read still refused, rather than parking.
+		// report's decision, with the activity read still refused, rather than being delayed.
 		atOnce bool
 	}{
-		{name: "the relaunch parked behind the restart's wave"},
+		{name: "the relaunch delayed behind the restart's wave"},
 		{name: "the relaunch at once, the activity read refused through its ready", atOnce: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1397,7 +1397,7 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 // refused and a read finds G running, or its relaunch still waits for its turn in the wake pacing
 // and the sweep's report finds G running, which drops that relaunch (judge,
 // dropOutlivedRelaunch); each on the daemon that judged the death or after a restart, whose
-// boot's replay parks the waiting relaunch again. The read or the report puts the earlier record
+// boot's replay delays the waiting relaunch again. The read or the report puts the earlier record
 // back, untold, and the death goes with all it added (reportedProcess). In the first row the turn
 // is the agent's own, which its busy answer to the task said it was in (recordBusyTurn), so the
 // task was never confirmed and the death took nothing back: the turn's end sends G the task again

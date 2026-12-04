@@ -295,14 +295,14 @@ type failingPositionReader struct {
 	failures int
 	calls    int
 	position intake.DispatchConsumerPosition
-	// gate, while set, parks every read until it closes (park).
+	// gate, while set, pauses every read until it closes (pause).
 	gate chan struct{}
 }
 
-// park has every later read wait until the returned release, so the poll, which reads the position
+// pause has every later read wait until the returned release, so the poll, which reads the position
 // only while a hold stands, can act on no hold the test makes before the test has seen it. The
 // reading the poll gets after the release is the same position as before.
-func (f *failingPositionReader) park() (release func()) {
+func (f *failingPositionReader) pause() (release func()) {
 	f.mu.Lock()
 	gate := make(chan struct{})
 	f.gate = gate

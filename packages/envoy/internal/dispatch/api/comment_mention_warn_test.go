@@ -21,11 +21,11 @@ import (
 // Every send that waits on a held lane past the warn threshold is reported, once: the one that
 // waited for an earlier event of its issue and each send of that issue to the same recipient
 // queued behind it - three sends of A-1, three WARN lines, one naming each comment, and no
-// second line for any of them however many times the lane parks again. The sender runs on a fake
-// the test moves to each park's deadline in turn: the first send waits 50, 100 and 200 ms
-// (mentionOrderRetry), so the fourth park, 350 ms after the three were queued, finds them past the
-// 200 ms threshold, and five more parks find them past it again. Each park logs its WARNs before
-// its timer is armed, so the timer of the park after them says they have run.
+// second line for any of them however many times the lane waits for its retry again. The sender
+// runs on a fake the test moves to each retry's deadline in turn: the first send waits 50, 100 and
+// 200 ms (mentionOrderRetry), so the fourth retry, 350 ms after the three were queued, finds them
+// past the 200 ms threshold, and five more retries find them past it again. Each retry logs its
+// WARNs before its timer is armed, so the timer of the retry after them says they have run.
 func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
@@ -49,26 +49,26 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 			attempt: 1, claimed: fake.Now(),
 		})
 	}
-	// parkAgain waits for the timer of the lane's pending park and moves the fake to its deadline,
+	// retryAgain waits for the timer of the lane's pending retry and moves the fake to its deadline,
 	// which starts the lane's next try.
-	parkAgain := func(park int) {
+	retryAgain := func(retry int) {
 		t.Helper()
-		fake.Set(fake.AwaitArmed(t, fmt.Sprintf("the timer of park %d of A-1's held lane", park), 1)[0])
+		fake.Set(fake.AwaitArmed(t, fmt.Sprintf("the timer of retry %d of A-1's held lane", retry), 1)[0])
 	}
 	const marker = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
-	for park := 1; park <= 3; park++ {
-		parkAgain(park)
+	for retry := 1; retry <= 3; retry++ {
+		retryAgain(retry)
 	}
-	fake.AwaitArmed(t, "the timer of park 4 of A-1's held lane, the first past the threshold", 1)
+	fake.AwaitArmed(t, "the timer of retry 4 of A-1's held lane, the first past the threshold", 1)
 	if got := strings.Count(logs.String(), marker); got != 3 {
-		t.Fatalf("%d WARN lines once the lane parked past the threshold, want three, one for each held send:\n%s", got, logs.String())
+		t.Fatalf("%d WARN lines once the lane waited for its retry past the threshold, want three, one for each held send:\n%s", got, logs.String())
 	}
 
-	// Five more parks, each past the threshold: the timer of the ninth says the last has run.
-	for park := 4; park <= 8; park++ {
-		parkAgain(park)
+	// Five more retries, each past the threshold: the timer of the ninth says the last has run.
+	for retry := 4; retry <= 8; retry++ {
+		retryAgain(retry)
 	}
-	fake.AwaitArmed(t, "the timer of park 9 of A-1's held lane", 1)
+	fake.AwaitArmed(t, "the timer of retry 9 of A-1's held lane", 1)
 	logged := logs.String()
 	t.Logf("WARN lines: %d", strings.Count(logged, marker))
 	if got := strings.Count(logged, marker); got != 3 {
@@ -81,13 +81,13 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 	}
 }
 
-// A send whose wait passes the threshold while no park can see it is reported as its wait ends.
-// A-1's first send waits behind event 42 for s1 and parks, moving A-1's second send behind it; its
+// A send whose wait passes the threshold while no scheduled retry can see it is reported as its wait ends.
+// A-1's first send waits behind event 42 for s1 and waits for its retry, moving A-1's second send behind it; its
 // retry starts before the threshold and is in flight past it, then goes, and the second goes after
-// it. Neither parks again, yet each waited past the threshold: each logs one WARN naming its own
+// it. Neither waits for a retry again, yet each waited past the threshold: each logs one WARN naming its own
 // comment, s1, event 42 and the wait the sender's fake moved through since the two were queued.
-// The test fires the park on the fake and moves it past the threshold while the retry is held in
-// flight.
+// The test fires the retry's timer on the fake and moves it past the threshold while the retry is
+// held in flight.
 func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
@@ -131,26 +131,26 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 	second.comment = model.Comment{ID: "a-second", IssueKey: new("A-1")}
 	sender.enqueue(context.Background(), first)
 	sender.enqueue(context.Background(), second)
-	// The park's 50 ms is under the threshold; the retry is then in flight 1475 ms more, past it.
-	fake.Set(fake.AwaitArmed(t, "the timer of a-first's park behind event 42", 1)[0])
+	// The first retry's 50 ms is under the threshold; the retry is then in flight 1475 ms more, past it.
+	fake.Set(fake.AwaitArmed(t, "the timer of a-first's retry behind event 42", 1)[0])
 	testwait.Receive(t, "a-first's retry in flight", retrying)
 	fake.Advance(1475 * time.Millisecond)
 
-	// A WARN is logged only by a park or as a send leaves its held lane (park, reportLate), each on
+	// A WARN is logged only by a scheduled retry or as a send leaves its held lane (scheduleRetry, reportLate), each on
 	// the goroutine serving that lane, which is in a-first's retry, held: both sends are still held
 	// (a send leaves held before its late WARN, claimedDuring), a-second waits on the lane behind
-	// the retry, and no park has armed a timer since the one the test fired.
+	// the retry, and no scheduled retry has armed a timer since the one the test fired.
 	held := heldLane(first.lane(), first.owner())
 	sender.mu.Lock()
 	holding, behind := len(sender.held), len(sender.lanes[held])
 	sender.mu.Unlock()
 	if tried, armed := tries.Load(), fake.Armed(); tried != 2 || holding != 2 || behind != 1 || len(armed) != 0 {
-		t.Fatalf("with a-first's retry held: %d tries of a-first, %d sends held, %d waiting on A-1's held lane, park timers armed at %v; want its retry in flight (two tries), both held, a-second waiting and no park since",
+		t.Fatalf("with a-first's retry held: %d tries of a-first, %d sends held, %d waiting on A-1's held lane, retry timers armed at %v; want its retry in flight (two tries), both held, a-second waiting and no retry scheduled since",
 			tried, holding, behind, armed)
 	}
 	const marker = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 	if got := strings.Count(logs.String(), marker); got != 0 {
-		t.Fatalf("%d WARN lines before either send's wait ended, want none: no park saw the threshold pass", got)
+		t.Fatalf("%d WARN lines before either send's wait ended, want none: no scheduled retry saw the threshold pass", got)
 	}
 	// Both sends were stamped as the fake stood when they were queued, and neither moves it again:
 	// 1525 ms since then, which the WARN rounds to the second (warnHeld) as 2 s, where a stamp at
@@ -212,13 +212,13 @@ func TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait(t *testing.T) {
 	}
 }
 
-// A held lane whose head waits again is parked by the goroutine that served it, which gives it up
+// A held lane whose head waits again is left waiting for its retry by the goroutine that served it, which gives it up
 // before the lane's timer starts: the timer, run here the moment it is started (after), starts
 // one goroutine on the lane only once the first has let it go, and no two goroutines ever send two
 // of its sends at once. A-1's first send waits three times, A-1's second waits behind it. Each send
 // is held in flight until the test has read that it is the only one: a second goroutine on the lane
 // would be in flight beside it, and one goroutine more serving a lane.
-func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
+func TestAHeldLaneScheduledForRetryAgainHasOneGoroutine(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
 	var tries, active, most atomic.Int32
@@ -262,7 +262,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 			attempt: 1, claimed: time.Now(),
 		})
 	}
-	// a-first's three waits, its send, then a-second's. The goroutine that parked the lane leaves
+	// a-first's three waits, its send, then a-second's. The goroutine that left the lane waiting leaves
 	// the lane it served (next) a moment after the one the timer started may have taken the held
 	// lane, so the count of goroutines serving settles at one; a second goroutine on the held lane
 	// would be a second send in flight, which fails the wait at once.
@@ -296,16 +296,16 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 	}
 }
 
-// A park's timer starts only once no goroutine serves the parked lane. A-1's first send to s1
-// waits three times and its second waits behind it: the first park makes A-1's held lane beside
+// A retry's timer starts only once no goroutine serves the waiting lane. A-1's first send to s1
+// waits three times and its second waits behind it: the first retry makes A-1's held lane beside
 // s1's lane, whose goroutine may still be on s1's lane; the next two are the held lane's own head
 // waiting again, and the goroutine on that lane gives it up (next) before its timer starts, so at
 // each of their starts no goroutine serves any lane, the held lane being the only one with a
-// send. That is why a parked lane's pending timer says no goroutine is on it, which the park tests
-// read (parkRig.state, countParks) where a count of goroutines would lag the park. Each timer is
-// handed to the test, which runs it once no goroutine serves any lane, so the next park's start
+// send. That is why a waiting lane's pending timer says no goroutine is on it, which the retry tests
+// read (retryRig.state, countRetries) where a count of goroutines would lag the retry. Each timer is
+// handed to the test, which runs it once no goroutine serves any lane, so the next retry's start
 // reads the serve loop's own order and not how fast a goroutine left a lane it no longer serves.
-func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
+func TestALanesRetryTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
 	var tries atomic.Int32
@@ -342,9 +342,9 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 			attempt: 1, claimed: time.Now(),
 		})
 	}
-	for park := 1; park <= 3; park++ {
-		fire := testwait.Receive(t, fmt.Sprintf("the timer of park %d started", park), timers)
-		testwait.Until(t, fmt.Sprintf("no goroutine serving a lane before park %d's timer runs", park), func() (string, bool) {
+	for retry := 1; retry <= 3; retry++ {
+		fire := testwait.Receive(t, fmt.Sprintf("the timer of retry %d started", retry), timers)
+		testwait.Until(t, fmt.Sprintf("no goroutine serving a lane before retry %d's timer runs", retry), func() (string, bool) {
 			sender.mu.Lock()
 			defer sender.mu.Unlock()
 			return fmt.Sprintf("%d goroutines serving lanes", sender.serving), sender.serving == 0
@@ -359,20 +359,20 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	t.Logf("goroutines serving lanes as each park's timer started: %v", servingAtStart)
+	t.Logf("goroutines serving lanes as each retry's timer started: %v", servingAtStart)
 	if len(servingAtStart) != 3 {
-		t.Fatalf("%d park timers started, want three, one per wait of A-1's first send", len(servingAtStart))
+		t.Fatalf("%d retry timers started, want three, one per wait of A-1's first send", len(servingAtStart))
 	}
 	if servingAtStart[1] != 0 || servingAtStart[2] != 0 {
-		t.Fatalf("goroutines serving lanes as the held lane's own parks started their timers: %v, want none for the second and third: the lane's goroutine starts its timer before it gives the lane up", servingAtStart)
+		t.Fatalf("goroutines serving lanes as the held lane's own retries started their timers: %v, want none for the second and third: the lane's goroutine starts its timer before it gives the lane up", servingAtStart)
 	}
 }
 
 // A send whose claim turned unknown - a refresh's answer was lost - and whose claim read then fails
-// makes no try and parks as a send that waited does, but it waited behind no earlier event: it is
+// makes no try and waits for a retry as a send that waited does, but it waited behind no earlier event: it is
 // no held copy, so the held gauges count nothing of it and no WARN names an earlier event of its
 // owner, which would be event 0. The control row's read answers, and the send is tried.
-func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
+func TestASendRetriedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name     string
@@ -418,26 +418,26 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 			sender.mu.Lock()
 			sender.serving = 0
 			sender.mu.Unlock()
-			sender.unpark(item.lane())
+			sender.retryLane(item.lane())
 
-			parked := testwait.Until(t, "the send to go or to park (where it stands)", func() (string, bool) {
+			retried := testwait.Until(t, "the send to go or to wait for a retry (where it stands)", func() (string, bool) {
 				select {
 				case <-tried:
 					return "went", true
 				case <-timers:
-					return "parked", true
+					return "waited for a retry", true
 				default:
-					return "neither went nor parked", false
+					return "neither went nor waited for a retry", false
 				}
-			}) == "parked"
-			if parked != tc.readFail {
-				t.Fatalf("the send parked: %t, want %t", parked, tc.readFail)
+			}) == "waited for a retry"
+			if retried != tc.readFail {
+				t.Fatalf("the send waited for a retry: %t, want %t", retried, tc.readFail)
 			}
 			held, _ := sender.heldSamples(sender.sendClock().Now())
 			const marker = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 			logged := logs.String()
 			warns := strings.Count(logged, marker)
-			t.Logf("parked %t: the held gauge reads %d, and %d WARN lines name an earlier event", parked, held, warns)
+			t.Logf("retried %t: the held gauge reads %d, and %d WARN lines name an earlier event", retried, held, warns)
 			if held != 0 || warns != 0 {
 				t.Fatalf("a send no earlier event holds counts %d in the held gauge, with %d WARN lines naming an earlier event it does not wait behind:\n%s",
 					held, warns, logged)
@@ -446,36 +446,36 @@ func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
 	}
 }
 
-// heldWaitBehindEvent42 is how long TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes moves
-// its sender's fake on, once A-1's head has waited behind event 42, before it fires that park's
+// heldWaitBehindEvent42 is how long TestASendRetriedForAFailedClaimReadLogsNoHeldWarnAsItGoes moves
+// its sender's fake on, once A-1's head has waited behind event 42, before it fires that retry's
 // timer: more than a second, so a wait read backwards is a negative one at slog's rounding.
 const heldWaitBehindEvent42 = 1200 * time.Millisecond
 
-// A send parked only because its unknown claim could not be read waited behind no event, so when
+// A send retried only because its unknown claim could not be read waited behind no event, so when
 // it goes, past the warn threshold, it logs no WARN that it waited behind an earlier event: such a
 // WARN would name session "" and event 0, which does not exist. TestTheMentionSenderClaimModel
 // finds it as a held send whose late WARN names event 0. The control row's read answers at once.
 //
-// A second send of the owner that joins the lane that park made is no held copy either while the
+// A second send of the owner that joins the lane that retry made is no held copy either while the
 // lane waits behind no event (queueLocked stamps it only behind one): when both then go, past the
-// threshold, neither logs a WARN. When the head's try then waits behind event 42, that park stamps
-// the send that joined unstamped (park), so each WARN as they go names event 42 and the wait the
-// test moved the sender's fake on since that park, heldWaitBehindEvent42 at slog's rounding: never
-// the age of a send stamped at no time, nor a wait measured backwards.
-func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
+// threshold, neither logs a WARN. When the head's try then waits behind event 42, that retry stamps
+// the send that joined unstamped (scheduleRetry), so each WARN as they go names event 42 and the wait
+// the test moved the sender's fake on since that retry, heldWaitBehindEvent42 at slog's rounding:
+// never the age of a send stamped at no time, nor a wait measured backwards.
+func TestASendRetriedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name     string
 		readFail bool
-		// second joins a-second to the lane the failed read parked, before the read answers.
+		// second joins a-second to the lane the failed read left waiting, before the read answers.
 		second bool
 		// headWaits makes a-first's first try wait behind event 42 for s1.
 		headWaits bool
 	}{
 		{name: "control: the claim read answers"},
 		{name: "the claim read fails once, past the threshold", readFail: true},
-		{name: "a second send joins the lane the failed read parked, and both go past the threshold", readFail: true, second: true},
-		{name: "a second send joins the lane the failed read parked, and the head then waits behind event 42", readFail: true, second: true, headWaits: true},
+		{name: "a second send joins the lane the failed read left waiting, and both go past the threshold", readFail: true, second: true},
+		{name: "a second send joins the lane the failed read left waiting, and the head then waits behind event 42", readFail: true, second: true, headWaits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := &storetest.LockedLog{}
@@ -527,19 +527,19 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 			sender.held[item.key()] = state
 			sender.serving = 0
 			sender.mu.Unlock()
-			sender.unpark(item.lane())
+			sender.retryLane(item.lane())
 			joined := false
-			// Each park's timer is fired once the fake has moved past the threshold; the run ends
+			// Each retry's timer is fired once the fake has moved past the threshold; the run ends
 			// when the sender holds no send. A reading that finds neither names the sends it holds.
 			for {
 				var fire func()
-				testwait.Until(t, "a park's timer, or the sender holding no send", func() (string, bool) {
+				testwait.Until(t, "a retry's timer, or the sender holding no send", func() (string, bool) {
 					for len(tried) > 0 {
 						<-tried
 					}
 					select {
 					case fire = <-timers:
-						return "a park's timer", true
+						return "a retry's timer", true
 					default:
 					}
 					sender.mu.Lock()
@@ -552,13 +552,13 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 						keys = append(keys, fmt.Sprintf("%+v", key))
 					}
 					slices.Sort(keys)
-					return fmt.Sprintf("no park's timer; the sender holds %d sends: %v", len(sender.held), keys), false
+					return fmt.Sprintf("no retry's timer; the sender holds %d sends: %v", len(sender.held), keys), false
 				})
 				if fire == nil {
 					break
 				}
 				if tc.second && !joined {
-					// The lane the failed read parked holds a-first and no wait: a-second joins it.
+					// The lane the failed read left waiting holds a-first and no wait: a-second joins it.
 					joined = true
 					sender.enqueue(context.Background(), mentionSend{
 						comment: model.Comment{ID: "a-second", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
@@ -575,7 +575,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				fire()
 			}
 			if tc.second && !joined {
-				t.Fatal("the failed read parked no lane for a-second to join")
+				t.Fatal("the failed read left no lane waiting for a-second to join")
 			}
 			// reportLate runs after a send leaves held, on the goroutine that served it: join that
 			// goroutine before reading the log.
@@ -595,7 +595,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				return
 			}
 			// Each send waited behind event 42 exactly the span the test moved the fake on since
-			// the park that stamped it: a send stamped at no time would report the age of the zero
+			// the retry that stamped it: a send stamped at no time would report the age of the zero
 			// time instead, and one measured backwards a negative wait. Each field is read as the
 			// line's own (horizontest.Field), so a quoted value that holds "event_id=42" or
 			// "held_for=0s" cannot stand in for it.

@@ -67,14 +67,14 @@ func listedIssue(key, status, parent string, seq int64, labelled bool) map[strin
 // open production check an older binary opened, which carries no generation, the one its issue's
 // record gives it (repairOpenChecks) before the listing's reconcile applies a leave from it
 // (dispatch://INFRA-3518). Two issues moved while the daemon was down, and the boot's listing,
-// with the Dispatch consumer caught up, parks both in the backlog:
+// with the Dispatch consumer caught up, moves both to backlog:
 //
 //   - a done child whose check an older binary opened on its merge. The boot gives the check the
-//     child's generation, so the park is no run that left with no merge, and the check stays open.
+//     child's generation, so the move is no run that left with no merge, and the check stays open.
 //   - a root that older binary re-admitted after its check's merge, in the workflow at a later
 //     generation with that check still open. The boot gives the check the root's generation less
-//     one, so the park is the leave of a run with no merge, and the check closes as not run. Were
-//     the generation read after the reconcile, it would be the parked root's own, and the check
+//     one, so the move is the leave of a run with no merge, and the check closes as not run. Were
+//     the generation read after the reconcile, it would be the root's own in backlog, and the check
 //     would stay open.
 //
 // The repair's line comes before the close's.
@@ -145,7 +145,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	check := func(key string) record.ProductionCheck { return readProductionCheck(t, st.Pool(), records, key) }
-	testwait.Eventually(t, "the listing's parks of "+child+" and "+readmitted+" applied", func() bool {
+	testwait.Eventually(t, "the listing's moves of "+child+" and "+readmitted+" to backlog applied", func() bool {
 		return readIssue(t, st.Pool(), child).Status == "backlog" && !check(readmitted).Open()
 	})
 	if got := check(readmitted); got.Outcome != record.CheckNotRun || got.OpenedGeneration != 7 {

@@ -524,11 +524,11 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		return names
 	}
 	for _, want := range []struct {
-		name         string
-		query        url.Values
-		items, limit string
-		unplaced     []string
-		parked       []string
+		name              string
+		query             url.Values
+		items, limit      string
+		unplaced          []string
+		inBacklogOrIcebox []string
 	}{
 		{"the counts alone", url.Values{"limit": {"0"}}, "[]", "0", []string{"count"}, []string{"count"}},
 		{"the counts and the rows", url.Values{"limit": {"0"}, "include": {"fault_issues"}}, "[]", "0",
@@ -553,8 +553,8 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		if got := members(answer["work_under_no_priority"]); !slices.Equal(got, want.unplaced) {
 			t.Errorf("%s: work_under_no_priority holds %v, want %v", want.name, got, want.unplaced)
 		}
-		if got := members(answer["priority_work_parked"]); !slices.Equal(got, want.parked) {
-			t.Errorf("%s: priority_work_parked holds %v, want %v", want.name, got, want.parked)
+		if got := members(answer["priority_work_in_backlog_or_icebox"]); !slices.Equal(got, want.inBacklogOrIcebox) {
+			t.Errorf("%s: priority_work_in_backlog_or_icebox holds %v, want %v", want.name, got, want.inBacklogOrIcebox)
 		}
 	}
 }

@@ -63,7 +63,7 @@ func TestAWaitForATimerNoOneArmsGivesUpByName(t *testing.T) {
 
 // Each wait on what is armed returns at the arm itself, with no pace between: the row waits in a
 // synctest bubble, and another goroutine of the bubble arms the timer once the wait has read the
-// fake and blocked (synctest.Wait), then parks after the arm until every other goroutine of the
+// fake and blocked (synctest.Wait), then blocks after the arm until every other goroutine of the
 // bubble has blocked again, which comes before the bubble's clock can move. By then the wait has
 // returned, and the row reads that from the goroutine once the wait has: the wait woke at the arm.
 // A wait that read the fake again only at a pace would still be asleep there, since the bubble's
@@ -120,7 +120,7 @@ func TestAWaitOnWhatIsArmedReturnsAtTheArm(t *testing.T) {
 // An arm that races the wait's reading of the fake wakes the wait too. In each of 100 rounds, in a
 // synctest bubble, a goroutine is running before the row's wait begins, spins until the wait reads
 // the fake (the held fake's wall clock, which the reading reads under the fake's lock, says when),
-// and arms the timer at once, so the arm takes the lock as the reading lets it go; it then parks
+// and arms the timer at once, so the arm takes the lock as the reading lets it go; it then blocks
 // until every other goroutine of the bubble has blocked, which comes before the bubble's clock can
 // move, and reads then whether the wait has returned, as TestAWaitOnWhatIsArmedReturnsAtTheArm's
 // goroutine does. The wait takes the fake's signal under the hold of the lock its reading takes, so
@@ -158,7 +158,7 @@ func TestAnArmThatRacesTheWaitsReadingWakesIt(t *testing.T) {
 	})
 }
 
-// closedOnceBlocked parks its goroutine until every other goroutine of its bubble has blocked, which
+// closedOnceBlocked blocks its goroutine until every other goroutine of its bubble has blocked, which
 // comes before the bubble's clock can move, and reports whether returned was closed by then: the
 // reading, after an arm, of whether the wait on it had already returned.
 func closedOnceBlocked(returned <-chan struct{}) bool {

@@ -23,7 +23,7 @@ import (
 // A second hold in one boot, as a repository's recovery makes after the boot's own, is released by
 // the same consumer position that released the first: the poll's fact names the hold it releases,
 // so it is applied again rather than taken for the first release's duplicate, and the hold ends.
-// The second hold is made while every read of the position waits (park), so the test sees the
+// The second hold is made while every read of the position waits (pause), so the test sees the
 // hold before the poll can act on it; the position the poll then reads is the same one that
 // released the first hold.
 func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) {
@@ -62,7 +62,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	testwait.Eventually(t, "the first hold released", func() bool { return !admission.Held() })
 	time.Sleep(50 * time.Millisecond)
 
-	release := reader.park()
+	release := reader.pause()
 	hold(3)
 	release()
 	testwait.Eventually(t, "the second hold released by the same position", func() bool { return !admission.Held() })

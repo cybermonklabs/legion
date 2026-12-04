@@ -22,10 +22,10 @@ import (
 // The root's production check (openCheckIfMerged) opens behind the linger's rows: the root's own
 // IssueSuspend finishes without acting on the check's start (store.IssueSuspension's restarted
 // fence), and the start resumes the checking role in the still-live pod. A child ends only itself:
-// it leaves the table, its phase parked in done, so no transition or status write follows the
+// it leaves the table, its phase set at done, so no transition or status write follows the
 // human's move; the architect above it is told, and decides what the rest of its tree does, as the
 // shipped daemon routes a child's close to the architect. A later todo re-enters the child. What
-// becomes of the child's claims is the status's: a child parked in backlog, icebox or triage has
+// becomes of the child's claims is the status's: a child moved to backlog, icebox or triage has
 // every claim suspended with its session, for a later todo to resume; a child closed as done with
 // no merged pull request (close_root, a human's done) is finished, so each of its claims is
 // closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
@@ -48,7 +48,7 @@ import (
 // spared, and opens the retro once its stops are queued (openRetroAfterClose); the retro's end
 // stops that agent and writes the suspension (finishRetroAfterClose). A retro running at the close
 // keeps its turn, and the agent of a retro after an earlier close that is still open is spared by
-// any later move of the issue too. A root whose park lingered its tree leaves no second time, but
+// any later move of the issue too. A root whose move out of the workflow lingered its tree leaves no second time, but
 // its later done is the close that owes its retro.
 //
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
@@ -74,7 +74,7 @@ import (
 // The mark is the daemon's answer to "this issue was started and its row is gone because it
 // waits on another issue" (record.Issue.ReleasedForWaitAt, which lists every write that clears
 // it). Admission's release reads the project's live issues alone (admit's releaseSlots), and a
-// child this function parks at phase.Done is in neither half of that read
+// child this function sets at phase.Done is in neither half of that read
 // (record.Postgres.LiveIssues) and may never see its tree re-admitted, so without this write
 // nothing would ever clear it. Left standing, a person's later todo would
 // re-enter the issue carrying it, and the line would stand it among the issues whose work came
@@ -115,8 +115,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() {
-			// A root a park lingered leaves no second time, but a later done is its close, and
-			// owes its run's retro as any close does (retroAtClose): its claims stand as the park
+			// A root a move out of the workflow lingered leaves no second time, but a later done is
+			// its close, and owes its run's retro as any close does (retroAtClose): its claims stand as that move
 			// left them, and the retro's start resumes its agent.
 			plan, err := e.retroAtClose(ctx, tx, issue, status)
 			if err != nil {
@@ -153,7 +153,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.beginLinger(ctx, tx, issue, status, retroAgent); err != nil {
 			return err
 		}
-		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
+		if err := e.releaseOutOfWorkflowClaim(ctx, tx, issue, status); err != nil {
 			return err
 		}
 		if status != "done" {
@@ -224,7 +224,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
+	if err := e.releaseOutOfWorkflowClaim(ctx, tx, issue, status); err != nil {
 		return err
 	}
 	members, err := e.treeMembers(ctx, tx, issue)
@@ -329,10 +329,13 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	return e.writeIssueOn(ctx, tx, *issue, w)
 }
 
-// releaseParkedClaim queues the row that clears the issue's Dispatch claim when the issue is
-// parked rather than closed: Dispatch releases a claim at a close alone. The row carries
-// nothing of the holder, which it reads with the issue's record when it runs.
-func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+// releaseOutOfWorkflowClaim queues the row that clears the issue's Dispatch claim when the issue
+// leaves the workflow at a status other than done, and queues none at done: Dispatch releases a
+// claim at a close alone. Every other departure queues it: a move to backlog, icebox or triage,
+// and the release of a root admission found with neither a slot nor a place in the line, which
+// leaves at the status it stands at (LeaveUnslotted). The row carries nothing of the holder, which
+// it reads with the issue's record when it runs.
+func (e *Engine) releaseOutOfWorkflowClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	if status == "done" {
 		return nil
 	}
@@ -375,10 +378,10 @@ func leftNotice(child record.Issue, status string, pr *record.PullRequest, membe
 // cleanup are the operator's, which share the root's tokens and names, so no suspend,
 // IssueSuspend, linger close or disarm is queued for the workflow's record, and the workflow never
 // ran a phase of it to check in production. The one row it queues is the move's Dispatch claim
-// release (releaseParkedClaim), as every move short of a close does: it releases nothing while the
-// operator holds the tree, and writes why into the root's record (operator-tree), so a role that
-// reads the record learns why the claim stays; and if the operator's hold has ended by the time it
-// runs, it judges the claim as any move's row does.
+// release (releaseOutOfWorkflowClaim), as every move short of a close does: it releases nothing
+// while the operator holds the tree, and writes why into the root's record (operator-tree), so a
+// role that reads the record learns why the claim stays; and if the operator's hold has ended by
+// the time it runs, it judges the claim as any move's row does.
 func (e *Engine) leaveUnderOperator(ctx context.Context, tx pgx.Tx, root record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: a waiting root left the workflow while the operator runs a tree under its key; the operator's tree is left alone",
 		"issue", root.Key, "tree", root.Tree, "status", status)
@@ -388,7 +391,7 @@ func (e *Engine) leaveUnderOperator(ctx context.Context, tx pgx.Tx, root record.
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
-	return e.releaseParkedClaim(ctx, tx, root, status)
+	return e.releaseOutOfWorkflowClaim(ctx, tx, root, status)
 }
 
 // LeaveUnslotted takes out of the workflow a root admission found in it with neither a slot nor a
@@ -446,7 +449,8 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 //
 // markCheckClosed ends the check and its look's task, but does not write Dispatch status, close
 // the issue, or suspend the pod. The leave decides those. An issue whose generation did not
-// increase, such as a done child that a person parks and sets done again, keeps its check.
+// increase, such as a done child that a person moves to backlog and sets done again, keeps its
+// check.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
@@ -614,17 +618,17 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // while a member whose phase is done that a person set back to todo during the linger is handed
 // over, and is admitted fresh because its phase carries no run.
 //
-// The clause for a root that did not stay done — one a person or a controller parked — is narrow
-// on purpose. Such a root can be re-admitted, and a re-admission resumes a member of any other
-// phase where it stood (admit's startMidPhaseMembers), so nothing of it is stranded by waiting.
-// The one thing a re-admission cannot do is make the merge the park stopped: the merge is the
-// merger's own call, made in its own turn, and that turn ended with the park. So the member this
-// guard would otherwise strand is exactly the one holding an open pull request with no live tree
-// left to merge it — green and approved, with nothing in the workflow that would ever merge it.
-// Whether that pull request is open is the one fact here that record.Issue does not carry, so it
-// is read from the pull_requests row alone (record.Store.PullRequestRow): its state is all this
-// reads, so the read loads none of what the pull request remembers of its settled heads. It is
-// read only for a member of a non-done root's tree that this clause could take — one at
+// The clause for a root that did not stay done — one a person or a controller moved out of the
+// workflow — is narrow on purpose. Such a root can be re-admitted, and a re-admission resumes a
+// member of any other phase where it stood (admit's startMidPhaseMembers), so nothing of it is
+// stranded by waiting. The one thing a re-admission cannot do is make the merge the move stopped:
+// the merge is the merger's own call, made in its own turn, and that turn ended with the move. So
+// the member this guard would otherwise strand is exactly the one holding an open pull request with
+// no live tree left to merge it — green and approved, with nothing in the workflow that would
+// ever merge it. Whether that pull request is open is the one fact here that record.Issue does not
+// carry, so it is read from the pull_requests row alone (record.Store.PullRequestRow): its state is
+// all this reads, so the read loads none of what the pull request remembers of its settled heads.
+// It is read only for a member of a non-done root's tree that this clause could take — one at
 // phase.Merging that is in the workflow — so a tree of many members costs a handful of reads at
 // most.
 //
@@ -636,9 +640,9 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // promotion's start of its architect, or the start of its phase role): the outbox's start row
 // provisions the workspace in its supervise.StateRetired branch and then relaunches the claim
 // (internal/daemon/outbox.go). The phase it comes back in is the phase its record carries, and a
-// member carried in merging is merged by its own merger under its new tree, since the park
+// member carried in merging is merged by its own merger under its new tree, since the move
 // stopped the merge that tree's merger had not made. A member added to the handed set also takes
-// the decisions parked on it with it: warnKeptDecisionsOfAClosedTree logs those as carried to the
+// the decisions kept on it with it: warnKeptDecisionsOfAClosedTree logs those as carried to the
 // child's own architect rather than warning that this close left them behind.
 //
 // The non-done clause reads the member's phase itself rather than a predicate written over a
@@ -851,12 +855,12 @@ func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue
 // warnKeptDecisionsOfAClosedTree names every decision a person made while nobody in this tree
 // could hear it that the tree's close leaves behind: every row whose issue stands in this tree
 // now, in whatever state — kept for a start or a catch-up to name, claimed by one, or held by the
-// unconfirmed task queued on an architect's claim (Store.ParkedDecisions, whose reading is by the
+// unconfirmed task queued on an architect's claim (Store.KeptDecisionsOf, whose reading is by the
 // issue each row was decided on). The tree closes for good here, so no start task and no catch-up
 // of it names them to an architect again, and each is one Warn line of its own, written once the
 // close has committed (warnOnCommit), so a row run again after a failed commit writes nothing
 // twice. The controller was told each when it was kept — that is what a person's decision on a
-// tree nobody in it hears reaches (record.RelayParkedDecision's notice) — so the line says where
+// tree nobody in it hears reaches (record.RelayKeptDecision's notice) — so the line says where
 // the decision stands rather than that it is lost.
 //
 // A decision this same close hands to a child is no such decision: one made on a member the close
@@ -871,7 +875,7 @@ func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, 
 	for _, child := range handed {
 		goesWithAChild[child.Key] = true
 	}
-	kept, err := e.store.ParkedDecisions(ctx, tx, root.Key)
+	kept, err := e.store.KeptDecisionsOf(ctx, tx, root.Key)
 	if err != nil {
 		return err
 	}
@@ -884,7 +888,7 @@ func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, 
 // keptDecisionStands names, for the close's line, where a decision the closing tree still owes
 // stands now: held by the unconfirmed task queued on an architect's claim, claimed by a start or
 // a catch-up that has not settled it, or kept for the next one to name.
-func keptDecisionStands(decision record.ParkedDecision) string {
+func keptDecisionStands(decision record.KeptDecision) string {
 	switch {
 	case decision.HeldBy.Claim != "":
 		return "held by its architect's unconfirmed task"
@@ -904,6 +908,6 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 			"ref", ref, "root", root, "issue", issue, "where", where)
 		return
 	}
-	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
+	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its kept-decision notice",
 		"ref", ref, "root", root, "issue", issue, "where", where)
 }

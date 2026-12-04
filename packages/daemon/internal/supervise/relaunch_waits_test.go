@@ -33,9 +33,9 @@ func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 // the one sentence of a task sent again, no relaunch starts once the turn the dropped place
 // would have taken has passed, or once the pause has ended, and a turn that runs the task to its
 // result ends its sends, so the next task is its text alone: on the daemon that judged the death,
-// after a restart whose boot's replay parked the relaunch again, and over a relaunch the pause's
+// after a restart whose boot's replay delayed the relaunch again, and over a relaunch the pause's
 // gate held. Those rows check the whole text of each prompt the process gets after the report. A
-// process still coming up gets back the registration deadline the park took from it. Where the
+// process still coming up gets back the registration deadline the delay took from it. Where the
 // death put an earlier launch's untold record aside, TestAFalseDeathErasesNoEarlierEndStillUntold's
 // rows whose relaunch waits hold that the report puts that record back, untold, in its own words.
 // In every row the report clears the cause the death's relaunch left pending, in memory and in the
@@ -54,8 +54,8 @@ func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 // agent's state fails the row of a process still coming up at its count after the report.
 func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath(t *testing.T) {
 	const task, next = "implement the plan", "the next task"
-	// parked is the place in the pacing the death's relaunch waits at.
-	parked := func(t *testing.T, h *harness) *wakepace.Place {
+	// delayedAt is the place in the pacing the death's relaunch waits at.
+	delayedAt := func(t *testing.T, h *harness) *wakepace.Place {
 		t.Helper()
 		h.wantWaitingWake(WakeLaunch)
 		h.m.mu.Lock()
@@ -112,7 +112,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 	for _, restart := range []bool{false, true} {
 		name := "the death's take-back landed"
 		if restart {
-			name += "; a restart, whose boot's replay parks the relaunch again"
+			name += "; a restart, whose boot's replay delays the relaunch again"
 		}
 		t.Run(name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -123,7 +123,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 				restartBehindAWave(t, h)
 				h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation})
 			}
-			place := parked(t, h)
+			place := delayedAt(t, h)
 			starts, due := h.starts(h.token), place.Estimate()
 			running(t, h, place, 0)
 			sentAgain(t, h)
@@ -165,9 +165,9 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		h.reach(StateRegistered)
 		queueAhead(h, 1)
 		h.observe(runtime.Gone)
-		place := parked(t, h)
+		place := delayedAt(t, h)
 		if h.armed(TimerRegistration) {
-			t.Fatal("the park left the registration deadline of the process its relaunch replaces armed, want it disarmed")
+			t.Fatal("the delay left the registration deadline of the process its relaunch replaces armed, want it disarmed")
 		}
 		running(t, h, place, 1)
 		h.wantState(StateRegistered)
@@ -603,7 +603,7 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 // (dispatch://INFRA-1117/artifact/roll-edge-trace-md): a claim recording a session and no file
 // holds n launch failures with died pending, as the earlier release stored them, and the fence
 // refuses the registration of the process that release started, which marks its end charged
-// nothing (markRollEdge). Its false death behind another claim's wave decides the death and parks
+// nothing (markRollEdge). Its false death behind another claim's wave decides the death and delays
 // an uncharged relaunch (relaunchAfterFailure); a restart loses the mark; the boot's replay reads
 // the end as a charged death, finds its charge in died pending and charges nothing; the process
 // registers again, refused, which marks its end charged nothing again; and the sweep finds it
@@ -846,7 +846,7 @@ func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 
 // The boot's replay of a recorded end from outside the pod raises that end's launch as the end
 // itself raised it, through launch itself (relaunchRecordedDeath, launchAfter), and never as a
-// death's relaunch (relaunchDeath): the wake it parks behind the restart's wave is not marked as
+// death's relaunch (relaunchDeath): the wake it delays behind the restart's wave is not marked as
 // one (wake.deathRelaunch), since no death raised it. A sweep's report of the process running
 // leaves that launch at its place, and its turn replaces the process.
 //
@@ -870,7 +870,7 @@ func TestTheBootsReplayOfAnEndFromOutsideThePodMarksNoDeathsRelaunch(t *testing.
 	marked := h.m.wake.deathRelaunch
 	h.m.mu.Unlock()
 	if marked {
-		t.Fatal("the boot's replay of the end from outside the pod parked a wake marked as a death's relaunch, want no mark: no death raised it")
+		t.Fatal("the boot's replay of the end from outside the pod delayed a wake marked as a death's relaunch, want no mark: no death raised it")
 	}
 	starts, ended := h.starts(h.token), h.locator()
 	h.observe(runtime.Alive)
@@ -886,26 +886,26 @@ func TestTheBootsReplayOfAnEndFromOutsideThePodMarksNoDeathsRelaunch(t *testing.
 
 // A death's relaunch that runs at once and then waits at its issue pod's gate behind another
 // role's load (askPod), for its pod's start rather than its turn, is dropped by no report. The
-// launch let the dead process go before it parked, and the death's charge with it (launchNow,
-// letGo), so the sweep's report that finds that process running is dropped as stale (fence) and
-// decides nothing: the start stays parked, and the grant starts it.
-func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
+// launch let the dead process go before it waited at the gate, and the death's charge with it
+// (launchNow, letGo), so the sweep's report that finds that process running is dropped as stale
+// (fence) and decides nothing: the start keeps waiting at the gate, and the grant starts it.
+func TestADeathsRelaunchWaitingAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 	h := podHarness(t, "")
 	first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 	h.runs(second)
 	dead := *second.m.View().Claim.Locator
 	h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
 	h.wantStarts(first.token, 1)
-	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
-	// parked is whether the second's machine holds a start parked at the gate.
-	parked := func() bool {
+	h.postWaitingForPod(second, RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}, 1)
+	// waiting is whether the second's machine holds a start waiting at the gate.
+	waiting := func() bool {
 		second.m.mu.Lock()
 		defer second.m.mu.Unlock()
 		w := second.m.wake
-		return w != nil && w.park != nil
+		return w != nil && w.podStartWait != nil
 	}
-	if !parked() {
-		t.Fatal("the death's relaunch is not parked at the gate, want it parked behind the first's load")
+	if !waiting() {
+		t.Fatal("the death's relaunch does not wait at the gate, want it waiting behind the first's load")
 	}
 	if c := second.m.View().Claim; c.Locator != nil || c.DeathCharged {
 		t.Fatalf("the claim records %+v with deathCharged=%v while its relaunch waits at the gate, want the dead process let go with the death's charge",
@@ -920,7 +920,7 @@ func TestADeathsRelaunchParkedAtItsPodsGateIsDroppedByNoReport(t *testing.T) {
 		t.Fatalf("the second's machine dropped %d stale events after the sweep's report, want %d: the report is of a process the launch let go",
 			got, stale+1)
 	}
-	if !parked() {
+	if !waiting() {
 		t.Fatal("the start no longer waits at the gate after the sweep's report, want it kept: no report drops a launch that let its process go")
 	}
 	h.loadEnds(first)

@@ -430,7 +430,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigClosedTreesArchitectWoken(t, rig)
 	})
 
-	// INFRA-5602's s21: a root parked in the backlog lingers, its linger's end retires every claim
+	// INFRA-5602's s21: a root moved to backlog lingers, its linger's end retires every claim
 	// of the tree, and a person then closes it done, which owes its run a retro in the tree's
 	// reopened lifecycle. With the retro's agent's turn over and its pod released, a finding sent to
 	// the root architect's role topic relaunches the retired architect in its kept session there,
@@ -1263,7 +1263,7 @@ func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 }
 
 // idleRigExpiredTreesArchitectRelaunched is INFRA-5602's s21 on the expired-tree pod: its root
-// architect runs, and a person parks the root in the backlog, which starts no retro. The tree
+// architect runs, and a person moves the root to backlog, which starts no retro. The tree
 // lingers, its linger's end is brought forward, and that end retires every claim of the tree.
 // A person then closes the root done: its run had no retro, so the close owes one, in the tree's
 // lifecycle reopened for it, and the retro's start relaunches the implementer for the retro's
@@ -1278,7 +1278,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	kept := rig.api.claim(token).Session
 	rig.markRunStarted(issue)
 	rig.person(issue, "backlog")
-	idleRigEventually(t, "the root architect of "+issue.key+" suspended by the park", func() bool {
+	idleRigEventually(t, "the root architect of "+issue.key+" suspended by the move to backlog", func() bool {
 		c := rig.api.claim(token)
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})

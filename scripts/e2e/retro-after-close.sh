@@ -19,7 +19,7 @@
 #      BACKWARD_REFUSED, completed with a plan rating; C stays done.
 #   3. person-closed: a second started child closed by a person's done -> one retro task, left
 #      open for step 10.
-#   4. backlog-then-closed: a third child run into implementing, parked in backlog (no retro task),
+#   4. backlog-then-closed: a third child run into implementing, moved to backlog (no retro task),
 #      then closed done -> implementer resumed in its kept session, retro completes.
 #   5. retro-had: a fourth child completes its retro and closes by merge -> no retro after close.
 #   6. never-started: a fifth child closed before its first phase -> none.
@@ -49,12 +49,12 @@
 #  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
 #      child, the last open retro of T's lingering tree, is set back to todo (row ends stopped) ->
 #      T's architect suspended, and its stop for the hour after queued (linger_close retrosEnded).
-#  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
+#  12. root-closed-in-linger: root R2 run into implementing, moved to icebox, closed done inside
 #      its default linger -> implementer resumed in its kept session, retro completes; R2's
 #      architect woken for the finding.
 #  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
 #      pass and its linger_close retrosEnded row brought due -> R2's architect suspended.
-#  13. expired-root-closed: root R3 run into implementing, parked in triage, its linger end brought
+#  13. expired-root-closed: root R3 run into implementing, moved to triage, its linger end brought
 #      forward so its claims retire, then closed done -> implementer relaunched in its kept session
 #      in a reopened tree lifecycle, retro completes.
 #  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left

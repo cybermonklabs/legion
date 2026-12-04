@@ -241,7 +241,7 @@ func (p *SummaryPasses) Count() int {
 // the first move here would take its end for the end of the pass the move fired. Nothing but the
 // loop's timer is armed on fake meanwhile.
 //
-// It moves fake only while the loop is parked, its timer armed, and only to that timer's instant,
+// It moves fake only while the loop is blocked, its timer armed, and only to that timer's instant,
 // which fires the timer. The loop arms each timer at its grid instant in one hold of the fake's
 // lock (clock.Timer's ResetAt, StartSummaryLoop), so a move that overtakes the instant a loop arms
 // on a wake fires that arm at once, and that is the move's one pass: the arm drains what the move
@@ -630,7 +630,7 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 // runs. The loop runs on a fake clock the test moves a tick at a time, first once the loop has
 // taken the wake attaching it sent, and a pass runs only once a move reaches an instant the loop
 // armed, or overtakes one it was arming on a wake, whose arm then fires at once (clock.Timer's
-// ResetAt): after each move the gauge is read once the loop is parked, its timer armed, and after a
+// ResetAt): after each move the gauge is read once the loop is blocked, its timer armed, and after a
 // move that reached an instant the loop armed, once that pass has set it.
 func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	conn, cleanup := connectNATS(t)
@@ -680,14 +680,14 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	held.Set(noPass)
 	// The first pass ends by arming the loop's timer for the waiting records' debounce.
 	fake.AwaitArmed(t, "the loop's next pass, after its first", 1)
-	// quiet moves the fake 50 ticks, one at a time, each while the loop is parked, its timer armed,
+	// quiet moves the fake 50 ticks, one at a time, each while the loop is blocked, its timer armed,
 	// and reads the gauge after each; then it reads the change feed, where a change the loop had
-	// not armed for by the last move still waits, and the gauge once more, once the loop is parked.
+	// not armed for by the last move still waits, and the gauge once more, once the loop is blocked.
 	// A loop that a change wakes as a move overtakes the instant it reads for its arm arms that
 	// instant behind the fake, which fires the arm at once (clock.Timer's ResetAt), and runs a pass
 	// no move reached (RunSummaryLoopTo), with its old timer armed until that arm: a pass that has
 	// not taken the change by the read of the change feed is found there, and one that has, has set
-	// the gauge by the time its loop is parked again.
+	// the gauge by the time its loop is blocked again.
 	quiet := func(what string) {
 		t.Helper()
 		for range 50 {
@@ -702,8 +702,8 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 				})
 			}
 			// A pass no move reached leaves the loop's timer unarmed until it ends: the read below
-			// is made once the loop is parked, its timer armed.
-			fake.AwaitArmed(t, fmt.Sprintf("the loop parked, its timer armed, after the move to %v", target.Sub(now)), 1)
+			// is made once the loop is blocked, its timer armed.
+			fake.AwaitArmed(t, fmt.Sprintf("the loop blocked, its timer armed, after the move to %v", target.Sub(now)), 1)
 			if got := gaugeReads(t, met, gauge); got != noPass {
 				t.Fatalf("a pass ran (gauge %d) %s", got, what)
 			}
@@ -714,7 +714,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 		if changed != 0 {
 			t.Fatalf("the change feed holds %d records %s, each of which wakes a pass", changed, what)
 		}
-		fake.AwaitArmed(t, "the loop parked, its timer armed, after the change feed was read", 1)
+		fake.AwaitArmed(t, "the loop blocked, its timer armed, after the change feed was read", 1)
 		if got := gaugeReads(t, met, gauge); got != noPass {
 			t.Fatalf("a pass ran (gauge %d) %s", got, what)
 		}

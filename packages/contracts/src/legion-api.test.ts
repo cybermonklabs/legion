@@ -5,6 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 import {
   type ContractRecords,
+  type ContractShape,
   composeEntries,
   daemonApiRecords,
   entryFixtures,
@@ -378,12 +379,13 @@ const schemas: Record<string, z.ZodType> = {
   //
   // `domains` is the other half of a record: for each field of that answer the daemon's table
   // declares enumerated (`enumerated-fields.json`), under the field's own key path, the sorted
-  // values whose arrival is at or below that contract — what a reader there admits, and not
-  // what any sample body carries. A field open at that contract (`openFrom` at or below it)
-  // holds no domain there, since its reader takes any value. An answer with no such field writes
-  // `{}`. The rule it stands for is that a value refuses a reader as a key does: a body carrying
-  // a value the reader's enumeration does not name is refused whole, which is why the record
-  // carries the domain and the daemon serves an unadmitted value down.
+  // values whose arrival is at or below that contract and that no entry at or below it retired
+  // (an entry fixture's `removeValues`) — what a reader there admits, and not what any sample
+  // body carries. A field open at that contract (`openFrom` at or below it) holds no domain
+  // there, since its reader takes any value. An answer with no such field writes `{}`. The rule
+  // it stands for is that a value refuses a reader as a key does: a body carrying a value the
+  // reader's enumeration does not name is refused whole, which is why the record carries the
+  // domain and the daemon serves an unadmitted value down.
   "contract-shapes.json": z.array(
     z.strictObject({
       contract: z.number().int().positive(),
@@ -854,6 +856,13 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
 // it, so the row is passed over here; a row no record carries at all is compared as any other,
 // and fails.
 //
+// One kind of value has no member of this module to meet either: a value an entry retired, by its
+// `removeValues`. The daemon's table still declares it, for a reader below that entry, and this
+// build's enumeration no longer names it. Such a value is told apart by the records too: the
+// record of L admits it and the record of this build's own contract does not. Only such a value is
+// passed over; every other declared value is compared, so one this build's enumeration does not
+// name fails whether or not a record admits it.
+//
 // A row open at or below this build's contract (`openFrom`) is a field this build's reader takes
 // any value of, a word of a grammar no list holds, so this module reads it with no `z.enum` and
 // the case holds it to that. The row's values are what readers below `openFrom` admit, which
@@ -875,11 +884,17 @@ test("every enumerated field the daemon declares holds this build's own values",
   // and in the record of any earlier one.
   const ownPaths = new Set<string>();
   const earlierPaths = new Set<string>();
+  // Each answer's domains, by key path, in the record of L and in that of this build's own
+  // contract: a value the first admits and the second does not is one an entry retired.
+  const lastDomains = new Map<string, ContractShape["domains"]>();
+  const ownDomains = new Map<string, ContractShape["domains"]>();
   for (const record of build.records) {
     const paths = record.contract === build.contract ? ownPaths : earlierPaths;
     for (const keyPath of record.keyPaths) {
       paths.add(`${record.answer} ${keyPath}`);
     }
+    if (record.contract === build.last) lastDomains.set(record.answer, record.domains);
+    if (record.contract === build.contract) ownDomains.set(record.answer, record.domains);
   }
 
   for (const row of rows) {
@@ -906,8 +921,15 @@ test("every enumerated field the daemon declares holds this build's own values",
     if (read === undefined) {
       continue;
     }
+    const own = ownDomains.get(row.answer)?.[row.keyPath] ?? [];
+    const retired = (lastDomains.get(row.answer)?.[row.keyPath] ?? []).filter(
+      (value) => !own.includes(value)
+    );
     expect(
-      row.values.map((value) => value.value).sort(),
+      row.values
+        .map((value) => value.value)
+        .filter((value) => !retired.includes(value))
+        .sort(),
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }
@@ -1381,7 +1403,7 @@ test("the state golden carries an issue at step and the role of the deployment t
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
-    "tree_parked",
+    "tree_in_backlog_or_icebox",
     "label_off",
     "ancestry",
     "root_awaiting_person",
@@ -2038,6 +2060,21 @@ test("a state whose held rows name a parent held before its retro and a stopped 
   state.admission.held.push(...rows);
   expect(LegionStateResponse.parse(state).admission?.held?.slice(-2)).toEqual(rows);
   state.admission.held.push({ issue: "LEGION-233", reason: "stopped" });
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+});
+
+test("the state parser accepts the new held reason and rejects its retired spelling", () => {
+  const state = fixture("state.json") as {
+    admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
+  };
+  const held = {
+    issue: "LEGION-231",
+    reason: "tree_in_backlog_or_icebox" as const,
+    heldBy: ["LEGION-230"],
+  };
+  state.admission.held.push(held);
+  expect(LegionStateResponse.parse(state).admission?.held?.at(-1)).toEqual(held);
+  state.admission.held[state.admission.held.length - 1] = { ...held, reason: "tree_parked" };
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
 

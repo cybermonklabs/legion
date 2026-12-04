@@ -305,7 +305,7 @@ var rebuildFields = map[string]string{
 	"answer":                 "kept: what this daemon observed of the agent",
 	"steppedAt":              "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":              "kept: what this daemon observed of the agent",
-	"podPark":                "kept: settled by unlock against the rebuilt claim",
+	"podStartWait":           "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"queueTold":              "kept: settled by unlock against the rebuilt claim",
 	"previous":               "kept: a process this daemon let go still runs in this runtime, but for the row's own",
@@ -765,7 +765,7 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 }
 
 // The rebuild gives back what the refused decision held of the gates the daemon's machines share:
-// a start parked at the issue pod's gate leaves the gate, and a refresh credit, the wake wait the
+// a start waiting at the issue pod's gate leaves the gate, and a refresh credit, the wake wait the
 // daemon was told of and the paced wake's place in the pacing all go back, so the refusal leaks
 // none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
@@ -824,18 +824,18 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 	})
 
-	t.Run("a start parked at its issue pod's gate", func(t *testing.T) {
+	t.Run("a start waiting at its issue pod's gate", func(t *testing.T) {
 		h := podHarness(t, "")
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		h.deps.Store = s
 		first := h.podRole(claim.RoleImplementer, StateSuspended)
 		second := h.podRole(claim.RoleTester, StateSuspended)
 		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
+		h.postWaitingForPod(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
 		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator}); !errors.Is(err, s.err) {
-			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
+			t.Fatalf("the suspension of the waiting start returned %v, want the store's refusal", err)
 		}
 
 		if waiting := h.podWaiting(); slices.Contains(waiting, second.token) {

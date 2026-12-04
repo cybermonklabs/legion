@@ -411,7 +411,7 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 // controller. The tree architect's own failed claim holds no phase either, and is still told to the
 // issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
 // the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
+// in backlog or icebox, or closed, already (#4065).
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -969,7 +969,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to move LEGION-209 to backlog"}},
 		},
 		{
 			// The second failure finds the start the first queued still queued, and its notice says
@@ -978,10 +978,10 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to move LEGION-209 to backlog"},
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to move LEGION-209 to backlog"},
 			},
 		},
 	} {

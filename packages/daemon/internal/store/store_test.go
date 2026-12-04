@@ -1129,12 +1129,12 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
 // outbox_kind_check, and each changes only tables and columns that versions outside the list
-// create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
-// readmitted_approvals). The project pause's 20261115194357 is in it as well, though it rewrites
-// no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
-// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any
-// other version left out makes the cases below weaker, never red, which is why the comment says
-// where the list comes from.
+// create (issues, claims, pending_task_deliveries, the table of kept decisions,
+// phases.entry_verbatim and readmitted_approvals). The project pause's 20261115194357 is in it as
+// well, though it rewrites no kind list: a database migrated before the pause takes it in the
+// upgrade, over a row of every kind the schema admits, and its held_by_pause column on the outbox
+// must take them all. Any other version left out makes the cases below weaker, never red, which
+// is why the comment says where the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,

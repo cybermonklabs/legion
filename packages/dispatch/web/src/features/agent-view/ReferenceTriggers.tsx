@@ -110,8 +110,8 @@ function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_Tri
     const shut = doors.current.dismissed;
     if (shut !== undefined) {
       const same = found?.start === shut.start && found.chars === shut.chars;
-      const parked = cursor === shut.start && text.startsWith(shut.chars, shut.start);
-      if (same || parked) return null;
+      const resting = cursor === shut.start && text.startsWith(shut.chars, shut.start);
+      if (same || resting) return null;
       doors.current.dismissed = undefined;
     }
     if (found === undefined || found.door !== door) return null;

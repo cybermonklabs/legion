@@ -278,7 +278,7 @@ export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
  *  server cannot merge the update into the document quickly enough: its merge would scan more of
  *  the document's items than the room allows one apply to scan, so the server must refuse it
- *  whole, storing and relaying nothing of it. A browser whose parked edit lands in a drain of the
+ *  whole, storing and relaying nothing of it. A browser whose pending edit lands in a drain of the
  *  pending queue that would scan more, or split more of the document's items, than the apply that
  *  released it may is to be closed with it too, and the drain discarded. Permanent like the size
  *  refusal: the dashboard must drop the refused edit and re-read the document, and tell the person
@@ -299,7 +299,7 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
  *  update holds content the document does not take: bytes the server's decoder refuses, or content
  *  the Proof editor never sends (a subdocument, a root the schema has no place for, an entry of the
  *  list a rebuild writes), or when it would leave a document this build cannot render where the
- *  document rendered before. The server must store and relay nothing of it. A browser whose parked
+ *  document rendered before. The server must store and relay nothing of it. A browser whose pending
  *  edit lands in a drain of the pending queue that would leave such a document is to be closed
  *  with it too, and the drain discarded. Permanent like the size refusal, and for the same reason:
  *  the one browser that sent it would send it again on every reconnect, so the dashboard must drop
@@ -363,7 +363,7 @@ export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
  * the server cannot judge for now: one whose client ids it could not read from its table or write
  * to it, and one that would leave the rendering past its bound where a server write has committed
  * since the room's last rendering, so what the update started from is not known yet - with every
- * browser whose parked edit lands in a drain refused that way. And it is to be the close of a
+ * browser whose pending edit lands in a drain refused that way. And it is to be the close of a
  * browser whose first sync the server's copy memory had no room to answer within its wait bound.
  * It is in the 4500-4599 band collaborative servers publish as transient, so the dashboard is to
  * keep the edit it could not send and reconnect on its own backoff, the live socket's

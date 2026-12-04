@@ -4229,7 +4229,7 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
 // epic, and is staying. So when the reader then clears the selection, nothing is leaving: the
 // landing is made at once on the checkbox of the issue marked last, and nothing is owed after it,
 // so a wheel of theirs moves no focus. A name that outlived the action would owe that landing
-// instead, and the wheel would take the focus off the checkbox the hand-off parked it on.
+// instead, and the wheel would take the focus off the checkbox the hand-off rested it on.
 test("after a partly refused Take out of epic, Clear selection lands on the issue marked last and owes nothing", async () => {
   const user = userEvent.setup();
   answerIssuePatches().mockImplementation(async (key) => {
@@ -4274,7 +4274,7 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
 // The List names rows as leaving from the reader's press, before the writes answer. Under the
 // Epic filter, the reader starts Take out of epic on two rows and unticks them while the writes
 // are out. A click can either leave focus on the mark or leave it with the bar, where the bar's
-// going drops it to the body and the hand-off parks it on the mark. Either way the mark holds
+// going drops it to the body and the hand-off rests it on the mark. Either way the mark holds
 // focus during the writes, and once the two rows go, focus lands on the row now at their place.
 // Naming the rows only when the writes answer would let focus fall to the body when they go.
 for (const [how, untick] of [
@@ -4507,7 +4507,7 @@ async function holdTakeOut(
 
 /** `holdTakeOut`, and both marks then unticked by a click that leaves the focus where it was, on
  *  the bar's Take out of epic, as WebKit's does: the bar goes with the focus, and its hand-off
- *  parks the focus on the checkbox of the row marked last, which the action is taking away, and
+ *  rests the focus on the checkbox of the row marked last, which the action is taking away, and
  *  owes its landing until the two rows have gone. */
 async function owedTakeOut(user: UserEvent, filtered = true): Promise<HeldTakeOut> {
   const held = await holdTakeOut(user, { filtered });
@@ -4533,16 +4533,16 @@ type ListReader = (user: UserEvent, held: HeldTakeOut) => Promise<void>;
 // case needs. The two rows marked are the upper, marked last, and the lower, and the row after
 // them is the one at their place once they have gone.
 describe("the selection bar's hand-off over the List, by each rule and each kind of the reader's act", () => {
-  // Owed, parked: the bar goes while the press's rows are still listed, so no place is the place
-  // yet. The focus its going dropped onto the body is parked on the checkbox of the row marked
+  // Owed, resting: the bar goes while the press's rows are still listed, so no place is the place
+  // yet. The focus its going dropped onto the body rests on the checkbox of the row marked
   // last, which the reader can see, with no scroll, and nothing else is focused until the rows go.
-  test("Owed: the bar gone while its rows are listed parks the focus on the checkbox of the row marked last, with no scroll", async () => {
+  test("Owed: the bar gone while its rows are listed rests the focus on the checkbox of the row marked last, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user);
-    const parkedOn = held.moves.focused.at(-1);
+    const restingOn = held.moves.focused.at(-1);
     expect(
-      parkedOn &&
-        `${parkedOn.target.getAttribute("aria-label")} ${JSON.stringify(parkedOn.options)}`
+      restingOn &&
+        `${restingOn.target.getAttribute("aria-label")} ${JSON.stringify(restingOn.options)}`
     ).toBe(`Select ${held.last} {"preventScroll":true}`);
     const from = held.moves.focused.length;
     await afterFrameAndTasks();
@@ -4582,10 +4582,10 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   });
 
   // The act's end stands: with no Epic filter the rows the action takes out of the epic stay
-  // listed. The reader's wheel over the parked checkbox is read while its row is named leaving,
+  // listed. The reader's wheel over the resting checkbox is read while its row is named leaving,
   // so the landing is owed again with that row; once no row is named leaving that row is still
   // listed with the focus in it, so it did not go: nothing lands, and nothing is focused again.
-  test("the act's end stands: a wheel over the parked checkbox of a row the action then keeps listed lands nothing once no row is named leaving", async () => {
+  test("the act's end stands: a wheel over the resting checkbox of a row the action then keeps listed lands nothing once no row is named leaving", async () => {
     const user = userEvent.setup();
     const held = await owedTakeOut(user, false);
     act(() => {
@@ -4689,12 +4689,12 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   });
 
   // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
-  // Where it leaves the focus in a row named leaving - the parked checkbox, or the other marked
+  // Where it leaves the focus in a row named leaving - the resting checkbox, or the other marked
   // row a key moved it to - or on the body because the control it was on went with its row, the
   // landing stays owed, and is made on the row at the marked rows' place once they have gone.
   const stillOwed: readonly (readonly [string, ListReader])[] = [
     [
-      "j from the parked checkbox into the other leaving row, a key with its own keyup",
+      "j from the resting checkbox into the other leaving row, a key with its own keyup",
       async (user, held) => {
         await user.keyboard("j");
         await act(afterTask);
@@ -4702,14 +4702,14 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       },
     ],
     [
-      "⌘C on the parked checkbox, whose keyup never comes",
+      "⌘C on the resting checkbox, whose keyup never comes",
       async (_user, held) => {
         metaKeyDown(listMark(held.last), "c", "KeyC");
         await act(afterTask);
       },
     ],
     [
-      "a press on the parked checkbox that the engine cancels",
+      "a press on the resting checkbox that the engine cancels",
       async (_user, held) => {
         const mark = listMark(held.last);
         await pressFor100ms(mark, mark, "pointercancel");
@@ -4717,7 +4717,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       },
     ],
     [
-      "a wheel over the parked checkbox",
+      "a wheel over the resting checkbox",
       async (_user, held) => {
         act(() => {
           listMark(held.last).dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
@@ -4871,7 +4871,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   }
 
   // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-  // key released while Meta is held: ⌘C on the parked checkbox, its keyup never coming, leaves
+  // key released while Meta is held: ⌘C on the resting checkbox, its keyup never coming, leaves
   // the focus in the leaving row, so the landing is owed again and made once the rows go.
   test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the rows go", async () => {
     const user = userEvent.setup();
@@ -4882,7 +4882,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() => expect(focusedName()).toBe(`Select ${held.next}`));
   });
 
-  // A modifier pressed alone is no act: Shift held on the parked checkbox ends nothing, so the
+  // A modifier pressed alone is no act: Shift held on the resting checkbox ends nothing, so the
   // rows that go while it is held are landed at once, before its keyup.
   test("When the act is read: Shift held alone is no act, and the rows that go while it is held are landed at once", async () => {
     const user = userEvent.setup();
@@ -4894,7 +4894,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   });
 
   // A wheel is read one task after it, once the page has answered it: here the focus leaves the
-  // parked checkbox for the body in the wheel's own task, as the reader's own doing, so the read
+  // resting checkbox for the body in the wheel's own task, as the reader's own doing, so the read
   // finds it there with the checkbox still in the page, and nothing is owed. A read in the wheel's
   // own dispatch would find the focus in the leaving row and owe the landing again.
   test("When the act is read: a wheel is read a task after it, so a focus moved onto the body in its own task ends what is owed", async () => {

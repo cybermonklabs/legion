@@ -601,12 +601,12 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // opens the retro with its bound, 24 hours after that start. A close of a run that had its retro —
 // one that passed, one that moved the work back, one after an earlier close of the run — owes
 // none, nor does a close of an issue Legion never started; such a close stops the claims as it
-// did before. An issue parked in backlog, icebox or triage and then closed gets its retro at the
-// close, never at the park. A retro running at the close keeps its turn and its step row; one whose
+// did before. An issue moved to backlog, icebox or triage and then closed gets its retro at the
+// close, never at that move. A retro running at the close keeps its turn and its step row; one whose
 // start is queued and not delivered goes out with no phase on the same step row.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
-	parks := []string{"backlog", "icebox", "triage"}
+	outOfWorkflow := []string{"backlog", "icebox", "triage"}
 	type row struct {
 		name string
 		run  func(t *testing.T)
@@ -643,36 +643,36 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
 	}
-	for _, park := range parks {
+	for _, status := range outOfWorkflow {
 		rows = append(rows,
-			row{"c4 a child moved to " + park + ", then a person's done", func(t *testing.T) {
+			row{"c4 a child moved to " + status + ", then a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
-				parked := r.mark(t)
-				r.person(t, "LEGION-209", park)
+				beforeMove := r.mark(t)
+				r.person(t, "LEGION-209", status)
 				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
-				assertNoRetroQueued(t, r.pool, "LEGION-209", parked)
+				assertNoRetroQueued(t, r.pool, "LEGION-209", beforeMove)
 				mark := r.mark(t)
 				r.person(t, "LEGION-209", "done")
 				assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 			}},
-			row{"c5 a root moved to " + park + ", then a person's done inside its linger", func(t *testing.T) {
+			row{"c5 a root moved to " + status + ", then a person's done inside its linger", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Admitted)
 				r.runTo(t, "LEGION-208", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				lingering(t, r.pool, "LEGION-208")
 				mark := r.mark(t)
 				r.person(t, "LEGION-208", "done")
 				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 			}},
-			row{"c6 a root moved to " + park + ", its linger expired, then a person's done", func(t *testing.T) {
+			row{"c6 a root moved to " + status + ", its linger expired, then a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Admitted)
 				r.runTo(t, "LEGION-208", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				r.at(2 * time.Hour)
 				r.expireLinger(t)
 				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-208/implementer"] != 1 {
@@ -682,12 +682,12 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				r.person(t, "LEGION-208", "done")
 				assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 			}},
-			row{"c24 a child of a tree whose root moved to " + park + " and whose linger expired, a person's done", func(t *testing.T) {
+			row{"c24 a child of a tree whose root moved to " + status + " and whose linger expired, a person's done", func(t *testing.T) {
 				r := newRetroRig(t)
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
-				r.person(t, "LEGION-208", park)
+				r.person(t, "LEGION-208", status)
 				r.at(2 * time.Hour)
 				r.expireLinger(t)
 				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-209/implementer"] != 1 {

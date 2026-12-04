@@ -573,12 +573,12 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	held.waitHeld(t, socket)
 
 	// The held writer took the first frame, and the stream queue holds as many after it as it can:
-	// a subscription that waits for room has queued those and no more, and its goroutine is parked
+	// a subscription that waits for room has queued those and no more, and its goroutine is blocked
 	// in SendWait's select for the next, which it leaves only once the writer takes a frame, the
 	// subscription stops or the socket ends. One that did not wait would go on queueing, and the
 	// wait fails at once on a count past that room, or on the goroutine's return.
 	holds := 1 + int64(cap(socket.stream))
-	awaitParked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
+	awaitBlocked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
 		select {
 		case <-running.done:
 			return fmt.Sprintf("the slow subscription's goroutine returned, SendWait answering %v, where it was to wait for room", running.err)

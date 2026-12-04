@@ -451,7 +451,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
-// (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
+// (compactionLostProcess), until the let-go, which a delayed relaunch makes a wake's turn after the
 // death or the displacement that calls this first; and while a held suspension runs at the end of
 // the turn or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts
 // off no turn: the record is not Turn, its task is in no turn cut off unless the let-go's own
@@ -483,7 +483,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // is the role's next one, which must say what killed the process (dispatch://INFRA-1117 R9). A
 // task the agent never confirmed, of a claim in no turn, is in no turn the death cut off, and
 // without this the record would be skipped. A claim holding no task is left to the rule above:
-// its death is not charged, and a record kept for it would wake a parked agent with a delivery of
+// its death is not charged, and a record kept for it would wake an idle agent with a delivery of
 // its own (queueRelaunch).
 //
 // fromOutside is whether the end is one from outside the pod, which the record carries from its

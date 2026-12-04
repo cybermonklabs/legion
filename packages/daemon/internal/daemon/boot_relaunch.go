@@ -177,7 +177,7 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 // gone and decided its end — charged its death, or found its pod ended from outside it and
 // charged nothing, which the replay tells apart by the claim's record of that end (supervise's
 // relaunchRecordedDeath) — and the relaunch it raised for it lived in its memory alone, a wake
-// the pacing parked, which the restart lost (dispatch://INFRA-5472). The boot relaunches each
+// the pacing delayed, which the restart lost (dispatch://INFRA-5472). The boot relaunches each
 // beside its unfinished launches (relaunchUnfinished), rather than when the runtime next reports
 // the death: in a pod that lives on — its roles container restarted — that report waits for the
 // pod's launcher to reconnect, a probe interval after boot, which put every such relaunch behind
@@ -202,7 +202,7 @@ func recordedDeaths(claims []supervise.Claim) []claim.Token {
 // would only give up again. A report of the death decided before this read keeps the place it
 // joined itself, in the queue the pass would have placed it in. One decided after this read and
 // before the pass takes its places joins a place ahead of the pass's, so the replay moves nothing
-// and gives up the place the pass took for it. One decided after the pass parks its relaunch
+// and gives up the place the pass took for it. One decided after the pass delays its relaunch
 // behind every place the pass took in its queue, and the replay moves that wake to the place the
 // pass took for it (supervise's takeEarlierPlace), giving the report's own place up.
 func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {

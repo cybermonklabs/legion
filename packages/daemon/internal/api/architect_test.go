@@ -229,8 +229,8 @@ func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispa
 	return children, nil
 }
 
-// ParkedLabelled answers no issue: no route of the API prepares a person's approval.
-func (r *statusRecorder) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+// LabelledInBacklogOrIcebox answers no issue: no route of the API prepares a person's approval.
+func (r *statusRecorder) LabelledInBacklogOrIcebox(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
 

@@ -1199,29 +1199,29 @@ type windowLinkRead struct {
 	headRepo   string
 }
 
-const parkableLinkReads = `
+const deferrableLinkReads = `
 	select l.number from pull_request_link_reads l
 	where l.repo = lower($1) and l.due_at < 'infinity'
 		and not exists (select from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
-const lockParkableLinkReads = `
+const lockDeferrableLinkReads = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct ` + headLinkReadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
-// The park takes the same transaction advisory lock as the head writer, in lock-key order
+// The deferral takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
-// that committed first. If the park commits first, the head writer can see the parked entry.
-// The park does not lock head rows or owners. Where it locks owed rows, it uses the same number
+// that committed first. If the deferral commits first, the head writer can see the deferred entry.
+// The deferral does not lock head rows or owners. Where it locks owed rows, it uses the same number
 // order as an issue PATCH.
-func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
+func (r *WindowReconcile) deferLinkReads(ctx context.Context, repo windowRepo) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	rows, err := tx.Query(ctx, parkableLinkReads, repo.full)
+	rows, err := tx.Query(ctx, deferrableLinkReads, repo.full)
 	if err != nil {
 		return err
 	}
@@ -1230,11 +1230,11 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+		if _, err := tx.Exec(ctx, lockDeferrableLinkReads, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			with locked as materialized (`+parkableLinkReads+`
+			with locked as materialized (`+deferrableLinkReads+`
 				and l.number = any($2::bigint[])
 				order by l.number for no key update of l)
 			update pull_request_link_reads l set due_at = 'infinity'
@@ -1265,7 +1265,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // only where its row still holds the generation this read selected, and in the same statement
 // wakes the evaluator, which then takes the row's issue as read (answerLinkRead): a link that
 // changed since wrote a newer generation, and its own read stays owed.
-// A merged pull request's read ends without GitHub. A complete pass parks debts with no open
+// A merged pull request's read ends without GitHub. A complete pass defers debts with no open
 // or merged head. Neither selection spends a batch place on them.
 // An answer with nothing to attribute (no installation, a non-rate-limit 403,
 // or a pull request that is gone) only stamps the head row. The read stays owed
@@ -1284,7 +1284,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // began is taken within ceil(n / windowHeadReads) refreshes, and none is taken twice by them.
 func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, cost *windowPassCost, all bool) error {
 	if all {
-		if err := r.parkLinkReads(ctx, repo); err != nil {
+		if err := r.deferLinkReads(ctx, repo); err != nil {
 			return err
 		}
 	}

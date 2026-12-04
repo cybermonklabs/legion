@@ -61,11 +61,11 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // own close decides those and the new check's look starts the same role), and its close's line
 // names the merge that replaced it, written before the line of the new check's open. It closes so
 // in a project that checks nothing too, since the merge it waited for is superseded either way.
-// The same merge seen again — a done child a person parks and sets done again, each move a leave —
-// opens nothing and closes nothing, since the check it has, open or recorded, is that merge's
-// (checksMerge). The check's OpenedAt is its identity (record.ProductionCheck.ID), so it is the
-// clock truncated to the microsecond, Postgres's timestamptz precision: the value the rows and
-// facts of this transaction carry equals the one every later read of the record returns.
+// The same merge seen again — a done child a person moves to backlog and sets done again, each
+// move a leave — opens nothing and closes nothing, since the check it has, open or recorded, is
+// that merge's (checksMerge). The check's OpenedAt is its identity (record.ProductionCheck.ID), so
+// it is the clock truncated to the microsecond, Postgres's timestamptz precision: the value the
+// rows and facts of this transaction carry equals the one every later read of the record returns.
 func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, wake bool) error {
 	existing, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {

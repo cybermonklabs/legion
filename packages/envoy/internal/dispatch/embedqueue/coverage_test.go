@@ -879,20 +879,20 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	requireOneCanary("a pass while the deployment is missing")
 
 	// Run's boot pass sends its canary from a goroutine of its own, and the row reads what Run
-	// left behind only once that pass has read the 404 and its loop has parked on the embedder's
-	// first answer with that answer still to come (Deps.coverageParked, awaitingAnswer true). A
-	// loop that took a failed canary for proof never parks there: it runs the identity steps
+	// left behind only once that pass has read the 404 and its loop waits on the embedder's
+	// first answer with that answer still to come (Deps.coverageWaiting, awaitingAnswer true). A
+	// loop that took a failed canary for proof never waits there: it runs the identity steps
 	// again at once and settles with nothing owed (awaitingAnswer false), which fails the row.
 	reported := make(chan bool, 1)
 	running := deps
-	running.coverageParked = func(awaitingAnswer bool) {
+	running.coverageWaiting = func(awaitingAnswer bool) {
 		select {
 		case reported <- awaitingAnswer:
 		default:
 		}
 	}
 	stop := runQueue(t, running)
-	if !testwait.Receive(t, "Run's coverage loop to park after its boot pass", reported) {
+	if !testwait.Receive(t, "Run's coverage loop to wait after its boot pass", reported) {
 		t.Fatal("Run's coverage loop settled with nothing owed while the deployment is missing: it took the failed canary for proof")
 	}
 	stop()
@@ -1064,12 +1064,12 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 	fake := newQueueClock(t, database)
 	booted := fake.Now()
 	loop := newScanLoop(fake)
-	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
-	// The boot pass has ended (its loop parked), so no step of it can be what drops the vector
+	waiting := make(chan struct{})
+	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageWaiting: closeOnceSettled(waiting)})
+	// The boot pass has ended (its loop waits), so no step of it can be what drops the vector
 	// below. It dropped ROLL-2's vector, and once the scan loop rests the queue has embedded both
 	// rows here: the scan that drop earned is held to its gap, which the test moves the clock to.
-	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
+	testwait.Receive(t, "the coverage loop to wait after its boot pass", waiting)
 	loop.rest(t, "the scan loop to rest once the boot pass's rows are embedded")
 	if one, two := modelOf(t, database, "ROLL-1"), modelOf(t, database, "ROLL-2"); one != configuredIdentity || two != configuredIdentity {
 		t.Fatalf("after the boot pass and the boot drain ROLL-1's vector is %q's and ROLL-2's %q's, want both embedded here, under %q", one, two, configuredIdentity)
@@ -1096,12 +1096,12 @@ func TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone(t *testi
 	fake := newQueueClock(t, database)
 	booted := fake.Now()
 	loop := newScanLoop(fake)
-	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	waiting := make(chan struct{})
+	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageWaiting: closeOnceSettled(waiting)})
 	// The boot drain embeds the issue here, so the boot pass's look for rows of another identity
 	// finds none: the database holds one row and this process made its vector. The boot pass has
-	// also ended (its loop parked), so only a recheck can drop the vector committed below.
-	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
+	// also ended (its loop waits), so only a recheck can drop the vector committed below.
+	testwait.Receive(t, "the coverage loop to wait after its boot pass", waiting)
 	loop.rest(t, "the scan loop to rest once the boot drain is done")
 	if model := modelOf(t, database, "CLEAN-1"); model != configuredIdentity {
 		t.Fatalf("after the boot pass and the boot drain CLEAN-1's vector is %q's, want it embedded here, under %q", model, configuredIdentity)
@@ -1114,9 +1114,9 @@ func TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone(t *testi
 	})
 }
 
-// coveragePark is one wait Run's coverage loop settled into (Deps.coverageParked): whether it
+// coverageWait is one wait Run's coverage loop settled into (Deps.coverageWaiting): whether it
 // waits on the embedder's first answer, and the queue's clock as it settled.
-type coveragePark struct {
+type coverageWait struct {
 	awaitingAnswer bool
 	now            time.Time
 }
@@ -1146,17 +1146,17 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	fake := clocktest.New(databaseNow(t, database).Add(-retry.Delay(1)))
 	booted := fake.Now()
 	loop := newScanLoop(fake)
-	parks := make(chan coveragePark, 4)
-	loop.start(t, ctx, Deps{Store: database, Embedder: embedder, coverageParked: func(awaitingAnswer bool) {
+	waits := make(chan coverageWait, 4)
+	loop.start(t, ctx, Deps{Store: database, Embedder: embedder, coverageWaiting: func(awaitingAnswer bool) {
 		select {
-		case parks <- coveragePark{awaitingAnswer: awaitingAnswer, now: fake.Now()}:
+		case waits <- coverageWait{awaitingAnswer: awaitingAnswer, now: fake.Now()}:
 		default:
 		}
 	}})
 
-	// Two canaries fail: the boot pass's, after which its loop parks on the embedder's first
+	// Two canaries fail: the boot pass's, after which its loop waits on the embedder's first
 	// answer, and the one confirming ANSR-1's own failed embed, after which the row is retried.
-	if park := testwait.Receive(t, "the coverage loop to park after its boot pass", parks); !park.awaitingAnswer {
+	if wait := testwait.Receive(t, "the coverage loop to wait after its boot pass", waits); !wait.awaitingAnswer {
 		t.Fatal("the coverage loop settled with nothing owed while the embedder does not answer: its boot pass did not skip the identity steps")
 	}
 	retried := loop.next(t, "the scan loop's wait for ANSR-1's retry")
@@ -1200,10 +1200,10 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 		model := modelOf(t, database, "ANSR-2")
 		return model, model == configuredIdentity
 	})
-	park := testwait.Receive(t, "the coverage loop to park after the identity steps the first answer woke", parks)
-	if park.awaitingAnswer || !park.now.Before(recheck) || park.now.Sub(answered) >= identityRecheckInterval {
+	wait := testwait.Receive(t, "the coverage loop to wait after the identity steps the first answer woke", waits)
+	if wait.awaitingAnswer || !wait.now.Before(recheck) || wait.now.Sub(answered) >= identityRecheckInterval {
 		t.Errorf("after the first answer at %v the coverage loop settled at %v (awaiting an answer: %t); want it settled with nothing owed before its recheck at %v, less than identityRecheckInterval (%v) after the first answer",
-			answered, park.now, park.awaitingAnswer, recheck, identityRecheckInterval)
+			answered, wait.now, wait.awaitingAnswer, recheck, identityRecheckInterval)
 	}
 	if now := fake.Now(); !now.Before(recheck) {
 		t.Errorf("the queue's clock stands at %v, at or past the recheck armed for %v: the test moved it to a timer that is not the scan loop's", now, recheck)

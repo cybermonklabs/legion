@@ -88,7 +88,7 @@ const (
 	// the recheck again after it.
 	atReportOutsideRefused nextEvent = "a minute on, the report read as outside, its relaunch refused"
 	// atReportOutsideQueued is a report read as outside behind another claim's wake, taken just
-	// before it, so the relaunch the report raises parks as queueAhead parks D1's: the minutes
+	// before it, so the relaunch the report raises is delayed as queueAhead delays D1's: the minutes
 	// the events before it passed have let the pacing's wait run out.
 	atReportOutsideQueued nextEvent = "the report read as outside, behind another claim's wake"
 )
@@ -324,7 +324,7 @@ type outsideOrder struct {
 	takeBack       takeBackWrite
 	decisionStored bool
 	// refused is whether D1's lifecycle recheck refused the relaunch the decision raised; the
-	// wake pacing parks it otherwise.
+	// wake pacing delays it otherwise.
 	refused bool
 	// firstNeither is whether D1's first report is read neither way, so died judges the end a
 	// death: where its take-back lands it decides it there, one death charged where the claim
@@ -428,7 +428,7 @@ func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStor
 // is the take-back refused on one daemon and the next report read neither way; row 20 is the
 // same with the record stored by an Uncertain report's write and a restart before the report.
 // Both are charged nothing. Beside the product, three rows have a first report read neither way,
-// so died judges the end a death at D1: it decides it there, its relaunch refused or parked, or,
+// so died judges the end a death at D1: it decides it there, its relaunch refused or delayed, or,
 // where the store refuses the take-back, records what the death ended and decides nothing. The
 // first judgement stands: every report after it, however it is read, goes to died as a later
 // report of that death (judge, judgedDeath), which decides a death it left undecided and raises
@@ -442,7 +442,7 @@ func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStor
 // passed it; the report behind another claim's wake where the reports before it were refused;
 // and, for the claim holding nothing, the report a restart lets reach it before the boot's
 // replay, since died stores its decision with no launch failure charged (Claim.PendingCause
-// empty) and the relaunch it parks writes nothing before its turn, so the restarted claim holds
+// empty) and the relaunch it delays writes nothing before its turn, so the restarted claim holds
 // the decision with no charge, and the first raise there charges it.
 //
 // Five more rows beside the product have D1's first report the daemon's own replacement of the
@@ -583,7 +583,7 @@ func (o outsideOrder) walk(t *testing.T) {
 	want("a repeated report", turnEnd.see(h), notHeld(h, task), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
 
 	// A relaunch charged no death waits in the second queue, where at D1 the wake queueAhead
-	// parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn past the
+	// delayed waits ahead of it, and that wake's turn's jitter puts the relaunch's turn past the
 	// moment its view names: the clock moves on to that turn as the pacer gives it (advanceToTurn).
 	h.wantWaitingWake(WakeLaunch)
 	h.advanceToTurn(h.m)
@@ -902,7 +902,7 @@ func answerEveryWrite(h *harness) {
 // (relaunchAfterFailure), and a raise after it charges none (deathLaunchFailureCharged); a raise
 // the recheck refuses charges none, so a death under refused raises alone is charged none yet.
 // died stores its decision with no launch failure charged (Claim.PendingCause empty), and the
-// relaunch it parks writes nothing before its turn, so a restart before that turn restores the
+// relaunch it delays writes nothing before its turn, so a restart before that turn restores the
 // decision with no charge, and the first raise at D2 charges it: a report of the death, however
 // it is read, or the boot's replay.
 func (o outsideOrder) wantCharged(h *harness, when string, raised bool) {
@@ -923,7 +923,7 @@ func (o outsideOrder) wantCharged(h *harness, when string, raised bool) {
 
 // deaths is how many deaths the row's end is charged: one for a death of a claim that held a task
 // or a turn, and none for every other end, the death of a claim that held neither included, which
-// is a parked agent the environment killed (chargeDeath).
+// is an idle agent the environment killed (chargeDeath).
 func (o outsideOrder) deaths() int {
 	if !o.death || o.stood == stoodHoldingNothing {
 		return 0

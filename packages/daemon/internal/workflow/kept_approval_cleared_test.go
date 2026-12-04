@@ -171,7 +171,7 @@ func TestAKeptApprovalALaterChangesRequestClearedIsNotNamed(t *testing.T) {
 }
 
 // A kept approval that stood on an open gate is final: nothing is owed for an approval on which the
-// step stood open, so the compose that finds it so (ParkedDecisionTask, through ForgetSuperseded)
+// step stood open, so the compose that finds it so (UnclaimedKeptTask, through ForgetSuperseded)
 // forgets its row as it names nothing. Through a real store: the pair (7, 8) is kept, and the
 // step's gate in hash mode stands open on the person's approval of 7, which Dispatch reports
 // current for version 8, and is told open. The compose names nothing and leaves no
@@ -202,7 +202,7 @@ func TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten(t *testing.T) {
 		var kept *record.KeptDecisions
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			task, kept, err = engine.ParkedDecisionTask(t.Context(), tx, root)
+			task, kept, err = engine.UnclaimedKeptTask(t.Context(), tx, root)
 			return err
 		})
 		if task != "" || kept != nil {

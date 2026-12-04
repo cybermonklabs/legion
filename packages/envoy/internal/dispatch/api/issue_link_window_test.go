@@ -192,7 +192,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 }
 
 // PATCH owns the destination issue, and the moving head holds its head row while it waits for
-// that owner. PATCH still needs the parked debt row. If the head takes the debt first, both wait.
+// that owner. PATCH still needs the deferred debt row. If the head takes the debt first, both wait.
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = mergewindowtest.Repo

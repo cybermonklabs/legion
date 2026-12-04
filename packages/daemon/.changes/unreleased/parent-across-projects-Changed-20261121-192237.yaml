@@ -21,9 +21,10 @@ body: |-
   Dispatch shows with what its record has taken: where Dispatch shows a status past the newest
   event the record applied that is neither the status that event showed nor the one the daemon
   holds the issue at, and the issue's event log after that event holds a status change someone
-  other than the daemon made (a person's close or park, or a session's write, that the consumer has
-  not applied yet), the route answers `409 ISSUE_CHANGED` naming it and who made it, and writes
-  nothing over it. The daemon's own earlier write, whose event is still on its way, is no such
+  other than the daemon made (a person's close or move to backlog or icebox, or a session's write,
+  that the consumer has not applied yet), the route answers `409 ISSUE_CHANGED` naming it and who
+  made it, and writes nothing over it. The daemon's own earlier write, whose event is still on its
+  way, is no such
   move. The write is made at the
   sequence of the route's own read of the issue (`expected_sequence`): where a person moved the
   issue since, nothing is written over the move, nothing is recorded, and the route answers

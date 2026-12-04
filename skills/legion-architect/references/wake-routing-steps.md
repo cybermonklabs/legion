@@ -26,4 +26,4 @@ It comes again while that architect is silent past the bound, at its pod's backs
 
 On a `worker-died` whose `reason` says a child's own architect failed at its acceptance, which only it is told, the daemon starts it again at each failure, or a start of it is queued.
 Stop nothing at that failure.
-Stop it only when it fails at each start for a cause that stays: `stop_task` its task, or, where that answers `PLAN_NOT_TAKEN`, ask a person whether to park the child, as `reason` says.
+Stop it only when it fails at each start for a cause that stays: `stop_task` its task, or, where that answers `PLAN_NOT_TAKEN`, ask a person whether to move the child to backlog, as `reason` says.

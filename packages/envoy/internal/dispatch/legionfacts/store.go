@@ -233,7 +233,7 @@ func upsert(ctx context.Context, q Querier, project, build string, rows []Row) (
 		if !row.AsOf.IsZero() {
 			asOf[index] = &row.AsOf
 		}
-		backlogOrIceboxHours[index] = row.ParkedHours
+		backlogOrIceboxHours[index] = row.BacklogOrIceboxHours
 		queuedHours[index] = row.QueuedHours
 		startedAt[index] = row.StartedAt
 		mergedAt[index] = row.MergedAt
@@ -704,7 +704,7 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 		&row.ReviewRounds, &row.Tree, &row.TreeDepth, &row.SlotHours, &row.WaitingReason,
 		&row.WorkFirstAt, &row.WorkLastAt, &row.UpdatedAt, &row.AsOf, &growth}
 	if wide {
-		into = append(into, &row.ParkedHours, &row.QueuedHours, &row.StartedAt, &row.MergedAt, &bars, &idle,
+		into = append(into, &row.BacklogOrIceboxHours, &row.QueuedHours, &row.StartedAt, &row.MergedAt, &bars, &idle,
 			&row.SlotWaitHours, &row.SentBack, &row.ImplementingHoursAfterFirstReview,
 			&row.TestingHoursAfterFirstReview, &row.Children, &row.Repo, &row.PlanTuples, &row.RunTuples)
 	}
@@ -743,7 +743,7 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 // hours after the first review - would otherwise hold its rate times the hours elapsed, grown from
 // a zero the read never loaded.
 func (row Row) narrow() Row {
-	row.ParkedHours, row.QueuedHours, row.StartedAt, row.MergedAt = 0, 0, nil, nil
+	row.BacklogOrIceboxHours, row.QueuedHours, row.StartedAt, row.MergedAt = 0, 0, nil, nil
 	row.Bars, row.IdleByRole, row.SlotWaitHours, row.SentBack = nil, nil, 0, false
 	row.ImplementingHoursAfterFirstReview, row.TestingHoursAfterFirstReview = 0, 0
 	row.Children, row.Repo, row.PlanTuples, row.RunTuples = 0, "", 0, 0

@@ -342,7 +342,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 // open production checks (Engine.RepairOpenChecks): an open check with no generation, one an
 // older binary opened, gets one read from its issue as the record holds it before any fact
 // (bootGeneration), and nothing else of it changes. A done child's check gets the child's
-// generation, so a person's park of the child closes nothing (ranAgain is false). A root in the
+// generation, so a person's move of the child to backlog closes nothing (ranAgain is false). A root in the
 // workflow holds such a check only as a root an older binary re-admitted after the check's merge,
 // and its check gets the root's generation less one, after one re-admission and after two, which
 // is below the root's, so the root's leave with no merge closes it (ranAgain is true). A root that

@@ -17,7 +17,7 @@ The start procedure (`skill://legion-controller/SKILL.md`, *What happened before
 1. Read `read_state`. Handle each issue held with `holdReason: escalated`, and each root whose `architect.state` is `failed` and whose `phase` is not `done`, as its wake says. Name each root at `phase: done` whose `status` is `in_progress`, `testing`, `needs_review` or `retro`: Legion no longer runs it. Take them from the summary's `<KEY> done <status>` lines, ten keys an `issues` read, never from `phase: "done"`.
 2. Triage what was handed over meanwhile (`skill://legion-controller/references/triage.md#at-every-start`).
 3. Catch up (`skill://legion-controller/references/finding-asks.md#catch-up-at-every-start`).
-4. Run the parked-root walk (`skill://legion-controller/references/parked-decisions.md#the-walk`).
+4. Run the walk of roots in backlog or icebox (`skill://legion-controller/references/kept-decisions.md#the-walk`).
 
 ## The `legion` tool
 
@@ -40,12 +40,12 @@ The start procedure (`skill://legion-controller/SKILL.md`, *What happened before
 2. Read `read_state`. The root's claims have stopped when `issues.<KEY>.architect.state` and each `workers.<role>.claim.state` read `suspended`, `failed` or `retired`. Read no `todo` sequence before they have stopped.
 3. When they have stopped, read `last_seq` again and set the root to `todo`.
 4. When they have not stopped, comment on the root at once, within 10 minutes after the `backlog` write, first line:
-   `Parked by Legion while it waits on: its restart's todo, which waits for the tree's roles to stop`
+   `Moved to backlog by Legion while it waits on: its restart's todo, which waits for the tree's roles to stop`
    Then set nothing more on the root in this turn.
 5. When Dispatch refuses the `todo` with `ISSUE_CHANGED` three times, stop trying, and comment on the root at once, within 10 minutes after the `backlog` write, first line:
-   `Parked by Legion while it waits on: its restart's todo, which Dispatch refused ISSUE_CHANGED three times`
+   `Moved to backlog by Legion while it waits on: its restart's todo, which Dispatch refused ISSUE_CHANGED three times`
 
-Either mark within 10 minutes after the `backlog` write makes the park your own hold (`skill://legion-controller/references/parked-decisions.md`, step 2), so walk step 5 returns it to `todo`.
+Either mark within 10 minutes after the `backlog` write makes the move your own hold (`skill://legion-controller/references/kept-decisions.md`, step 2), so walk step 5 returns it to `todo`.
 
 ## `gh`
 

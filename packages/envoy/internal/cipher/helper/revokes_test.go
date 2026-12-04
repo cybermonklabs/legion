@@ -61,7 +61,7 @@ func (a *armedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // binary, where nothing exits, it runs on into the tests that follow and reads what they set.
 // Here the transport holds the revoke's DELETE and does not watch its context, so the revoke is
 // still in flight when the helper is stopped: Serve must not return. Once stopped, Serve's
-// goroutine is parked in awaitRevokes on the channel the revoke's return closes (its state, read
+// goroutine is blocked in awaitRevokes on the channel the revoke's return closes (its state, read
 // from the goroutine dump), so it cannot return before the transport lets the request go; a Serve
 // that returns first fails the row by name. It returns once the transport lets the request go.
 func TestServeWaitsForTheRevokesItFiredOff(t *testing.T) {

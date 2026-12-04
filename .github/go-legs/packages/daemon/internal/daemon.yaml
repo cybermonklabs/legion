@@ -94,9 +94,9 @@
   - TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivered  # 2.5 s
   - TestAHeldTaskWithNoResumeMarkIsSentAsItsText  # 0.2 s
   - TestAHookPromptAListenerKeepsEndsTheRow  # 0.1 s
-  - TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound  # 0.1 s
+  - TestAHookPromptFollowsAnOperatorsResumeOfItsDelayedWakeWithinTheBound  # 0.1 s
   - TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour  # 0.1 s
-  - TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod  # 0.1 s
+  - TestAHookPromptWaitsOutTheDelayedWakeOfItsReleasedPod  # 0.1 s
   - TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask  # 0.6 s
   - TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater  # 0.2 s
   - TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery  # 1.0 s
@@ -152,7 +152,7 @@
   - TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume  # 0.2 s
   - TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain  # 0.3 s
   - TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry  # 0.2 s
-  - TestAParkedDecisionIsPublishedOnTheControllersRoleTopic  # 0.2 s
+  - TestAKeptDecisionIsPublishedOnTheControllersRoleTopic  # 0.2 s
   - TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers  # 0.1 s
   - TestAPauseStopTheResumeOvertakesStopsNothing  # 0.3 s
   - TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork  # 2.3 s
@@ -160,9 +160,9 @@
   - TestAPermanentBrokerRefusalRefusesTheBoot  # 0.1 s
   - TestAPermanentlyRefusedHandOverDropsItsFence  # 0.1 s
   - TestAPersonMoveBetweenTheHandOverReadAndPatchStands  # 0.4 s
-  - TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch  # 22.3 s
+  - TestAPersonsApprovalOfABacklogRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch  # 22.3 s
   - TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine  # 0.2 s
-  - TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce  # 0.1 s
+  - TestAPhaseEndedMessageToARelaunchDelayedOverALiveProcessPublishesAtOnce  # 0.1 s
   - TestAPlanAndARatingWaitForADispatchThatHasNoRouteForThem  # 0.3 s
   - TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission  # 141.9 s
   - TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository  # 0.5 s
@@ -199,7 +199,7 @@
   - TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses  # 0.2 s
   - TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue  # 0.1 s
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.5 s
-  - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.3 s
+  - TestARelaunchDelayedOverALiveProcessHoldsNoRow  # 0.3 s
   - TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp  # 0.2 s
   - TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage  # 0.6 s
   - TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied  # 0.1 s
@@ -248,7 +248,7 @@
   - TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume  # 5.5 s
   - TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk  # 11.0 s
   - TestARootArchitectWithAQueuedRetroWakeIsNotSuspended  # 0.3 s
-  - TestARootHeldPastAParkedRootOnItsChainTakesNoSlot  # 0.3 s
+  - TestARootHeldPastARootInBacklogOnItsChainTakesNoSlot  # 0.3 s
   - TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt  # 1.1 s
   - TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired  # 2.3 s
   - TestARoundOverAGonePodIsEndedAgainAfterARestart  # 0.4 s
@@ -594,7 +594,7 @@
   - TestTheStallBackstopCountsALaunchFailureChargedBeforeAPendingRelaunch  # 0.0 s
   - TestTheStallBackstopEndsAStalledControllerAndWritesOnNoIssue  # 0.0 s
   - TestTheStallBackstopLeavesTheseClaimsAlone  # 0.6 s
-  - TestTheStallBackstopTellsAParkedRelaunchAsWhatParkTimeSettles  # 0.0 s
+  - TestTheStallBackstopTellsADelayedRelaunchAsWhatTheDelaySettles  # 0.0 s
   - TestTheStallBackstopTellsASuspendedEndAsSuspended  # 0.0 s
   - TestTheStallBackstopTellsTheOwnerAgainWhenTheRowIsRefused  # 0.0 s
   - TestTheStallBackstopTellsTheOwnerOfAnEndThatFailedTheClaim  # 0.0 s
@@ -769,7 +769,7 @@
   - TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses  # 0.3 s
   - TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession  # 0.3 s
   - TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour  # 0.2 s
-  - TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod  # 0.2 s
+  - TestAPhaseEndedMessageWaitsOutTheDelayedWakeOfItsReleasedPod  # 0.2 s
   - TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook  # 0.3 s
   - TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue  # 0.0 s
   - TestAPluginTurnRefused400HoldsTheIssueForItsArchitect  # 0.1 s
@@ -1044,7 +1044,7 @@
   - TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches  # 0.3 s
   - TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp  # 0.5 s
   - TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition  # 0.2 s
-  - TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval  # 1.1 s
+  - TestPrepareArtifactReadsTheBacklogOrIceboxListingOnlyForAPersonsOwnApproval  # 1.1 s
   - TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck  # 0.0 s
   - TestRateReadingBoundsEachListAndEachInstallationOnItsOwn  # 0.1 s
   - TestRateReadingFollowsAListThatChangesBetweenPasses  # 0.1 s
@@ -1343,7 +1343,7 @@
   - TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore  # 0.1 s
   - TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses  # 0.9 s
   - TestALaneRunsOnWhileTheClaimsWakeWaits  # 0.1 s
-  - TestALateChangesRequestLeavesTheNewerParkedDecision  # 0.2 s
+  - TestALateChangesRequestLeavesTheNewerKeptDecision  # 0.2 s
   - TestALateEventPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed  # 0.9 s
   - TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt  # 0.2 s
   - TestALaterCopyToAnArchitectBackOnAnotherSessionIsDueAtOnce  # 0.8 s
@@ -1392,13 +1392,13 @@
   - TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts  # 0.3 s
   - TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt  # 0.2 s
   - TestAPairWhoseReadsDoNotAnswerIsLeft  # 0.4 s
-  - TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus  # 0.4 s
-  - TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive  # 0.3 s
+  - TestABacklogChildsCatchUpEndsAfterAPersonMovesItToARunningStatus  # 0.4 s
+  - TestABacklogIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive  # 0.3 s
   - TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits  # 1.6 s
   - TestAPauseStopMadeAgainWritesItsRecordsOnce  # 0.2 s
   - TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead  # 0.2 s
   - TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites  # 0.1 s
-  - TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound  # 0.3 s
+  - TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsDelayedWakeWithinTheBound  # 0.3 s
   - TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder  # 0.2 s
   - TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce  # 0.2 s
   - TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue  # 0.0 s
@@ -1557,7 +1557,7 @@
   - TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled  # 0.1 s
   - TestAnAnswerWithNoModelLeavesTheStepWithNone  # 0.0 s
   - TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds  # 0.8 s
-  - TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover  # 0.6 s
+  - TestAnApprovalAppliedAfterThePersonMovedTheRootToIceboxAgainQueuesNoHandover  # 0.6 s
   - TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast  # 8.5 s
   - TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask  # 0.2 s
   - TestAnAskDeliveredAsItsLaunchEndsIsSentToTheNextLaunch  # 0.3 s
@@ -1609,7 +1609,7 @@
   - TestBootLeavesALaunchingClaimToItsRegistration  # 0.0 s
   - TestBootQueuesEveryRecentIssue  # 0.1 s
   - TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot  # 0.2 s
-  - TestBootReleasesParkedClaims  # 1.5 s
+  - TestBootReleasesOutOfWorkflowClaims  # 1.5 s
   - TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd  # 0.0 s
   - TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne  # 0.0 s
   - TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess  # 0.0 s
@@ -1894,7 +1894,7 @@
   - TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName  # 0.2 s
   - TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix  # 0.0 s
   - TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface  # 0.0 s
-  - TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision  # 0.1 s
+  - TestTheMachinerysNoticeToAStoppedTreeKeepsNoDecision  # 0.1 s
   - TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown  # 0.8 s
   - TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown  # 4.5 s
   - TestTheMigrationLeavesAGateThatNeverOpenedUnopened  # 1.1 s

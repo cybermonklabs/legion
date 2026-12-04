@@ -1759,14 +1759,14 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	}
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
 
-	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done and lingers its
+	// OTHR-2 in icebox: the close takes the issue, and the daemon takes it out of the workflow at done and lingers its
 	// tree.
 	r.setStatus(under.Key, "icebox")
 	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
 		"reason": "The human decided no change is needed."}); status != http.StatusOK {
 		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
 	}
-	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, out of the workflow at done and lingering", func() bool {
 		closed := r.record(admitted.Key)
 		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
 	})
@@ -1776,8 +1776,8 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	t.Logf("the close of %s was taken with %s in icebox", admitted.Key, under.Key)
 }
 
-// The real daemon over a real Dispatch: a person closes an issue in accepting, and parks an
-// admitted root in icebox, and the daemon's consumer has not applied either event (it drops each,
+// The real daemon over a real Dispatch: a person closes an issue in accepting, and moves an
+// admitted root to icebox, and the daemon's consumer has not applied either event (it drops each,
 // so the record still holds what it held). The architect's sign_off and close_root then find, in
 // Dispatch, a status past the newest event the record took, which is no status the daemon holds
 // or last saw: each answers 409 ISSUE_CHANGED naming it and writes nothing. Written over, the

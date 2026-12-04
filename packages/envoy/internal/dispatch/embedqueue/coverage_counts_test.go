@@ -1141,7 +1141,7 @@ func (a clockAdvancer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (clockAdvancer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countsEvent is what a counts loop a test drives (countsLoop) reports: the wait it is parked at,
+// countsEvent is what a counts loop a test drives (countsLoop) reports: the wait it is held at,
 // for the moment at, wait from the fake's present (0 for one due already); or, where the test's
 // log tells the loop (clockedLog.recountStarted), a recount that started at at.
 type countsEvent struct {
@@ -1152,7 +1152,7 @@ type countsEvent struct {
 
 // countsLoop is RunCounts on a goroutine of its own, on a clocktest.Fake that only the test moves.
 // The loop reports each wait it is about to make once its timer is armed (CountsDeps.waiting) and
-// stays parked there until the test lets it on (release), so what the test does at a wait it does
+// stays held there until the test lets it on (release), so what the test does at a wait it does
 // while the loop does nothing. Every wait of the test on it goes through testwait, bounded by the
 // test binary's deadline alone.
 type countsLoop struct {
@@ -1220,7 +1220,7 @@ func (l *countsLoop) next(t *testing.T) countsEvent {
 	return event
 }
 
-// release moves the fake to until, the moment of the wait the loop is parked at, when it lies
+// release moves the fake to until, the moment of the wait the loop is held at, when it lies
 // ahead, and lets the loop on.
 func (l *countsLoop) release(until time.Time) {
 	if until.After(l.fake.Now()) {
@@ -1237,7 +1237,7 @@ func (l *countsLoop) stop(t *testing.T) {
 }
 
 // runCountsUntilStopped runs RunCounts with deps on fake (countsLoop) and drives it one wait at a
-// time: at each wait, while the loop is parked at it, it calls next with the wait's index, then
+// time: at each wait, while the loop is held at it, it calls next with the wait's index, then
 // moves the fake to the wait's moment and lets the loop on, until next answers true, when it stops
 // the loop. It answers every wait the loop made, each from the fake's present to the moment it was
 // for.
@@ -1360,7 +1360,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 			if withEmbedder {
 				runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
 			}
-			// The loop's first run is a recount, at once; once it has ended, the loop is parked at
+			// The loop's first run is a recount, at once; once it has ended, the loop is held at
 			// its next wait, where the writes go in. Then the fake moves through each wait the loop
 			// arms until a recount that started after the writes has ended.
 			written := -1
@@ -1675,7 +1675,7 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	statements := &clockedStatements{clock: fake}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
 	records := &logtest.Recorder{}
-	// Each step runs while the loop is parked at its wait.
+	// Each step runs while the loop is held at its wait.
 	runCountsUntilStopped(t, CountsDeps{Store: traced, Logger: slog.New(records)}, fake, func(index int) bool {
 		switch index {
 		case 1: // before the first fold; the loop's first run, a recount, is done

@@ -247,7 +247,7 @@ func (a *adoptionHarness) assertJoinedAndPlanning(key string, generation uint64)
 // whose re-parent event has not reached the daemon, is adopted by one release: Dispatch already
 // shows it todo, so the release writes nothing, and the answer comes once the record runs it in the
 // tree, planning under the open gate. Before, the release counted the record as released whatever
-// its tree, and park_child answered ISSUE_OUTSIDE_TREE (INFRA-214).
+// its tree, and the operation that moved a child to backlog answered ISSUE_OUTSIDE_TREE (INFRA-214).
 func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
@@ -319,8 +319,8 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 
 // A queued root that left the line for backlog, lingering as a root of its own, and was then made
 // a child of a live tree is in the tree when its release answers, and runs there from the release's
-// own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
-// parked child's todo; that write's event, once delivered, changes nothing.
+// own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes the
+// todo of any child out of the workflow; that write's event, once delivered, changes nothing.
 func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)

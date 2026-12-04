@@ -154,7 +154,7 @@ func TestEachStoredFactEqualsTheSourceItComesFrom(t *testing.T) {
 	nonZero := map[string]int{}
 	for _, key := range slices.Sorted(maps.Keys(stored)) {
 		row, all := stored[key], wide[key]
-		if all.ParkedHours > 0 {
+		if all.BacklogOrIceboxHours > 0 {
 			nonZero["backlog_or_icebox_hours"]++
 		}
 		if all.QueuedHours > 0 {
@@ -439,7 +439,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 				OpenedAt: asOf.Add(-48 * time.Hour), Root: true, Tree: issue,
 				PhaseHours: map[string]float64{"implementing": 2}, WorkHours: 2, SlotHours: 1,
 				WorkFirstAt: &firstWork, WorkLastAt: &asOf,
-				ParkedHours: 1, QueuedHours: 1, SlotWaitHours: 1,
+				BacklogOrIceboxHours: 1, QueuedHours: 1, SlotWaitHours: 1,
 				ImplementingHoursAfterFirstReview: 1, TestingHoursAfterFirstReview: 1,
 			},
 			AsOf: asOf,
@@ -467,7 +467,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 		name  string
 		hours float64
 	}{
-		{"backlog_or_icebox_hours", got.ParkedHours}, {"queued_hours", got.QueuedHours}, {"slot_wait_hours", got.SlotWaitHours},
+		{"backlog_or_icebox_hours", got.BacklogOrIceboxHours}, {"queued_hours", got.QueuedHours}, {"slot_wait_hours", got.SlotWaitHours},
 		{"implementing_after_first_review", got.ImplementingHoursAfterFirstReview},
 		{"testing_after_first_review", got.TestingHoursAfterFirstReview},
 	} {
@@ -479,7 +479,7 @@ func TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero(t *testing.T) {
 		t.Errorf("the board's read of %s answers %g work hours two hours on, want the stored 2 grown to 4", issue, got.WorkHours)
 	}
 	t.Logf("%s read two hours on: work hours %g, slot hours %g, implementing %g; backlog or icebox %g, queued %g, slot wait %g, after first review %g and %g",
-		issue, got.WorkHours, got.SlotHours, got.PhaseHours["implementing"], got.ParkedHours, got.QueuedHours,
+		issue, got.WorkHours, got.SlotHours, got.PhaseHours["implementing"], got.BacklogOrIceboxHours, got.QueuedHours,
 		got.SlotWaitHours, got.ImplementingHoursAfterFirstReview, got.TestingHoursAfterFirstReview)
 }
 
@@ -556,7 +556,7 @@ func rowDifference(got, want Row) string {
 		{"waiting_reason", got.WaitingReason == want.WaitingReason, got.WaitingReason, want.WaitingReason},
 		{"work_first_at", sameTime(got.WorkFirstAt, want.WorkFirstAt), utc(got.WorkFirstAt), utc(want.WorkFirstAt)},
 		{"work_last_at", sameTime(got.WorkLastAt, want.WorkLastAt), utc(got.WorkLastAt), utc(want.WorkLastAt)},
-		{"backlog_or_icebox_hours", got.ParkedHours == want.ParkedHours, got.ParkedHours, want.ParkedHours},
+		{"backlog_or_icebox_hours", got.BacklogOrIceboxHours == want.BacklogOrIceboxHours, got.BacklogOrIceboxHours, want.BacklogOrIceboxHours},
 		{"queued_hours", got.QueuedHours == want.QueuedHours, got.QueuedHours, want.QueuedHours},
 		{"started_at", sameTime(got.StartedAt, want.StartedAt), utc(got.StartedAt), utc(want.StartedAt)},
 		{"merged_at", sameTime(got.MergedAt, want.MergedAt), utc(got.MergedAt), utc(want.MergedAt)},
@@ -599,7 +599,7 @@ func show(row Row) string {
 		"plan tuples %d run tuples %d as of %s growth %v updated %s",
 		row.OpenedAt.UTC(), utc(row.ClosedAt), row.PhaseHours, row.WorkHours, row.ReviewRounds,
 		row.Tree, row.TreeDepth, row.SlotHours, row.WaitingReason,
-		utc(row.WorkFirstAt), utc(row.WorkLastAt), row.ParkedHours, row.QueuedHours,
+		utc(row.WorkFirstAt), utc(row.WorkLastAt), row.BacklogOrIceboxHours, row.QueuedHours,
 		utc(row.StartedAt), utc(row.MergedAt), row.Bars, row.IdleByRole, row.SlotWaitHours, row.SentBack,
 		row.ImplementingHoursAfterFirstReview, row.TestingHoursAfterFirstReview, row.Children, row.Repo,
 		row.PlanTuples, row.RunTuples, row.AsOf.UTC(), row.Growth, row.UpdatedAt.UTC())

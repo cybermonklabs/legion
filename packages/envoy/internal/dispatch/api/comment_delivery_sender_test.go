@@ -1392,7 +1392,7 @@ func joinRegisteredMentions(t *testing.T, served *server) {
 // asks it: it answers no row's claim as the sender's.
 func rereadNone(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, nil }
 
-// fakeMentionClock is a fake for a mention sender's own clocks - its parks (mentionSender.clock)
+// fakeMentionClock is a fake for a mention sender's own clocks - its retries (mentionSender.clock)
 // or its claim refreshes (withMentionClaimRefreshOn): its timers fire, and what it stamps ages,
 // only as the test moves it.
 func fakeMentionClock() *clocktest.Fake {
@@ -1402,7 +1402,7 @@ func fakeMentionClock() *clocktest.Fake {
 // newMentionSenderOnHeld is a mention sender with the test's stand-ins for its four statements,
 // whose claim refreshes tick every mentionClaimRefresh on a held fake no test moves
 // (newMentionSenderOn, clocktest.Held): none runs but the ones a test makes itself
-// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's parks on.
+// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's retries on.
 func newMentionSenderOnHeld(
 	lifetime context.Context,
 	send func(context.Context, mentionSend) (mentionSend, bool),

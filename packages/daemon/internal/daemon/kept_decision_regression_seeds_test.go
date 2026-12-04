@@ -51,7 +51,7 @@ import (
 // then holds that state open for the rest of the run: the drive leaves out the listener's switch
 // (togglePublisher) and switches a listener that refuses or denies to delivering, so quiesce does
 // not relaunch the held architect after a refusal (relaunchAfterRefusal), and for the held tree it
-// leaves out the death of the process in a task's turn (deathInTheTasksTurn), the root's park
+// leaves out the death of the process in a task's turn (deathInTheTasksTurn), the root's move out of the workflow
 // where that tree is the root, and the adoption of the queued root into it (adoptQueued); so only
 // the spent branch's own hand-over (spentKept) can name what the spent copy claimed. The hold
 // changes no other seed's drive. Each seek steers the catch-ups of every tree the run drives, the

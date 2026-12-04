@@ -43,7 +43,7 @@ const (
 // about one seed of five of those idle after a turn that ran its task to its end, in about one of
 // five relaunched over an earlier launch's death still untold, in a turn its agent was in when
 // the task came or, as often, in the task's own turn (standEarlier), or, in about one seed of
-// four, ready holding nothing, with no task and no turn, parks the relaunch behind another
+// four, ready holding nothing, with no task and no turn, delays the relaunch behind another
 // claim's wake, maybe sets a fault for the next writes, and sends the end: in about one seed of
 // three a report read neither way, which died judges a death (diedFirst); in about one of the
 // rest in four the daemon's own replacement of the pod, which displaced judges first
@@ -1025,7 +1025,7 @@ func (w *outsideWalk) replay() {
 // relaunch is the close's relaunch: its turn, where it still waits for one, and its ready, at
 // which the task is sent once, and nothing to a claim that held none (invariant 4). A relaunch
 // charged no death waits in the second queue, where on the daemon that read the end the wake
-// queueAhead parked waits ahead of it, and that wake's turn's jitter puts the relaunch's turn
+// queueAhead delayed waits ahead of it, and that wake's turn's jitter puts the relaunch's turn
 // past the moment its view names: the clock moves on to that turn as the pacer gives it
 // (advanceToTurn).
 func (w *outsideWalk) relaunch() {

@@ -205,16 +205,16 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 func orderOfTheAPISend(t *testing.T) {
 	rig := newOrderRig(t, orderStart{refused: true})
 	rig.awaitFirstBackedOff(t)
-	// senderClock is the clock of the sender's parks in this row. The mention's send parks on a
-	// held lane while event 1 is owed, and each park's timer (mentionOrderRetry: 50 ms, doubling
-	// to 2 s) runs on the sender's clock, so on the wall clock the send would wait out the park
-	// still pending once event 1 is published. On this fake no park ends until the test moves it,
-	// which it does twice: once while event 1 is owed, so the send is tried again and must wait
-	// behind event 1 again (below), and once event 1 is published, so no park is waited out on
-	// the wall clock. What the sender stamps on it - when a send began to wait (heldSince) - stays
-	// in the sender, judged on the same fake and written to no row, so the fake's fixed moment is
-	// safe. The other rows keep the wall clock: no test moves a fake there, so a park in them
-	// would never end. It is set under the sender's lock before the mention's send is queued.
+	// senderClock is the clock of the sender's retries in this row. The mention's send waits for its
+	// retry on a held lane while event 1 is owed, and each retry's timer (mentionOrderRetry: 50 ms,
+	// doubling to 2 s) runs on the sender's clock, so on the wall clock the send would wait out the
+	// retry still pending once event 1 is published. On this fake no retry's wait ends until the test
+	// moves it, which it does twice: once while event 1 is owed, so the send is tried again and must
+	// wait behind event 1 again (below), and once event 1 is published, so no retry's wait is waited
+	// out on the wall clock. What the sender stamps on it - when a send began to wait (heldSince) -
+	// stays in the sender, judged on the same fake and written to no row, so the fake's fixed moment
+	// is safe. The other rows keep the wall clock: no test moves a fake there, so a retry's wait in
+	// them would never end. It is set under the sender's lock before the mention's send is queued.
 	senderClock := fakeMentionClock()
 	rig.served.mentions.mu.Lock()
 	rig.served.mentions.clock = senderClock
@@ -228,38 +228,38 @@ func orderOfTheAPISend(t *testing.T) {
 		t.Fatalf("the listener took %v while event 1 still backed off, want nothing: the mention's send "+
 			"waits behind event 1, which targets s1 through the topic family it follows", sent)
 	}
-	// A retry of the parked send while event 1 is still owed waits behind it again. The fake moves
-	// to the deadline of the park's timer, so the lane tries the send once more at once: it finds
-	// event 1 still owed and parks the send again, on a timer mentionOrderRetry(2) past the first,
-	// where a retry that did not wait would hand the listener the send. The wait ends at either,
-	// and its reading says which.
-	parked := senderClock.AwaitArmed(t, "the timer of the first park of the mention's send behind event 1", 1)[0]
-	senderClock.Set(parked)
-	next := parked.Add(mentionOrderRetry(2))
+	// A retry of the waiting send while event 1 is still owed waits behind it again. The fake moves
+	// to the deadline of the retry's timer, so the lane tries the send once more at once: it finds
+	// event 1 still owed and schedules the send's retry again, on a timer mentionOrderRetry(2) past
+	// the first, where a retry that did not wait would hand the listener the send. The wait ends at
+	// either, and its reading says which.
+	firstRetry := senderClock.AwaitArmed(t, "the timer of the first retry of the mention's send behind event 1", 1)[0]
+	senderClock.Set(firstRetry)
+	next := firstRetry.Add(mentionOrderRetry(2))
 	var retried []mentionListenerSend
 	var armed []time.Time
-	testwait.Until(t, "the retry of the mention's send while event 1 is owed to park it again, or the listener to take a send", func() (string, bool) {
+	testwait.Until(t, "the retry of the mention's send while event 1 is owed to schedule its retry again, or the listener to take a send", func() (string, bool) {
 		retried, armed = rig.listener.sent(), senderClock.Armed()
-		return fmt.Sprintf("the listener took %v; the sender's park timers armed at %v", retried, armed),
+		return fmt.Sprintf("the listener took %v; the sender's retry timers armed at %v", retried, armed),
 			len(retried) > 0 || len(armed) > 0
 	})
 	if len(retried) != 0 {
 		t.Fatalf("the listener took %v from the retry of the mention's send while event 1 still backed off, want "+
-			"nothing: the retry while event 1 is owed sends nothing and parks the send behind event 1 again", retried)
+			"nothing: the retry while event 1 is owed sends nothing and schedules the send's retry behind event 1 again", retried)
 	}
 	if !slices.Equal(armed, []time.Time{next}) {
-		t.Fatalf("the sender's park timers armed at %v after the retry of the mention's send while event 1 is owed, "+
-			"want the next park's alone, at %s: the retry parks the send behind event 1 again", armed, next.Format(time.RFC3339Nano))
+		t.Fatalf("the sender's retry timers armed at %v after the retry of the mention's send while event 1 is owed, "+
+			"want the next retry's alone, at %s: the retry schedules the send's retry behind event 1 again", armed, next.Format(time.RFC3339Nano))
 	}
 
 	rig.endFirstBackOff(t)
 	rig.wakeOutbox(t)
-	// The mention's send is still parked behind event 1, its second park's timer pending on
+	// The mention's send still waits for its retry behind event 1, its second retry's timer pending on
 	// senderClock. Once event 1 is published the fake moves to that timer's deadline: the lane
 	// tries again at once, finds event 1 published and sends. A move before then would find event
-	// 1 still owed and park the send again, as the move above did, on a timer nobody moves.
+	// 1 still owed and schedule the send's retry again, as the move above did, on a timer nobody moves.
 	rig.awaitFirstPublished(t)
-	senderClock.Set(senderClock.AwaitArmed(t, "the timer of the second park of the mention's send behind event 1", 1)[0])
+	senderClock.Set(senderClock.AwaitArmed(t, "the timer of the second retry of the mention's send behind event 1", 1)[0])
 	// The comment's own event and the receipt the mention's send writes as it settles its attempt
 	// (comment.delivery) still wait on the outbox. The scan that read the comment's event while
 	// event 1 backed off held it back behind event 1 (holdBack in internal/dispatch/outbox), due
@@ -416,7 +416,7 @@ func newOrderRig(t *testing.T, start orderStart) *orderRig {
 	// answers every call at once - a send the test stalls is released by the test - and no send of
 	// these rows meets a take-over's answer, so nothing a row waits for runs on the server's clock
 	// (Deps.Clock): it is held still, which ends no listener call and no lookup by a timer. The
-	// outbox runs on its own clock, the wall clock. The sender's parks run on the sender's own
+	// outbox runs on its own clock, the wall clock. The sender's retries run on the sender's own
 	// clock (mentionSender.clock): the wall clock too, but in the row of the API's own send behind
 	// a backed-off event 1, which gives the sender a fake it moves (orderOfTheAPISend).
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{

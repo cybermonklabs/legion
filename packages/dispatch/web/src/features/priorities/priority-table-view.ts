@@ -9,6 +9,10 @@ import { hasFilter, type TableColumn } from "./priority-table-model";
 
 const DEFAULT_PAGE_SIZE = 50;
 
+/** The ids a column had before, each with the id it has now, which an older link names: its sort
+ *  is read under the column's id now, and its filter goes from the address at the next write. */
+export type FormerColumnIds = ReadonlyMap<string, string>;
+
 /**
  * How one table of these pages spells its view in the address, under its own prefix, so a
  * shared link opens every table of the page as the reader left it: `p.sort`, `p.group`, `p.q`,
@@ -25,12 +29,14 @@ const DEFAULT_PAGE_SIZE = 50;
  * every other parameter are left alone. The search is read as the address holds it: the search
  * box cuts what the reader types (`useTableAddress`'s `setSearch`), and a write rewrites `q`
  * from what was read, so a cut on the way in would shorten a longer `?p.q=` a link carried as
- * soon as the reader sorted or paged.
+ * soon as the reader sorted or paged. A sort under an id of `formerIds` is read as the column's
+ * id now, and a filter under one goes from the address at the next write.
  */
 export function priorityTableGrammar<Row>(
   prefix: string,
   columns: readonly TableColumn<Row>[],
-  defaultSorting: SortingState
+  defaultSorting: SortingState,
+  formerIds: FormerColumnIds
 ): TableAddressGrammar {
   const key = (name: string) => `${prefix}.${name}`;
   const ids = columns.map((column) => column.id);
@@ -40,7 +46,10 @@ export function priorityTableGrammar<Row>(
       const sort = params.get(key("sort"));
       const sorting = (sort ?? "")
         .split(",")
-        .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
+        .map((part) => {
+          const id = part.replace(/^-/, "");
+          return { id: formerIds.get(id) ?? id, desc: part.startsWith("-") };
+        })
         .filter(({ id }) => ids.includes(id));
       const filters = columns.flatMap((column) => {
         const values = params.getAll(key(`f.${column.id}`));
@@ -66,6 +75,7 @@ export function priorityTableGrammar<Row>(
       const next = copyAddress(params);
       for (const name of ["sort", "group", "q", "page", "size"]) next.delete(key(name));
       for (const column of columns) next.delete(key(`f.${column.id}`));
+      for (const from of formerIds.keys()) next.delete(key(`f.${from}`));
       const sort = view.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
       if (sort !== fallback) next.set(key("sort"), sort);
       if (view.grouping[0] !== undefined) next.set(key("group"), view.grouping[0]);

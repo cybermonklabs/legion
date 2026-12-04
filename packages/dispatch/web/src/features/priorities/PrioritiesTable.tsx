@@ -21,8 +21,10 @@ import {
   matchesPrioritySearch,
   PRIORITY_COLUMNS,
   PRIORITY_COLUMNS_BY_ID,
+  PRIORITY_FORMER_IDS,
   PRIORITY_GROUP_ATTRIBUTE,
   PRIORITY_LAYOUT,
+  PRIORITY_LAYOUT_KEY,
   PRIORITY_LINK_ATTRIBUTE,
   PRIORITY_PHONE_HIDDEN,
   PRIORITY_ROW_ATTRIBUTE,
@@ -66,14 +68,16 @@ const PAGER: PagerOptions = {
   pageSizes: PAGE_SIZES,
   testId: "priorities-table-pager",
 };
-/** The whole key the priorities table keeps its layout under: one table, one deployment, one
- *  stored layout, under the key the page has always written it to. */
-const LAYOUT_KEY = "dispatch.project-table.priorities";
 /** The address prefix of this table's own view, so the fault lists keep their own. */
 const VIEW_PREFIX = "p";
 /** This table's view in the address. A module-level constant, since `useTableAddress` memoizes
  *  the view it reads on its identity. */
-const VIEW_ADDRESS = priorityTableGrammar(VIEW_PREFIX, PRIORITY_COLUMNS, PRIORITY_SORTING);
+const VIEW_ADDRESS = priorityTableGrammar(
+  VIEW_PREFIX,
+  PRIORITY_COLUMNS,
+  PRIORITY_SORTING,
+  PRIORITY_FORMER_IDS
+);
 /** The priorities a table draws while it draws none. */
 const NONE_DRAWN: readonly string[] = [];
 /** The one text of a priority a row writes: its description. A title is written on the
@@ -105,7 +109,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   // phone's box draws the place and the title alone, whatever the reader shows, and the title's
   // cell names what the others hold (`PRIORITY_PHONE_HIDDEN`); what the reader shows stays
   // theirs, since a change under Columns writes the reader's own visibility, never this one.
-  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
+  const stored = useTableLayout(PRIORITY_LAYOUT_KEY, PRIORITY_LAYOUT);
   const { compact } = stored.responsive;
   const visibility = useMemo(
     () => (compact ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),

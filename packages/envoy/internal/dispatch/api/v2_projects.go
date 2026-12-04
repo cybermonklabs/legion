@@ -647,8 +647,8 @@ type prioritiesV2Query struct {
 // (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
 	page[model.PriorityRow]
-	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
-	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
+	WorkUnderNoPriority           workUnderNoPriorityV2           `json:"work_under_no_priority"`
+	PriorityWorkInBacklogOrIcebox priorityWorkInBacklogOrIceboxV2 `json:"priority_work_in_backlog_or_icebox"`
 	// Empty is the sentence saying why the list is empty, where no priority is live.
 	Empty string `json:"empty,omitempty"`
 }
@@ -662,9 +662,10 @@ type workUnderNoPriorityV2 struct {
 	Issues    *[]model.PriorityIssue `json:"issues,omitempty"`
 }
 
-// priorityWorkParkedV2 is the second fault (model.PriorityWorkParked): its count, its counts by
-// priority but on the read of the counts alone, and its rows with include=fault_issues.
-type priorityWorkParkedV2 struct {
+// priorityWorkInBacklogOrIceboxV2 is the second fault (model.PriorityWorkInBacklogOrIcebox): its
+// count, its counts by priority but on the read of the counts alone, and its rows with
+// include=fault_issues.
+type priorityWorkInBacklogOrIceboxV2 struct {
 	Count      int                    `json:"count"`
 	ByPriority *map[string]int        `json:"by_priority,omitempty"`
 	Issues     *[]model.PriorityIssue `json:"issues,omitempty"`
@@ -693,10 +694,10 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := prioritiesV2{
-		page:                newPage[model.PriorityRow](nil, live, query.pageQuery),
-		WorkUnderNoPriority: workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
-		PriorityWorkParked:  priorityWorkParkedV2{Count: body.PriorityWorkParked.Count},
-		Empty:               body.Empty,
+		page:                          newPage[model.PriorityRow](nil, live, query.pageQuery),
+		WorkUnderNoPriority:           workUnderNoPriorityV2{Count: body.WorkUnderNoPriority.Count},
+		PriorityWorkInBacklogOrIcebox: priorityWorkInBacklogOrIceboxV2{Count: body.PriorityWorkInBacklogOrIcebox.Count},
+		Empty:                         body.Empty,
 	}
 	if query.Limit > 0 {
 		answer.page = pageOf(body.Priorities, query.pageQuery)
@@ -706,11 +707,11 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject
-		answer.PriorityWorkParked.ByPriority = &body.PriorityWorkParked.ByPriority
+		answer.PriorityWorkInBacklogOrIcebox.ByPriority = &body.PriorityWorkInBacklogOrIcebox.ByPriority
 	}
 	if withIssues {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
-		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
+		answer.PriorityWorkInBacklogOrIcebox.Issues = &body.PriorityWorkInBacklogOrIcebox.Issues
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

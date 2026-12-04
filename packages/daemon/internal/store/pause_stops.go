@@ -20,7 +20,7 @@ const (
 	// PauseStopStopped: the role stopped (RecordPauseStoppedTx), or stood queued with nothing to
 	// stop (EndPauseStop).
 	PauseStopStopped PauseStopEnd = "stopped"
-	// PauseStopTakenOver: something else stopped the role first: a park, a close, a linger, an
+	// PauseStopTakenOver: something else stopped the role first: a move out of the workflow, a close, a linger, an
 	// operator, an earlier pause's late stop or an idle release (EndPauseStop).
 	PauseStopTakenOver PauseStopEnd = "taken_over"
 	// PauseStopFailed: the claim failed or retired.
@@ -99,7 +99,7 @@ func validPauseStopClaim(stop PauseStopClaim) error {
 
 // EndPauseStop ends pause's open stop of token at at as end and answers whether one was open.
 // The `pause_stop` executor ends a stop this way when the claim answers it is stopped other than
-// by this pause's own suspension (decision 4): `taken_over` where a park, a close, the operator,
+// by this pause's own suspension (decision 4): `taken_over` where a move out of the workflow, a close, the operator,
 // an earlier pause's late stop or an idle release stopped it first, `failed` where it failed or
 // retired, `stopped` where it is queued with nothing to stop; the resume ends them `cancelled`. A
 // stop ended here owes no launch. A stop the pause's own suspension made is recorded by
@@ -314,7 +314,7 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 // heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
 // deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
 // token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
-// the pod is gone: an issue's suspension for a close, a park, a linger or a production check's
+// the pod is gone: an issue's suspension for a close, a move to backlog or icebox, a linger or a production check's
 // look, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
 // (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
 // (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the

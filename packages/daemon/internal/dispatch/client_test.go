@@ -92,10 +92,10 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	}
 }
 
-// ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
+// LabelledInBacklogOrIcebox asks Dispatch's listing for the project's issues that carry the legion label in
 // backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
 // fields a person's approval decides by, read with no issue's detail.
-func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
+func TestLabelledInBacklogOrIceboxReadsTheListingOfThoseIssues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
 			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
@@ -112,18 +112,18 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 		}
 		assertBearer(t, r)
 		writeJSON(t, w, []map[string]any{
-			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
-			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
+			{"key": "LEGION-4", "title": "Root in icebox", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
+			{"key": "LEGION-5", "title": "Child in backlog", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
 		})
 	}))
 	defer server.Close()
 
-	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
+	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).LabelledInBacklogOrIcebox(context.Background(), "LEGION")
 	if err != nil {
-		t.Fatalf("read the parked labelled issues: %v", err)
+		t.Fatalf("read the labelled issues in backlog or icebox: %v", err)
 	}
 	if len(issues) != 2 {
-		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
+		t.Fatalf("labelled issues in backlog or icebox = %#v, want the two Dispatch listed", issues)
 	}
 	root, child := issues[0].Issue(), issues[1].Issue()
 	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
@@ -529,7 +529,7 @@ func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
 }
 
 // A hand-over of an issue a person already labelled writes only the status, but on the same
-// precondition: expected_sequence, so a person's park between the daemon's read and its write is
+// precondition: expected_sequence, so a person's move to backlog between the daemon's read and its write is
 // refused (ISSUE_CHANGED) rather than overwritten. It adds no label, since the issue carries one.
 func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1864,7 +1864,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
+	reads := []string{"ListIssues", "ListChildren", "LabelledInBacklogOrIcebox", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval",
 		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
 	listed := map[string]string{}

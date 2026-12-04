@@ -71,9 +71,9 @@ const (
 	readCorpusPairs    = 12273
 	// Production's priorities are uneven, the largest 2,977 members; the corpus holds fourteen
 	// counts from 2,977 down to 4, and the census reads the largest and the smallest of them.
-	readCorpusLargestPriority  = 2977
-	readCorpusSmallestPriority = 4
-	readCorpusParked           = 991
+	readCorpusLargestPriority   = 2977
+	readCorpusSmallestPriority  = 4
+	readCorpusInBacklogOrIcebox = 991
 	// readCorpusBacklogSeeds is how many of the relations' own issues stand open in backlog or
 	// icebox: the rows the second fault's climb starts from (priorityBacklogTerms' backlog_keys).
 	readCorpusBacklogSeeds = 255
@@ -260,26 +260,26 @@ func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 // created_at with seq or whose last_seq is not their newest seq, the stored membership beside the
 // walk, and the database's size.
 type readCorpusCensus struct {
-	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, parked int
-	walkRows, pairs, largestPriority, smallestPriority                                     int
-	unplaced, backlogSeeds                                                                 int
-	events, eventsMedian, eventsMost                                                       int
-	eventsMean                                                                             float64
-	heapPages, toastPages                                                                  int
-	rowBytes                                                                               float64
-	collation                                                                              string
-	filled                                                                                 int
-	unordered, lastSeqOff                                                                  int
-	stored, storedDiffering                                                                int
-	storedFilled                                                                           bool
-	databaseBytes                                                                          int64
-	took                                                                                   time.Duration
+	issues, livePriorities, gonePriorities, advancing, stating, relations, deepest, inBacklog int
+	walkRows, pairs, largestPriority, smallestPriority                                        int
+	unplaced, backlogSeeds                                                                    int
+	events, eventsMedian, eventsMost                                                          int
+	eventsMean                                                                                float64
+	heapPages, toastPages                                                                     int
+	rowBytes                                                                                  float64
+	collation                                                                                 string
+	filled                                                                                    int
+	unordered, lastSeqOff                                                                     int
+	stored, storedDiffering                                                                   int
+	storedFilled                                                                              bool
+	databaseBytes                                                                             int64
+	took                                                                                      time.Duration
 }
 
 func (c readCorpusCensus) String() string {
 	return fmt.Sprintf("corpus: %d issues, %d live priorities and %d gone, %d issues that advance a priority, %d of them by a relation of their own, %d asserted relations, "+
 		"the walk %d rows down %d levels for %d (issue, priority) pairs, the largest priority %d members and the smallest %d, "+
-		"%d parked issues that advance a priority, %d open issues in flight under no priority, %d of the relations' own issues open in backlog or icebox; "+
+		"%d issues in backlog or icebox that advance a priority, %d open issues in flight under no priority, %d of the relations' own issues open in backlog or icebox; "+
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
@@ -287,7 +287,7 @@ func (c readCorpusCensus) String() string {
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
 		c.walkRows, c.deepest, c.pairs, c.largestPriority, c.smallestPriority,
-		c.parked, c.unplaced, c.backlogSeeds,
+		c.inBacklog, c.unplaced, c.backlogSeeds,
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
 		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.storedFilled,
@@ -319,7 +319,7 @@ func (c readCorpusCensus) hold(t *testing.T) {
 		{"pairs of an issue and a priority", c.pairs, readCorpusPairs},
 		{"members of the largest priority", c.largestPriority, readCorpusLargestPriority},
 		{"members of the smallest priority", c.smallestPriority, readCorpusSmallestPriority},
-		{"parked issues that advance a priority", c.parked, readCorpusParked},
+		{"issues in backlog or icebox that advance a priority", c.inBacklog, readCorpusInBacklogOrIcebox},
 		{"open issues in flight under no priority", c.unplaced, readCorpusUnplaced},
 		{"relations' own issues open in backlog or icebox", c.backlogSeeds, readCorpusBacklogSeeds},
 		{"events per issue at the median", c.eventsMedian, readCorpusEventsMedian},
@@ -439,7 +439,7 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 	var c readCorpusCensus
 	if err := database.Pool.QueryRow(context.Background(), readCorpusCensusQuery).Scan(
 		&c.issues, &c.livePriorities, &c.gonePriorities, &c.advancing, &c.stating, &c.relations, &c.deepest,
-		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
+		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.inBacklog, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
 		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.storedFilled, &c.databaseBytes); err != nil {
@@ -480,14 +480,14 @@ func readCorpusAnswerFaults(body model.Priorities, summary bool) []string {
 	if body.WorkUnderNoPriority.Count != readCorpusUnplaced {
 		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, readCorpusUnplaced))
 	}
-	if body.PriorityWorkParked.Count != readCorpusBacklog {
+	if body.PriorityWorkInBacklogOrIcebox.Count != readCorpusBacklog {
 		faults = append(faults, fmt.Sprintf("%d issues in backlog or icebox that state a priority no issue above them carries, want %d",
-			body.PriorityWorkParked.Count, readCorpusBacklog))
+			body.PriorityWorkInBacklogOrIcebox.Count, readCorpusBacklog))
 	}
 	if summary {
-		if len(body.Priorities) != 0 || len(body.WorkUnderNoPriority.Issues) != 0 || len(body.PriorityWorkParked.Issues) != 0 {
+		if len(body.Priorities) != 0 || len(body.WorkUnderNoPriority.Issues) != 0 || len(body.PriorityWorkInBacklogOrIcebox.Issues) != 0 {
 			faults = append(faults, fmt.Sprintf("%d priorities and %d and %d fault rows, want none of them in a summary",
-				len(body.Priorities), len(body.WorkUnderNoPriority.Issues), len(body.PriorityWorkParked.Issues)))
+				len(body.Priorities), len(body.WorkUnderNoPriority.Issues), len(body.PriorityWorkInBacklogOrIcebox.Issues)))
 		}
 		return faults
 	}
@@ -521,9 +521,9 @@ func readCorpusAnswerFaults(body model.Priorities, summary bool) []string {
 		{"pairs closed in the last seven days", closed, readCorpusClosedRecently},
 		{"priorities with no newest event", undated, 0},
 		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), readCorpusUnplaced},
-		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), readCorpusBacklogPairs},
+		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkInBacklogOrIcebox.ByPriority), readCorpusBacklogPairs},
 		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), priorityFaultRows},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), priorityFaultRows},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkInBacklogOrIcebox.Issues), priorityFaultRows},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))

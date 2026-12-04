@@ -22,7 +22,7 @@ import (
 // The negative control is the boot's relaunch as a spawn that is not Unfinished
 // (launchUnfinished posting RequestSpawn{Claim, Place} alone): the spawn then takes the claim back
 // for no start, judged by nothing, and starts a process for work the issue has left.
-func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
+func TestABootStartsNoProcessForAWaitingStartOfWorkItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -49,19 +49,19 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 				judged = append(judged, d)
 				return tc.holds, nil
 			}
-			parked := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
+			waited := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
 				Generation: 1, State: supervise.StateLaunching, PluginContract: sup.deps.PluginContract,
 				Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}
-			if err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
-				t.Fatalf("store the parked launch: %v", err)
+			if err := sup.deps.Store.PutClaim(ctx, waited); err != nil {
+				t.Fatalf("store the waiting launch: %v", err)
 			}
-			unfinished, err := sup.restore(ctx, []supervise.Claim{parked})
+			unfinished, err := sup.restore(ctx, []supervise.Claim{waited})
 			if err != nil || len(unfinished) != 1 {
-				t.Fatalf("restore = %v, %v; want the parked launch restored as unfinished", unfinished, err)
+				t.Fatalf("restore = %v, %v; want the waiting launch restored as unfinished", unfinished, err)
 			}
 			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
 
-			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() map[claim.Token]bool {
+			refused := startLeftWithin(t, "the boot's relaunch of the waiting launch", func() map[claim.Token]bool {
 				out := map[claim.Token]bool{}
 				for token := range s.launchUnfinished(ctx, waitingLaunches(unfinished)) {
 					out[token] = true
@@ -73,7 +73,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			}
 			machine, found := sup.Machine(token)
 			if !found {
-				t.Fatal("the boot holds no machine of the parked claim")
+				t.Fatal("the boot holds no machine of the waiting claim")
 			}
 			got := startLeftWithin(t, "the tester's claim after the boot's relaunch", machine.Claim)
 

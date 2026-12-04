@@ -349,7 +349,7 @@
     },
     "/api/v2/_test/artifacts/{id}/live-write-pauses/{point}": {
       "get": {
-        "description": "Test hook: wait until a live write parks at the armed pause. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Test hook: wait until a live write pauses at the armed pause. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV2TestArtifactsByIdLiveWritePausesByPoint",
         "parameters": [
           {
@@ -410,7 +410,7 @@
         "x-test-hook": true
       },
       "put": {
-        "description": "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
+        "description": "Test hook: pause the document's next live write at a point (after-first-append, after-commit).",
         "operationId": "putApiV2TestArtifactsByIdLiveWritePausesByPoint",
         "parameters": [
           {
@@ -458,7 +458,7 @@
         "x-write-scope": "project"
       },
       "delete": {
-        "description": "Test hook: release the live write parked at the pause and disarm it.",
+        "description": "Test hook: release the live write paused at the pause and disarm it.",
         "operationId": "deleteApiV2TestArtifactsByIdLiveWritePausesByPoint",
         "parameters": [
           {
@@ -17894,7 +17894,7 @@
     },
     "/api/v2/priorities": {
       "get": {
-        "description": "The live priorities, in rank order: id, title, description (markdown of any length), owner, rank (its place in the one order), state live, and when and by whom it was made, each beside the work that advances it (work): by_status, the open issues in each lifecycle status, claimed, open_asks, closed_last_7_days and newest_event_at. The work under a priority is the issues that state the relation and every issue below one of them. Beside the envelope it answers the faults: work_under_no_priority, the open issues in flight (in_progress, testing, needs_review, retro) that advance no live priority, and priority_work_parked, the open issues in backlog or icebox whose own row names a live priority no issue above them carries (a child that only inherits a priority, or restates one an issue above it carries, is no such fault), by_priority counting each under every priority it so names; include=fault_issues adds to each its issues, the newest 50 rows, each carrying advances as the issue read does. empty is the sentence saying why the list is empty where no priority is live. A priority belongs to no project, so any authenticated caller reads this; project=\u003ckey\u003e, repeatable, narrows the work counted and the faults to those projects and never the priorities themselves. limit 0 to 200 (default 50) and offset; {items, total, limit, offset}, total the live priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with no by_project and no by_priority: the counts the navigation rail reads through GET /api/v1/priorities?summary=true.",
+        "description": "The live priorities, in rank order: id, title, description (markdown of any length), owner, rank (its place in the one order), state live, and when and by whom it was made, each beside the work that advances it (work): by_status, the open issues in each lifecycle status, claimed, open_asks, closed_last_7_days and newest_event_at. The work under a priority is the issues that state the relation and every issue below one of them. Beside the envelope it answers the faults: work_under_no_priority, the open issues in flight (in_progress, testing, needs_review, retro) that advance no live priority, and priority_work_in_backlog_or_icebox, the open issues in backlog or icebox whose own row names a live priority no issue above them carries (a child that only inherits a priority, or restates one an issue above it carries, is no such fault), by_priority counting each under every priority it so names; include=fault_issues adds to each its issues, the newest 50 rows, each carrying advances as the issue read does. empty is the sentence saying why the list is empty where no priority is live. A priority belongs to no project, so any authenticated caller reads this; project=\u003ckey\u003e, repeatable, narrows the work counted and the faults to those projects and never the priorities themselves. limit 0 to 200 (default 50) and offset; {items, total, limit, offset}, total the live priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with no by_project and no by_priority: the counts the navigation rail reads through GET /api/v1/priorities?summary=true.",
         "operationId": "getApiV2Priorities",
         "parameters": [
           {
@@ -35918,12 +35918,12 @@
       "LiveWritePauseState": {
         "additionalProperties": false,
         "properties": {
-          "parked": {
+          "paused": {
             "type": "boolean"
           }
         },
         "required": [
-          "parked"
+          "paused"
         ],
         "type": "object"
       },
@@ -39909,8 +39909,8 @@
           "offset": {
             "type": "integer"
           },
-          "priority_work_parked": {
-            "$ref": "#/components/schemas/PriorityWorkParkedV2"
+          "priority_work_in_backlog_or_icebox": {
+            "$ref": "#/components/schemas/PriorityWorkInBacklogOrIceboxV2"
           },
           "total": {
             "type": "integer"
@@ -39925,7 +39925,7 @@
           "limit",
           "offset",
           "work_under_no_priority",
-          "priority_work_parked"
+          "priority_work_in_backlog_or_icebox"
         ],
         "type": "object"
       },
@@ -40196,7 +40196,7 @@
         ],
         "type": "object"
       },
-      "PriorityWorkParkedV2": {
+      "PriorityWorkInBacklogOrIceboxV2": {
         "additionalProperties": false,
         "properties": {
           "by_priority": {

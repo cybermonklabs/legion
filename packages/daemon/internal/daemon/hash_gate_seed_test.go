@@ -543,7 +543,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		t.Parallel()
 		r := newSeedRig(t)
 		const (
-			open, carried, pending, parked = "LEGION-753", "LEGION-754", "LEGION-755", "LEGION-756"
+			open, carried, pending, inIcebox = "LEGION-753", "LEGION-754", "LEGION-755", "LEGION-756"
 		)
 		closed := record.DesignGate{Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 3, ApprovedVersion: new(2)}
 		r.put(withIssue(closed, seedRoot))
@@ -559,8 +559,8 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		r.put(record.PendOnBasis(withIssue(closed, pending), record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 5,
 			Serves: []string{"dispatch://LEGION-100/spec#b-p2@v5"}, Reason: "The checks serve P2.", Session: "ses-architect",
 			RegisteredAt: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)}, "ask-1"))
-		r.issue(parked, "icebox")
-		r.put(withIssue(closed, parked))
+		r.issue(inIcebox, "icebox")
+		r.put(withIssue(closed, inIcebox))
 
 		want := map[string][]record.GateSeed{}
 		for _, key := range []string{seedRoot, carried, pending} {
@@ -569,7 +569,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		for boot := 1; boot <= 2; boot++ {
 			r.boot()
 			got := map[string][]record.GateSeed{}
-			for _, key := range []string{seedRoot, open, carried, pending, parked} {
+			for _, key := range []string{seedRoot, open, carried, pending, inIcebox} {
 				if seeds := gateSeedsOf(t, r.pool, key); len(seeds) > 0 {
 					got[key] = seeds
 				}

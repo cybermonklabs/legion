@@ -262,7 +262,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			engine := engineAt(stepClock.Add(time.Hour))
 			records := record.NewStore()
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
+				return records.KeepDecision(ctx, tx, record.KeptDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1",
 					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
 			})
 			// A catch-up that claims the kept decision, as one that reaches no architect would.
@@ -453,9 +453,10 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		// The controller writes a root's backlog only on a person's word, so the reason has it ask:
+		// the ask is the one place the reason names backlog, and no order moves the root there.
+		if !strings.Contains(died[0].Reason, "ask whether to move "+root.Key+" to backlog") || strings.Count(died[0].Reason, "backlog") != 1 {
+			t.Fatalf("failure %d told %q, want the ask whether to move %s to backlog, and no backlog order", n, died[0].Reason, root.Key)
 		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
@@ -477,7 +478,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to move " + root.Key + " to backlog."
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
 	}

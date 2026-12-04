@@ -657,7 +657,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/phase/retry":                  {notRead: "retries a held phase and answers an empty object or refusal"},
 		"POST /legion/v1/signoff":                      {notRead: "records an architect's sign-off and answers an empty object or refusal"},
 		"POST /legion/v1/roots/close":                  {notRead: "closes a root issue and answers an empty object or refusal"},
-		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/children/{op}":                {notRead: "removed child routes that always refuse with a static 410 ROUTE_REMOVED message"},
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
 		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
 		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},

@@ -144,20 +144,21 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
-// of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from a read of the issue alone: a session's approval, a
-// carried approval, a changes request and a version event read nothing and carry no view, and a
-// read that fails fails the preparation, so the event is delivered again. The view is the issue's
-// own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
-// in todo, or one that carries no label. The listing always holds another parked labelled root,
-// listed first, so a view taken from any row but the issue's own fails each case. The issue's
-// Dispatch event log is read, once, only for such an approval that carries a sequence and that the
-// view shows can queue its root (intake.DispatchArtifact.MayQueueHandover: here a parked labelled
-// root whose primary document is the one approved): a person's approval of an issue the listing
-// does not hold, and one with no sequence, read the listing alone, and a failed read of the log
-// fails the preparation, naming the issue. The log served here is empty, so it leaves
-// StatusChangedSeq at 0, and every prepared fact is the decoded one apart from its view.
-func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testing.T) {
+// of an earlier one, in one read of the listing of the issue's project's labelled issues in
+// backlog or icebox (dispatch.Client.LabelledInBacklogOrIcebox), and never from a read of the
+// issue alone: a session's approval, a carried approval, a changes request and a version event
+// read nothing and carry no view, and a read that fails fails the preparation, so the event is
+// delivered again. The view is the issue's own row of the listing, and no view where the listing
+// holds no row of it: a root Dispatch shows in todo, or one that carries no label. The listing
+// always holds another labelled root in backlog or icebox, listed first, so a view taken from any
+// row but the issue's own fails each case. The issue's Dispatch event log is read, once, only for
+// such an approval that carries a sequence and that the view shows can queue its root
+// (intake.DispatchArtifact.MayQueueHandover: here a labelled root in backlog or icebox whose
+// primary document is the one approved): a person's approval of an issue the listing does not
+// hold, and one with no sequence, read the listing alone, and a failed read of the log fails the
+// preparation, naming the issue. The log served here is empty, so it leaves StatusChangedSeq at 0,
+// and every prepared fact is the decoded one apart from its view.
+func TestPrepareArtifactReadsTheBacklogOrIceboxListingOnlyForAPersonsOwnApproval(t *testing.T) {
 	t.Parallel()
 	const project, key, other = "LEGION", "LEGION-755", "LEGION-100"
 	person := dispatch.Actor{Kind: "user", ID: "sami"}
@@ -165,7 +166,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 		Mark: record.EventMark{Seq: 9}}
 	shown := dispatch.Issue{Key: key, Status: "backlog", Title: key, Rank: "A", HandedOver: true, Labels: []string{dispatch.LegionLabel},
 		PrimaryArtifactID: "art-1", LastSeq: 40}
-	// otherRoot is another parked labelled root of the project, whose key sorts before key's, so the
+	// otherRoot is another labelled root of the project in backlog or icebox, whose key sorts before key's, so the
 	// listing names it first.
 	otherRoot := dispatch.Issue{Key: other, Status: "icebox", Title: other, Rank: "B", HandedOver: true, Labels: []string{dispatch.LegionLabel},
 		PrimaryArtifactID: "art-2", LastSeq: 12}
@@ -205,7 +206,7 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 		{name: "a failed read of the listing", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, failing: true, listings: 1, fails: true},
 		{name: "a person's approval of a root Dispatch shows in todo", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, status: "todo",
 			listings: 1},
-		{name: "a person's approval of a parked root with no label", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, unlabelled: true,
+		{name: "a person's approval of a root in backlog with no label", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, unlabelled: true,
 			listings: 1},
 		{name: "a person's approval with sequence 0", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { a.Mark = record.EventMark{}; return a },
 			listings: 1, listed: true},
@@ -238,8 +239,8 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 			if client.reads[key] != 0 {
 				t.Fatalf("%s was read alone %d times, want none: the listing holds what the decision reads", key, client.reads[key])
 			}
-			if client.parkedReads[project] != tc.listings {
-				t.Fatalf("the parked labelled issues of %s were read %d times, want %d", project, client.parkedReads[project], tc.listings)
+			if client.listingReads[project] != tc.listings {
+				t.Fatalf("the labelled issues of %s in backlog or icebox were read %d times, want %d", project, client.listingReads[project], tc.listings)
 			}
 			if client.logReads[key] != tc.logReads {
 				t.Fatalf("the event log of %s was read %d times, want %d", key, client.logReads[key], tc.logReads)

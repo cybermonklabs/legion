@@ -34,13 +34,13 @@ const (
 // variable. The two are the largest project's list as the project list sends it
 // (`?project=<p>&open=true`), and the same list with moves and no `open`, an API caller's shape
 // that reads the components of every issue of the project. The last are on the corpus of
-// production's counts (seedListCorpus): the priorities page's parked list, as GET /api/v1/issues
-// and as GET /api/v2/issues answer it, and the largest priority's pinned issues of two projects
-// updated before a bound, which only /api/v2 can ask (a project named twice, updated_to). The
-// /api/v2 two run the texts of GET /api/v2/issues a request with no route_status sends
-// (listIssuesV2PageQuery, listPinnedIssuesV2PageQuery), which no /api/v1 request sends. The test
-// writes nothing to the seeded database but what a test server writes when it starts: its two
-// people.
+// production's counts (seedListCorpus): the priorities page's list of work in backlog or icebox,
+// as GET /api/v1/issues and as GET /api/v2/issues answer it, and the largest priority's pinned
+// issues of two projects updated before a bound, which only /api/v2 can ask (a project named
+// twice, updated_to). The /api/v2 two run the texts of GET /api/v2/issues a request with no
+// route_status sends (listIssuesV2PageQuery, listPinnedIssuesV2PageQuery), which no /api/v1
+// request sends. The test writes nothing to the seeded database but what a test server writes
+// when it starts: its two people.
 //
 // Each request goes through a server whose pool holds one connection under the plan named
 // (newForcedPlan), warmed (forcedPlan.warm, within planStableWarmBudget), and then the statement it
@@ -76,9 +76,9 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 			planStableRequest{"the largest project's list with moves", bench, "/api/v1/issues?project=" + project + "&moved=true"})
 	}
 	t.Logf("%s; seed: %s", corpus.String(), seed)
-	requests = append(requests, planStableRequest{"the priorities page's parked list", corpus.database,
+	requests = append(requests, planStableRequest{"the priorities page's list of work in backlog or icebox", corpus.database,
 		"/api/v1/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
-		planStableRequest{"the priorities page's parked list on /api/v2", corpus.database,
+		planStableRequest{"the priorities page's list of work in backlog or icebox on /api/v2", corpus.database,
 			"/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		planStableRequest{"a priority's pinned issues of two projects on /api/v2", corpus.database,
 			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z"})

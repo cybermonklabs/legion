@@ -572,14 +572,14 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
-				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				paused, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				if err := f.documents.AwaitLiveWriteParked(parked, artifactID, docs.PauseAfterCommit); err != nil {
-					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
+				if err := f.documents.AwaitLiveWritePaused(paused, artifactID, docs.PauseAfterCommit); err != nil {
+					t.Fatalf("bob's edit never paused between its commit and its publish: %v", err)
 				}
 				answer := f.read(t, read, artifactID)
 				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
-					t.Fatalf("release bob's parked edit = %t, %v", released, err)
+					t.Fatalf("release bob's paused edit = %t, %v", released, err)
 				}
 				select {
 				case response := <-edited:

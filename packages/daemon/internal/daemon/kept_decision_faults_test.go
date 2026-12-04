@@ -48,7 +48,7 @@ func (r *keptRun) markToldAgainAfterAFailedWrite(ref, tree string) {
 
 // markDelivering wraps a held-open catch-up race whose answer is keptDelivers so r.delivering holds
 // row for the time the race op runs. A receipt timeout tells nothing (keptPublisher.publish records
-// no delivery for it, and workflow/parked_decision.go says the same of the daemon), so a publish
+// no delivery for it, and workflow/kept_decision.go says the same of the daemon), so a publish
 // answered with a receipt timeout leaves r.delivering at 0.
 func (r *keptRun) markDelivering(race *keptRace, row int64) {
 	if race.mode != keptDelivers {
@@ -287,7 +287,7 @@ func (r *keptRun) spentHolding() bool {
 // spentHoldOn is whether the seek of seed 701's state holds tree's architect at its launch, so the
 // drive leaves out tree's steps that would end, relaunch or move that launch: the death of the
 // process in a task's turn (deathInTheTasksTurn), which relaunches the architect; for the root,
-// its park (park), whose re-admission starts it anew; and the adoption of the queued root into
+// its move out of the workflow (leave), whose re-admission starts it anew; and the adoption of the queued root into
 // tree (adoptQueued), whose catch-up names everything tree keeps and nothing claims.
 func (r *keptRun) spentHoldOn(tree *keptTree) bool {
 	return tree != nil && r.spentHold == tree
@@ -482,7 +482,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the wake of %s for a seek: %v", architect, err)
 	}
-	if wake.resume || wake.parked {
+	if wake.resume || wake.delayed {
 		return false, 0
 	}
 	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
@@ -599,7 +599,7 @@ func (r *keptRun) untoldCopy(row int64) bool {
 // (record.Store.ReleaseKeptClaims).
 func (r *keptRun) claimsKept(row int64) bool {
 	var claims bool
-	if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from parked_decisions where claimed_by = $1)", row).Scan(&claims); err != nil {
+	if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from kept_decisions where claimed_by = $1)", row).Scan(&claims); err != nil {
 		r.fatalf("read what outbox row %d claims: %v", row, err)
 	}
 	return claims
@@ -899,7 +899,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 // switch (togglePublisher), and switches a listener standing at refusing or denying to delivering
 // (holdTheSpentState), so no refusal of the held tree's catch-up has quiesce relaunch its
 // architect (relaunchAfterRefusal); and for the held tree it leaves out the death of the process in
-// a task's turn (deathInTheTasksTurn), the root's park (park) where the held tree is the root, and
+// a task's turn (deathInTheTasksTurn), the root's move out of the workflow (leave) where the held tree is the root, and
 // the adoption of the queued root into it (adoptQueued) (spentHoldOn). Every other step stays. So
 // nothing but the spent branch's own hand-over (spentKept) names what the spent copy claimed: with
 // that hand-over its fresh catch-up tells it, and without it the decision is left with nothing to

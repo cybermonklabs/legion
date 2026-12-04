@@ -79,7 +79,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 				ctx := context.Background()
 				pool := migratedPool(t)
 				admission := newAdmissionWithGate(t, 1, config.DesignGateRootIssues, nil)
-				parkedRoot(t, pool)
+				rootInBacklog(t, pool)
 				seedGate(t, pool, tc.gate)
 				if got := storedGate(t, pool, "LEGION-ROOT"); !reflect.DeepEqual(got.Verdict, tc.gate.Verdict) {
 					t.Fatalf("the seeded gate reads the verdict %#v, want %#v as written", got.Verdict, tc.gate.Verdict)

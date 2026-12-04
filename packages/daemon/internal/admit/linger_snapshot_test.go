@@ -16,7 +16,7 @@ import (
 
 // A snapshot that moves a recorded issue's status wrote it
 // straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
+// engine's own leave/beginLinger never ran, so a root moved to backlog while the daemon was down kept its
 // workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
 // snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
 // Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
@@ -25,7 +25,7 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{
-		Key: "LEGION-756", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "park", Tree: "LEGION-756", Phase: phase.Implementing,
+		Key: "LEGION-756", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "backlog", Tree: "LEGION-756", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -35,10 +35,10 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	})
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-756", ResolvedRepo: "acme/widgets", Title: "park", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
+		{Key: "LEGION-756", ResolvedRepo: "acme/widgets", Title: "backlog", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 0, false)
 	if !admission.Held() {
-		t.Fatal("Held() = false after seeding a behind parked record, want it held")
+		t.Fatal("Held() = false after seeding a record that is behind and moved to backlog, want it held")
 	}
 	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing || got.LingerUntil != nil {
 		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
@@ -75,7 +75,7 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{
-		Key: "LEGION-757", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "park2", Tree: "LEGION-757", Phase: phase.Implementing,
+		Key: "LEGION-757", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "done", Tree: "LEGION-757", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -87,7 +87,7 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	// idle true: caughtUp regardless of target, so Reconcile applies this summary immediately
 	// rather than deferring it.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "park2", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
+		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "done", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
 	if admission.Held() {
 		t.Fatal("Held() = true after an idle, caught-up reconcile; want nothing held")
@@ -111,12 +111,12 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 
 // Routing a snapshot's status change through the engine only for
 // record.OutOfWorkflow statuses pre-filtered a decision Engine.dispatchIssue already makes on its
-// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A parked
-// child — recorded todo at phase done under a live tree because its own live todo event never
+// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A child out of
+// the workflow — recorded todo at phase done under a live tree because its own live todo event never
 // arrived (the recreated-consumer case) — was left stranded: recordObservation wrote its status to
 // todo with no generation bump and no re-entry. The condition is now sequence-based
 // (summary.LastSeq > stored.LastDispatchSeq), not status-based, so this reaches the engine too.
-func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) {
+func TestReconcileReentersAChildOutOfTheWorkflowSetBackToTodoInABootSummary(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ROOT", "A")
@@ -132,7 +132,7 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 
 	got := issue(t, pool, "LEGION-CHILD")
 	if got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
-		t.Fatalf("reconciled parked child = %#v, want re-entered at generation 2, phase admitted, status todo — not stranded todo at phase done", got)
+		t.Fatalf("reconciled child that was out of the workflow = %#v, want re-entered at generation 2, phase admitted, status todo — not stranded todo at phase done", got)
 	}
 }
 

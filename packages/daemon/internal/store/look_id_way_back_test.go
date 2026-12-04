@@ -27,12 +27,12 @@ import (
 //   - The open check of a child that runs again closes not_run, its look closed: the release
 //     before closes a child's check at its re-entry, never at a later leave, so under it that check
 //     would start looks again after the child's next leave. The open check of a root in the
-//     workflow, of a done child and of a parked child stays open, and a check that closed already
+//     workflow, of a done child and of a child in backlog stays open, and a check that closed already
 //     keeps its close.
 //   - opened_generation goes null on each check, which the release before's upsert of a new check
 //     would leave in place.
 //   - Every look id stays, with the look and the check instance it was made for, on each check,
-//     open or closed: a root's in the workflow, a done issue's and a parked one's among them. The
+//     open or closed: a root's in the workflow, a done issue's and one's in backlog among them. The
 //     guide's section named below says why, and workflow.Engine.RepairOpenChecks which open look
 //     the roll forward's boot gives a new look id.
 //
@@ -64,7 +64,7 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 		{"LEGION-301", "LEGION", "LEGION-300", phase.Implementing, "in_progress", false},
 		// A done child, which keeps its look id.
 		{"LEGION-302", "LEGION", "LEGION-300", phase.Done, "done", false},
-		// A parked child: its status takes it out of the workflow whatever its phase. It keeps its
+		// A child in backlog: its status takes it out of the workflow whatever its phase. It keeps its
 		// look id.
 		{"LEGION-303", "LEGION", "LEGION-300", phase.Implementing, "backlog", false},
 		// A child that runs again whose check closed already, which keeps its look id.
@@ -163,7 +163,7 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 		`OTHER-301 supervise {"op": "retire_look", "role": "tester", "tree": "OTHER-300", "reported": true, "checkLook": 2, "checkOpenedAt": "2026-11-27T09:00:00Z"}`,
 	})
 	held("the checks after the way back: the open check of LEGION's child that runs again closed not_run, every LEGION "+
-		"generation cleared, and every look id kept, of each check open or closed, the done and parked issues' among "+
+		"generation cleared, and every look id kept, of each check open or closed, the done and backlog issues' among "+
 		"them, and of OTHER's checks", checks, []string{
 		"LEGION-300 open - look open true generation - id LOOKIDOFLEGION300 made for look 2 of this check",
 		"LEGION-301 closed now not_run look open false generation - id LOOKIDOFLEGION301 made for look 2 of this check",

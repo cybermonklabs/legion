@@ -1490,7 +1490,7 @@ test("the hand-off owes its landing while the press's rows are still listed, and
     view.rerender(
       <PlacedList count={0} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
     );
-    // The row the reader marked last is still listed, so the focus is parked on its own mark with
+    // The row the reader marked last is still listed, so the focus rests on its own mark with
     // no scroll: their place, for the page and for the list's anchor, until that row goes.
     expect(rowBox("CORE-13")).toHaveFocus();
     expect(moves.focused.at(-1)).toEqual({
@@ -1512,12 +1512,12 @@ test("the hand-off owes its landing while the press's rows are still listed, and
   }
 });
 
-// INFRA-3135, round 29 (the architect's condition (b) of 2026-11-26 05:5xZ): the park puts the
+// INFRA-3135, round 29 (the architect's condition (b) of 2026-11-26 05:5xZ): the hand-off rests the
 // focus on the mark of the row marked last, and a mark the reader cannot see would be a checkbox
 // their Space toggles out of their sight. The reader marked a row near the list's top and scrolled
 // far down it, so its mark stands above the window: the list's own stop holds the focus while the
 // landing is owed, with no scroll.
-test("a landing owed on a row the reader cannot see parks the focus on the list's own stop", () => {
+test("a landing owed on a row the reader cannot see rests the focus on the list's own stop", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={1} last="CORE-3" leaving={["CORE-3"]} listed={PLACED_KEYS} />
@@ -1541,10 +1541,10 @@ test("a landing owed on a row the reader cannot see parks the focus on the list'
   }
 });
 
-// A wheel does not move focus off the parked mark of a leaving row. The landing stays owed so
+// A wheel does not move focus off the resting mark of a leaving row. The landing stays owed so
 // focus won't fall to the body with that row: the wheel moves no focus and requests no scroll,
 // and the commit that removes the departing rows lands on the row now at their place.
-test("a wheel of the reader's own leaves the focus on the parked mark of a leaving row, and the landing is made once the rows go", async () => {
+test("a wheel of the reader's own leaves the focus on the resting mark of a leaving row, and the landing is made once the rows go", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={2} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -1590,7 +1590,7 @@ function afterTask(): Promise<void> {
 // A page's keymap on the window answers `j` by moving the focus to the row after the one that holds
 // it, so a move made before it, on the document's capture, would leave it no row to start from: it
 // would go to the list's first row.
-test("j from the parked mark of a leaving row moves the focus to the next row, not to the list's first", async () => {
+test("j from the resting mark of a leaving row moves the focus to the next row, not to the list's first", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
     <PlacedList count={2} last="CORE-13" leaving={["CORE-12", "CORE-13"]} listed={PLACED_KEYS} />
@@ -1643,10 +1643,10 @@ function stepKeys(): () => void {
   return () => window.removeEventListener("keydown", keymap);
 }
 
-// The hand-off parks focus on the last marked row's checkbox. Pressing `j` moves focus to another
+// The hand-off rests focus on the last marked row's checkbox. Pressing `j` moves focus to another
 // leaving row. The landing stays owed so that once both rows are gone, focus moves to the row now
 // at their place instead of falling to the body.
-test("j from the parked mark into another leaving row leaves the landing owed, and it is made once the rows have gone, never on the body", async () => {
+test("j from the resting mark into another leaving row leaves the landing owed, and it is made once the rows have gone, never on the body", async () => {
   const user = userEvent.setup();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -1682,7 +1682,7 @@ test("j from the parked mark into another leaving row leaves the landing owed, a
 });
 
 // The same rule where the rows go before the read: the reader's wheel leaves the focus on the
-// parked mark, and the commit that takes the press's rows away comes before that act has been
+// resting mark, and the commit that takes the press's rows away comes before that act has been
 // answered, so the focus falls to the page's body with the mark. Nothing lands before the read,
 // and the read finds the focus on the body because the control that held it went with its row,
 // which is none of the reader's doing: the landing is still owed, and is made then, on the row now
@@ -1720,7 +1720,7 @@ test("a wheel whose read comes after the press's rows have gone leaves the landi
 // the page's body by their own doing ends what is owed, and the focus stays where they put it once
 // the press's rows have gone. A landing still owed would take it to the row now at their place.
 test.each([
-  ["k to the row before the parked mark", "Select CORE-12"],
+  ["k to the row before the resting mark", "Select CORE-12"],
   ["a click on a control outside the list", "Search"],
   ["a click on a blank part of the page", "the page's body"],
 ] as const)(
@@ -1741,7 +1741,7 @@ test.each([
         <PlacedList count={0} last="CORE-13" leaving={["CORE-13"]} listed={PLACED_KEYS} />
       );
       expect(focusedName()).toBe("Select CORE-13");
-      if (what === "k to the row before the parked mark") await user.keyboard("k");
+      if (what === "k to the row before the resting mark") await user.keyboard("k");
       else if (what === "a click on a control outside the list") {
         await user.click(screen.getByRole("button", { name: "Search" }));
       } else await user.click(document.body);
@@ -1765,7 +1765,7 @@ test.each([
   }
 );
 
-test("a click outside the rows leaves focus on the body when the parked row goes before the read", async () => {
+test("a click outside the rows leaves focus on the body when the resting mark's row goes before the read", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const leaving = ["CORE-13"];
   const view = render(
@@ -1776,19 +1776,19 @@ test("a click outside the rows leaves focus on the body when the parked row goes
     pressInBar("Dismiss");
     answered = holdHandOff();
     view.rerender(<PlacedList count={0} last="CORE-13" leaving={leaving} listed={PLACED_KEYS} />);
-    const parked = rowBox("CORE-13");
+    const resting = rowBox("CORE-13");
     expect(focusedName()).toBe("Select CORE-13");
 
     act(() => {
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       // The browser blurs the mark on a click on blank space. There is no new focusin.
-      parked.blur();
+      resting.blur();
       // The click's release: the read comes a task after it.
       document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     });
     const kept = without(PLACED_KEYS, "CORE-13");
     view.rerender(<PlacedList count={0} last="CORE-13" listed={kept} />);
-    expect(parked.isConnected).toBe(false);
+    expect(resting.isConnected).toBe(false);
     expect(document.activeElement?.tagName).toBe("BODY");
     await act(afterTask);
     expect(focusedName()).toBeNull();
@@ -1813,14 +1813,14 @@ test("window blur ends the key wait so a later keyup does not owe the landing ag
     pressInBar("Dismiss");
     answered = holdHandOff();
     view.rerender(<PlacedList count={0} last="CORE-13" leaving={leaving} listed={PLACED_KEYS} />);
-    const parked = rowBox("CORE-13");
+    const resting = rowBox("CORE-13");
     expect(focusedName()).toBe("Select CORE-13");
 
     const key = { bubbles: true, code: "KeyJ", key: "j" };
     act(() => {
-      parked.dispatchEvent(new KeyboardEvent("keydown", key));
+      resting.dispatchEvent(new KeyboardEvent("keydown", key));
       window.dispatchEvent(new Event("blur"));
-      parked.dispatchEvent(new KeyboardEvent("keyup", key));
+      resting.dispatchEvent(new KeyboardEvent("keyup", key));
     });
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
@@ -1835,25 +1835,25 @@ test("window blur ends the key wait so a later keyup does not owe the landing ag
   }
 });
 
-/** What `parkOnLeaving` answers: the view, the mark the bar's hand-off parked the focus on, and
+/** What `restOnLeaving` answers: the view, the mark the bar's hand-off rested the focus on, and
  *  what takes the case down. */
-interface Parked {
+interface Resting {
   /** Ends the writes' hold, disarms the press, and takes the view and its rows' layout down. */
   readonly end: () => void;
-  readonly parked: HTMLElement;
+  readonly resting: HTMLElement;
   readonly view: RenderResult;
 }
 
 /** Draws `PlacedList`'s rows laid out, at `count` marks and with `last` the row marked last,
  *  naming `leaving` as leaving, each row with a Dismiss of its own where `dismissals` says. Then
  *  presses the bar's Dismiss and holds its writes, which name those rows while the bar goes with
- *  its marks: the bar's hand-off parks the focus on the mark of `last` (`parked`). A failure
- *  before the focus is parked takes the case down itself. */
-function parkOnLeaving(
+ *  its marks: the bar's hand-off rests the focus on the mark of `last` (`resting`). A failure
+ *  before the focus rests there takes the case down itself. */
+function restOnLeaving(
   leaving: readonly string[],
   count: number,
   { dismissals = false, last = "CORE-13" }: { dismissals?: boolean; last?: string } = {}
-): Parked {
+): Resting {
   const laidOut = layRowsOut("[data-row]", 9);
   const page = (marks: number) => (
     <PlacedList
@@ -1876,9 +1876,9 @@ function parkOnLeaving(
     pressInBar("Dismiss");
     answered = holdHandOff();
     view.rerender(page(0));
-    const parked = rowBox(last);
+    const resting = rowBox(last);
     expect(focusedName()).toBe(`Select ${last}`);
-    return { end, parked, view };
+    return { end, resting, view };
   } catch (error) {
     end();
     throw error;
@@ -1901,7 +1901,7 @@ test("a press on another row's own Dismiss while a landing is owed is read after
   const page = (count: number, listed: readonly string[], named: readonly string[]) => (
     <PlacedList count={count} dismissals last="CORE-13" leaving={named} listed={listed} />
   );
-  const { end, view } = parkOnLeaving(leaving, 2, { dismissals: true });
+  const { end, view } = restOnLeaving(leaving, 2, { dismissals: true });
   try {
     const own = screen.getByRole("button", { name: "Dismiss CORE-15" });
     act(() => {
@@ -1927,18 +1927,18 @@ test("a press on another row's own Dismiss while a landing is owed is read after
 });
 
 // A press's read waits for its own `pointerup`, which the document hears on its capture wherever
-// it lands: the reader presses the parked mark, the press's rows go while the button is down and
+// it lands: the reader presses the resting mark, the press's rows go while the button is down and
 // take that mark with them, and the button comes up over the row that moved up into their place.
 // Nothing lands before the read. The read finds the focus on the body, fallen from a mark that
 // went with its row, so the landing is owed again, and is made then.
 test("a press whose control leaves the page before its pointerup is read after that pointerup, and the landing is made then", async () => {
-  const { end, parked, view } = parkOnLeaving(["CORE-13"], 1);
+  const { end, resting, view } = restOnLeaving(["CORE-13"], 1);
   try {
     act(() => {
-      parked.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      resting.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     });
     view.rerender(<PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-13")} />);
-    expect(parked.isConnected).toBe(false);
+    expect(resting.isConnected).toBe(false);
     expect(document.activeElement?.tagName).toBe("BODY");
     await act(afterTask);
     expect(document.activeElement?.tagName).toBe("BODY");
@@ -1954,14 +1954,14 @@ test("a press whose control leaves the page before its pointerup is read after t
 
 // A press the browser cancels, as it cancels a touch that turns into a scroll, ends with its
 // `pointercancel` and sends no `pointerup`: the read comes a task after the cancel. It finds the
-// focus on the parked mark of a leaving row, so the landing is owed again, and is made once the
+// focus on the resting mark of a leaving row, so the landing is owed again, and is made once the
 // rows' going drops the focus onto the body.
 test("a press the browser cancels is read after its pointercancel, and the landing is made once the rows go", async () => {
-  const { end, parked, view } = parkOnLeaving(["CORE-13"], 1);
+  const { end, resting, view } = restOnLeaving(["CORE-13"], 1);
   try {
     act(() => {
-      parked.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-      parked.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
+      resting.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      resting.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
     });
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
@@ -1975,14 +1975,14 @@ test("a press the browser cancels is read after its pointercancel, and the landi
 // A window `blur` between a press's `pointerdown` and its `pointerup`, as when the reader switches
 // windows with the button down, ends the press's wait with no read, as it ends a key's. The press
 // ended what was owed, so the rows' going lands nothing. A read at the `pointerup` would find the
-// focus on the parked mark of a leaving row and owe the landing again.
+// focus on the resting mark of a leaving row and owe the landing again.
 test("window blur ends a press's wait so a later pointerup does not owe the landing again", async () => {
-  const { end, parked, view } = parkOnLeaving(["CORE-13"], 1);
+  const { end, resting, view } = restOnLeaving(["CORE-13"], 1);
   try {
     act(() => {
-      parked.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      resting.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       window.dispatchEvent(new Event("blur"));
-      parked.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      resting.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
     });
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
@@ -1995,10 +1995,10 @@ test("window blur ends a press's wait so a later pointerup does not owe the land
 });
 
 // INFRA-3135, round 29 (N2a): a modifier pressed alone acts on nothing - it only changes the key
-// pressed with it - so it is none of the reader's acts. Shift on the parked mark of a leaving row
+// pressed with it - so it is none of the reader's acts. Shift on the resting mark of a leaving row
 // moves nothing and ends nothing: the landing is still owed, and the commit that takes the press's
 // rows away makes it.
-test("Shift alone on the parked mark of a leaving row moves nothing, and the landing is still made once the rows go", async () => {
+test("Shift alone on the resting mark of a leaving row moves nothing, and the landing is still made once the rows go", async () => {
   const user = userEvent.setup();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -2033,10 +2033,10 @@ test("Shift alone on the parked mark of a leaving row moves nothing, and the lan
   }
 });
 
-// The same rule, for the Tab of Shift+Tab: it is the reader's act, and it starts from the parked
+// The same rule, for the Tab of Shift+Tab: it is the reader's act, and it starts from the resting
 // mark, so the focus goes to the row before it. The reader has moved on, so the rows going then
 // land nothing. The reader holds Shift a moment before the Tab, as a hand does.
-test("Shift+Tab from the parked mark of a leaving row goes to the row before it, and its Tab is the reader's act", async () => {
+test("Shift+Tab from the resting mark of a leaving row goes to the row before it, and its Tab is the reader's act", async () => {
   const user = userEvent.setup();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -2067,20 +2067,20 @@ test("Shift+Tab from the parked mark of a leaving row goes to the row before it,
 });
 
 // On macOS, Chromium and WebKit send no keyup for a key released while Meta is held. So the
-// reader's ⌘C on the parked mark - Meta down, C down, Meta up, and no C up - would leave a read
+// reader's ⌘C on the resting mark - Meta down, C down, Meta up, and no C up - would leave a read
 // that waits for C's keyup never run, and the rows' going would drop the focus onto the body. A
-// key pressed with Meta is read a task after its keydown instead. The focus stands on the parked
+// key pressed with Meta is read a task after its keydown instead. The focus stands on the resting
 // mark of a leaving row then, so the landing is owed again, and is made once the rows go.
-test("⌘C on the parked mark of a leaving row, whose keyup never comes, is read after its keydown, and the landing is made once the rows go", async () => {
-  const { end, parked, view } = parkOnLeaving(["CORE-12", "CORE-13"], 2);
+test("⌘C on the resting mark of a leaving row, whose keyup never comes, is read after its keydown, and the landing is made once the rows go", async () => {
+  const { end, resting, view } = restOnLeaving(["CORE-12", "CORE-13"], 2);
   try {
     const meta = { bubbles: true, code: "MetaLeft", key: "Meta" };
     act(() => {
-      parked.dispatchEvent(new KeyboardEvent("keydown", { ...meta, metaKey: true }));
-      parked.dispatchEvent(
+      resting.dispatchEvent(new KeyboardEvent("keydown", { ...meta, metaKey: true }));
+      resting.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, code: "KeyC", key: "c", metaKey: true })
       );
-      parked.dispatchEvent(new KeyboardEvent("keyup", meta));
+      resting.dispatchEvent(new KeyboardEvent("keyup", meta));
     });
     await act(afterTask);
     expect(focusedName()).toBe("Select CORE-13");
@@ -2094,14 +2094,14 @@ test("⌘C on the parked mark of a leaving row, whose keyup never comes, is read
 });
 
 // Meta pressed alone is a modifier alone (`LONE_MODIFIERS`), as Shift is: it ends nothing and
-// starts no wait for a read. The reader holds ⌘ on the parked mark, and the press's rows go in
+// starts no wait for a read. The reader holds ⌘ on the resting mark, and the press's rows go in
 // that same task, before a read a task later could run: the landing, still owed, is made by the
 // commit that takes them away.
-test("Meta alone on the parked mark of a leaving row ends nothing, and the landing is made once the rows go", async () => {
-  const { end, parked, view } = parkOnLeaving(["CORE-12", "CORE-13"], 2);
+test("Meta alone on the resting mark of a leaving row ends nothing, and the landing is made once the rows go", async () => {
+  const { end, resting, view } = restOnLeaving(["CORE-12", "CORE-13"], 2);
   try {
     act(() => {
-      parked.dispatchEvent(
+      resting.dispatchEvent(
         new KeyboardEvent("keydown", {
           bubbles: true,
           code: "MetaLeft",
@@ -2122,9 +2122,9 @@ test("Meta alone on the parked mark of a leaving row ends nothing, and the landi
 });
 
 // Space ticks the checkbox at keyup. The hand-off reads focus after keyup has been answered, so
-// Space ticks the parked mark and leaves focus on it without scrolling. The landing stays owed
+// Space ticks the resting mark and leaves focus on it without scrolling. The landing stays owed
 // until the commit that takes the departing rows away.
-test("Space on the parked mark of a leaving row ticks it, and the landing is made once the rows go", async () => {
+test("Space on the resting mark of a leaving row ticks it, and the landing is made once the rows go", async () => {
   const user = userEvent.setup();
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(
@@ -2216,7 +2216,8 @@ test.each([
     const hand = handOffApart();
     let mounted = true;
     try {
-      // The bar has gone and left the focus on the body: the landing is owed, and parked on the mark.
+      // The bar has gone and left the focus on the body: the landing is owed, and the focus rests
+      // on the mark.
       act(() => {
         hand.result.current.land();
       });
@@ -2253,7 +2254,7 @@ test.each([
 // The same for a press, whose read waits for its `pointerup`: a settle before it - the hook's
 // unmount, or a new landing owed - ends that wait unmade. The pressed mark then leaves the page
 // with its row, and the pointerup comes over the body. A read left behind would find the focus on
-// the body, fallen from a mark that went with its row, owe the landing again and park the focus on
+// the body, fallen from a mark that went with its row, owe the landing again and rest the focus on
 // the list's own stop. Ended, it moves nothing.
 test.each(["the hook's unmount", "a new landing owed"] as const)(
   "a press's read of the focus, ended by %s before its pointerup, moves nothing",
@@ -2263,7 +2264,8 @@ test.each(["the hook's unmount", "a new landing owed"] as const)(
     const hand = handOffApart();
     let mounted = true;
     try {
-      // The bar has gone and left the focus on the body: the landing is owed, and parked on the mark.
+      // The bar has gone and left the focus on the body: the landing is owed, and the focus rests
+      // on the mark.
       act(() => {
         hand.result.current.land();
       });
@@ -2295,9 +2297,9 @@ test.each(["the hook's unmount", "a new landing owed"] as const)(
   }
 );
 
-// INFRA-3135, round 29 (F8): with nothing leaving, the hand-off lands at once and parks nothing,
-// so the focus moves once, onto the mark the landing chose, and never to the list's stop and
-// back.
+// INFRA-3135, round 29 (F8): with nothing leaving, the hand-off lands at once and rests the focus
+// nowhere, so the focus moves once, onto the mark the landing chose, and never to the list's stop
+// and back.
 test("a landing with nothing leaving moves the focus once, onto its mark", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(<PlacedList count={2} last="CORE-13" listed={PLACED_KEYS} />);
@@ -2320,11 +2322,11 @@ test("a landing with nothing leaving moves the focus once, onto its mark", () =>
   }
 });
 
-// INFRA-3135, round 29 (F7): the park reads the reader's sight as the landing does, below the
-// list's sticky head. The row marked last stands at the window's top, under a 60 px head drawn
-// over its mark's centre, so its mark is no place the reader can see, and the list's own stop
-// holds the focus while its row is leaving.
-test("a landing owed on a row under the list's sticky head parks the focus on the list's own stop", () => {
+// INFRA-3135, round 29 (F7): to rest the focus, the hand-off reads the reader's sight as the
+// landing does, below the list's sticky head. The row marked last stands at the window's top, under
+// a 60 px head drawn over its mark's centre, so its mark is no place the reader can see, and the
+// list's own stop holds the focus while its row is leaving.
+test("a landing owed on a row under the list's sticky head rests the focus on the list's own stop", () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const head = document.createElement("div");
   const drawn = drawOver(head, 60, "[data-row]", 9);
@@ -2819,7 +2821,7 @@ test.each([
 // a task after its keyup, its pointerup, or the wheel. Here the act leaves the focus on the body,
 // and the rows go before that read. A press outside every row is the reader's own choice of the
 // body, so its read owes nothing. After a key or a wheel the read finds the focus on the body and
-// the parked mark that last held it gone with its row, which is the row's going, not the reader's
+// the resting mark that last held it gone with its row, which is the row's going, not the reader's
 // doing: the landing is owed again, and is made at the read, on the row now at their place.
 test.each([
   [
@@ -3294,8 +3296,8 @@ test("with no row marked and no row left, the bar gone with the focus hands it t
 });
 
 // Handed on: the page's own hand-off ends a landing that is owed, and the hand-off never takes the
-// focus back from a control that stays. While the press's rows are still listed and the focus is
-// parked on the mark of the row marked last, the page moves the focus with no act of the reader's,
+// focus back from a control that stays. While the press's rows are still listed and the focus
+// rests on the mark of the row marked last, the page moves the focus with no act of the reader's,
 // as a dialog that opens moves it to its first control, and the commit that takes the rows away
 // leaves it there. The page's body and the list's own stop are no control that stays, so a focus
 // the page moves to either is still landed, on the row now at the rows' place.
@@ -3307,7 +3309,7 @@ test.each([
   "a landing owed while the page moves the focus to %s ends on %s once the rows have gone",
   (where, ends) => {
     const leaving = ["CORE-12", "CORE-13"];
-    const { end, view } = parkOnLeaving(leaving, 2);
+    const { end, view } = restOnLeaving(leaving, 2);
     const dialog = render(<button aria-label="Confirm" type="button" />);
     try {
       act(() => {
@@ -3330,9 +3332,9 @@ test.each([
   }
 );
 
-// Cancelled, where the row the reader's act left the focus in stays: `j` from the parked mark moves
-// the focus into another row the press names as leaving, so the landing is owed again. A row the
-// list names need not go - Take out of epic with no Epic filter keeps its rows listed - and the
+// Cancelled, where the row the reader's act left the focus in stays: `j` from the resting mark
+// moves the focus into another row the press names as leaving, so the landing is owed again. A row
+// the list names need not go - Take out of epic with no Epic filter keeps its rows listed - and the
 // act's end stands only once the hand-off knows that row stays: no row named leaving, and the row
 // still listed with the focus in it. The focus then stays where the act left it, and that row's
 // later going owes nothing. Where the act's row goes while another row is still named, the focus
@@ -3341,11 +3343,11 @@ test.each([
   ["the names end with the act's row still listed", "Select CORE-13"],
   ["the act's row goes before the names end", "Select CORE-14"],
 ] as const)(
-  "j from the parked mark into another leaving row, where %s, ends on %s",
+  "j from the resting mark into another leaving row, where %s, ends on %s",
   async (when, ends) => {
     const user = userEvent.setup();
     const leaving = ["CORE-11", "CORE-12", "CORE-13"];
-    const { end, view } = parkOnLeaving(leaving, 3, { last: "CORE-12" });
+    const { end, view } = restOnLeaving(leaving, 3, { last: "CORE-12" });
     const keys = stepKeys();
     try {
       await user.keyboard("j");
@@ -3632,7 +3634,7 @@ function OpenRowView({
 }
 
 // A row a list draws as an element no row marker names counts as a row only where the list gives
-// that element (`MarkedList`'s `row`). The press parks the focus on the mark of the row it is
+// that element (`MarkedList`'s `row`). The press rests the focus on the mark of the row it is
 // taking away, and a wheel of the reader's there is read once answered: in a row the press names
 // as leaving, the landing stays owed and is made on the next row's mark once the row has gone. A
 // list that gives no `row` reads the row around the mark (`ROW_SELECTOR`): the same element with
@@ -3643,7 +3645,7 @@ test.each([
   ["an element the list does not give, with no row marker", "the body", false, false],
   ["an element the list does not give, with the row marker", "Select CORE-2", false, true],
 ] as const)(
-  "a wheel on the parked mark of a leaving row drawn as %s ends on %s once the row goes",
+  "a wheel on the resting mark of a leaving row drawn as %s ends on %s once the row goes",
   async (_drawn, ends, gives, marker) => {
     const view = render(<OpenRowView count={1} gives={gives} marker={marker} open="CORE-1" />);
     let answered: () => void = () => undefined;
@@ -3784,7 +3786,7 @@ test.each([
   try {
     pressInBar("Dismiss");
     answered = holdHandOff();
-    // The bar goes while CORE-12 and CORE-13 are still leaving: focus is parked and landing is owed.
+    // The bar goes while CORE-12 and CORE-13 are still leaving: the focus rests and landing is owed.
     view.rerender(<PlacedList count={0} last="CORE-13" leaving={leaving} listed={PLACED_KEYS} />);
     expect(focusedName()).toBe("Select CORE-13");
     // The bar is drawn again (e.g. another mark stays) while the leaving rows have not gone yet.

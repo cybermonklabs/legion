@@ -451,7 +451,7 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 		t.Fatalf("the service was sent %q next; want the call that carries its own hash, which holds no body", path)
 	}
 	testwait.Quiet(t, "the call that has to wait for room to reach the service", arrived, 100*time.Millisecond,
-		"the budget is a semaphore.Weighted, which keeps no count this test can read: no state of the proxy says a call is parked on it, no later action's effect shows it, and the call is a real HTTP request, so synctest cannot see it either")
+		"the budget is a semaphore.Weighted, which keeps no count this test can read: no state of the proxy says a call is blocked on it, no later action's effect shows it, and the call is a real HTTP request, so synctest cannot see it either")
 
 	// Both calls in flight answer, which gives the first one's bytes back, and the waiting
 	// call goes through on them.

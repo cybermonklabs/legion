@@ -1855,8 +1855,8 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	}
 	r.part(8, "a done child set back to todo under its live tree while the late turn of look 1's task runs reports look 1 from that session after the turn, then passes it from its new run's testing turn", r.childRunsAgain)
 	r.part(9, "a root reopened inside its tree's linger, its check open after a pending report, merges the next pull request of its new run", r.rootMergesAgain)
-	r.part(10, "first half: a re-entered child, its check open after a pending report, moves to backlog before any merge of its new run", r.childParked)
-	r.part(10, "second half: a root reopened inside its tree's linger, its check open after a pending report, moves to backlog before any merge of its new run", r.rootParked)
+	r.part(10, "first half: a re-entered child, its check open after a pending report, moves to backlog before any merge of its new run", r.childMovedToBacklog)
+	r.part(10, "second half: a root reopened inside its tree's linger, its check open after a pending report, moves to backlog before any merge of its new run", r.rootMovedToBacklog)
 	if !r.base {
 		r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 	}
@@ -2438,10 +2438,10 @@ func (r *lookIDLive) rootMergesAgain() {
 	r.nextLook(f, resumed, 1, next.OpenedAt, read.id)
 }
 
-// childParked is the first half of part 10: the child of part 8, its check open after a pending
-// report, and a twin child set back to todo the same way with no open check, each moved to
-// backlog before any merge of its new run (parked).
-func (r *lookIDLive) childParked() {
+// childMovedToBacklog is the first half of part 10: the child of part 8, its check open after a
+// pending report, and a twin child set back to todo the same way with no open check, each moved to
+// backlog before any merge of its new run (movedToBacklog).
+func (r *lookIDLive) childMovedToBacklog() {
 	var twin string
 	f, tester, _ := r.firstLook("task ends with its look part 10, a child", func(f *lookIDFixture) {
 		twin = f.cfg.Project + "-3"
@@ -2451,13 +2451,13 @@ func (r *lookIDLive) childParked() {
 	read, ended := r.lateTurnAcrossTheRerun(f, tester)
 	r.pendingFromThatSession(f, tester, read, ended, false, true)
 	f.rerun(twin)
-	r.parked(f, "child", twin)
+	r.movedToBacklog(f, "child", twin)
 }
 
-// rootParked is the second half of part 10: the root of part 7, its check open after a pending
-// report, and a twin root reopened inside its linger with no open check, each moved to backlog
-// before any merge of its new run (parked).
-func (r *lookIDLive) rootParked() {
+// rootMovedToBacklog is the second half of part 10: the root of part 7, its check open after a
+// pending report, and a twin root reopened inside its linger with no open check, each moved to
+// backlog before any merge of its new run (movedToBacklog).
+func (r *lookIDLive) rootMovedToBacklog() {
 	var twin string
 	f, tester, _ := r.rootLook("task ends with its look part 10, a root", func(f *lookIDFixture) {
 		twin = f.cfg.Project + "-3"
@@ -2467,17 +2467,17 @@ func (r *lookIDLive) rootParked() {
 	read, ended := r.lateTurnAcrossTheRerun(f, tester)
 	r.pendingFromThatSession(f, tester, read, ended, false, true)
 	f.reopenTwinRoot(twin)
-	r.parked(f, "root", twin)
+	r.movedToBacklog(f, "root", twin)
 }
 
-// parked is part 10's move and what each half passes on, for a checked issue that ran again with
+// movedToBacklog is part 10's move and what each half passes on, for a checked issue that ran again with
 // its check open (who: child or root): a person moves it to backlog before any merge of its new
 // run. The store shows the check closed as not_run at the move; a wake row of the check made due
 // then starts no look; the issue_close and suspension rows the move queues are the rows the same
 // move of twin, with no open check, queues, since the leave queues them in the close's own
 // transaction (sameRowsAsTheTwin); and the close writes no Dispatch status on the issue, whose
 // status stays backlog.
-func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
+func (r *lookIDLive) movedToBacklog(f *lookIDFixture, who, twin string) {
 	r.t.Helper()
 	// The status the issue's new run writes over the person's todo is queued in a fact's
 	// transaction (admission's re-admission of a root, or its promotion of a child), and the

@@ -541,7 +541,7 @@ func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T)
 // An end from outside the pod ends the turn it interrupted (Claim.LastTurnEnd), as a charged death
 // does (chargeDeath, TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged): nothing
 // else records the end of a turn whose agent is gone. Here a message's turn is cut by an end from
-// outside the pod, and the parked agent relaunched after it — holding only the daemon's own
+// outside the pod, and the idle agent relaunched after it — holding only the daemon's own
 // relaunch record, which is no task — then dies again and again, which the runtime reads neither
 // way. Left open, the cut turn would make each of those deaths a death with work outstanding, and
 // the claim would fail at the third for work that was never there.
@@ -563,7 +563,7 @@ func TestAnEndFromOutsideThePodEndsTheTurnItInterruptedSoLaterDeathsAreNotCharge
 	for death := 1; death <= limit+1; death++ {
 		h.observePodEnd(runtime.Gone, "")
 		if got := h.budgets(); got.Deaths != 0 {
-			t.Fatalf("death %d of the parked agent left budgets %+v, want no death charged: "+
+			t.Fatalf("death %d of the idle agent left budgets %+v, want no death charged: "+
 				"the turn the end from outside the pod interrupted is over", death, got)
 		}
 		h.wantState(StateLaunching)
@@ -638,7 +638,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 }
 
 // A gone process cannot start a turn, so a gone verdict disarms the wait for an outstanding
-// prompt's turn (judge, TimerTurn), and a parked relaunch over a gone process whose turn the
+// prompt's turn (judge, TimerTurn), and a delayed relaunch over a gone process whose turn the
 // lifecycle recheck refuses does not arm it again (watchAgain, Machine.processGone). Without that
 // disarm a claim holding a task sent and not confirmed whose relaunch the recheck refuses keeps
 // its process and the armed timer, and moving the clock past the RPC wait charges a prompt failure
@@ -652,20 +652,20 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 //
 // The negative controls: judge leaving TimerTurn armed on a gone verdict fails the "refused at the
 // report" subtests (a prompt failure is charged once the wait runs out), watchAgain arming
-// TimerTurn over a gone process fails the "refused at the parked relaunch's turn" subtests,
+// TimerTurn over a gone process fails the "refused at the delayed relaunch's turn" subtests,
 // acked, keepHeldPrompt or compactEnded arming it over a gone process fails the subtests of the
 // late acknowledgement, the held send and the compaction, and sendPending sending over a gone
 // process fails the subtests of the relaunch after the compaction, the task prompted twice.
 func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		reading    runtime.PodEndReading
-		displaced  bool
-		wantDirect Budgets
-		wantParked Budgets
+		name        string
+		reading     runtime.PodEndReading
+		displaced   bool
+		wantDirect  Budgets
+		wantDelayed Budgets
 	}{
 		{name: "an end from outside the pod", reading: runtime.PodEndNotOurs},
-		{name: "a death", wantDirect: Budgets{Deaths: 1}, wantParked: Budgets{LaunchFailures: 1, Deaths: 1}},
+		{name: "a death", wantDirect: Budgets{Deaths: 1}, wantDelayed: Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a displacement", displaced: true},
 	} {
 		t.Run(tc.name+"/refused at the report", func(t *testing.T) {
@@ -703,7 +703,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 				t.Fatalf("prompt failures after relaunch = %d, want 0", got)
 			}
 		})
-		t.Run(tc.name+"/refused at the parked relaunch's turn", func(t *testing.T) {
+		t.Run(tc.name+"/refused at the delayed relaunch's turn", func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
@@ -726,7 +726,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 				t.Error("watchAgain armed TimerTurn over a process already reported gone, want it left disarmed")
 			}
 			h.advance(2 * testRPC)
-			h.wantBudgets(tc.wantParked)
+			h.wantBudgets(tc.wantDelayed)
 			if stored := h.store.load(h.token).Budgets.PromptFailures; stored != 0 {
 				t.Fatalf("stored prompt failures = %d, want 0: no prompt failure for a gone process", stored)
 			}

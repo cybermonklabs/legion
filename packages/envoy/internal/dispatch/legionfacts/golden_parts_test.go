@@ -134,7 +134,7 @@ func TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead(t *testing.
 		}
 		work := want.WorkTime
 		check.hours("work_hours", row.WorkHours, work.Hours)
-		check.hours("backlog_or_icebox_hours", row.ParkedHours, work.BacklogOrIceboxHours)
+		check.hours("backlog_or_icebox_hours", row.BacklogOrIceboxHours, work.BacklogOrIceboxHours)
 		check.hours("queued_hours", row.QueuedHours, work.QueuedHours)
 		check.moment("started_at", row.StartedAt, &work.StartedAt)
 		check.moment("closed_at", row.ClosedAt, &work.ClosedAt)

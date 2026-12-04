@@ -151,7 +151,7 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 
 // The control of the project refusal: a controller's set_status on an issue of the daemon's own
 // project, at the sequence of a current reading, writes Dispatch at that sequence, and the record
-// takes the write in the same request: the running child is parked at the write's own sequence
+// takes the write in the same request: the running child moves to backlog at the write's own sequence
 // before the route answers.
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
 	h, _, statuses := statusHarness(t)
@@ -165,7 +165,7 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 		t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
 	}
 	if got := recordedChild(t, h, statusChild); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != 5 {
-		t.Errorf("the child's record once set_status answered = %#v, want it parked (phase done, status backlog) at its write's sequence 5", got)
+		t.Errorf("the child's record once set_status answered = %#v, want it out of the workflow (phase done, status backlog) at its write's sequence 5", got)
 	}
 }
 

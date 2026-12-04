@@ -14,7 +14,7 @@ const COLUMNS: readonly TableColumn<Row>[] = [
   { id: "owner", header: "Owner", size: 200, min: 160, values: (row) => [row.owner] },
 ];
 
-const GRAMMAR = priorityTableGrammar("p", COLUMNS, [{ id: "title", desc: false }]);
+const GRAMMAR = priorityTableGrammar("p", COLUMNS, [{ id: "title", desc: false }], new Map());
 
 // An unrelated write must leave the address's own value whole: the search box caps what the
 // reader types (`useTableAddress`'s `setSearch`), and this grammar rewrites every field of the

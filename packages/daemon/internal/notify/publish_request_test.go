@@ -135,9 +135,9 @@ const (
 	readRetried
 )
 
-// endsParksOrHolds is the name of each error by which a role-notice outbox row is finished, waits
+// endsWaitsOrHolds is the name of each error by which a role-notice outbox row is finished, waits
 // or is held for the architect rather than published again under its key, and "" for none.
-func endsParksOrHolds(err error) string {
+func endsWaitsOrHolds(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
 	switch {
@@ -158,8 +158,8 @@ func endsParksOrHolds(err error) string {
 // ErrRefusedByHolder naming the holder for 403-capability apart from ErrPublishDenied for
 // 403-publish-denied, ErrNotDelivered with its reason and holder, and ErrMessageRefused with the
 // answer's status; and for every answer the row publishes again under its key, the 503s that say
-// the message may be stored among them, an error that is none of the four that finish, park or
-// hold the row. Each fixture is replayed by a stand-in listener as it was captured.
+// the message may be stored among them, an error that is none of the four that finish the row,
+// make it wait or hold it. Each fixture is replayed by a stand-in listener as it was captured.
 //
 // The controls: the parser that reads the holder from another key fails on 200-holder; one that
 // reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads
@@ -206,12 +206,12 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 				return
 			case readRefusedByHolder:
-				if !errors.As(err, &refused) || refused.Holder != answer.Holder || endsParksOrHolds(err) != "ErrRefusedByHolder" {
+				if !errors.As(err, &refused) || refused.Holder != answer.Holder || endsWaitsOrHolds(err) != "ErrRefusedByHolder" {
 					t.Fatalf("Publish answered %v, want ErrRefusedByHolder naming %q", err, answer.Holder)
 				}
 				return
 			case readPublishDenied:
-				if endsParksOrHolds(err) != "ErrPublishDenied" {
+				if endsWaitsOrHolds(err) != "ErrPublishDenied" {
 					t.Fatalf("Publish answered %v, want ErrPublishDenied", err)
 				}
 				return
@@ -228,8 +228,8 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 					t.Fatalf("Publish answered %v, want a plain refusal", err)
 				}
 			}
-			if named := endsParksOrHolds(err); named != "" {
-				t.Fatalf("Publish answered %v, read as %s, which ends, parks or holds the row; want it published again under its key", err, named)
+			if named := endsWaitsOrHolds(err); named != "" {
+				t.Fatalf("Publish answered %v, read as %s, which finishes the row, makes it wait or holds it; want it published again under its key", err, named)
 			}
 		})
 	}

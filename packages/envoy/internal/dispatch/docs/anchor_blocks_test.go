@@ -66,7 +66,7 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 //
 // Both writers take the row's owner lock - the settlement through its version write
 // (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot happen
-// and the backfill parks on that lock until the settlement commits. What the test proves is that
+// and the backfill blocks on that lock until the settlement commits. What the test proves is that
 // they serialise on the owner and that both writes stand: the refresh clears the orphan flag, the
 // backfill pins the block, and the row carries both at the end.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
@@ -154,7 +154,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 
 	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
 	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
-	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
+	// it blocks there until the settlement commits. Its own wait is the proof, read off pg_locks
 	// rather than off a clock.
 	backfilled := make(chan backfillResult, 1)
 	go func() {
@@ -226,7 +226,7 @@ type backfillResult struct {
 }
 
 // waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
-// writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
+// writer that takes it blocks while another transaction holds it (store.LockOwner). The lock's own
 // wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
 // test's own key, so nothing here waits a fixed length for a step to happen. A result on
 // returned means the backfill returned before it waited on the lock, so the test fails at once

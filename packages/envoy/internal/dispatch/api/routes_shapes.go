@@ -708,7 +708,7 @@ type publishFrameQuery struct {
 // liveWritePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}
 // and of GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}.
 type liveWritePauseQuery struct {
-	// Wait is how long to wait for a write to park, a positive Go duration such as "10s".
+	// Wait is how long to wait for a write to pause, a positive Go duration such as "10s".
 	Wait string `query:"wait"`
 }
 

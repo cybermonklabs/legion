@@ -720,7 +720,7 @@ func (j movedWhileJudged) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact 
 }
 
 // A person moves the issue in Dispatch after the route read it and before the route's own write:
-// closes it under a sign-off, parks it under a close_root. The route writes at the sequence of its
+// closes it under a sign-off, moves it to backlog under a close_root. The route writes at the sequence of its
 // read, so Dispatch refuses the write, nothing is written over the person's move and nothing is
 // recorded, and the route answers 409 ISSUE_CHANGED naming the status the person set. The control
 // of each act moves nothing, and the act is taken.
@@ -731,7 +731,7 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	}{
 		{name: "sign_off under a person's close", route: "/legion/v1/signoff", writes: "retro", moved: "done"},
 		{name: "sign_off with no move", route: "/legion/v1/signoff", writes: "retro"},
-		{name: "close_root under a person's park", route: "/legion/v1/roots/close", writes: "done", moved: "backlog",
+		{name: "close_root under a person's move to backlog", route: "/legion/v1/roots/close", writes: "done", moved: "backlog",
 			body: map[string]any{"reason": "The human decided no change is needed."}},
 		{name: "close_root with no move", route: "/legion/v1/roots/close", writes: "done",
 			body: map[string]any{"reason": "The human decided no change is needed."}},

@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The controller's triage walk, its Slack route, its owner audit, its weekly tree count, its
-  admission rows and its parked decisions, and the worker's mention route, stop before the first
+  admission rows and its kept decisions, and the worker's mention route, stop before the first
   parent of another project, where the daemon ends an issue's chain: an issue under such a parent
   is the top of a tree of its own. The approval-review skill holds an approval of such an issue's
   primary document for the person, as it holds a root's.

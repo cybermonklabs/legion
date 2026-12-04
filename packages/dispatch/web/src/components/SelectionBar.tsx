@@ -173,9 +173,10 @@ export interface MarkedList {
  *
  * **Owed.** The bar has gone after the reader's press and the list names a listed row as leaving
  * (`MarkedList`'s `leaving`): the rows that press is taking away are still drawn, so no place is
- * the place yet. Where the going left the focus on the page's body, it is parked with no scroll
- * (`park`): on the mark of the row the reader marked last while the list draws it and the reader
- * can see part of it, else on the list's own stop. A focus the reader holds elsewhere is theirs.
+ * the place yet. Where the going left the focus on the page's body, the hand-off puts it
+ * (`focusWhileOwed`), with no scroll, on the mark of the row the reader marked last while the list
+ * draws it and the reader can see part of it, else on the list's own stop. A focus the reader
+ * holds elsewhere is theirs.
  * The bar asks the hand-off only for a focus its going dropped onto the body (`land`); a going
  * that leaves the focus in a row the list names as leaving - the reader's own untick of the last
  * mark while the press's writes are out, by a click that keeps the focus on the mark - is owed by
@@ -241,11 +242,11 @@ export interface MarkedList {
  *
  * **Cancelled.** The reader's own press, key or wheel (`READER_ACTS`) ends what is owed when
  * it leaves focus on a control that stays or puts focus on the body. A press outside every row
- * of the list that leaves focus on the body counts as the reader's choice, even if the parked
+ * of the list that leaves focus on the body counts as the reader's choice, even if the resting
  * mark's row leaves before the read. A press the armed press counts as its own - the
  * second press on a control its write holds - is no such act (`pressIsArmedOwn`), and neither is
  * a modifier key alone, which only changes the key pressed with it (`LONE_MODIFIERS`): the Tab of
- * Shift+Tab is the act, and it starts from the parked mark. Where the act left the focus is read
+ * Shift+Tab is the act, and it starts from the resting mark. Where the act left the focus is read
  * once the act has been answered (`afterAnswer`): a task after a wheel; a task after a press's
  * own `pointerup` or `pointercancel`, by which its click has run and the page has named the row
  * that click takes away, as an Inbox row's own Dismiss names its row; a task after a key's own
@@ -254,7 +255,7 @@ export interface MarkedList {
  * no keyup for a key released while Meta is held.
  * Nothing lands between the act and that read: the act takes back the table's landing
  * on a row it is drawing too. Where the read finds the focus in a row the list names as leaving -
- * the parked mark, or another leaving row the reader's key moved it into - or on the body because
+ * the resting mark, or another leaving row the reader's key moved it into - or on the body because
  * the control that held it went with its row, the landing stays owed, as in Owed, and is made
  * once those rows have gone; the table is asked to draw its row again then. A row the list names
  * need not go: Take out of epic with no Epic filter keeps its rows listed. So where no row is
@@ -271,8 +272,8 @@ export interface MarkedList {
  * takes the focus while the bar's going, both marks unticked by the reader, owes a landing too.
  * A component's hand-off that a press on a row's mark armed moves nothing while a landing is
  * owed (Landed), so it hands nothing on.
- * Where the focus stands is noted once the landing is owed, and again
- * after each move the hand-off makes itself (`park`, and the list's own stop it puts the focus on
+ * Where the focus stands is noted once the landing is owed, and again after each move the
+ * hand-off makes itself (`focusWhileOwed`, and the list's own stop it puts the focus on
  * in `drawLast`), and read when the landing is made, once the foot's pass has run: a focus that
  * stands elsewhere then, and not on the page's body, on the list's own stop or in a row the list
  * names as leaving, ends it unmade. So a focus that a row's going drops onto the body is still
@@ -302,9 +303,9 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // and once it is settled. Its identity is the token a landing waiting on the foot's pass checks.
   const owed = useRef<Owed | null>(null);
   // Where the focus stood once the landing was owed, or once the hand-off itself last moved it
-  // (`park`, the list's own stop in `drawLast`): the landing, and each commit while the table's own
-  // landing is owed, read a focus the page has moved on from there to a control that stays as the
-  // page's own hand-off (Handed on).
+  // (`focusWhileOwed`, the list's own stop in `drawLast`): the landing, and each commit while the
+  // table's own landing is owed, read a focus the page has moved on from there to a control that
+  // stays as the page's own hand-off (Handed on).
   const owedFocus = useRef<Element | null>(null);
   // The read of where the reader's act left the focus, which `owe` puts off until the act has been
   // answered (`afterAnswer`), as this render wrote it below: it can owe the landing again, through
@@ -543,11 +544,11 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       landNow(live, place.last);
     });
   }, [landNow, settle]);
-  const parkOrLand = useCallback(
+  const askLanding = useCallback(
     (live: MarkedList, last: string | null) => {
       if (anyLeaving(live)) {
         if (focusOnDocument()) {
-          park(live, last);
+          focusWhileOwed(live, last);
           owedFocus.current = document.activeElement;
         }
         return;
@@ -590,7 +591,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (goingOwes(live, went, leavingFocus.current)) {
         const last = live.lastMarked();
         owe({ actRow: null, kind: "place", last });
-        parkOrLand(live, last);
+        askLanding(live, last);
         return;
       }
       if (live.shown) rememberLeaving(live);
@@ -612,18 +613,20 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       }
       return;
     }
-    parkOrLand(live, place.last);
+    askLanding(live, place.last);
   });
   /** Owes the landing on the place the row `last` gives, with the row a reader's act left the
    *  focus in where its read owes it again (`actRow`, else null), and asks for it at once, as each
-   *  commit asks while it is owed: the focus parked while the list names a listed row as leaving,
-   *  else the landing made after the foot's pass. */
+   *  commit asks while it is owed: while the list names a listed row as leaving, the hand-off
+   *  moves a focus left on the page's body to the mark of the row marked last, else to the list's
+   *  own stop (`focusWhileOwed`), and leaves a focus the reader holds; else it asks for the
+   *  landing after the foot's pass (`landAfterFootPass`). */
   const owePlace = useCallback(
     (live: MarkedList, last: string | null, actRow: Element | null) => {
       owe({ actRow, kind: "place", last });
-      parkOrLand(live, last);
+      askLanding(live, last);
     },
-    [owe, parkOrLand]
+    [owe, askLanding]
   );
   // Where the reader's act left the focus, once it has been answered: in a row the list names as
   // leaving, or on the body because the control that held it (`from`) went with its row, the
@@ -646,10 +649,10 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       const last = list.lastMarked();
       // A list that cannot draw the row marked last, which it holds and its window has not drawn,
       // leaves that landing to the page, where nothing is leaving. Else the landing is owed: the
-      // focus is parked while a listed row is leaving, and where none is, the place is the place,
-      // so Idle goes straight to Landed, after the foot's pass as every landing does, the table's
-      // own on a row its window has not drawn included (`landNow`), and nothing is parked
-      // meanwhile.
+      // hand-off puts the focus (`focusWhileOwed`) while a listed row is leaving, and where none
+      // is, the place is the place, so Idle goes straight to Landed, after the foot's pass as every
+      // landing does, the table's own on a row its window has not drawn included (`landNow`), and
+      // the hand-off moves the focus nowhere meanwhile.
       if (
         list.drawRow === undefined &&
         last !== null &&
@@ -815,15 +818,15 @@ function afterAnswer(
   return () => end(false);
 }
 
-/** Parks the focus while a landing is owed, with no scroll.
- *  The park is the mark of the row the reader marked last, while the list draws that row and the
- *  reader can see part of the mark below whatever the page draws over the list, as the landing
- *  judges a mark (`markShown`): their own row is where the page reads their place from, which a
- *  list's anchor keeps the view against (`features/shell/ViewportAnchor.tsx`). A mark they cannot
- *  see would be a checkbox their Space toggles out of their sight, so the list's own stop takes
- *  the focus there, as it does once that row has gone. The landing itself is still owed either way:
- *  the commit that takes the press's rows away makes it, wherever the park left the focus. */
-function park(list: MarkedList, last: string | null): void {
+/** Puts the focus while a landing is owed, with no scroll: on the mark of the row the reader
+ *  marked last, while the list draws that row and the reader can see part of the mark below
+ *  whatever the page draws over the list, as the landing judges a mark (`markShown`), else on the
+ *  list's own stop. Their own row is where the page reads their place from, which a list's anchor
+ *  keeps the view against (`features/shell/ViewportAnchor.tsx`). A mark they cannot see would be a
+ *  checkbox their Space toggles out of their sight, so the list's own stop takes the focus there,
+ *  as it does once that row has gone. The landing itself is still owed either way: the commit that
+ *  takes the press's rows away makes it, wherever this put the focus. */
+function focusWhileOwed(list: MarkedList, last: string | null): void {
   const mark = last === null ? null : list.control(last);
   if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null, barAtFoot(list.bar()))) {
     focusListStop(list.list());

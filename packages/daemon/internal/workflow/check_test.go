@@ -525,7 +525,7 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	}
 }
 
-// A done child a person parks and sets done again leaves twice more, each a close of the same
+// A done child a person moves to backlog and sets done again leaves twice more, each a close of the same
 // merge: the check it has stands, recorded or open, and no second check is opened over it, no
 // second bound row queued, no look started. A rerun's merge, of another pull request, still
 // replaces it (openCheck; TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
@@ -536,9 +536,9 @@ func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	recorded := productionCheck(t, rig.pool, "LEGION-209")
 	bounds := outboxKindCount(t, rig.pool, "LEGION-209", record.OutboxKindCheckBound)
 
-	rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+	rig.apply("backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	// Admission, which runs after the engine on each event, records the observation the engine
-	// kept its hands off (the parked status, the sequence); the rig's admission stub records
+	// kept its hands off (the backlog status, the sequence); the rig's admission stub records
 	// nothing, so the row is moved by hand to what the daemon would hold at the next event.
 	if _, err := rig.pool.Exec(context.Background(), "update issues set status = 'backlog', dispatch_status = 'backlog', last_dispatch_seq = 3 where key = 'LEGION-209'"); err != nil {
 		t.Fatal(err)
@@ -799,11 +799,11 @@ type ranAgainLeave struct {
 }
 
 // ranAgainLeaves is every way an issue that ran again leaves the workflow with no merge of its new
-// run: a re-entered child parked in backlog, icebox or triage, or set done with no merged pull
-// request; a re-admitted root parked in backlog, set done with no merge, closed by close_root, and
+// run: a re-entered child moved to backlog, icebox or triage, or set done with no merged pull
+// request; a re-admitted root moved to backlog, set done with no merge, closed by close_root, and
 // moved to done by a transition on no merge of its new run; and a child whose check an older binary
 // opened, with no generation, which re-enters after the boot gave the check the child's generation
-// (olderBinarysChildCheckRig) and is parked. The table's one transition to done is the merge's
+// (olderBinarysChildCheckRig) and is moved to backlog. The table's one transition to done is the merge's
 // (TableOf), so the transition is a transition on the merge its check already checks.
 func ranAgainLeaves() []ranAgainLeave {
 	var leaves []ranAgainLeave
@@ -872,9 +872,9 @@ func ranAgainLeaves() []ranAgainLeave {
 // OpenedGeneration) and leaves the workflow with no merge of its new run closes that check as not
 // run, at the leave, through each path a leave takes (ranAgainLeaves): the same check, its look
 // ended, one retire_look row of its look, and a close line with no replacedBy. The controls close
-// nothing: a done child a person parks and sets done again, also under a root reopened inside its
+// nothing: a done child a person moves to backlog and sets done again, also under a root reopened inside its
 // linger, whose re-admission deleted the child's merged pull request and left its generation as it
-// was, and also with a check an older binary opened, parked after the boot gave that check the
+// was, and also with a check an older binary opened, moved to backlog after the boot gave that check the
 // child's generation (olderBinarysChildCheckRig); and a first merge, which opens the check at the
 // issue's generation.
 func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
@@ -907,10 +907,10 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 		})
 	}
 
-	park := func(t *testing.T, rig checkRig) {
+	toBacklog := func(t *testing.T, rig checkRig) {
 		t.Helper()
-		rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
-		// Admission, which runs after the engine on each event, records the parked status; the
+		rig.apply("to-backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+		// Admission, which runs after the engine on each event, records the backlog status; the
 		// rig's admission stub records nothing, so the row is moved by hand to what the daemon
 		// would hold at the next event.
 		if _, err := rig.pool.Exec(context.Background(), "update issues set status = 'backlog', dispatch_status = 'backlog', last_dispatch_seq = 3 where key = 'LEGION-209'"); err != nil {
@@ -922,10 +922,10 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 		}
 	}
 	for _, tc := range []ranAgainLeave{
-		{name: "a done child parked and set done again", setup: childCheckRig, leave: park},
-		{name: "a done child whose check an older binary opened, parked after the boot", setup: olderBinarysChildCheckRig, leave: park},
+		{name: "a done child moved to backlog and set done again", setup: childCheckRig, leave: toBacklog},
+		{name: "a done child whose check an older binary opened, moved to backlog after the boot", setup: olderBinarysChildCheckRig, leave: toBacklog},
 		{
-			name: "a done child of a root reopened inside its linger, parked and set done again",
+			name: "a done child of a root reopened inside its linger, moved to backlog and set done again",
 			setup: func(t *testing.T) checkRig {
 				rig := childCheckRig(t)
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
@@ -941,7 +941,7 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 				}
 				return rig
 			},
-			leave: park,
+			leave: toBacklog,
 		},
 		{
 			name: "a first merge",
@@ -1019,7 +1019,7 @@ func TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn(t *testing.T) {
 // (unfinishedHandOvers). A root that stayed done hands the child over to a tree of its own: the
 // check stays open under that tree, no look starts while the child runs, and the check ends at the
 // child's merge (the replaced check closes not run, naming the merge), at its leave with no merge,
-// or at its bound, one row each. A root a person parked hands over nothing of a child not at its
+// or at its bound, one row each. A root a person moved to backlog hands over nothing of a child not at its
 // merge, and closes the child's claims with the rest of the tree: no look starts, and the check
 // closes not run at its bound, with no Dispatch status write, no claim close and no suspension of
 // the child.
@@ -1057,7 +1057,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 		{name: "a child that re-entered and then merged", reenter: true, waits: "merge-44", open: true,
 			run: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rerun) }},
 		{name: "a child that re-entered and then left", reenter: true, run: func(t *testing.T, rig checkRig) {
-			rig.apply("parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+			rig.apply("to-backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
 		}},
 		{name: "a child that re-entered and still runs", reenter: true, open: true, run: func(*testing.T, checkRig) {}},
 		{name: "a done child that never ran again", waits: "merge-43", open: true, run: func(*testing.T, checkRig) {}},
@@ -1075,7 +1075,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 		{name: "a running child its done root hands over, whose check ends at its leave with no merge", reenter: true, moved: "done", open: true, handed: true,
 			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
 				mark := rig.logged.Len()
-				rig.apply("handed-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V", HandedOver: true})
+				rig.apply("handed-to-backlog", intake.DispatchIssue{Key: "LEGION-209", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V", HandedOver: true})
 				checkClosedNotRun(t, rig)
 				if !strings.Contains(rig.logged.String()[mark:], `msg="workflow: production check of a run that left with no merge closes as not run" issue=LEGION-209`) {
 					t.Fatalf("the journal of the handed child's leave =\n%s\nwant the close of its check as a run that left with no merge", rig.logged.String()[mark:])
@@ -1085,7 +1085,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
 				checkBoundWhileTheChildRuns(t, rig)
 			})},
-		{name: "a running child its parked root's close hands nothing, whose check closes at its bound", reenter: true, moved: "backlog", open: true,
+		{name: "a running child its root's move to backlog hands nothing, whose check closes at its bound", reenter: true, moved: "backlog", open: true,
 			run: func(*testing.T, checkRig) {}, then: func(t *testing.T, rig checkRig) {
 				after := lastOutboxID(t, rig.pool)
 				lookWaitsWhileTheChildRuns(t, rig)
@@ -1105,7 +1105,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			}
 			tc.run(t, rig)
 			if tc.moved == "backlog" {
-				rig.apply("root-parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+				rig.apply("root-to-backlog", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 			} else {
 				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 			}

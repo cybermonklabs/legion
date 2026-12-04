@@ -1398,7 +1398,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 // request while it computes that (dispatch://INFRA-4374 R0, R4). So a base push reads the merge
 // state of each open pull request on that base whose issue is still in the workflow.
 // In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
-// The control is an issue out of the workflow, parked at backlog in done: the push records the base
+// The control is an issue out of the workflow, moved to backlog in done: the push records the base
 // it moved to and reads nothing for it, so the gate, not the walk of the base, decides.
 func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	t.Parallel()
@@ -1433,7 +1433,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 // stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
 // that asks: the push of the same commits, delivered before it, moves no head of the record and
 // asks nothing, so one push to the branch asks for one ladder.
-// The control is an issue out of the workflow, parked at backlog in done: neither fact reads it.
+// The control is an issue out of the workflow, moved to backlog in done: neither fact reads it.
 func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

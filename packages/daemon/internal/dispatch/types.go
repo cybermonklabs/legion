@@ -21,10 +21,10 @@ type Client interface {
 	// Dispatch's order: a parent's children are not all of its own project, and the project
 	// listing names none of another. A summary carries no project; its key names it.
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
-	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
-	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
+	// LabelledInBacklogOrIcebox is the project's issues that carry LegionLabel and stand in one of
+	// BacklogOrIceboxStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
-	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
+	LabelledInBacklogOrIcebox(ctx context.Context, project string) ([]IssueSummary, error)
 	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
 	// own fields, read with none of its documents, so the read's time does not grow with them. It is
 	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
@@ -255,13 +255,14 @@ type PlanTask struct {
 // route's topic, while a label only marks it.
 const LegionLabel = "legion"
 
-// ParkedStatuses are the statuses of a parked issue: a person's approval of the primary document of
-// a labelled root in one of them queues that root as the person's handover
-// (intake.DispatchArtifact.MayQueueHandover), and ParkedLabelled lists the issues in them.
-var ParkedStatuses = []string{"backlog", "icebox"}
+// BacklogOrIceboxStatuses are the statuses of an issue out of the workflow in backlog or icebox: a
+// person's approval of the primary document of a labelled root in one of them queues that root as
+// the person's handover (intake.DispatchArtifact.MayQueueHandover), and LabelledInBacklogOrIcebox
+// lists the issues in them.
+var BacklogOrIceboxStatuses = []string{"backlog", "icebox"}
 
-// Parked says whether status is one of ParkedStatuses.
-func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
+// InBacklogOrIcebox says whether status is one of BacklogOrIceboxStatuses.
+func InBacklogOrIcebox(status string) bool { return slices.Contains(BacklogOrIceboxStatuses, status) }
 
 // CarriesLegionLabel says whether labels include LegionLabel. Dispatch keeps a label's case as it
 // was typed and holds labels differing only in case as one label, so the match ignores case.

@@ -241,7 +241,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					Phase: phase.Implementing, Generation: 8, Status: "in_progress", Rank: "V", LastDispatchSeq: 1,
 				})
 				// Seed an open production check opened at generation 7; LEGION-209 is now running
-				// again at generation 8 and leaves with no merge (parked in backlog).
+				// again at generation 8 and leaves with no merge (moved to backlog).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 43, MergeSHA: "merge-43", Role: claim.RoleTester,
@@ -252,7 +252,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					OpenedGeneration: 7,
 				})
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
-				if res := rig.apply("parked", intake.DispatchIssue{
+				if res := rig.apply("to-backlog", intake.DispatchIssue{
 					Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog",
 					Title: "child", Parent: "LEGION-208", Rank: "V",
 				}); res.Refusal != nil {
