@@ -66,8 +66,8 @@ type SlotsReading struct {
 
 // SlotsLineMember is a waiting line entry and whether it waits for a slot alone (blockers.SlotWaiters).
 type SlotsLineMember struct {
-	Entry        LineEntry
-	WaitsForSlot bool
+	Entry      LineEntry
+	WaitsAlone bool
 }
 
 // SlotHolder is an issue holding a slot, with its state and the time it entered it.
@@ -90,11 +90,10 @@ type SlotHolder struct {
 // Each count's oldest time is the oldest of its members' known times: a holder's is the time it
 // entered its state (SlotHolder.Since), a member of the line's is the moment its work came back
 // (LineEntry.Since), and a waiting parent's is the moment its wait on its children began
-// (ChildrenWait.Since). Reading (a) counts returned members without slots whose WaitsForSlot is
+// (ChildrenWait.Since). Reading (a) counts returned members without slots whose WaitsAlone is
 // true, regardless of kind: a member released for a wait whose wait has ended keeps the kind
-// waiting_on_issue until its promotion. Reading (b) counts every returned member without a slot
-// and each waiting parent. Reading (a) does not count waiting parents: their next start waits
-// on their open children.
+// waiting_on_issue until its promotion. Reading (a) does not count waiting parents: their next
+// start waits on their open children.
 func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, decision *RankDecision) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
@@ -115,7 +114,7 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		}
 		since := KnownTime(member.Entry.Since)
 		reading.StartedWithoutSlot.add(since)
-		if member.WaitsForSlot {
+		if member.WaitsAlone {
 			reading.WaitOnlyForSlot.add(since)
 		}
 	}

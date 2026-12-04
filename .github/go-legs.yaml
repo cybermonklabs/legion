@@ -396,6 +396,11 @@ packages/envoy:
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/nettimeout
+      - legiontasks
+      - tlstimeout
+      - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s

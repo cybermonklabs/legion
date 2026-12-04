@@ -111,7 +111,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		members[i] = record.SlotsLineMember{Entry: entry, WaitsForSlot: waits[entry.Issue.Key]}
+		members[i] = record.SlotsLineMember{Entry: entry, WaitsAlone: waits[entry.Issue.Key]}
 	}
 	var waitingParents []record.Issue
 	for _, issue := range in.Issues {
