@@ -32,8 +32,14 @@ body: |-
   that issuer.
   When you change `BROKER_K8S_OIDC_ISSUER` from one URL to named entries, list the cluster the
   broker trusted before first: an entry that names no issuer takes the first issuer, and a token
-  login's credential or a pod's enrollment recorded before migration 0056 reads as the first
-  issuer's.
+  login's credential or a pod's enrollment that records no issuer, which a broker of a release
+  before migration 0056 writes, reads as the first issuer's. At each start the broker writes the
+  first issuer's URL into each such credential and enrollment of a Kubernetes account, and logs
+  `broker: kubernetes issuer recorded on rows that recorded none` with how many it wrote, so a
+  later change of the list's order does not change the issuer those rows read as. Keep the cluster
+  the broker trusted before first until every broker pod runs this release: a pod of an earlier
+  release still writes rows that record no issuer, and a broker writes the first issuer into them
+  only at its next start.
   A `BROKER_POD_OPERATORS` entry names an account and no issuer: the pod of a mapped account logs
   in only with a token of an issuer its `BROKER_SERVICE_LOGINS` entry names, and its token of
   another issuer is `403 ACCOUNT_NOT_LISTED`. The broker refuses to start on a mapped account that
@@ -79,9 +85,10 @@ body: |-
   A service's pod names the private project its account's `BROKER_EXCHANGE_ACCOUNTS` entry maps
   only while that entry names the issuer whose token enrolled the pod: only then is it released
   that project's secrets, and only then are its requests that project's. A pod's enrollment
-  records that issuer (migration 0056). A pod enrolled before this release records none and counts
-  as the first issuer's, and a pod enrolled with a token of another issuer, or of an issuer
-  `BROKER_K8S_OIDC_ISSUER` no longer names, names no project.
+  records that issuer (migration 0056). A pod enrolled before this release counts as the first
+  issuer's, which the broker writes into its enrollment at its start, and a pod enrolled with a
+  token of another issuer, or of an issuer `BROKER_K8S_OIDC_ISSUER` no longer names, names no
+  project.
   A read entry of `BROKER_EXCHANGE_READ_ACCOUNTS` names its issuers the same way, in a fourth
   `=`-separated field after its session, `<service account>=<service>=<session>=first,second`, and
   the exchange mints its account's read-only token only for a token of those issuers. A read entry

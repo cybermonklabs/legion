@@ -423,6 +423,9 @@ func main() {
 	loader.ProjectChecks = projectAccess != nil
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
+	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
+	// records no issuer before anything reads one (recordFirstIssuer).
+	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
 	// config.Load parsed BROKER_NATS_SERVICES (cfg.NATS.Services); a broker that runs no NATS auth
 	// service still answers its edge listeners' entries at GET /v1/project-repositories.
@@ -1769,6 +1772,36 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 				"detail", "BROKER_POD_REGISTRARS names this account and BROKER_SERVICE_LOGINS does not list it, so it registers no pod")
 		}
 	}
+}
+
+// issuerRecordedMessage is logged, at INFO, at each boot of a broker that trusts a Kubernetes
+// issuer, followed by name= (none for one bare URL) and url= of the first issuer of
+// BROKER_K8S_OIDC_ISSUER, and by credentials= and enrollments=, how many rows of each that issuer
+// was written into (recordFirstIssuer).
+const issuerRecordedMessage = "broker: kubernetes issuer recorded on rows that recorded none"
+
+// recordFirstIssuer writes the URL of the first of issuers, BROKER_K8S_OIDC_ISSUER's in its order,
+// into each Kubernetes row of st that records no issuer (store.Store.RecordFirstIssuer), and logs
+// issuerRecordedMessage. Such a row was written by a broker from before migration 0056: before
+// this build's first boot, or by an older pod still serving while this build rolls out. It is read
+// as the first issuer's (oidc.IssuerName), so writing that issuer's URL into it keeps the issuer
+// it is read as when the list is later reordered. A broker told about no cluster writes nothing
+// and logs nothing.
+func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.NamedIssuer) error {
+	if len(issuers) == 0 {
+		return nil
+	}
+	first := issuers[0]
+	credentials, enrollments, err := st.RecordFirstIssuer(ctx, first.URL)
+	if err != nil {
+		return fmt.Errorf("record the first kubernetes issuer on the rows that record none: %w", err)
+	}
+	attrs := []any{"url", redact.URL(first.URL), "credentials", credentials, "enrollments", enrollments}
+	if first.Name != "" {
+		attrs = append([]any{"name", first.Name}, attrs...)
+	}
+	slog.Info(issuerRecordedMessage, attrs...)
+	return nil
 }
 
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
