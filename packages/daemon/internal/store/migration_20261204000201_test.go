@@ -9,19 +9,19 @@ import (
 
 // waitedStartsVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
-const waitedStartsVersion = 20261203040213
+const waitedStartsVersion = 20261204000201
 
 // waitedStartsRelease names the release whose way back the migration's header carries, as a failure
 // to read that block names it.
 const waitedStartsRelease = "the release whose start after a wait for its agent is told what the start that waited would have been"
 
-// waitedStartColumns are the columns of plan_tasks 20261203040213 adds.
+// waitedStartColumns are the columns of plan_tasks 20261204000201 adds.
 var waitedStartColumns = []string{"step_wait_from", "start_report", "start_task", "start_moved_back"}
 
 // waitedStartsTaskBelow is the write of task $1 of LEGION-208's plan at generation 1 in the columns
 // of plan_tasks below this migration: an insert in the columns the release before's PutPlan names
 // and no other, then the wait of the task's step for its agent (record's SetStepWait), which
-// 20261203040212_step_wait adds in this migration's own release.
+// 20261204000200_step_wait adds in this migration's own release.
 var waitedStartsTaskBelow = []string{
 	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref,
 	owner_role, merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
@@ -40,12 +40,12 @@ const waitedStartsStands = `select task || ' ' || state || ' at ' || running_kin
 const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_from) || ', report ' || quote_literal(start_report) ||
 	', task ' || quote_literal(start_task) || ', moved back ' || start_moved_back::text from plan_tasks where issue = 'LEGION-208' order by task`
 
-// 20261203040213 keeps, on the row of a task whose step waits for its agent, what the start that
+// 20261204000201 keeps, on the row of a task whose step waits for its agent, what the start that
 // found it waiting would have raised and told, so the start after the wait is that start: the phase
 // its move left (step_wait_from), what it tells of the step before and the pull request
 // (start_report), a task it tells as written (start_task) and whether its move was a move back
 // (start_moved_back). The database is migrated through every version below this one, the newest of
-// them 20261203040212_step_wait, which ships in this migration's own release, with a plan written
+// them 20261204000200_step_wait, which ships in this migration's own release, with a plan written
 // by plain SQL in the columns those versions hold, task a's step waiting for its agent:
 // step_wait_from is unknown before the migration, which is what shows the fixture is the shape
 // below it. No start kept anything before this migration, so each task the migration finds,
@@ -58,7 +58,7 @@ const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_fro
 // columns again, with nothing kept on any task. The way back runs again with no error, as each
 // project's session of a rollback runs it: where the columns are gone, and where plan_tasks is
 // gone, which the way back of 20261117034837 drops. A rollback of the release runs this way back
-// and then that of 20261203040212_step_wait, which drops the wait this test leaves standing
+// and then that of 20261204000200_step_wait, which drops the wait this test leaves standing
 // (TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk, internal/daemon, runs the two).
 //
 // The fault it catches is a column added with no default, which refuses the release before's write
@@ -144,7 +144,7 @@ func TestMigrationWaitedStarts(t *testing.T) {
 			t.Fatalf("a write of plan_tasks.%s after the way back = %v, want the column gone", column, err)
 		}
 	}
-	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261203040213`); len(got) != 1 || got[0] != "0" {
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204000201`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsKept) {

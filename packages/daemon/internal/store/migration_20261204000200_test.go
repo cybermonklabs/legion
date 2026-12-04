@@ -9,7 +9,7 @@ import (
 
 // stepWaitVersion is the version of the migration this file tests, so the test can migrate through
 // everything before it whatever lands beside it.
-const stepWaitVersion = 20261203040212
+const stepWaitVersion = 20261204000200
 
 // stepWaitRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
@@ -31,13 +31,13 @@ const stepWaitStands = `select task || ' ' || state || ' at ' || running_kind ||
 const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) || ' since ' || coalesce(step_wait_since::text, 'no moment') ||
 	', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// 20261203040212 lets the step at a running task's place wait for its agent, since a moment, and
+// 20261204000200 lets the step at a running task's place wait for its agent, since a moment, and
 // keeps the reason of a start of that step that waits for its agent. The database is one the
 // release before wrote, migrated through every version below this one (the newest of them
-// 20261203035000_task_held), with a plan written in that release's columns by plain SQL: step_wait
-// is unknown before the migration, which is what shows the fixture is the old shape. No release
-// before this one wrote a wait, so each task the migration finds, running, held and stopped alike,
-// keeps where it stands and reads no wait, no moment and no reason its start kept. A task as
+// 20261203085337_phase_step_key), with a plan written in that release's columns by plain SQL:
+// step_wait is unknown before the migration, which is what shows the fixture is the old shape. No
+// release before this one wrote a wait, so each task the migration finds, running, held and stopped
+// alike, keeps where it stands and reads no wait, no moment and no reason its start kept. A task as
 // the release before writes it (its record's PutPlan, which names none of the three columns) is
 // still written after the migration, and reads the same. The store refuses a wait of no kind this
 // release has, a wait with no moment, and a moment with no wait. The way back the migration's header
@@ -125,7 +125,7 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 			t.Fatalf("a write of plan_tasks.%s after the way back = %v, want the column gone", column, err)
 		}
 	}
-	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261203040212`); len(got) != 1 || got[0] != "0" {
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204000200`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
 	if err := exec(releaseBeforesTask, "e"); err != nil {

@@ -1,4 +1,4 @@
--- 20261203040212_step_wait.up.sql — what the step at a running task's place waits for, and since
+-- 20261204000200_step_wait.up.sql — what the step at a running task's place waits for, and since
 -- when, and the reason of a start of that step that waits for its agent.
 --
 -- plan_tasks.step_wait and plan_tasks.step_wait_since are what the step at a running task's place
@@ -41,7 +41,7 @@
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_since, drop column if exists step_wait,
 --   drop column if exists start_reason;
--- delete from schema_version where version = 20261203040212;
+-- delete from schema_version where version = 20261204000200;
 -- commit;
 alter table plan_tasks
   add column step_wait text not null default ''

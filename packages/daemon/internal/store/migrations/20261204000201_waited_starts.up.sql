@@ -1,13 +1,13 @@
--- 20261203040213_waited_starts.up.sql — what the start of a step that waits for its agent keeps
+-- 20261204000201_waited_starts.up.sql — what the start of a step that waits for its agent keeps
 -- for the start after the wait.
 --
 -- A start of a step whose agent runs a step of another task of the issue starts nothing: the step
--- waits for its agent (plan_tasks.step_wait, 20261203040212_step_wait), and once the agent is free
+-- waits for its agent (plan_tasks.step_wait, 20261204000200_step_wait), and once the agent is free
 -- the settle starts it (workflow's handOnAgents). That start after the wait is the start that
 -- waited, so it raises the entry and tells the task that start would have, had the step waited for
 -- nothing. The start keeps on its task's row, in the transaction that finds the step waiting
 -- (record.WaitedStart, record's KeepWaitedStart, workflow's Engine.start), what it would have
--- raised and told: why it was given (plan_tasks.start_reason, which 20261203040212 adds) and
+-- raised and told: why it was given (plan_tasks.start_reason, which 20261204000200 adds) and
 --
 --   - plan_tasks.step_wait_from, the phase the start moved the issue from, which its entry names
 --     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
@@ -40,11 +40,11 @@
 -- 20261117034837 drops it), so it runs in each project's session of a rollback past that migration
 -- too.
 --
--- The release before this one is the release before 20261203040212_step_wait too, since the two
+-- The release before this one is the release before 20261204000200_step_wait too, since the two
 -- migrations ship in one release, so a rollback to it runs both ways back, newest first: this
--- one, then that of 20261203040212_step_wait. That release names each column of plan_tasks in
+-- one, then that of 20261204000200_step_wait. That release names each column of plan_tasks in
 -- every statement it runs (its record's PutPlan, CarryPlan and planTaskColumns) and names none of
--- the four, nor any column 20261203040212 adds, so it boots and writes a task with the columns in
+-- the four, nor any column 20261204000200 adds, so it boots and writes a task with the columns in
 -- place, each at its default, and boots after each transaction too. But it neither writes nor
 -- clears them, so a value written before the rollback would stand through every move that release
 -- makes and be read by this release after a roll forward. With the columns of both dropped and
@@ -56,7 +56,7 @@
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,
 --   drop column if exists start_task, drop column if exists start_moved_back;
--- delete from schema_version where version = 20261203040213;
+-- delete from schema_version where version = 20261204000201;
 -- commit;
 alter table plan_tasks
   add column step_wait_from text not null default '',

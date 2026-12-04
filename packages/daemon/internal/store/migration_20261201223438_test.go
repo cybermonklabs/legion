@@ -43,8 +43,8 @@ const (
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
 // The store holds no migration above 20261203030347, so none of the four above it,
-// 20261203035000_task_held, 20261203040212_step_wait, 20261203040213_waited_starts and
-// 20261203085337_phase_step_key, whose own ways back would run before theirs, newest first. It is
+// 20261203035000_task_held, 20261203085337_phase_step_key, 20261204000200_step_wait and
+// 20261204000201_waited_starts, whose own ways back would run before theirs, newest first. It is
 // then exactly the store the release before migrated, every migration below this one, which is the
 // store that release boots on.
 //
@@ -165,10 +165,10 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
-// migration above 20261203030347, so none of 20261203035000_task_held, 20261203040212_step_wait,
-// 20261203040213_waited_starts and 20261203085337_phase_step_key, whose own ways back would run
-// before theirs, newest first. So the release before done-by-checks is the database of every
-// migration below 20261201223437.
+// migration above 20261203030347, so none of 20261203035000_task_held,
+// 20261203085337_phase_step_key, 20261204000200_step_wait and 20261204000201_waited_starts, whose
+// own ways back would run before theirs, newest first. So the release before done-by-checks is the
+// database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
