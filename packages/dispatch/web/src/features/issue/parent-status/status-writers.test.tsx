@@ -19,6 +19,7 @@ import { pick } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
+import { answerWaitingReads } from "../../../__tests__/waiting-reads";
 import { api, type WriteBounds } from "../../../api/client";
 import type {
   Issue,
@@ -184,6 +185,9 @@ function renderHeader(shown: IssueDetails) {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the status writers, so nothing waits.
+  const waitingReads = answerWaitingReads(shown);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={signedIn()}>
@@ -196,6 +200,7 @@ function renderHeader(shown: IssueDetails) {
   return () => {
     view.unmount();
     for (const read of reads) read.mockRestore();
+    waitingReads();
   };
 }
 

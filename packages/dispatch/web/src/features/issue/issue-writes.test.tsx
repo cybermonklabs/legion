@@ -11,6 +11,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -134,6 +135,9 @@ function stubIssueApi() {
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads, the coverage above among
+  // them (`answerWaitingReads`); these rows are about the page's writes, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   // The server answers a PATCH with the narrow `Issue`, not `IssueDetails`: no artifacts,
   // children, or open asks. The stub mirrors that so the page is exercised against the
   // real response shape.
@@ -153,6 +157,7 @@ function stubIssueApi() {
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();
       patchIssue.mockRestore();
+      waitingReads();
     },
   };
 }

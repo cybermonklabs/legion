@@ -13,14 +13,21 @@ export const STEP_LABELS: Record<GatedStep, string> = {
   spec: "Spec",
 };
 
-/** One design-gate step of a root issue: the step, the name the page draws for it, and the
- *  document it reviews - undefined for an issue that holds no document for the step, which is
- *  the step nobody has written yet. The document is the issue details' own row, so its approval
- *  carries the tree of its review reason. */
+/** One design-gate step of a root issue: the step, the name the page draws for it, the document
+ *  it reviews - undefined for an issue that holds no document for the step, which is the step
+ *  nobody has written yet - and whether the tree's gate waits on that document's approval. The
+ *  document is the issue details' own row, so its approval carries the tree of its review
+ *  reason. */
 export interface StepEntry {
   step: GatedStep;
   label: string;
   document: ArtifactWithTrees | undefined;
+  /** Whether the daemon's gate holds the tree on this step (the issue read's `design_gates`,
+   *  `holds`): the Review group says "The tree waits on its approval" under such a step while
+   *  its document is not approved (the design's 11.2, Review). Left out where no gate of the
+   *  issue names the step - a list built from the project's published steps alone - which holds
+   *  nothing. */
+  holds?: boolean;
 }
 
 /** The document the issue holds for `step`, by the id the issue names for it, never by the
@@ -44,29 +51,53 @@ export function isProjectRoot(issue: { parent: string | null; project: string })
 }
 
 /**
- * The design-gate steps the issue's header draws, one for each step the project's deployment
- * gates, in the order the deployment published them. It is empty - which leaves the header its
- * one chip for the issue's primary document - until the project and the issue are both read, for
- * a project whose deployment gates nothing, and for an issue that is not a root of its project
- * (`isProjectRoot`), since only a root issue stands in the gate.
+ * The design-gate steps the issue's header and the sidebar's Review group draw: one for each
+ * step the issue stands in. The issue read's own gates (`design_gates`) are the first source -
+ * each names its step, the document that step reviews and whether the gate holds the tree on it
+ * - and the project's published steps are the second, for a read that carries no gate of its
+ * own, where the document is the issue's role document for the step and no step holds. It is
+ * empty - which leaves the header its one chip for the issue's primary document - until the
+ * issue is read, for an issue in no gate whose project gates nothing, and for an issue that is
+ * not a root of its project (`isProjectRoot`), since only a root issue stands in the gate.
  *
  * A step word this build does not know is left out rather than drawn without a name: a Dispatch
- * newer than this build may gate a fourth step, and the header draws the steps it knows.
+ * newer than this build may gate a fourth step, and the page draws the steps it knows.
  */
 export function gatedStepEntries(
   project: Project | undefined,
   issue: IssueDetails | undefined
 ): StepEntry[] {
+  if (issue === undefined || !isProjectRoot(issue)) {
+    return [];
+  }
+  // The issue read's own gates, where it carries any: each names the step, the document that
+  // step reviews by its id, and whether the gate holds the tree on it. They are the steps this
+  // issue stands in, which the project's list cannot say - the deployment gates a step, the
+  // daemon holds a tree on it - and they name the document even where the issue's roles do not
+  // (step 9's review, fix 13; the design's 11.2, Review).
+  const gates = issue.design_gates ?? [];
+  if (gates.length > 0) {
+    return gates
+      .filter((gate) => isGatedStep(gate.step))
+      .map((gate) => ({
+        document:
+          issue.artifacts?.find((artifact) => artifact.id === gate.artifact_id) ??
+          stepDocument(issue, gate.step as GatedStep),
+        holds: gate.holds === true,
+        label: STEP_LABELS[gate.step as GatedStep],
+        step: gate.step as GatedStep,
+      }));
+  }
   const steps = project?.gated_steps;
   if (steps === undefined || steps === null || steps.length === 0) {
     return [];
   }
-  if (issue === undefined || !isProjectRoot(issue)) {
-    return [];
-  }
-  return steps
-    .filter(isGatedStep)
-    .map((step) => ({ step, label: STEP_LABELS[step], document: stepDocument(issue, step) }));
+  return steps.filter(isGatedStep).map((step) => ({
+    document: stepDocument(issue, step),
+    holds: false,
+    label: STEP_LABELS[step],
+    step,
+  }));
 }
 
 /** Whether this build knows a step word. `Project.gated_steps` is a list of plain strings in the

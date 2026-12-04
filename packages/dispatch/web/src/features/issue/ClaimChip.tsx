@@ -256,7 +256,7 @@ export function ClaimChip({
             // that padded box off the letters of the lines above and below it, which text-sm's
             // own 20 px line would let it reach into. From 1280 px the link has no padding, and
             // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${page === null ? "" : pageInkText}`
+            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5${page === null ? "" : ` ${pageInkText}`}`
           : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
             `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`

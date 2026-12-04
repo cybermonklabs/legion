@@ -128,12 +128,13 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 beforeAll(warmMarkdownRenderer);
 
 function specEntry(approval?: ArtifactApproval): StepEntry {
-  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
+  return { document: doc(SPEC_ID, "spec.md", approval), holds: false, label: "Spec", step: "spec" };
 }
 
 function decisionsEntry(approval?: ArtifactApproval): StepEntry {
   return {
     document: doc(DECISIONS_ID, "decisions.md", approval),
+    holds: false,
     label: "Decisions",
     step: "decisions",
   };
@@ -142,6 +143,7 @@ function decisionsEntry(approval?: ArtifactApproval): StepEntry {
 function verificationEntry(approval?: ArtifactApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
+    holds: false,
     label: "Verification",
     step: "criteria",
   };
@@ -597,6 +599,7 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
   expect(changedOutside).toEqual([]);
   expect(sameInside).toEqual([
     "ClaimChip author, a session nothing names",
+    "ClaimChip author, waiting to come free",
     "AgentName author, a session's actor",
     "AgentName author, a session's id",
   ]);
@@ -1327,6 +1330,40 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
     },
   };
 
+/** The one box the sentence stands in, outside `NoTooltips`: a block of text, not a flex box. */
+const ROW_SENTENCE = `<span class="block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5">`;
+/** One part of that sentence: the holder's name, a divider, a state's words. */
+const ROW_PART = `<span class="min-w-0 [overflow-wrap:anywhere]">`;
+/** The age, and every other instant the sentence names. */
+const ROW_TIME = `<time class="min-w-0 [overflow-wrap:anywhere]">`;
+/** A divider and the spaces that keep it with the words on both sides of it, which do not
+ *  break (step 9's review, fix 11): no line of the row ends with "·" or starts with one. */
+const ROW_DIVIDER = [textNode("\u00a0"), ROW_PART, textNode("·"), textNode("\u00a0")];
+/** The holder and the age: what every state draws. */
+const ROW_HOLDER = [ROW_SENTENCE, ROW_PART, ...ROW_DIVIDER, ROW_TIME];
+/** A holder that has missed its heartbeats, up to the moment the claim comes free. */
+const ROW_UNRESPONSIVE = [
+  ...ROW_DIVIDER,
+  ROW_PART,
+  textNode("unresponsive"),
+  '<span class="">',
+  textNode(" since "),
+  '<time class="">',
+  '<span class="">',
+];
+
+/** The claim's markup in each state as `ClaimChip` draws it for a row that draws the label
+ *  (`inRow`) outside `NoTooltips`: today's sidebar's "Claimed by" row (step 9's review, fix 11).
+ *  It is the sentence a row of Details draws, in `main`'s words rather than the page's and in
+ *  the ink of the box it stands in, with no "Claimed by" of its own and no part cut. */
+const RECORDED_CLAIM_ROWS: Readonly<Record<ClaimState, readonly string[]>> = {
+  free: [...ROW_HOLDER, ...ROW_UNRESPONSIVE, textNode(", takeable now")],
+  held: ROW_HOLDER,
+  lapsed: [...ROW_HOLDER, ...ROW_DIVIDER, ROW_PART, textNode("not running")],
+  unchecked: ROW_HOLDER,
+  waiting: [...ROW_HOLDER, ...ROW_UNRESPONSIVE, textNode(", takeable "), '<time class="">'],
+};
+
 /** The display tokens that make an element a flex or grid box, whose items each keep a line of
  *  their own when they do not fit. */
 const BOX_DISPLAYS = ["flex", "inline-flex", "grid", "inline-grid"];
@@ -1387,7 +1424,7 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
     drawn[`outside inRow ${state}`] = await readClaim(state, "outside", true, claimShape);
     drawn[`inside ${state}`] = await readClaim(state, "inside", false, claimShape);
     want[`outside ${state}`] = RECORDED_CLAIMS.outside[state];
-    want[`outside inRow ${state}`] = RECORDED_CLAIMS.outside[state];
+    want[`outside inRow ${state}`] = RECORDED_CLAIM_ROWS[state];
     want[`inside ${state}`] = RECORDED_CLAIMS.inside[state];
   }
   expect(drawn).toEqual(want);

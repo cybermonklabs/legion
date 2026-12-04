@@ -15,6 +15,7 @@ import {
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -135,6 +136,9 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
   const architectureSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the pin and the state, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<UserState>();
@@ -165,6 +169,7 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
       projects.mockRestore();
       putIssueState.mockRestore();
       subscribers.mockRestore();
+      waitingReads();
     },
     user: userEvent.setup(),
   };

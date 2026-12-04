@@ -667,6 +667,10 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   route_claim_copy: "The agent that holds the claim gets its own copy.",
   route_goes_to_spec:
     "With no route and no claim, a comment goes to the agents that wrote the spec.",
+  /** What the Review group says under a gated step whose approval the tree's design gate waits
+   *  on (the design's 11.2, Review; the issue read's `design_gates`): the step is not approved,
+   *  or its document changed since its approval, so the work under this issue is held. */
+  tree_waits: "The tree waits on its approval.",
   /** The header's two refusals, each a write Dispatch refused (INFRA-6758, root R22): the
    *  reader's pin of the issue, and a change to the issue's own fields. */
   header_pin_failed: "Could not save pin status.",

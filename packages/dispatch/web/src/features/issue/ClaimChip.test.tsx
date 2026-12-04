@@ -10,6 +10,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
@@ -85,6 +86,9 @@ function header(
   // The components line reads the project's architecture sources at once, and a project with
   // none offers no picker, so the read does not reach the network.
   const architectureSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the claim, so nothing waits.
+  const waitingReads = answerWaitingReads(details);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -99,6 +103,7 @@ function header(
     unmount: () => {
       view.unmount();
       architectureSources.mockRestore();
+      waitingReads();
     },
     user,
   };

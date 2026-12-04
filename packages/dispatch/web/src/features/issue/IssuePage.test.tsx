@@ -396,7 +396,9 @@ async function expectCreator(label: string): Promise<HTMLElement> {
   // `AgentName` draws the name; the span around it carries the whole label as its `title`.
   const creator = await within(details).findByTitle(label);
   expect(creator.textContent).toBe(label);
-  expect(sidebarRow(details, "Opened by").textContent).toBe(`Opened by${label}`);
+  // The row says who opened the issue and when, the day after the name (step 9's review, fix
+  // 19; the design's 11.2, About), so the name is where the value starts.
+  expect(sidebarRow(details, "Opened by").textContent).toStartWith(`Opened by${label}`);
   return creator;
 }
 
@@ -468,7 +470,7 @@ test("IssuePage omits creator metadata for historical issues", async () => {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
     // Every field of the sidebar shows, its empty value said in words (the design's 11.2).
-    expect(sidebarRow(details, "Opened by").textContent).toBe("Opened byUnknown");
+    expect(sidebarRow(details, "Opened by").textContent).toStartWith("Opened byUnknown");
   } finally {
     view.unmount();
     restore();
@@ -864,7 +866,7 @@ test("IssuePage omits creator metadata when an issue response omits it", async (
   try {
     await screen.findByText(issue.title);
     const details = await openIssueDetails(userEvent.setup());
-    expect(sidebarRow(details, "Opened by").textContent).toBe("Opened byUnknown");
+    expect(sidebarRow(details, "Opened by").textContent).toStartWith("Opened byUnknown");
   } finally {
     view.unmount();
     restore();
@@ -2547,32 +2549,44 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
 });
 
 test("IssuePage updates whose turn when a human clarification is latest", async () => {
-  const waitingIssue = {
-    ...issue,
-    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+  // The ask waits on the reader by name: the count of what waits is the Dashboard's items, and
+  // an item is an ask whose turn is this reader's (`features/dashboard/useWaitingItems.ts`'s
+  // `readersTurn`; the design's 11.1 row 6).
+  const clarifying = {
+    ...openIssueAsk,
+    last_reply: null,
+    waiting_on: "human" as const,
+    waiting_on_person: "alice",
   };
+  const waitingIssue = { ...issue, open_asks: [clarifying] };
   const restore = stubIssuePage(waitingIssue);
+  // The count reads the issue's asks, which the page reads whole (`issueAsksQuery`), so the ask
+  // stands there as the server would list it; the stub answers that read with none.
+  api.listIssueAsks = async () => [clarifying];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
+    expect(await screen.findByText("Waiting on you · 1")).not.toBeNull();
     act(() => {
+      // The reader answered: the ask waits on the agent now, in the issue read the header's
+      // "Waiting on agents" counts and in the asks read its "Waiting on you" counts, as one
+      // answer leaves both.
+      const answered = {
+        ...openIssueAsk,
+        last_reply: {
+          author: { id: "alice", kind: "user" } as const,
+          created_at: "2026-09-11T01:00:00Z",
+        },
+        waiting_on: "agent" as const,
+      };
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
-        open_asks: [
-          {
-            ...openIssueAsk,
-            last_reply: {
-              author: { id: "alice", kind: "user" },
-              created_at: "2026-09-11T01:00:00Z",
-            },
-            waiting_on: "agent",
-          },
-        ],
+        open_asks: [answered],
       });
+      queryClient.setQueryData(["asks", "CORE-1"], [answered]);
     });
     expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {

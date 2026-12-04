@@ -92,6 +92,8 @@ const originalApi = {
   getAsk: api.getAsk,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
+  getIssueCoverage: api.getIssueCoverage,
+  getIssueDecisions: api.getIssueDecisions,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
@@ -186,6 +188,22 @@ function renderShellAt(
     },
   ];
   api.listIssueAsks = async () => [];
+  // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
+  // design's 11.1 row 6): nothing waits on the reader here.
+  api.getIssueDecisions = async () => ({
+    document: null,
+    items: [],
+    limit: 0,
+    offset: 0,
+    total: 0,
+  });
+  api.getIssueCoverage = async () => ({
+    gaps: [],
+    has_plan: false,
+    issue: "CORE-1",
+    requirements: [],
+    spec_artifact_id: "",
+  });
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   // The issue page under the shell reads these of its own; no test here asserts them.

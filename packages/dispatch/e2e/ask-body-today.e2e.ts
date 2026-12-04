@@ -1503,6 +1503,22 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ) {
       return true;
     }
+    // The header's count of what waits on the reader, which today's page draws on every tab as
+    // the new page's does (spec R5, the reviewed design's Part 2, 11.1 row 6, root R45), where
+    // `main`'s page counted the open asks the issue read already carries and read none of
+    // these: the issue's decisions, its coverage, and the comments of its decisions document,
+    // which hold the Changes among those items (`features/dashboard/useWaitingItems.ts`). The
+    // reader's unread replies are allowed above, beside the shell's own read of them, and the
+    // issue's asks are the page's own read, which the count takes the open ones from (the
+    // architect's ruling of 2026-12-04,
+    // dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66).
+    if (
+      path === `${issue}/decisions` ||
+      path === `${issue}/coverage` ||
+      path === `${issue}/comments?artifact=${data.decisionsDocumentId}`
+    ) {
+      return true;
+    }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;

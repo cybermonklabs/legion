@@ -238,6 +238,30 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
 }
 
 /**
+ * The sentence under a gated step whose approval the tree's design gate waits on (the design's
+ * 11.2, Review; step 9's review, fix 13): the gate holds the tree on this step (`entry.holds`,
+ * the issue read's `design_gates`) and its document is not approved - never requested, awaiting,
+ * sent back, or approved and changed since, which the approval's `stale` state says. An approved
+ * step says who approved it and nothing more, so no two lines of the group say opposite things
+ * (the design's 22.9, round 4's fault 2).
+ */
+function StepWait({ entry }: { entry: StepEntry }): ReactNode {
+  const page = usePageWords();
+  if (entry.holds !== true || entry.document?.approval?.state === "approved") {
+    return null;
+  }
+  return (
+    <p
+      className={`w-full min-w-0 text-xs [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+      data-approval-step-waits={entry.step}
+      {...page?.pageChrome}
+    >
+      {page?.STATE_LINES.tree_waits ?? "The tree waits on its approval."}
+    </p>
+  );
+}
+
+/**
  * The design gate's steps in a root issue's header: one line per gated step, in the order the
  * deployment publishes them, each naming the document that step reviews and where that document
  * stands. It takes the place of the header's one chip, which spoke for the primary document
@@ -337,6 +361,9 @@ export function ApprovalSteps({
         ))}
       </ul>
       {reasons ? entries.map((entry) => <StepReason entry={entry} key={entry.step} />) : null}
+      {/* What the tree waits on, under the steps, where the list has room for its lines: the
+          sidebar's Review group and Details draw them, the header's one line does not. */}
+      {reasons ? entries.map((entry) => <StepWait entry={entry} key={entry.step} />) : null}
     </div>
   );
 }
