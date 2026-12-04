@@ -158,10 +158,10 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
 }
 
-// ownEvents is the select of the id, the type, the created_at and the payload of each event of
-// the types that the SQL list types holds whose payload names, under key, the item whose id the
-// expression id gives (id for a comment's, a message's or an ask's own events, ask_id for the
-// follows of an ask), read from public.events in a subquery that OFFSET 0 keeps its own. A read
+// ownEvents is the select of the id, the type, the created_at, the payload and the actor of each
+// event of the types that the SQL list types holds whose payload names, under key, the item whose
+// id the expression id gives (id for a comment's, a message's or an ask's own events, ask_id for
+// the follows of an ask), read from public.events in a subquery that OFFSET 0 keeps its own. A read
 // of one item's events by that id whose where clause tests their time, or that orders or limits
 // them, reads them through it and does that outside it, so the subquery names nothing but what
 // the item's own index serves, keyed by the id, whose predicate the types imply:
@@ -185,13 +185,19 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 //     its end, where few are after it, a test of the events after it.
 //
 // The item's own index holds created_at, and a scan of it reads each event's row for its type or
-// its payload anyway, so the tests outside the subquery read the rows a test inside it would.
+// its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
+// order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
+// subquery it cannot flatten. So a read of the newest event at the cut or the first after it
+// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
+// CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
+// and sorts them, where with the tests inside, a scan of the index in id order could stop at the
+// first event that passes the test of the cut.
 func ownEvents(key, id, types string, dated bool) string {
 	proof := ""
 	if dated {
 		proof = " and e.created_at > '-infinity'"
 	}
-	return `select e.id, e.type, e.created_at, e.payload from public.events e
+	return `select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
 			where e.payload->>'` + key + `' = ` + id + `::text and e.type in ` + types + proof + `
 			offset 0`
 }

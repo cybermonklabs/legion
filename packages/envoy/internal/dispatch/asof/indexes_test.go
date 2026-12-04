@@ -153,10 +153,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 
 // Each read of one item's events by the item's id goes through the item's own index, keyed by
 // that id: a comment's through events_comment_state, a message's through events_message_state, an
-// ask's state through events_ask_state and its follows through events_ask_follower. Every scan of
-// events in a plan is such a read; a statement that reads several items' events (an ask's
-// followers, which reads its thread's comments) names the index of each. Two other indexes of
-// events can serve such a read, and each reads far more of the log than the item's events:
+// ask's state, its edits and its answers through events_ask_state and its follows through
+// events_ask_follower. Every scan of events in a plan is such a read; a statement that reads
+// several items' events (an ask's followers, which reads its thread's comments) names the index of
+// each. Other indexes of events can serve such a read, and each reads far more of the log than the
+// item's events:
 //   - events_post_text_changes (20261121160853) holds the text changes of every post, keyed by
 //     event id alone. A read of a post's first edit after the cut, in id order and limited to one
 //     row, can take that index in id order and filter each event by the post's id, expecting the
@@ -169,11 +170,15 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 //     end, where few are after it, and with the time post_body_history began, a subquery's value,
 //     which it prices as a fixed share of the log. That scan reads every event of the range for
 //     each item.
+//   - events_ask_answered_by_user holds every person's answers by the person and their time, and
+//     events_person_words_with_declines every person's answers, declines and posts by their time.
+//     A read of an ask's answers with a comparison of created_at beside the ask's id can read
+//     through one of them every answer on one side of the cut.
 //
-// Each read is bound to a cut where it names a shadowed table, and planned at three cuts: near
-// the start of the seeded events, where 162 of them are at or before the cut, amid them, and near
-// their end, where 36 of them are after the cut. Each runs on the statistics of a log of
-// production's size (postEditStatistics).
+// Each read is bound to a cut where it names a shadowed table, and planned at six cuts: four near
+// the start of the seeded events, where 1, 5, 43 and 162 of them are at or before the cut, one
+// amid them, and one near their end, where 36 of them are after the cut. Each runs on the
+// statistics of a log of production's size (postEditStatistics).
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -182,9 +187,21 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 	const post = "00000000-0000-4000-8000-000000000007"
+	const otherAsk = "00000000-0000-4000-8000-000000000008"
 
-	for _, at := range []string{"2026-11-01T00:03:00Z", "2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z"} {
+	for _, at := range []string{
+		"2026-11-01T00:00:31Z", "2026-11-01T00:00:35Z", "2026-11-01T00:01:10Z",
+		"2026-11-01T00:03:00Z", "2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z",
+	} {
 		cut := mustCut(t, at)
+		// api's reads of the edits and the answers of the asks whose ids $1 holds at the cut, as
+		// api sends them (askEventsSource): each reads the asks' events from
+		// asof.AskEventsAtCut, and tests the type, the actor and its order outside it.
+		askEvents := asof.AskEventsAtCut("$1::text[]", cut.Literal())
+		askEdits := `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+			from ` + askEvents + `
+			where e.type = 'ask.edited'
+			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
 				name, statement string
@@ -281,6 +298,34 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
+				},
+				{
+					// An ask's edits (api's loadAskEdits, for GET /api/v1/asks/{id}): the
+					// inbox's read of them for one ask.
+					name:      "an ask's edits",
+					statement: askEdits,
+					arguments: []any{[]string{post}},
+					indexes:   []string{"events_ask_state"},
+				},
+				{
+					// The edits of each ask of an inbox page, or of an issue's ask list asked for
+					// its threads (api's loadInboxAskEdits).
+					name:      "the inbox's ask edits",
+					statement: askEdits,
+					arguments: []any{[]string{post, otherAsk}},
+					indexes:   []string{"events_ask_state"},
+				},
+				{
+					// The real answers of each listed ask, one for each answer time (api's
+					// loadAskAnswersByAsk, through answerEventsQuery).
+					name: "an ask's answers",
+					statement: `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') e.payload->>'id', e.payload->'answer', e.id
+						from ` + askEvents + `
+						where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
+						  and e.actor->>'id' = e.payload->'answer'->>'user'
+						order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`,
+					arguments: []any{[]string{post}},
+					indexes:   []string{"events_ask_state"},
 				},
 			} {
 				t.Run(read.name, func(t *testing.T) {

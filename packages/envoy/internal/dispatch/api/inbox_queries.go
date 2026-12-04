@@ -17,16 +17,23 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
+// loadInboxAskEdits reads every rewording of each listed ask back from its ask.edited events,
+// oldest first, keyed by ask id; an ask never edited gets an empty slice. It reads the events
+// askEventsSource gives, so a read at a cut reads each ask's events through that ask's own index.
 func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
+	from, filter := askEventsSource(ctx)
+	if filter != "" {
+		filter = ` and ` + filter
+	}
 	rows, err := q.Query(ctx, `
-		select payload->>'id', payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = any($1::text[])
-		order by payload->>'id', id
+		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+		from `+from+`
+		where e.type = 'ask.edited'`+filter+`
+		order by e.payload->>'id', e.id
 	`, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask edits: %w", err)
