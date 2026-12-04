@@ -641,6 +641,10 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	t.Helper()
 	deps := served.deps
 	deps.Store = storetest.SecondProcess(t, served.deps.Store)
+	// A second process has a LISTEN hub of its own; served's is running already, and a
+	// registration on a hub that runs is what pglisten refuses (Hub.Handle). This one hears no
+	// settle notice, which no read of this test waits for.
+	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
 	t.Cleanup(func() { waitBackgroundOf(t, other) })

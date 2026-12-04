@@ -24,13 +24,16 @@ import { asUser } from "./users";
 
 // A closed issue still takes comments and messages (dispatch://INFRA-448), so a finished issue's
 // agents can be asked from its page: each row closes the issue, then a person, in the browser,
-// writes a comment, a message to an agent, a reply, a retry and a margin comment, and the API
-// reads each back.
+// writes a comment, a message to an agent, a reply and a margin comment, and the API reads each
+// back; one row reads the delivery a closed issue's message waits for and then gets.
 //
 // Fixture: before the close, bob posted a plain message, a message to the live planner, and one
-// to the live tester whose delivery failed: the tester's listener answers every send 503, past
-// the take-over window too. A 404 would not fail it, since Dispatch queues a targeted message for
-// a session no store of the listener's holds.
+// to the live tester whose listener cannot take it: that listener answers every send 503. A 503
+// is an outage status, which the relay tries again on the outbox's back-off for 24 hours rather
+// than settling the attempt (dispatch://INFRA-7343, R2: `intentShouldRetry`,
+// `api/relay_intent.go:369-381`), so the tester's delivery waits while it stands. A 404 would not
+// hold it so, since Dispatch queues a targeted message for a session no store of the listener's
+// holds.
 
 const spec = "The quick brown fox jumps over the lazy dog.";
 
@@ -51,7 +54,7 @@ interface Fixture {
   readonly questionId: string;
   /** Bob's message to the planner, delivered. */
   readonly plannerMessageId: string;
-  /** Bob's message to the tester, whose delivery failed. */
+  /** Bob's message to the tester, whose delivery the listener cannot take yet. */
   readonly testerMessageId: string;
 }
 
@@ -198,37 +201,40 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
   }
 });
 
-test("Retry of a failed delivery on a closed issue posts a new attempt", async ({ browser }) => {
+// SLOW(>=2s): the tester's listener refuses every send while the row reads the delivery pending,
+// and the row then waits out the relay's back-off for the try that lands it.
+test("a delivery on a closed issue waits for the listener and lands once it takes sends again", async ({
+  browser,
+}) => {
   const { issueKey, testerMessageId } = await seedClosedIssue();
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
     const card = await openMessage(page, issueKey, testerMessageId);
-    await expect(card).toContainText(
-      "Failed: envoy listener: listener returned 503: service starting"
-    );
-    const retry = card.getByRole("button", { exact: true, name: "Retry" });
-    await expect(retry).toBeVisible();
+    // Nothing has failed: the relay holds the attempt for its next try, so the closed issue's
+    // card says the message is still going out and offers no Retry of it.
+    await expect(card).toContainText("Sending to tester (BTW)");
+    await expect(card).not.toContainText("Failed:");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+
+    // The listener takes the tester's sends again: the relay lands that attempt, on the closed
+    // issue, and makes no second attempt for it.
     await setSessionSendStatus(tester.session_id, 200);
-    const posted = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/messages/${testerMessageId}/deliveries`
-    );
-    await retry.click();
-    expect((await posted).ok()).toBe(true);
     await expect
-      .poll(async () =>
-        ((await getMessage(issueKey, testerMessageId)).message.deliveries ?? []).map((delivery) => [
-          delivery.attempt,
-          delivery.state,
-        ])
+      .poll(
+        async () =>
+          ((await getMessage(issueKey, testerMessageId)).message.deliveries ?? []).map(
+            ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+          ),
+        {
+          message: "the relay did not land the tester's delivery after the listener took sends",
+          timeout: 0,
+        }
       )
-      .toEqual([
-        [1, "failed"],
-        [2, "sent"],
-      ]);
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(card).toContainText("Asking tester (BTW)");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

@@ -15,8 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already " +
 			"resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an " +
 			"attempt of its own, carrying none, as it " +
-			"does when none is owed. Answers 201 the attempt as " +
-			"its send settled. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+			"does when none is owed. Answers 201 the attempt as the relay settled it within a second, " +
+			"or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  s.createMessageDeliveryV2,
 		Resource: "deliveries", Kind: kindCollection, Key: "{attempt}",
 		Body:  requestBody{Kind: bodyJSON, Type: createDeliveryInput{}},
@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathMessage,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal, messageTargetMovedRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
 		},
 	}
 })

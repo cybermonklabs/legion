@@ -1,0 +1,304 @@
+package outbox
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
+// side by side, up to four at once, and their listener sends still go one after another, in the
+// order of their writes (dispatch://INFRA-7343, spec v8 R5's burst; the owner's order, R2). Six
+// posts to s-side are written before the outbox runs, so one read holds them all, and the
+// stand-in holds the listener's send of the first. While it is held, intents 2, 3 and 4 are
+// claimed for their sends (the claim stamps first_tried_at), intents 5 and 6 are not, and the
+// listener has taken no send but the first. The hold is released inside the listener's call
+// window (dispatchenvoy.CallWindow), past which the relay gives the send up and backs its intent
+// off; a relay that waits for the whole relay before it reaches that window first. Once the hold
+// is released every intent settles sent, and s-side's subject holds the six sends in the order
+// of their writes, each once. A direct message has no owner, so its intent is relayed by the
+// intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
+// event's batch, on the session's chain (sendChains). Both relay the session's intents this way.
+func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
+	t.Parallel()
+	const session = "s-side"
+	for _, row := range []struct {
+		name string
+		// post writes the number'th post to s-side through rig's API server and answers its id.
+		post func(t *testing.T, rig *relayRig, number int) string
+	}{
+		{
+			name: "direct messages, which the intent pass relays on the session's lane",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return rig.directMessage(t, session, fmt.Sprintf("s-side, direct message %d.", number))
+			},
+		},
+		{
+			name: "comments mentioning the session, which their batch relays on the session's chain",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return rig.mention(t, fmt.Sprintf("s-side, comment %d.", number), nil, "session:"+session)
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener, true)
+			intents := make([]model.DeliveryIntent, 6)
+			for index := range intents {
+				intents[index] = requireCommittedIntents(t, rig.database, row.post(t, rig, index+1), 1)[0]
+			}
+			release := listener.hold(t, intents[0].DedupeID)
+			rig.runRelay(t, nil)
+
+			waitFor(t, "the first intent's send held at the listener", func() bool {
+				sends := listener.sendsUnder(intents[0].DedupeID)
+				return len(sends) == 1 && sends[0].answered == sendHeld
+			})
+			waitFor(t, "intents 2, 3 and 4 claimed for their sends while the first send is held, or the first send given up", func() bool {
+				if intentByID(t, rig.database, intents[0].ID).AttemptCount > 0 {
+					return true
+				}
+				for _, intent := range intents[1:4] {
+					if intentByID(t, rig.database, intent.ID).FirstTriedAt == nil {
+						return false
+					}
+				}
+				return true
+			})
+			if first := intentByID(t, rig.database, intents[0].ID); first.AttemptCount > 0 {
+				t.Fatalf("the first send was held past the listener's call window (%s) and its intent backed off (%+v) before intents 2, 3 and 4 "+
+					"were claimed: they waited for its whole relay rather than relaying beside it", dispatchenvoy.CallWindow, first)
+			}
+			for index, intent := range intents[4:] {
+				if tried := intentByID(t, rig.database, intent.ID); tried.FirstTriedAt != nil {
+					t.Fatalf("intent %d (%+v) was claimed while four intents of %s were relaying, want at most four at once",
+						index+5, tried, session)
+				}
+			}
+			if sends := listener.allSends(); len(sends) != 1 || sends[0].key != intents[0].DedupeID {
+				t.Fatalf("while the first send is held the listener took %v, want that send alone: "+
+					"the sends to one session go one after another, in the order of the writes", sends)
+			}
+
+			release()
+			for _, intent := range intents {
+				awaitIntentSettled(t, rig.database, intent.ID)
+			}
+			rig.requireSentInOrder(t, session, intents)
+		})
+	}
+}
+
+// TestASendThatWillBeRetriedStopsTheSendsBehindIt: a send the relay will try again stops the sends
+// of the intents behind it on the same key, even those already relaying beside it: they make no
+// send, count no failure and stay pending, so a later send never reaches the session before an
+// earlier one (dispatch://INFRA-7343, R2). They also leave their attempts as they found them,
+// taking back the session a prepare pinned or the resolution a mention's relay recorded, so the
+// next try of each reaches whom it would have reached had it never started: a role's holder at
+// delivery, not the holder when it stopped (R2, D1). Three posts to s-stop, whose sends the
+// stand-in answers 503 (a transport failure the relay retries), are written before the outbox
+// runs, which rests on a timer clock nothing moves but the test: three comments mentioning s-stop,
+// or three issue messages to r-stop, a role s-stop holds. Each post's intent is a destination of
+// its event on the issue's chain to s-stop, so the batch relays the second and the third beside
+// the first. The first post's send is taken and its intent backed off; the listener takes no send
+// under the second or the third post's key, both intents are pending with no try counted, and
+// neither attempt names a session or a resolve error. Once the stand-in takes sends and the
+// intents are due, s-stop's subject holds the three in order, each once.
+func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
+	t.Parallel()
+	const session, role = "s-stop", "r-stop"
+	for _, row := range []struct {
+		name string
+		// post writes the number'th post to s-stop through rig's API server and answers its id.
+		post func(t *testing.T, rig *relayRig, number int) string
+		// recorded is what the attempt of intent records of a resolution, "" where it records none.
+		recorded func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string
+	}{
+		{
+			name: "comments mentioning the session",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return rig.mention(t, fmt.Sprintf("s-stop, mention %d.", number), nil, "session:"+session)
+			},
+			recorded: func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string {
+				var recorded string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select concat_ws(', ', 'session ' || session_id, 'resolve error ' || resolve_error)
+					from comment_deliveries
+					where comment_id = $1 and target = $2 and attempt = $3
+				`, intent.PostID, intent.Target, intent.Attempt).Scan(&recorded); err != nil {
+					t.Fatalf("read attempt %d of %s's mention of %s: %v", intent.Attempt, intent.PostID, intent.Target, err)
+				}
+				return recorded
+			},
+		},
+		{
+			name: "issue messages to a role the session holds",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return createdID(t, fmt.Sprintf("the message %d to role:%s", number, role),
+					dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+						map[string]any{"body": fmt.Sprintf("r-stop, message %d.", number), "target": "role:" + role, "delivery": "steer"}))
+			},
+			recorded: func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string {
+				if pinned := *messageAttempt(t, rig.database, intent.PostID, intent.Attempt).sessionID; pinned != "" {
+					return "session " + pinned
+				}
+				return ""
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{session: answersOutage}, map[string]string{role: session})
+			rig := newRelayRig(t, listener, true)
+			intents := make([]model.DeliveryIntent, 3)
+			for index := range intents {
+				intents[index] = requireCommittedIntents(t, rig.database, row.post(t, rig, index+1), 1)[0]
+			}
+			timers := clocktest.New(time.Time{})
+			_, atRest := rig.runRelay(t, timers)
+
+			awaitFailedTry(t, rig.database, intents[0].ID, 1)
+			atRest("the holder resting with the first post backed off")
+			if sends := listener.sendsUnder(intents[0].DedupeID); len(sends) != 1 || sends[0].answered != sendOutage {
+				t.Fatalf("the listener took %v under the first post's key, want its one send, answered with the outage", sends)
+			}
+			for index, intent := range intents[1:] {
+				if sends := listener.sendsUnder(intent.DedupeID); len(sends) > 0 {
+					t.Fatalf("the listener took %v under post %d's key while the first post's send was to be retried, want none: "+
+						"a later send would reach %s before the earlier one", sends, index+2, session)
+				}
+				if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending || held.AttemptCount != 0 ||
+					held.LastError != nil || held.NextAttemptAt != nil {
+					t.Fatalf("post %d's intent reads %+v behind the first post's retried send, want it pending with no try counted",
+						index+2, held)
+				}
+				if recorded := row.recorded(t, rig, intent); recorded != "" {
+					t.Fatalf("post %d's attempt records %s behind the first post's retried send, want no session and no resolve error: "+
+						"a relay its turn stopped leaves its attempt as it found it, so its next try reaches whom it would have reached",
+						index+2, recorded)
+				}
+			}
+
+			listener.answer(session, answersStored)
+			for _, intent := range intents {
+				dueIntent(t, rig.database, intent.ID)
+			}
+			awaitFiring(t, timers, "the three posts settled once the listener takes sends", func() bool {
+				for _, intent := range intents {
+					if intentByID(t, rig.database, intent.ID).State == model.IntentPending {
+						return false
+					}
+				}
+				return true
+			})
+			rig.requireSentInOrder(t, session, intents)
+		})
+	}
+}
+
+// TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays: the outbox renews the claim of
+// every pending intent older than intentClaimRenewEvery, on its attempt and on the intent alike
+// (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
+// longer than that. A message to a session the listener has no record of, past the listener's
+// take-over window, is queued by the relay itself once it has taken its claim again
+// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
+// carries the intent's own claim, renewed or not, so the relay still queues the message rather
+// than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
+// Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
+// s-gone holds, whose send the stand-in holds, and the second to s-gone itself, of which the
+// stand-in's registry has no record. Each is its event's intent on the issue's chain to s-gone,
+// so the batch relays the second beside the first. Once the second has pinned s-gone on its
+// attempt (its prepare) and waits for its turn, both claims are aged past the renewal's age and
+// the outbox's renewal renews them. Released, the first is sent to s-gone, and the second is
+// queued for s-gone by Dispatch, once, under the key of the listener's send.
+func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) {
+	t.Parallel()
+	const session, role = "s-gone", "r-gone"
+	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
+	// names it r-gone's holder, live.
+	listener := newStandInListener(t, nil, map[string]string{role: session})
+	queued := api.NewAgentPublishRecorder()
+	rig := newRelayRig(t, listener, true, func(input *api.DepsInput) {
+		input.AgentPublisher = queued
+		// Past the window at its first try, a message to a session with no record is queued
+		// rather than tried again.
+		input.ListenerTakeoverWindow = time.Millisecond
+	})
+	intents := make([]model.DeliveryIntent, 2)
+	ids := make([]string, len(intents))
+	for index, target := range []string{"role:" + role, "session:" + session} {
+		message := createdID(t, fmt.Sprintf("the message %d to %s", index+1, target),
+			dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+				map[string]any{"body": fmt.Sprintf("s-gone, message %d.", index+1), "target": target, "delivery": "steer"}))
+		intents[index] = requireCommittedIntents(t, rig.database, message, 1)[0]
+		ids[index] = intents[index].ID
+	}
+	release := listener.hold(t, intents[0].DedupeID)
+	outbox, _ := rig.runRelay(t, nil)
+
+	waitFor(t, "the first message's send held at the listener", func() bool {
+		sends := listener.sendsUnder(intents[0].DedupeID)
+		return len(sends) == 1 && sends[0].answered == sendHeld
+	})
+	waitFor(t, "the second message's attempt pinned to s-gone by its prepare while the first send is held", func() bool {
+		return *messageAttempt(t, rig.database, intents[1].PostID, intents[1].Attempt).sessionID == session
+	})
+	// Both claims are aged past the renewal's age, as the claims of relays that waited that long
+	// would be, each attempt's with its intent's, and the outbox's own renewal renews them.
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		with aged as (
+			update delivery_intents set claimed_at = claimed_at - make_interval(secs => $2)
+			where id = any($1::uuid[]) and state = 'pending'
+			returning post_id, attempt, claimed_at
+		)
+		update message_deliveries d set claimed_at = aged.claimed_at
+		from aged
+		where d.message_id = aged.post_id and d.attempt = aged.attempt and d.state = 'pending'
+	`, ids, (intentClaimRenewEvery + time.Second).Seconds()); err != nil {
+		t.Fatalf("age the claims of both messages' intents: %v", err)
+	}
+	if err := outbox.renewPendingIntentClaims(t.Context(), outbox.instance); err != nil {
+		t.Fatalf("renew the pending intents' claims: %v", err)
+	}
+	var renewed int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select count(*) from delivery_intents i
+		join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+		where i.id = any($1::uuid[]) and i.state = 'pending'
+		  and d.claimed_at = i.claimed_at and i.claimed_at > now() - make_interval(secs => $2)
+	`, ids, intentClaimRenewEvery.Seconds()).Scan(&renewed); err != nil {
+		t.Fatalf("read the renewed claims: %v", err)
+	}
+	if renewed != len(intents) {
+		t.Fatalf("the renewal renewed %d of the %d pending intents' claims on both rows, want every one", renewed, len(intents))
+	}
+	if first := intentByID(t, rig.database, intents[0].ID); first.AttemptCount > 0 {
+		t.Fatalf("the first send was held past the listener's call window (%s) and its intent backed off (%+v) before the renewal",
+			dispatchenvoy.CallWindow, first)
+	}
+
+	release()
+	if settled := awaitIntentSettled(t, rig.database, intents[0].ID); settled.State != model.IntentSent {
+		t.Fatalf("message 1's intent settled as %+v, want sent to %s, r-gone's holder", settled, session)
+	}
+	if settled := awaitIntentSettled(t, rig.database, intents[1].ID); settled.State != model.IntentQueued {
+		t.Fatalf("message 2's intent settled as %+v, want queued for %s by Dispatch: its claim, renewed while it waited "+
+			"for its turn, is still its relay's", settled, session)
+	}
+	if published := queued.Published(); len(published) != 1 || published[0].Topic != contracts.LegacyAgentSubject(session) ||
+		published[0].DedupeKey != contracts.AgentSendDedupeKey(session, intents[1].DedupeID) {
+		t.Fatalf("Dispatch queued %+v, want message 2 once, on %s's subject under the key of the listener's send", published, session)
+	}
+	if got, want := sendsOnLane(listener.lanes.of(session)), []string{sendOf(intents[0].DedupeID)}; !slices.Equal(got, want) {
+		t.Fatalf("%s's subject holds the sends %v, want %v: message 1's, once", session, got, want)
+	}
+}

@@ -66,7 +66,6 @@ var (
 	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
 	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	messageTargetMovedRefusal = apicode.Refusal{Condition: apicode.MessageTargetMoved, Code: apicode.MessageTargetChanged}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
 	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
@@ -98,13 +97,12 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // messageWriteRefusals are the refusals of the message an issue's or a session's message list
 // takes (createStoredMessage), with more, the route's own, after them: its body, its target,
-// delivery and in_reply_to, a reply to a deleted message, a target that moved under its first
-// attempt, and a quote its in_reply_to_block does not hold or holds more than once
-// (replyQuoteRefusal, namedBlock.setQuote).
+// delivery and in_reply_to, a reply to a deleted message, and a quote its in_reply_to_block does
+// not hold or holds more than once (replyQuoteRefusal, namedBlock.setQuote).
 func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
-		bodyDecisionBlockRefusal, postDeletedRefusal, messageTargetMovedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
+		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
 	}, more...)
 }
 
@@ -816,6 +814,12 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // /api/v1/messages/{id}/deliveries/{attempt}/accept makes (acceptDeliveryAs), once the no-op rule
 // of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
 // the same session answers the attempt and writes nothing (putChangesNothing).
+//
+// The session that accepted an attempt is the session the attempt is for, since the accept takes
+// it from no other (attemptIsFor): the session the attempt names, or, while it names none, the
+// session the message's target names. The no-op rule reads it by that same rule, so a repeat in
+// the window between a write's commit and the relay's naming of the session it sent to is the
+// no-op it is once the relay has named it (dispatch://INFRA-7343).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
@@ -835,15 +839,18 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
+		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		present := body
 		present.State = "accepted"
-		accepter := setBy(actorIdentity(model.Actor{Kind: "session", ID: attempt.SessionID}))
+		accepter := setBy("")
+		if attemptIsFor(attempt.SessionID, messageTarget(message.Target), actor.ID) {
+			accepter = setBy(actorIdentity(actor))
+		}
 		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
-			message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
 			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}

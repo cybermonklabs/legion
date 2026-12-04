@@ -294,13 +294,18 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	}
 }
 
-// An edit changes who the record names, because the record's parties are in its text, and sends
-// nothing: comment_mentions is the delivery ledger, and an edit writes no row in it.
-func TestCommentEditChangesWhoItNamesAndSendsNothing(t *testing.T) {
+// An edit changes who the record names, because the record's parties are in its text, and the
+// target its new body adds is delivered: the edit writes that mention's comment_mentions row,
+// its attempt and its delivery intent, in the mode a create with no delivery member gets
+// (dispatch://INFRA-7343, plan v9, R1; comment_mentions is the delivery ledger, and the edit is
+// a delivery writer like the create). The edit's own request sends nothing, as no write of this
+// build does: the one send the listener is given is the relay's, of the intent the edit
+// committed.
+func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Edited mention", "before")
 
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -309,20 +314,30 @@ func TestCommentEditChangesWhoItNamesAndSendsNothing(t *testing.T) {
 	if len(sends()) != 0 {
 		t.Fatalf("sends before the edit = %#v, want none", sends())
 	}
-	edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+created.ID,
-		map[string]any{"body": "[planner](dispatch://agent/s1) please look."}, "alice")
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	read := decodeBody[mentionedCommentRead](t, edited)
-	if read.Body != "[planner](dispatch://agent/s1) please look." {
+	body := "[planner](dispatch://agent/s1) please look."
+	read := editMentionedComment(t, handler, created.ID, body)
+	if read.Body != body {
 		t.Fatalf("edited body = %q", read.Body)
 	}
-	if len(read.Mentions) != 0 || len(read.Deliveries) != 0 {
-		t.Fatalf("edited ledger = %#v / %#v, want neither", read.Mentions, read.Deliveries)
+	if len(read.Mentions) != 1 || read.Mentions[0].Target != "session:s1" ||
+		read.Mentions[0].Delivery != "steer" {
+		t.Fatalf("the edit's mentions = %#v, want one steer mention of session:s1", read.Mentions)
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends after the edit = %#v, want none", sends())
+	if len(read.Deliveries) != 1 || read.Deliveries[0].Target != "session:s1" ||
+		read.Deliveries[0].Attempt != 1 {
+		t.Fatalf("the edit's attempts = %#v, want attempt 1 of session:s1", read.Deliveries)
+	}
+	intents := intentsOf(t, database, created.ID)
+	if len(intents) != 1 || intents[0].Target != "session:s1" || intents[0].Attempt != 1 ||
+		intents[0].Reason != model.IntentReasonMention || intents[0].PostKind != model.IntentPostComment {
+		t.Fatalf("the edit's delivery intents = %#v, want one mention intent of session:s1, attempt 1", intents)
+	}
+	attempts := settledCommentDeliveries(t, database, created.ID)
+	if len(attempts) != 1 || attempts[0].Target != "session:s1" || attempts[0].State != "sent" {
+		t.Fatalf("the edited comment's attempts = %#v, want one sent attempt of session:s1", attempts)
+	}
+	if len(sends()) != 1 {
+		t.Fatalf("sends after the edit = %#v, want the relay's one send of the mention the edit added", sends())
 	}
 }
 

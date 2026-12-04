@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/messages/{id}/deliveries",
 	Auth:        authAny,
-	Description: "Retry delivering a targeted message.",
+	Description: "Retry delivering a targeted message; answers 201 with the attempt as the relay settled it within a second, or pending.",
 	Handler:     (*server).createDelivery,
 	Successor:   successorIs(http.MethodPost, "/messages/{id}/deliveries"),
 	WriteClass:  scopeProject,

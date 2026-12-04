@@ -14,9 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The attempt a mention's write commits is a committed pending row before anything is sent: the
+// relay reads it when it sends, and a Retry of an attempt still pending completes that attempt
+// rather than opening another. The state the stand-in reads mid-send is written on its own
+// goroutine, so it is kept under a lock the test reads it through: the send is the relay's, not
+// the request's (dispatch://INFRA-7343).
 func TestMentionDeliveryPersistsPendingBeforeSendAndRetryCompletesIt(t *testing.T) {
 	t.Parallel()
 	var database *store.Store
+	var duringSend sync.Mutex
 	pendingDuringSend := "not observed"
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,11 +52,13 @@ func TestMentionDeliveryPersistsPendingBeforeSendAndRetryCompletesIt(t *testing.
 			err := database.Pool.QueryRow(context.Background(), `
 				select state from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1
 			`, frame.Event.Payload.ID).Scan(&state)
+			duringSend.Lock()
 			if err != nil {
 				pendingDuringSend = err.Error()
 			} else {
 				pendingDuringSend = state
 			}
+			duringSend.Unlock()
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -64,8 +72,11 @@ func TestMentionDeliveryPersistsPendingBeforeSendAndRetryCompletesIt(t *testing.
 		"body": "This delivery must be durable before its send.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
-	if pendingDuringSend != "pending" {
-		t.Fatalf("delivery state during send = %q, want pending row committed before sending", pendingDuringSend)
+	duringSend.Lock()
+	observed := pendingDuringSend
+	duringSend.Unlock()
+	if observed != "pending" {
+		t.Fatalf("delivery state during send = %q, want pending row committed before sending", observed)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
@@ -73,14 +84,21 @@ func TestMentionDeliveryPersistsPendingBeforeSendAndRetryCompletesIt(t *testing.
 	`, comment.ID); err != nil {
 		t.Fatalf("restore pending delivery: %v", err)
 	}
+	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
+	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
+	strandIntentsForARetry(t, database, comment.ID)
 	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry pending mention: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.Attempt != 1 || attempt.State != "sent" {
-		t.Fatalf("retried pending attempt = %#v, want attempt 1 completed as sent", attempt)
+	wakeTheRelay(t, database)
+	// The Retry's own answer carries the attempt as the relay left it inside the request's wait,
+	// so the outcome is read off the settled row.
+	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 1 ||
+		attempts[0].Attempt != 1 || attempts[0].State != "sent" {
+		t.Fatalf("retried pending attempt = %#v, want attempt 1 completed as sent", attempts)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -215,8 +233,11 @@ func TestConcurrentMentionRetryResolvesNewAttemptUnderLock(t *testing.T) {
 
 // A sender that dies between committing its attempt and recording the outcome leaves the
 // attempt pending and claimed. While that claim could still belong to a live sender a retry
-// takes an attempt of its own; once it is plainly abandoned a retry resumes the original
-// attempt, under its original number, so the listener deduplicates a send that did land.
+// takes an attempt of its own, which goes under the original attempt's key, so the listener
+// deduplicates a send that did land. Once the first attempt is plainly abandoned a retry resumes
+// it, under its original number; the relay then settles it superseded with nothing sent, the
+// attempt beside it having delivered the comment under that very key already
+// (model.MentionAttemptDeliveredLaterSQL, dispatch://INFRA-7343).
 func TestAbandonedMentionAttemptIsResumedUnderItsOriginalIdempotencyKey(t *testing.T) {
 	t.Parallel()
 	keys := []string{}
@@ -266,8 +287,15 @@ func TestAbandonedMentionAttemptIsResumedUnderItsOriginalIdempotencyKey(t *testi
 	if held.Code != http.StatusCreated {
 		t.Fatalf("retry beside a held attempt: status=%d body=%s", held.Code, held.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, held); attempt.Attempt != 2 || attempt.State != "sent" {
-		t.Fatalf("retry beside a held attempt = %#v, want its own attempt 2", attempt)
+	// The Retry commits the attempt's delivery intent and sends nothing itself, so what the send
+	// came to is read off the settled row: its answer carries the attempt pending where the relay
+	// had not settled it within the request's second (spec R5, dispatch://INFRA-7343).
+	beside := waitForCommentDeliveries(t, database, comment.ID, "the retry's own attempt settled",
+		func(attempts []model.CommentDelivery) bool {
+			return len(attempts) == 2 && attempts[1].State != "pending"
+		})
+	if beside[1].Attempt != 2 || beside[1].State != "sent" {
+		t.Fatalf("retry beside a held attempt = %#v, want its own attempt 2", beside[1])
 	}
 	// The key carries no attempt number: it is the mention's target and the mode the comment
 	// recorded on the mention, so a retry beside a live claim opens its own attempt ROW (nobody
@@ -286,18 +314,29 @@ func TestAbandonedMentionAttemptIsResumedUnderItsOriginalIdempotencyKey(t *testi
 		t.Fatalf("abandon attempt 1: %v", err)
 	}
 	keys = nil
+	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
+	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
+	strandIntentsForARetry(t, database, comment.ID)
 	resumed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if resumed.Code != http.StatusCreated {
 		t.Fatalf("resume the abandoned attempt: status=%d body=%s", resumed.Code, resumed.Body.String())
 	}
-	attempt := decodeBody[commentDeliveryRead](t, resumed)
-	if attempt.Attempt != 1 || attempt.State != "sent" || attempt.Error != nil {
-		t.Fatalf("resumed attempt = %#v, want the original attempt 1 completed", attempt)
+	wakeTheRelay(t, database)
+	settled := waitForCommentDeliveries(t, database, comment.ID, "the resumed attempt settled",
+		func(attempts []model.CommentDelivery) bool {
+			return len(attempts) == 2 && attempts[0].State != "pending"
+		})
+	// The resumed attempt is the one the Retry took over, and the relay settles it superseded
+	// with nothing sent: the attempt beside it delivered the comment under the very key this one
+	// would have gone under, so the recipient keeps its one copy.
+	if attempt := settled[0]; attempt.Attempt != 1 || attempt.State != "failed" ||
+		attempt.Error == nil || *attempt.Error != mentionSupersededError {
+		t.Fatalf("resumed attempt = %#v, want it settled superseded by the attempt that delivered the comment", attempt)
 	}
-	if len(keys) != 1 || keys[0] != original {
-		t.Fatalf("resumed send keys = %#v, want the original key %q so the listener deduplicates it", keys, original)
+	if len(keys) != 0 {
+		t.Fatalf("resumed send keys = %#v, want none: the comment was delivered under %q already", keys, original)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -358,6 +397,9 @@ func TestStrandedMentionAttemptIsResolvedRatherThanFailedUnsent(t *testing.T) {
 		t.Fatalf("strand attempt 1: %v", err)
 	}
 	keys = nil
+	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
+	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
+	strandIntentsForARetry(t, database, comment.ID)
 
 	resumed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -365,8 +407,11 @@ func TestStrandedMentionAttemptIsResolvedRatherThanFailedUnsent(t *testing.T) {
 	if resumed.Code != http.StatusCreated {
 		t.Fatalf("resume the stranded attempt: status=%d body=%s", resumed.Code, resumed.Body.String())
 	}
-	attempt := decodeBody[commentDeliveryRead](t, resumed)
-	if attempt.Attempt != 1 || attempt.State != "sent" || attempt.Error != nil ||
+	wakeTheRelay(t, database)
+	// The relay resolves the stranded attempt and sends it; the Retry's answer carries it pending
+	// where the relay had not settled it within the request's second (spec R5).
+	settled := settledCommentDeliveries(t, database, comment.ID)
+	if attempt := settled[0]; attempt.Attempt != 1 || attempt.State != "sent" || attempt.Error != nil ||
 		attempt.SessionID == nil || *attempt.SessionID != "s1" {
 		t.Fatalf("resumed stranded attempt = %#v, want attempt 1 sent to the live session s1", attempt)
 	}

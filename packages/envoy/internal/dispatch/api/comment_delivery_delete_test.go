@@ -3,13 +3,33 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"sync"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// framesOf is what the listener took of the comment whose body is body: how many sends of it
+// reached session, the distinct idempotency keys those sends went under, and how many of them
+// session was actually handed - a send answered as a repeat of a key the recipient's host
+// already holds hands it nothing (dropRepeats).
+func framesOf(listener *mentionListener, session, body string) (sends int, keys []string, handedOver int) {
+	for _, send := range listener.sent() {
+		if !send.is(session, body) {
+			continue
+		}
+		sends++
+		if !slices.Contains(keys, send.key) {
+			keys = append(keys, send.key)
+		}
+		if !send.duplicate {
+			handedOver++
+		}
+	}
+	return sends, keys, handedOver
+}
 
 // endedByThePostsDelete is the words a delete settles a pending send of its post with
 // (deletedPostDeliveryError), spelled out here so a change to them is a change this file sees.
@@ -100,37 +120,6 @@ func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	if sends := mention.framesSent(); sends != 1 {
 		t.Fatalf("the listener took %d frames of the comment, want its first attempt's alone: the Retry sent on a "+
 			"claim the delete had settled", sends)
-	}
-}
-
-// The settle beats the sender after the record too. The record of the sender's resolution finds
-// the claim its own, and the sender then reads, with nothing held, whether s1 must take an earlier
-// event of the comment's owner first (mentionCopyHolder); the comment's delete commits while it
-// reads and settles the attempt, moving its claim. The claim is checked again after that read, in
-// a statement scoped to it, so the sender sends nothing: the listener takes no frame of the Retry,
-// and the attempt reads as the delete left it. A sender whose last word on its claim was the
-// record put the withdrawn text on the wire after the delete had committed.
-func TestAMentionSendWhoseClaimADeleteSettledDuringItsCopyRuleSendsNothing(t *testing.T) {
-	t.Parallel()
-	mention := newMentionRetryBehindADelete(t, "A delete inside a send's copy rule")
-	// The Retry's send waits once its copy rule has answered, between the record of its
-	// resolution on the claim and the re-check of that claim; the delete is written while it does.
-	inCopyRule, release := make(chan struct{}), make(chan struct{})
-	reached, letSend := sync.OnceFunc(func() { close(inCopyRule) }), sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letSend)
-	mention.served.afterMentionCopyRule = func() {
-		reached()
-		<-release
-	}
-	retried := mention.retry(t)
-	testwait.Receive(t, "the Retry's send reaching the end of its copy rule", inCopyRule)
-	deleteThreadComment(t, mention.handler, mention.comment.ID, "alice")
-	letSend()
-
-	endedByTheDelete(t, <-retried)
-	if sends := mention.framesSent(); sends != 1 {
-		t.Fatalf("the listener took %d frames of the comment, want its first attempt's alone: the Retry sent on a "+
-			"claim the delete settled while its copy rule was read", sends)
 	}
 }
 

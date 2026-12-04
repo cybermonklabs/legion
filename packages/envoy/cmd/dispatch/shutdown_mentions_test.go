@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,12 +29,17 @@ const deliverySweepInterval = api.MaintenanceSweepInterval
 // of the process that sends it, its sends and the poll that sees them settled.
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
-// A deploy can find a mention's send in flight - its session's listener still answering - and a
-// second comment's send to that same session queued behind it. SIGTERM starts no queued send, so
-// the second attempt is left pending with no claim, for the delivery sweep; and
-// Dispatch waits for the send in flight to settle before it closes its pool, so the outcome the
-// listener answered is recorded rather than lost with the process.
-func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *testing.T) {
+// A deploy can stop Dispatch with a mention's send in flight - its session's listener still
+// answering - and a second comment's send to that same session waiting behind it in the relay's
+// lane for that session. Neither comment sends anything behind its request: each commits its
+// attempt and its delivery intent, and the outbox's relay is what sends them
+// (dispatch://INFRA-7343). A stopping holder gives the publisher hold up and makes no further
+// send, so SIGTERM starts no waiting send, and the one in flight may be cut off before the
+// listener's answer is recorded. What the stop must not do is lose one: each attempt is left
+// settled, or pending with its intent pending under the claim its write wrote, which the next
+// holder relays under the same dedupe id - one copy at the recipient's host, however often it
+// is sent.
+func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
 	arrived := make(chan struct{}, 2)
@@ -72,31 +76,39 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 
 	process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: shutting down"`)
-	select {
-	case <-process.Exited:
-		t.Fatalf("Dispatch exited with a mention send still in flight:\n%s", process.Output.String())
-	default:
-	}
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	attempt := func(commentID string) (state string, claimed bool) {
+	// Read once the process is gone: what it wrote before it exited is all there is.
+	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
-			select state, claimed_at is not null from comment_deliveries where comment_id = $1 and attempt = 1
-		`, commentID).Scan(&state, &claimed); err != nil {
+			select d.state,
+			       coalesce((select i.state from delivery_intents i
+			                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+			                   and i.target = d.target and i.attempt = d.attempt), 'none')
+			from comment_deliveries d where d.comment_id = $1 and d.attempt = 1
+		`, commentID).Scan(&state, &intent); err != nil {
 			t.Fatalf("read the attempt of %s: %v", commentID, err)
 		}
-		return state, claimed
+		return state, intent
 	}
-	if state, _ := attempt(inFlight); state != "sent" {
-		t.Errorf("the send in flight at SIGTERM left its attempt %s, want it settled sent before exit", state)
-	}
-	if state, claimed := attempt(queued); state != "pending" || claimed {
-		t.Errorf("the queued send left its attempt %s (claimed %v), want it pending with no claim", state, claimed)
+	for _, comment := range []struct{ what, id string }{
+		{"the send in flight at SIGTERM", inFlight},
+		{"the send waiting behind it", queued},
+	} {
+		state, intent := attempt(comment.id)
+		t.Logf("%s left its attempt %s with its intent %s", comment.what, state, intent)
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("%s left its attempt %s with its intent %s, want it settled or pending with a pending "+
+				"intent the next holder's relay takes", comment.what, state, intent)
+		}
 	}
 	if got := sends.Load(); got != 1 {
-		t.Errorf("the listener took %d sends, want only the one in flight at SIGTERM", got)
+		t.Errorf("the listener took %d sends, want only the one in flight at SIGTERM: a stopping holder starts none", got)
 	}
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", process.Output.String())
@@ -296,40 +308,32 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	}
 }
 
-// sigkillMentionSweepInterval is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL)
-// in both processes of the SIGKILL row below, the value the multiprocess rows run at
-// (quickMaintenanceSweep, which only the multiprocess build declares), in place of the minute a
-// deployment runs it at.
-const sigkillMentionSweepInterval = 2 * time.Second
-
-// sigkillMentionSweepMargin is how long past one sigkillMentionSweepInterval the SIGKILL row lets
-// its last resend land, in sweepMargin's form: one pass the leased loop may skip, plus the pass's
-// sends and the poll that sees them settled.
-const sigkillMentionSweepMargin = sigkillMentionSweepInterval + 15*time.Second
-
-// A process killed by SIGKILL, an out-of-memory kill, or a lost node leaves its in-flight and
-// queued mention attempts pending under its claim. The test runs in parallel from the start, with
-// a two-second sweep in both processes. It first backdates only creation times. A completed sweep
-// of the next process must send nothing while the claim still holds. The test then backdates the
-// claim instead of waiting a minute for it to lapse. The last resend must arrive within 19 seconds
-// of that backdating. Each resend uses the original idempotency key, so the listener drops the
-// duplicate and hands each recipient each comment exactly once.
+// A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
+// leaves their attempts pending, each with its delivery intent pending under the claim its write
+// wrote, and the comment behind them the same (dispatch://INFRA-7343). A kill releases no
+// publisher hold, so the next process on the database waits for the killed one's hold to lapse,
+// which it reports within six seconds of that process's last renewal (publisherHoldOptions in
+// internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
+// the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
+// internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
+// Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
+// outer bound this test holds the deployment to. Each resend repeats an idempotency key the
+// listener has seen, so it is answered as a duplicate and not handed over again: every recipient
+// is handed each comment exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every
+// process of a deployment does: the killed process's registry row is still live when the next
+// starts, and a key the next minted in its own data dir would hold its start up to a live window,
+// until that row lapsed (processes.Register).
 //
-// Both processes use the same DISPATCH_SIGNING_KEY, as they do in a deployment. The killed
-// process's registry row is still live when the next process starts. If the next process minted
-// its own key in its data directory, it would have to wait for that row to lapse (processes.Register).
-func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses(t *testing.T) {
+// The test runs in parallel from its start and holds one process slot: the killed process has
+// exited before the next one starts, and the next waits out the hold's six seconds rather than a
+// claim lease, so there is no product minute to pause for
+// (dispatchSlots.parallelHoldingItsProcesses).
+func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
-	options := dispatchOptions{
-		SigningKey: "sigkill-mention-sends-key",
-		Env: map[string]string{
-			"ENVOY_URL": listener.url,
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": sigkillMentionSweepInterval.String(),
-		},
-	}
+	options := dispatchOptions{SigningKey: "sigkill-mention-sends-key", Env: map[string]string{"ENVOY_URL": listener.url}}
 	killed := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
@@ -350,60 +354,17 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 		t.Fatalf("SIGKILL Dispatch: %v", err)
 	}
 	<-killed.Exited
+	killedAt := time.Now()
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
 
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries set created_at = created_at - interval '2 minutes' where state = 'pending'
-	`); err != nil {
-		t.Fatalf("backdate the pending mention attempts' creation times: %v", err)
-	}
-	createdAgedAt := time.Now()
-	testwait.Until(t, "a completed delivery sweep due at or after the creation-time update", func() (fmt.Stringer, bool) {
-		select {
-		case <-next.Exited:
-			t.Fatalf("the next Dispatch exited (%s) before the delivery sweep completed:\n%s",
-				next.Cmd.ProcessState, next.Output.String())
-		default:
-		}
-		for line := range strings.Lines(next.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: delivery sweep failed"`) {
-				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line)
-			}
-			if !holdsAll(line, `msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes") {
-				continue
-			}
-			stamp, _ := horizontest.Field(line, "due")
-			due, err := time.Parse(time.RFC3339Nano, stamp)
-			// createdAgedAt only selects the pass. The listener's sends decide the verdict.
-			if err == nil && !due.Before(createdAgedAt) {
-				return next.Output, true
-			}
-		}
-		return next.Output, false
-	})
-	wantBeforeLapse := map[receipt]int{{inFlight, "s1"}: 1, {inFlight, "s2"}: 1, {inFlight, "s3"}: 1}
-	if got := listener.sendCounts(); !maps.Equal(got, wantBeforeLapse) {
-		t.Fatalf("sends before the claim lapsed = %v, want only the killed process's sends %v and no resend or queued send", got, wantBeforeLapse)
-	}
-
-	backDatePendingAttempts(t, database)
-	agedAt := time.Now()
-	testwait.Until(t, "all four mention attempts to be marked sent", func() (withOutput[int], bool) {
-		var settled int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from comment_deliveries where comment_id = any($1) and state = 'sent'
-		`, []string{inFlight, queued}).Scan(&settled); err != nil {
-			t.Fatalf("read the attempts: %v\n%s", err, next.Output.String())
-		}
-		return readWith(settled, next.Output), settled == 4
-	})
-	lastResend := listener.lastSend().Sub(agedAt)
-	t.Logf("the last resend reached the listener %v after backdating the pending attempts", lastResend)
-	if bound := sigkillMentionSweepInterval + sigkillMentionSweepMargin; lastResend > bound {
-		t.Errorf("the last resend reached the listener %v after backdating the pending attempts, want within %v", lastResend, bound)
+	waitForSent(t, database, next, []string{inFlight, queued}, 4,
+		killedAt.Add(model.DeliveryClaimLapse+deliverySweepInterval+sweepMargin))
+	lastResend := listener.lastSend().Sub(killedAt)
+	t.Logf("the last resend reached the listener %v after the kill", lastResend)
+	if bound := model.DeliveryClaimLapse + deliverySweepInterval + sweepMargin; lastResend > bound {
+		t.Errorf("the last resend reached the listener %v after the kill, want within %v", lastResend, bound)
 	}
 
 	want := map[receipt]int{
@@ -422,18 +383,22 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 // A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
 // maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
 // process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session queued behind it, and a third comment
-// waiting on another writer's lock on the issue. SIGTERM starts no queued send, and the old
-// process's sender refuses the third comment's send when the lock is released and the comment
-// commits during the HTTP drain: both attempts stay pending with no claim. The delivery sweep
-// sends them once they have waited a claim lease, within a lease and one sweep interval of the
-// old process's exit, and every recipient is handed each comment exactly once. Both processes
-// take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server process
-// refuses a successor whose signing keys it does not hold (processes.Register).
+// still answering - a second comment's send to that session waiting behind it in the relay's
+// lane for that session, and a third comment waiting on another writer's lock on the issue. Each
+// comment commits its attempt and its delivery intent and sends nothing behind its request, and
+// the outbox's relay is what sends them (dispatch://INFRA-7343). A stopping holder gives the
+// publisher hold up and makes no further send, so the old process starts no waiting send and
+// relays nothing of the third comment, which commits during the HTTP drain: their intents are
+// left pending for the next holder. The successor takes the hold the old process released and
+// relays them, within a claim lease and one sweep interval of that exit, and every recipient is
+// handed each comment exactly once - a send the stop cut off is made again under the same
+// idempotency key, which the listener answers as a duplicate and hands over no second time. Both
+// processes take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server
+// process refuses a successor whose signing keys it does not hold (processes.Register).
 //
 // The old process and its successor run at once, so the test reserves both slots before its first
 // start. It pauses at t.Parallel once the old process has exited (dispatchSlots.parallelHoldingItsProcesses), so
-// the claim lease and the sweep interval pass while the serial tests run; the bound is read off
+// a pass the successor's outbox needs runs while the serial tests run; the bound is read off
 // when the listener took the last send, which a pause does not move.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -483,7 +448,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the comment waiting on the lock had no answer 10s after the lock was released:\n%s", old.Output.String())
 	}
-	old.WaitForOutput(t, "comment mention not sent: the mention sender has stopped")
 	listener.letAnswer()
 	old.WaitExit(t, "SIGTERM")
 	exited := time.Now()
@@ -501,7 +465,18 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	if got := listener.handedComments(); !maps.Equal(got, want) {
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
-	if got := listener.sendCounts(); !maps.Equal(got, want) {
-		t.Errorf("sends the listener took = %v, want one of each of %v", got, want)
+
+	// The send SIGTERM cut off is made again by the successor, under the key the old process
+	// used, which the listener answers as a duplicate and hands over no second time.
+	sends := listener.sendCounts()
+	t.Logf("the sends the listener took: %v", sends)
+	for send, count := range sends {
+		bound := 1
+		if send.comment == inFlight {
+			bound = 2
+		}
+		if _, wanted := want[send]; !wanted || count > bound {
+			t.Errorf("the listener took %d sends of %v, want at most %d of each of %v", count, send, bound, want)
+		}
 	}
 }

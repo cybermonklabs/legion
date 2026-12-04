@@ -58,12 +58,10 @@ import (
 // being replaced refuses connections, answers 503, or does not hold the session yet for a few
 // seconds, and a send that met one of those waits it out under the attempt and the idempotency key
 // it already holds, renewing its claim before each try, rather than settling the attempt failed. A
-// comment's mention resolution that decides which sessions the comment's other routes skip waits
-// one out too, before the comment's transaction opens and with nothing held
-// (resolveThroughTakeover), and the sender of that mention carries on in the same window rather
-// than opening a second one, unless it waits on a held lane first (mentionSend.takeover). That
-// attempt keeps the resolution those routes were decided on, for whichever sender finishes it
-// (deliverResolvedCommentMention).
+// comment's creation resolves nothing and starts no window: it commits its mentions' delivery
+// intents, which the outbox relays (dispatch://INFRA-7343). An attempt 1 whose comment's other
+// routes an earlier release decided on its mention's resolution keeps that resolution, for
+// whichever sender finishes it (deliverResolvedCommentMention).
 
 // errStaleResolution is how a locked write reports that a row the resolution it was handed
 // depended on had changed by the time it held the lock. That resolution is the pre-transaction
@@ -285,10 +283,8 @@ func retryableDeliveryFailure(failure string) bool {
 }
 
 // takeoverRetry paces one sender's tries at a listener that is being replaced, from the moment of
-// its first try. A comment mention's first try is its resolution before the comment's transaction
-// (resolveThroughTakeover), so its window spans that resolution and the sender's tries after the
-// commit together, unless the send waits on a held lane first, which starts a window of its own at
-// its delivery (mentionSend.takeover).
+// its first try. A comment mention's send that waits on a held lane first starts a window of its
+// own at its delivery (mentionSend.takeover).
 type takeoverRetry struct {
 	// clock is the server's: the moment the first try was made, the span since it and the wait
 	// between two tries are all read from it, so a test that drives a fake decides when the
@@ -318,65 +314,20 @@ func (s *server) newTakeoverRetry() takeoverRetry {
 // sender settles with - in its caller's variables. renew prepares the next try of an attempt - it
 // resolves again what the attempt names and renews the claim - and reports whether this sender
 // still holds the attempt; a sender that no longer does makes no further try and settles with the
-// last one, and an error from renew ends the tries with that error, which retry returns. renew is
-// nil for tries that hold no attempt (resolveThroughTakeover).
+// last one, and an error from renew ends the tries with that error, which retry returns.
 func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func() (bool, error)) error {
 	failure := try()
 	for r.again(ctx, failure) {
-		if renew != nil {
-			held, err := renew()
-			if err != nil {
-				return err
-			}
-			if !held {
-				break
-			}
+		held, err := renew()
+		if err != nil {
+			return err
+		}
+		if !held {
+			break
 		}
 		failure = try()
 	}
 	return nil
-}
-
-// resolveThroughTakeover resolves one target as resolveMentionTarget does, with nothing held,
-// and, when wait is set, waits out a listener take-over the way a sender does: a resolution whose
-// outcome is a take-over's (retryableDeliveryFailure) is taken again after takeoverRetry's backoff
-// until the listener answers otherwise or the window closes. A comment resolves this way the
-// mentions and the route its transaction decides suppress_route and the payload's mentions from,
-// which the outbox's session routes skip, so those are decided on what the listener answered
-// rather than on its silence.
-//
-// It returns the pacing with the resolution, and the mention's sender after the commit carries on
-// in it (deliverResolvedCommentMention) rather than opening a window of its own: a resolution that
-// already waited the window out settles with its outcome on that sender's first try, so a comment's
-// request waits about one window for a take-over, however long it spent resolving. A send that
-// waits on a held lane starts a window of its own at its delivery, as that wait has no bound
-// (mentionSend.takeover).
-func (s *server) resolveThroughTakeover(
-	ctx context.Context, target, delivery string, wait bool,
-) (ResolvedMention, takeoverRetry) {
-	takeover := s.newTakeoverRetry()
-	var resolved ResolvedMention
-	resolve := func() string {
-		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
-		return resolved.ResolveError
-	}
-	if !wait {
-		resolve()
-		return resolved, takeover
-	}
-	// A try that holds nothing has nothing to renew, so retry answers no error.
-	_ = takeover.retry(ctx, resolve, nil)
-	return resolved, takeover
-}
-
-// commentLookupBound is the bound on one try of a comment's listener lookup of target, read as
-// that try starts: mentionLookupTimeout on every server the deployment builds, which sets no
-// mentionLookupBound, and whatever a test set for that target otherwise.
-func (s *server) commentLookupBound(target string) time.Duration {
-	if s.mentionLookupBound != nil {
-		return s.mentionLookupBound(target)
-	}
-	return mentionLookupTimeout
 }
 
 // again reports whether the sender tries once more after a try that recorded failure, having

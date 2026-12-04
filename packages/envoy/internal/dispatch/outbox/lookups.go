@@ -42,6 +42,9 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
+	// intentsOfEvent answers the delivery_intents rows whose event_id is eventID, loaded once
+	// per batch (loadEventIntents).
+	intentsOfEvent(eventID int64) []eventIntent
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -52,6 +55,7 @@ type lookup interface {
 // (lookups.editOnly).
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
+	events                                                                               map[int64]struct{}
 }
 
 func newWanted() *wanted {
@@ -60,6 +64,7 @@ func newWanted() *wanted {
 		messages: map[string]struct{}{}, documents: map[string]struct{}{},
 		threads: map[string]struct{}{}, issues: map[string]struct{}{}, mentions: map[string]struct{}{},
 		editMentions: map[string]struct{}{}, leaves: map[string]struct{}{},
+		events: map[int64]struct{}{},
 	}
 }
 
@@ -108,6 +113,11 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) intentsOfEvent(eventID int64) []eventIntent {
+	w.events[eventID] = struct{}{}
+	return nil
+}
+
 // unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
 // sessions an issue's primary document credits, the sessions a document credits - that an event's
 // destinations needed and whose read of its id failed (loadRecipients). The event's list ends
@@ -127,14 +137,15 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks      map[string][]string
-	roots     map[string]json.RawMessage
-	messages  map[string]json.RawMessage
-	documents map[string][]string
-	threads   map[string][]threadRecipient
-	primaries map[string][]string
-	mentions  map[string]mentionDeliveries
-	leaves    map[string][]string
+	asks         map[string][]string
+	roots        map[string]json.RawMessage
+	messages     map[string]json.RawMessage
+	documents    map[string][]string
+	threads      map[string][]threadRecipient
+	primaries    map[string][]string
+	mentions     map[string]mentionDeliveries
+	leaves       map[string][]string
+	eventIntents map[int64][]eventIntent
 	// editOnly names each comment only an edit asked for (wanted.editMentions): its reading is
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
@@ -220,6 +231,10 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 	return l.leaves[id], nil
 }
 
+func (l *lookups) intentsOfEvent(eventID int64) []eventIntent {
+	return l.eventIntents[eventID]
+}
+
 // readings is what the batch read of each comment's mentions, in no order: what the holders of
 // the roles their unpinned attempts target are resolved for (resolveUnpinnedRoleMentions). The
 // reading of a comment only an edit asked for is left out (editOnly): the edit asks which of its
@@ -250,11 +265,12 @@ type queryer interface {
 }
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
+// at most ten reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
 // copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
-// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors) and the leaves of
-// the batch's threads (loadThreadLeaves). Each read is
+// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
+// the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
+// (loadEventIntents, dispatch://INFRA-7343). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form
 // (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
@@ -266,7 +282,8 @@ type queryer interface {
 // holds, and the reading of a comment only an edit asked for is left out of the batch's readings
 // (editOnlyIDs, lookups.readings).
 //
-// A read of ask followers, thread root authors, message authors or mention deliveries that fails
+// A read of ask followers, thread root authors, message authors, mention deliveries or the
+// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
 // is run again
@@ -285,7 +302,8 @@ func loadLookups(ctx context.Context, db queryer, want *wanted) (*lookups, error
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		mentions: map[string]mentionDeliveries{}, leaves: map[string][]string{},
-		failed: map[string]error{},
+		eventIntents: map[int64][]eventIntent{},
+		failed:       map[string]error{},
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
 	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
@@ -313,6 +331,9 @@ func loadLookups(ctx context.Context, db queryer, want *wanted) (*lookups, error
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 

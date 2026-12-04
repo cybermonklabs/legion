@@ -36,8 +36,7 @@ const (
 
 // mentionSenderLockSites is every function of the package that takes the mention sender's lock,
 // by whose goroutine calls it. The claim model reads a lock's caller off the stack by its
-// function's name (cmCaller) and parkGate reads park's the same way (lockCaller, parkLockSite),
-// so this list must name those functions as their frames name them:
+// function's name (cmCaller), so this list must name those functions as their frames name them:
 // TestTheLockSiteListNamesTheSendersLocks holds it to the package's source in every run of this
 // package, where the model itself runs only in its own job (envoy-go-claim-model).
 var mentionSenderLockSites = map[string]lockSite{
@@ -48,7 +47,7 @@ var mentionSenderLockSites = map[string]lockSite{
 	"heldSamples": lockSiteOutsideTheModel,
 }
 
-// parkLockSite is the function whose Lock parkGate holds at its gate: park, a lane's.
+// parkLockSite is the lane's own lock the sender takes as it parks a send: park, a lane's.
 const parkLockSite = "park"
 
 // The claim model's list of the sender's lock sites (mentionSenderLockSites) names exactly the
@@ -83,7 +82,7 @@ func TestTheLockSiteListNamesTheSendersLocks(t *testing.T) {
 			strings.Join(problems, "\n"))
 	}
 	if mentionSenderLockSites[parkLockSite] != lockSiteLane {
-		t.Fatalf("parkGate holds the Lock of %q, which the list does not name as a lane goroutine's", parkLockSite)
+		t.Fatalf("a lane parks its send under the Lock of %q, which the list does not name as a lane goroutine's", parkLockSite)
 	}
 
 	// Control: the same source with claimKnown renamed claimKnownRenamed, as a rename leaves it.

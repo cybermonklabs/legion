@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,6 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// errDatabaseUnreachable is a statement's answer while the database cannot be reached: it failed
+// before it committed anything.
+var errDatabaseUnreachable = errors.New("the database cannot be reached")
+
+// errLostAfterCommit is a statement's answer when the connection dropped after it committed: the
+// sender does not know what the row carries, so it reads the row before it acts on the send.
+var errLostAfterCommit = errors.New("the connection dropped after the statement committed")
 
 // Every send that waits on a held lane past the warn threshold is reported, once: the one that
 // waited for an earlier event of its issue and each send of that issue to the same recipient

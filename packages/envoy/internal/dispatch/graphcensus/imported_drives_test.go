@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -172,8 +173,24 @@ func newWritersRig(t *testing.T) *writersRig {
 	// t.Context, the server's lifetime, ends before the cleanups run, so Wait returns once the
 	// deliveries and handlers it started have ended, before the database closes under them; the
 	// held send is let go first, so none of them waits on the test.
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
-	t.Cleanup(rig.release)
+	background := api.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	relayStopped := make(chan struct{})
+	go func() {
+		defer close(relayStopped)
+		outbox.New(outbox.Deps{
+			Store:   rig.database,
+			Broker:  broker,
+			Listen:  rig.database.Pool.Listener,
+			Intents: outbox.IntentRelayFunc(background.RelayIntent),
+		}).Run(relayCtx)
+	}()
+	t.Cleanup(func() {
+		rig.release()
+		stopRelay()
+		<-relayStopped
+	})
 	rig.handler = mux
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
 	return rig
@@ -351,9 +368,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
 	}, {
-		Name: "api/comment_delivery.go#completeCommentDelivery", Database: r.database,
-		Sites: []string{"api/comment_delivery.go#completeCommentDelivery", "graphstore/people.go#QueueReached",
-			"graphstore/people.go#QueueSessionRecorded"},
+		Name: "api/relay_intent.go#settleRelayIntent (comment mention)", Database: r.database,
+		Sites: []string{"api/comment_delivery.go#completeCommentDelivery", "api/relay_intent.go#settleRelayIntent",
+			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
 			r.settledAttempts(t, "comment", r.mentioned, model.DeliveryStateSent)
@@ -393,9 +410,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A message the request stores on the issue, targeted at a session the listener takes the
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// settle of its attempt records.
-		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#createStoredMessage",
-			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+		Name: "api/relay_intent.go#settleRelayIntent (message)", Database: r.database,
+		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/relay_intent.go#settleRelayIntent",
+			"api/messages.go#createStoredMessage", "graphstore/people.go#QueueReached",
+			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",

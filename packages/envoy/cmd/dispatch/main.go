@@ -329,6 +329,11 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// DeliveryCommit is what every write that makes a delivery does inside its transaction,
+	// after its write batch and before its commit: "hold", which logs one line and blocks until
+	// the request ends, "rollback", which fails there, and "" for the commit every deployment
+	// makes. Only DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks, sets it.
+	DeliveryCommit string
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
@@ -1130,6 +1135,30 @@ func main() {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
+	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
+	// one connection per process can answer for that, so the woken loops' wakes and the document
+	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
+	// still hold listener connections of their own (store.Pool.Listener).
+	//
+	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
+	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
+	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
+	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
+	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	//
+	// It is built here, above the app context, because the server hears the relay's settle
+	// notices on it (api.Deps.Notices, through appContextOptions): a message create's and a
+	// Retry's wait for the relay's outcome answers within the second spec R5 asks
+	// (dispatch://INFRA-7343). The API registers its handler as routes.New builds the server, so
+	// the hub is run after that line and not here - a hub takes no registration once it runs.
+	listenerHub := &pglisten.Hub{
+		Owner: "dispatch",
+		Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		},
+	}
+	built.Notices = listenerHub
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
@@ -1146,17 +1175,26 @@ func main() {
 	// parent status fix, before which nothing writes.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	// The outbox runs both with NATS (full publisher + delivery intent relay) and without NATS
+	// (relay-only loop under the same dispatch-outbox hold, publishing no events). When NATS is
+	// disabled, outboxPublisher passed to /healthz stays nil so outbox_publisher still reports
+	// false. outboxStopped closes once Run returns so shutdown waits for it before closing the pool.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, below), so it reads the writer from here once that has
-	// happened, and a post before it fails and is tried again on the post's own back-off.
+	// The API server's writer of an issue message (outbox.Deps.PostIssueMessage) and its delivery
+	// intent relay (outbox.Deps.Intents). The outbox starts before the API server is registered
+	// (routes.New, below), so both read from atomic pointers once that has happened.
 	var postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	var relayIntent atomic.Pointer[func(context.Context, model.DeliveryIntent, func(context.Context, pgx.Tx) error) (model.IntentOutcome, error)]
+	intentRelay := outbox.IntentRelayFunc(func(
+		ctx context.Context, intent model.DeliveryIntent, fence func(context.Context, pgx.Tx) error,
+	) (model.IntentOutcome, error) {
+		relay := relayIntent.Load()
+		if relay == nil {
+			return model.IntentOutcome{}, errors.New("the API server is not registered yet")
+		}
+		return (*relay)(ctx, intent, fence)
+	})
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -1168,12 +1206,21 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// The delivery relay's own pool, opened with every one of its connections at once and before
+	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
+	// the requests, and a burst of messages to one session is relayed only once the connections
+	// those requests are growing the pool by have been built (store.relayPoolSize).
+	if err := database.Pool.OpenRelay(); err != nil {
+		slog.Error("dispatch: open the delivery relay's pool", "error", err)
+		os.Exit(1)
+	}
+	outboxPool, err := database.Pool.Outbox()
+	if err != nil {
+		slog.Error("dispatch: open the events outbox's pool", "error", err)
+		os.Exit(1)
+	}
+	var runningOutbox *outbox.Outbox
 	if natsClient != nil {
-		outboxPool, err := database.Pool.Outbox()
-		if err != nil {
-			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
-		}
 		// One reader of the role and session buckets serves both: a role route's holder is read
 		// straight from the buckets on the bus client's connection, with no watcher, and judged
 		// by the windows this deployment gave its listeners (roleHolderWindows).
@@ -1186,6 +1233,12 @@ func main() {
 			RoleClaims: holders,
 			Sessions:   holders,
 			KeptLanes:  natsClient,
+			Intents:    intentRelay,
+			// The intent pass and its claim renewal run on the relay's own pool, where the
+			// relay writes (store.OnRelayPool): the outbox's own holds two connections, the
+			// publisher hold's renewal and the scan's one statement at a time
+			// (store.outboxPoolSize).
+			IntentStore: database,
 			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 				post := postSystemMessage.Load()
 				if post == nil {
@@ -1197,30 +1250,22 @@ func main() {
 			RoleForwardsHeld: outboxRoleForwardsHeld,
 			Metrics:          met,
 		})
-		outboxStopped = make(chan struct{})
-		go func() {
-			defer close(outboxStopped)
-			outboxPublisher.Run(ctx)
-		}()
+		runningOutbox = outboxPublisher
+	} else {
+		runningOutbox = outbox.New(outbox.Deps{
+			Store:       &store.Store{Pool: outboxPool},
+			Broker:      broker,
+			Listen:      database.Pool.Listener,
+			Intents:     intentRelay,
+			IntentStore: database,
+		})
 	}
+	outboxStopped = make(chan struct{})
+	go func() {
+		defer close(outboxStopped)
+		runningOutbox.Run(ctx)
+	}()
 
-	// This process's one shared LISTEN connection. Its name is what makes this process a member:
-	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
-	// one connection per process can answer for that, so the woken loops' wakes and the document
-	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
-	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
@@ -1360,12 +1405,12 @@ func main() {
 	// written by another process is announced over Postgres, and the room this process holds for
 	// it catches up from the stored updates within that round trip, so its browsers see the write
 	// without a reconnect. The hub takes no registration once it runs, so every wake above and
-	// every room-sync handler is registered before the line that starts it. Both stop with ctx,
-	// like the loops beside them; the service's NOTIFY sender stays open until
-	// documentService.Shutdown has drained the rooms.
+	// every room-sync handler is registered before the line that starts it, which is below
+	// routes.New: the API registers the relay's settle notices on the hub as that line builds
+	// the server. Both stop with ctx, like the loops beside them; the service's NOTIFY sender
+	// stays open until documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
-	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
 	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the
@@ -1652,6 +1697,14 @@ func main() {
 
 	routesHandler, background := routes.New(appCtx)
 	postSystemMessage.Store(&background.PostSystemMessage)
+	relayIntent.Store(&background.RelayIntent)
+	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
+	// the document rooms' room sync and, in the line above, the API's handler for the relay's
+	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
+	// this line panics (pglisten.Hub). Nothing waits for its first connection: each subscriber
+	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
+	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
+	go listenerHub.Run(ctx)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
@@ -2248,6 +2301,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			return bootConfig{}, err
 		}
 	}
+	if err := testHookDeliveryCommit(env, boot.TestHooksEnabled, &boot.DeliveryCommit); err != nil {
+		return bootConfig{}, err
+	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
 	case "on":
@@ -2754,6 +2810,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.LegionStatusScope = boot.LegionStatusScope
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.HorizonStallAfter = boot.HorizonStallAfter
@@ -3474,6 +3531,63 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	}
 	*target = value
 	return nil
+}
+
+// The two things DISPATCH_TEST_DELIVERY_COMMIT has a test process do inside the transaction of a
+// write that makes a delivery, after its write batch and before its commit.
+const (
+	// deliveryCommitHold logs deliveryHoldMessage and blocks until the request ends, so a run can
+	// kill the process between its delivery intents and its commit.
+	deliveryCommitHold = "hold"
+	// deliveryCommitRollback fails there, so the write rolls back.
+	deliveryCommitRollback = "rollback"
+)
+
+// deliveryHoldMessage is the one line a held delivery write logs, which an end-to-end run waits
+// for before it kills the process (scripts/e2e/dispatch-delivery-intents.sh).
+const deliveryHoldMessage = "test hold: delivery write held before commit"
+
+// testHookDeliveryCommit reads the test-only DISPATCH_TEST_DELIVERY_COMMIT into target, leaving
+// target as it is when the setting is unset. It is refused without DISPATCH_TEST_HOOKS=1, as
+// every other test hook is, and so is any value but hold and rollback: a word meant as one of
+// them in another spelling would leave every delivery write committing, which is what such a run
+// is testing it does not do.
+func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *string) error {
+	const name = "DISPATCH_TEST_DELIVERY_COMMIT"
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	if raw != deliveryCommitHold && raw != deliveryCommitRollback {
+		return fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)
+	}
+	*target = raw
+	return nil
+}
+
+// beforeDeliveryCommit is what boot.DeliveryCommit makes of every delivery write's seam
+// (api.Deps.BeforeDeliveryCommit): nil for the commit every deployment makes, the hold, or the
+// rollback. The hold returns the request's own error once that request ends, so the write rolls
+// back rather than committing after its client has gone.
+func beforeDeliveryCommit(mode string) func(context.Context, string, string) error {
+	switch mode {
+	case deliveryCommitHold:
+		return func(ctx context.Context, postKind, postID string) error {
+			slog.Info(deliveryHoldMessage, "post_kind", postKind, "post_id", postID)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	case deliveryCommitRollback:
+		return func(_ context.Context, postKind, postID string) error {
+			return fmt.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the %s write of %s rolls back",
+				deliveryCommitRollback, postKind, postID)
+		}
+	default:
+		return nil
+	}
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

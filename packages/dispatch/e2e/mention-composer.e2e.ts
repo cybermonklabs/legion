@@ -646,11 +646,21 @@ test("a mention of a session the listener holds no record of is still refused as
 });
 
 // The third answer INFRA-249 made possible: the listener's store read did not answer at all. A
-// 503 is neither a delivery nor an absence, so the row carries the listener's own reason and
-// must not say "no live session" - those words read as "that agent has ended", and Dispatch's
-// own classifier (comment_delivery.go's prefix test) keys on them to decide a target was never
-// resolved.
-test("a mention of a session the listener could not read is refused with the listener's reason, not as no live session", async ({
+// 503 is neither a delivery nor an absence, so nothing is settled on it: the relay keeps the
+// intent the write committed pending and tries it again on the outbox's back-off, for up to 24
+// hours from the intent's commit (`api/relay_intent.go:369-381`, over the `envoy listener: `
+// prefix `retryableDeliveryFailure` reads, `api/envoy_resolve.go:271-283`), where the base's
+// sender in the request gave up at the end of its take-over window. So while the bus is silent
+// the attempt reads pending and carries the listener's own reason as what its resolution
+// answered (`resolve_error`, written before the send by `api/relay_intent.go:692-699`), and no
+// frame is sent at all (`api/comment_delivery.go:146-148`: a resolution error sends none). The
+// row must not say "no live session" - those words read as "that agent has ended", and
+// Dispatch's own classifier (comment_delivery.go's prefix test) keys on them to decide a target
+// was never resolved. When the bus answers again the intent is still pending, so the relay's
+// next try delivers the mention, once.
+// SLOW(>=2s): a write whose mention the relay first tries through a silent bus, then delivers on
+// the back-off of the next try, which the row waits for.
+test("a mention of a session the listener could not read stays pending, not refused as no live session, and is delivered when the bus answers", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -670,13 +680,40 @@ test("a mention of a session the listener could not read is refused with the lis
       body: "[@Planner](dispatch://agent/planner)",
       delivery: "btw",
     });
+    // The relay has tried and the listener could not answer: the attempt holds that reason as
+    // its resolution's and waits for the next try.
+    await expect
+      .poll(() => listComments(issue.key), {
+        message: "the relay's try through the silent bus was not recorded on the attempt",
+      })
+      .toMatchObject([
+        {
+          deliveries: [
+            {
+              attempt: 1,
+              resolve_error:
+                "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available",
+              state: "pending",
+            },
+          ],
+        },
+      ]);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText("failed");
-    await expect(deliveries).toContainText(
-      "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available"
-    );
+    await expect(deliveries).toContainText("pending");
+    await expect(deliveries).not.toContainText("failed");
     await expect(deliveries).not.toContainText("no live session");
     expect(await getSentMessages()).toEqual([]);
+
+    // The bus answers again, and the intent is still there to send: the relay's next try on its
+    // back-off delivers the mention to the session, once.
+    await setSessionRecord("planner", "present");
+    await expect
+      .poll(() => getSentMessages(), {
+        message: "the relay did not deliver the mention after the bus answered again",
+        timeout: 0,
+      })
+      .toMatchObject([{ target_session: "planner" }]);
+    await expect(deliveries).toContainText("sent");
   } finally {
     await alice.close();
   }

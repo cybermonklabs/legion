@@ -340,16 +340,19 @@ test("a Broadcasts row keeps its sender above its link and fits the screen @phon
   }
 });
 
-// SLOW(>=2s): the Tester's send can only be seen to have failed once the listener take-over
-// window has passed - half a second, the harness's own shortened one - and the row then sends
-// it again and waits for the second verdict on the broadcast page it navigated to.
-test("a session that goes away before the send is excluded by the server and named on the broadcast, and a failed recipient can be retried there", async ({
+// SLOW(>=2s): the Tester's listener refuses every send while the row reads its copy pending on
+// the broadcast page it navigated to, and the row then waits out the relay's back-off for the
+// try that lands it.
+test("a session that goes away before the send is excluded by the server and named on the broadcast, and a copy the listener could not take lands when it can", async ({
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, tester, observer]);
-  // The Tester's listener answers every send 503, past the take-over window too, so its copy
-  // fails. A 404 would not do: Dispatch queues a copy for a session no store of the listener's
-  // holds, and a queued copy offers no Retry.
+  // The Tester's listener answers every send 503. That is an outage status, which the relay
+  // tries again on the outbox's back-off for 24 hours rather than settling the copy
+  // (dispatch://INFRA-7343, R2: `intentShouldRetry`, `api/relay_intent.go:369-381`, over the
+  // `envoy listener: ` prefix `retryableDeliveryFailure` reads, `api/envoy_resolve.go:271-283`),
+  // so its copy waits while it stands. A 404 would not do: Dispatch queues a copy for a session
+  // no store of the listener's holds, and a queued copy is no wait.
   await setSessionSendStatus(tester.session_id, 503);
 
   const alice = await asUser(browser, "alice");
@@ -372,27 +375,42 @@ test("a session that goes away before the send is excluded by the server and nam
     await setSessionRecord(observer.session_id, "absent");
     await send.click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
+    const broadcastID = new URL(page.url()).pathname.split("/").at(-1) ?? "";
 
     await expect(
       page.getByText(/Excluded: .*\(no live session\)\. Nothing was sent to them\./)
     ).toBeVisible();
     await expect(page.getByRole("article", { name: "Observer" })).toHaveCount(0);
 
-    const failed = page.getByRole("article", { name: "Tester" });
-    // The Tester's send settles failed only once the listener take-over window has passed: half a
-    // second under the harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of
-    // the twelve seconds a deployment runs.
-    await expect(failed.getByText(/^Failed:/)).toBeVisible();
+    const waiting = page.getByRole("article", { name: "Tester" });
+    // Nothing has failed: the relay holds the Tester's copy for its next try, so the article
+    // says it is still going out and offers no Retry of it.
+    await expect(waiting.getByText("Sending to Tester (BTW)")).toBeVisible();
+    await expect(waiting.getByText(/^Failed:/)).toHaveCount(0);
+    await expect(waiting.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect(
       page.getByRole("article", { name: "Planner" }).getByText("Asking Planner (BTW)")
     ).toBeVisible();
 
-    // The listener takes the Tester again; the row's own Retry sends it without leaving the
-    // broadcast for that agent's card.
+    // The listener takes the Tester's sends again: the relay's next try lands that copy, and
+    // makes no second attempt for it.
     await setSessionSendStatus(tester.session_id, 200);
-    await failed.getByRole("button", { name: "Retry" }).click();
-    await expect(failed.getByText("Asking Tester (BTW)")).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("broadcast-retry.png"), fullPage: true });
+    await expect
+      .poll(
+        async () =>
+          ((await getBroadcast(broadcastID)).recipients ?? [])
+            .filter((recipient) => recipient.session_id === tester.session_id)
+            .flatMap((recipient) => recipient.message.deliveries ?? [])
+            .map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state })),
+        {
+          message: "the relay did not land the Tester's copy after the listener took sends again",
+          timeout: 0,
+        }
+      )
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(waiting.getByText("Asking Tester (BTW)")).toBeVisible();
+    await expect(waiting.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("broadcast-waited.png"), fullPage: true });
   } finally {
     await alice.close();
   }

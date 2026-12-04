@@ -260,17 +260,19 @@ func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by
 }
 
 // settleMention settles a comment's first attempt at a role sent, as the mention sender's settle
-// does: the row, the comment.delivery receipt, and the session the attempt reached under that
-// receipt, queued right after it (graphstore.QueueReached).
+// does: the row, naming the session it reached where the attempt named none yet, the
+// comment.delivery receipt, and the session the attempt reached under that receipt, queued right
+// after it (graphstore.QueueReached).
 func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, reader string, by model.Actor) model.Event {
 	t.Helper()
 	target := "role:" + role
 	var attemptedAt time.Time
 	return w.writeCausing(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 		if err := tx.QueryRow(ctx, `
-			update comment_deliveries set state = $3 where comment_id = $1 and target = $2 and attempt = 1
+			update comment_deliveries set state = $3, session_id = coalesce(session_id, $4)
+			where comment_id = $1 and target = $2 and attempt = 1
 			returning created_at
-		`, commentID, target, model.DeliveryStateSent).Scan(&attemptedAt); err != nil {
+		`, commentID, target, model.DeliveryStateSent, reader).Scan(&attemptedAt); err != nil {
 			return model.Event{}, err
 		}
 		return model.Event{
@@ -282,6 +284,47 @@ func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, read
 		}, nil
 	}, func(b *store.WriteBatch, receipt int64) error {
 		return graphstore.QueueReached(b, model.DeliveryStateSent, reader, by, attemptedAt, receipt)
+	})
+}
+
+// editAddingRoleMention edits a comment that mentions the role mentioned so that its body names
+// the role added too, as the API's editCommentAs writes an edit that adds a mention
+// (dispatch://INFRA-7343, plan v9, W3): the body, the added mention in mode steer naming no
+// session, as a role target names none, its first attempt pending and claimed with no session, and
+// the comment.edited event whose payload is the comment after the edit, listing its mentions, the
+// added one among them. It leaves out what the census reads none of and the base has none of: the
+// added mention's delivery intent (delivery_intents) and its comment_mentions.added_at, the table
+// and the column of that issue's W2.
+func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, mentioned, added, reader string, by model.Actor) model.Event {
+	t.Helper()
+	target := "role:" + added
+	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		comment := model.Comment{ID: commentID, IssueKey: new(key), Author: by, Body: "@role:" + mentioned + " and @role:" + added + " a word for you."}
+		if err := tx.QueryRow(ctx, `
+			update comments set body = $2, edited_at = now() where id = $1 returning created_at
+		`, commentID, comment.Body).Scan(&comment.CreatedAt); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 1, 'steer', 'pending', now())
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		comment.Mentions = []model.Mention{
+			{Target: "role:" + mentioned, Delivery: "steer", SessionID: new(reader)},
+			{Target: target, Delivery: "steer"},
+		}
+		comment.Deliveries = []model.CommentDelivery{}
+		return model.Event{
+			IssueKey: new(key), Type: "comment.edited", Actor: by,
+			Payload: model.CommentEventPayload{Comment: comment},
+		}, nil
 	})
 }
 
@@ -373,7 +416,7 @@ func (rig *roleCensusRig) published(t *testing.T) {
 // The store census holds the people and agents of the store to every role a row addresses now and
 // every role an event of the log ever addressed (R19), and the outbox writes a role's node and its
 // page for every role an event it publishes addresses. A node is history and never goes, so this
-// drives the five ways a role is addressed through the writes that address it, and requires the
+// drives the six ways a role is addressed through the writes that address it, and requires the
 // census to read zero differences over the roles and pages they named, and each of those roles
 // and pages to stand in the store.
 //
@@ -390,6 +433,12 @@ func (rig *roleCensusRig) published(t *testing.T) {
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
 //   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
 //     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
+//     table): comment_deliveries.target names the role, as the edit opens the added mention's
+//     attempt, and of the events only the edit's comment.edited does, whose payload lists the
+//     comment's mentions after the edit. So the outbox writes the role's node and its page from
+//     that event, before the backfill fills in anything, and the census dates the role by it: the
+//     first event its row side (addressedRoles) reads naming the role.
 //
 // The rows and events are written as the API's handlers write them (addressingWrites), since this
 // package cannot run the API; the events are published by the real outbox (outbox.New, Run). A
@@ -403,7 +452,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		mentioned   = "census-comment-mention"
 		agentRouted = "census-agent-route"
 		answered    = "census-answer-named"
-		// reader is the session the comment's mention of its role was sent to.
+		editAdded   = "census-edit-added"
+		// reader is the session the comment's mentions of its roles were sent to.
 		reader = "ses_census_mention_reader"
 	)
 	ctx := context.Background()
@@ -421,6 +471,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	rig.targetMessage(t, "CENS-1", messaged, alice)
 	commentID, _ := rig.mentionRole(t, "CENS-1", mentioned, reader, alice)
 	rig.settleMention(t, "CENS-1", commentID, mentioned, reader, alice)
+	edited := rig.editAddingRoleMention(t, "CENS-1", commentID, mentioned, editAdded, reader, alice)
+	rig.settleMention(t, "CENS-1", commentID, editAdded, reader, alice)
 	rig.answerNamingRole(t, "CENS-1", answered, alice)
 
 	// A route an agent's session sets on an issue of its own.
@@ -430,13 +482,47 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	}
 	rig.published(t)
 	rig.stop()
+	requireRoleCausedBy(t, rig.database, editAdded, edited.ID)
+	requireFirstAddressedBy(t, rig.database, editAdded, edited.ID)
 
 	if _, err := Backfill(ctx, rig.database, io.Discard); err != nil {
 		t.Fatalf("backfill the comment's node: %v", err)
 	}
 	requireRoleHistoryOnly(t, rig.database, routedFirst)
 	requireRoleHistoryOnly(t, rig.database, answered)
-	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered)
+	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
+}
+
+// requireRoleCausedBy fails unless the store holds role's node and its page live, with the page
+// part_of the role now, and the role's node caused by cause: the outbox wrote them from the
+// comment.edited event cause, the one event that names the role.
+func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause int64) {
+	t.Helper()
+	held, found, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindRole, role)
+	if err != nil {
+		t.Fatalf("read node %s %s: %v", graphstore.KindRole, role, err)
+	}
+	if !found || held.SourceEvent != cause {
+		t.Fatalf("the store holds the node of role %s %t, caused by event %d, want the outbox's, caused by event %d: "+
+			"the comment.edited that added the role's mention names it, and the outbox's addressedRoles reads that payload's mentions",
+			role, found, held.SourceEvent, cause)
+	}
+	requireRoleAndPage(t, database, role)
+}
+
+// requireFirstAddressedBy fails unless the census's role row side (addressedRoles) names role and
+// dates it by event, the first event that addressed it.
+func requireFirstAddressedBy(t *testing.T, database *store.Store, role string, event int64) {
+	t.Helper()
+	var first *int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select addressed.event from (`+addressedRoles+`) addressed where addressed.name = $1`, role).Scan(&first); err != nil {
+		t.Fatalf("read the census's row of role %s: %v", role, err)
+	}
+	if first == nil || *first != event {
+		t.Fatalf("the census's role row side dates role %s by event %v, want %d: the comment.edited that added the role's mention "+
+			"addressed it first, and addressedRoles reads that payload's mentions", role, first, event)
+	}
 }
 
 // requireRoleHistoryOnly fails unless no row of the store names role now, so that only the event

@@ -27,16 +27,18 @@ type mentionFrame struct {
 }
 
 // A mention in a comment on a project document is sent to its session in a frame whose event names
-// the document's project, on every road a send of it takes: the comment's create, which builds the
-// frame from the event it appended, and the three that read that event back from the log
+// the document's project, on every road a send of it takes: the comment's create, whose intent the
+// relay sends from the event it appended, and the three that read that event back from the log
 // (loadCommentCreatedEvent) - a keyed repeat of the create that finds the mention's one attempt
-// left pending, a retry, and the delivery sweep. The event has no issue, so its project is all a
+// left pending, a retry, and the relay's adoption of an attempt an older build left with no
+// intent of its own (dispatch://INFRA-7343, W6). The event has no issue, so its project is all a
 // reader of the frame has to tell whose document it is, and a listener that hands an outside
 // session only the frames of the projects its token lists withholds a frame that names none. A
 // mention in an issue's comment names the issue's project the same way.
 //
-// A process that died between its send and its settle leaves the attempt pending, so each road
-// that resumes one is given its row as that process leaves it, written here directly.
+// A process that died between its send and its settle leaves the attempt pending with its intent
+// pending under the claim its write wrote, so each road that resumes one is given its rows as that
+// process leaves them, written here directly (strandIntentsOf).
 func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -68,7 +70,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	// OWN is the mentioned session's own project, OTHER a project its token does not list.
 	createTestProject(t, handler, "OWN", "OTHER")
 	strand := func(t *testing.T, what, statement, commentID string) {
@@ -102,11 +104,13 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			comment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, path, body, "alice", key))
 			settledCommentDeliveries(t, database, comment.ID)
 
-			// The create's process died after its send: a repeat of the create sends the attempt again.
+			// The create's process died after its send: the attempt and its intent are pending
+			// again, and the relay sends the attempt once more under its own key.
 			strand(t, "leave attempt 1 pending after its send", `
 				update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
 				where comment_id = $1 and attempt = 1
 			`, comment.ID)
+			strandIntentsOf(t, database, comment.ID)
 			if repeat := keyedRequest(t, handler, http.MethodPost, path, body, "alice", key); repeat.Code != http.StatusCreated || !replayed(repeat) {
 				t.Fatalf("repeat the create: status=%d body=%s, want the made comment replayed", repeat.Code, repeat.Body.String())
 			}
@@ -117,19 +121,20 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			if retry.Code != http.StatusCreated {
 				t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
 			}
+			settledCommentDeliveries(t, database, comment.ID)
 
-			// A retry's process died before its send: once its claim lapses, the sweep sends it.
+			// An older build's retry died before its send: it left an attempt with no intent and a
+			// claim long lapsed, which the relay's adoption takes and sends (outbox.adoptAttempt).
 			strand(t, "leave attempt 3 owed", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
 				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
 			`, comment.ID)
-			if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-				t.Fatalf("sweep: %v", err)
-			}
+			wakeTheRelay(t, database)
+			settledCommentDeliveries(t, database, comment.ID)
 
 			mu.Lock()
 			defer mu.Unlock()
-			roads := []string{"the create", "the keyed repeat", "the retry", "the delivery sweep"}
+			roads := []string{"the create", "the keyed repeat", "the retry", "the relay's adoption"}
 			attempts := []int{}
 			for _, frame := range frames {
 				if frame.Delivery.CommentID != comment.ID {

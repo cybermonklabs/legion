@@ -354,6 +354,16 @@ func mentionRetryWrite(
 		"body":     body,
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The write commits the attempt and its delivery intent and sends nothing itself. Where a
+	// relay runs beside the server - the lock table's rows - it settles that first attempt and
+	// the row waits for that settle, relaying nothing of its own: a relay on this goroutine
+	// beside the one running would send that attempt twice, both passes finding its intent
+	// pending. A row whose server has no relay at all (the window table's, which measures one
+	// request's transactions: testServerOptions.noRelay) relays it here instead, on this
+	// goroutine and with no outbox, or nothing would ever settle it (dispatch://INFRA-7343).
+	if base.options.noRelay {
+		relaySeededIntents(t, fixture.served, fixture.database, comment.ID)
+	}
 	settledCommentDeliveries(t, fixture.database, comment.ID)
 	write := fixture.routeWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -733,11 +743,15 @@ func (f itemRowFixture) rowCount(t *testing.T, query string, arg any) int {
 }
 
 // A delivery's send is settled in a transaction of its own once the listener answers, and that
-// transaction takes the receipt owner's lock before it updates the attempt
-// (settleDeliveryAttempt, events.Broker.LockOwners), so it waits for a writer of that owner holding
-// no transaction id. The test holds the message's send at the listener, takes the issue's owner
-// lock while it is held, then lets the send answer: the settle must queue behind the lock having
-// updated nothing, and record the attempt sent once the lock is given back.
+// transaction takes the receipt owner's lock before it updates the attempt (settleRelayIntent,
+// events.Broker.LockOwners), so it waits for a writer of that owner holding no transaction id.
+// The test holds the message's send at the listener, takes the issue's owner lock while it is
+// held, then lets the send answer: the settle must queue behind the lock having updated nothing,
+// and record the attempt sent once the lock is given back.
+//
+// That settle is the relay's, made after the write has answered: the create's own answer carries
+// the attempt as it stood inside its wait for the relay's outcome, so what the lock holds up is
+// read on the attempt row, not on the request (dispatch://INFRA-7343).
 func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -792,10 +806,9 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 	}
 	released = true
 	close(release)
-	if early, answeredEarly, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the send's settle", answered); answeredEarly {
-		t.Fatalf("the message answered %d %s while this test held the issue's owner lock: its settle took no lock",
-			early.Code, early.Body.String())
-	} else if holdingXid != 0 {
+	// No answer stands for the settle here, so the wait watches the lock alone.
+	var never chan *httptest.ResponseRecorder
+	if _, _, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the relay's settle", never); holdingXid != 0 {
 		t.Fatal("the send's settle waits for the issue's owner lock with a transaction id already open: it updated " +
 			"the attempt before it took that lock, under a writer holding the issue's owner")
 	}
@@ -806,8 +819,9 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 	if response.Code != http.StatusCreated {
 		t.Fatalf("the message once the lock was released: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if message := decodeBody[model.Message](t, response); len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("the message's deliveries = %#v, want its one attempt settled sent", message.Deliveries)
+	message := decodeBody[model.Message](t, response)
+	if settled := settledMessageDelivery(t, database, message.ID, 1); settled.State != "sent" {
+		t.Fatalf("the message's attempt = %#v, want it settled sent once the owner lock was given back", settled)
 	}
 }
 

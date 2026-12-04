@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -23,6 +24,10 @@ const (
 	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
 	// inserts events, whichever process committed it.
 	eventsChannel = "dispatch_events"
+	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
+	// that inserts delivery intents, waking the holder for intents committed with no new event
+	// (a Retry, an adoption).
+	intentsChannel = "dispatch_delivery_intents"
 	// natsLossGrace is how long the holder's NATS connection may stay down before the holder gives
 	// the hold up, so that a process whose NATS works can publish instead.
 	natsLossGrace = 3 * time.Second
@@ -117,6 +122,13 @@ type Outbox struct {
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake chan struct{}
+	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
+	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
+	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
+	// LISTEN connection. An event's insert wakes it not at all: a new event's intents are its
+	// own batch's to send, or the pass's once that batch has recorded it (intentPasses,
+	// relayDueIntents).
+	intentWake chan struct{}
 	// standbyWake is the standby's one-slot wake channel (signalStandby): the release of the
 	// publisher hold, a new LISTEN connection and the NATS connection changing, and nothing the
 	// holder's events cause, so a standby tries the hold only when it may be free.
@@ -130,6 +142,21 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
+	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
+	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
+	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
+	// pass that arms no wait at all being one that runs again at once, over and over. Set it
+	// only before Run starts, so nothing races it.
+	afterIntentPassArmed func(wait time.Duration)
+	// afterIntentSend and afterIntentSettle are the relay's two kill points
+	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
+	// relaying (Deps.Intents): afterIntentSend once the listener has answered its send and before
+	// the settle that records the answer runs, and afterIntentSettle once that settle has
+	// committed and before the batch's record (recordBatch) runs. Nil in production; a test that
+	// starts a copy of its own binary has the copy send itself SIGKILL at one of them. Set them only
+	// before Run starts, so nothing races them.
+	afterIntentSend   func(intent model.DeliveryIntent)
+	afterIntentSettle func(intent model.DeliveryIntent)
 	// afterListening is called each time a LISTEN connection comes up, at the end of listen's
 	// OnConnected and after the wakes it sends. Nil in production; a test uses it to know the
 	// connection is up, so the catch-up wake that connection sends is accounted for rather than
@@ -178,6 +205,7 @@ func New(deps Deps) *Outbox {
 		instance:    uuid.New(),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
+		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 	}
@@ -212,9 +240,12 @@ func (o *Outbox) Publishing() bool {
 }
 
 // Run publishes the outbox whenever this process holds the publisher hold, and stands by for it
-// otherwise, until ctx ends. It is called once per Outbox.
+// otherwise, until ctx ends. It is called once per Outbox. Where this deployment has no NATS
+// (Deps.Publisher nil) it holds the same hold and relays the delivery intents alone, publishing
+// no event (serveRelayOnly, intentPasses).
 //
-// A standby tries the hold only while its NATS client is connected - and, once it gave the hold up
+// A standby with a NATS client tries the hold only while that client is connected - and, once it
+// gave the hold up
 // for NATS lost, only after a probe of its connection is answered (answering) - and only when
 // woken (standbyWake): by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
 // the moment the current hold lapses on the database's clock (duty.Expiry, read again after every
@@ -227,7 +258,8 @@ func (o *Outbox) Publishing() bool {
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
-// (nextRetry). Nothing scans on a period: the one read on a period is the expiry notices'
+// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
+// a period: the one read on a period is the expiry notices'
 // (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
@@ -243,7 +275,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	// never count as one the publisher holds.
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+	if o.deps.Publisher != nil {
+		wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+	}
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
 	// rather than left to deadlock the pool (store.ErrNestedAcquire).
@@ -264,6 +298,12 @@ func (o *Outbox) signal() {
 	}
 }
 
+func (o *Outbox) signalIntents() {
+	select {
+	case o.intentWake <- struct{}{}:
+	default:
+	}
+}
 func (o *Outbox) signalStandby() {
 	select {
 	case o.standbyWake <- struct{}{}:
@@ -272,15 +312,17 @@ func (o *Outbox) signalStandby() {
 }
 
 // listen holds the outbox's LISTEN connection until ctx ends: an insert of events by any process
-// wakes the holder, and the release of the publisher hold wakes the standby. Every new connection
-// wakes both, since a notification sent while it had none is not reported.
+// wakes the holder, an insert of delivery intents its intent pass, and the release of the
+// publisher hold the standby. Every new connection wakes all three, since a notification sent
+// while it had none is not reported.
 func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
+			o.signalIntents()
 			o.signalStandby()
 			if o.afterListening != nil {
 				o.afterListening()
@@ -290,6 +332,8 @@ func (o *Outbox) listen(ctx context.Context) {
 			switch {
 			case channel == eventsChannel:
 				o.signal()
+			case channel == intentsChannel:
+				o.signalIntents()
 			case payload == publisherHold:
 				o.signalStandby()
 			}
@@ -346,9 +390,9 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		}
 		var lapse clock.Timer
 		var lapsed <-chan time.Time
-		if o.deps.Publisher.Connected() {
+		if o.deps.Publisher == nil || o.deps.Publisher.Connected() {
 			wait := holdRetry
-			if o.answering() {
+			if o.deps.Publisher == nil || o.answering() {
 				var hold *duty.Hold
 				hold, wait = o.tryHold(ctx)
 				if hold != nil {
@@ -497,7 +541,28 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	end := o.serve(ctx, hold)
+	// The intent pass and the renewal of the claims it holds run beside the loop below, under
+	// this hold, and are stopped and waited for before it goes back (intentPasses,
+	// keepIntentClaimsRenewed). passLost is closed by a pass whose fence was refused: the hold
+	// is another's, and the loop gives it up.
+	besideCtx, stopBeside := context.WithCancel(ctx)
+	beside := make(chan struct{})
+	passLost := make(chan struct{})
+	go func() {
+		defer close(beside)
+		var wg sync.WaitGroup
+		wg.Go(func() { o.keepIntentClaimsRenewed(besideCtx, hold) })
+		wg.Go(func() { o.intentPasses(besideCtx, hold, passLost) })
+		wg.Wait()
+	}()
+	var end holdEnd
+	if o.deps.Publisher == nil {
+		end = o.serveRelayOnly(ctx, hold, passLost)
+	} else {
+		end = o.serve(ctx, hold, passLost)
+	}
+	stopBeside()
+	<-beside
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
@@ -557,7 +622,12 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // a cut inside the pass from the cut, and a pass that runs probeTimeout or longer, or reports a
 // failure, probes the connection and ends as NATS lost when the probe fails
 // (passKeptExpiriesWhileNATSAnswers, in lease_expiry_pass.go, whose doc holds why).
-func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
+//
+// The delivery intents' relay is no pass of this loop: it runs beside it under the same hold
+// (intentPasses, started by publish), so a send a listener holds for its window delays no event
+// publish and no scan delays a Retry's relay. A pass whose fence was refused closes passLost,
+// and this loop gives the hold up.
+func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -647,6 +717,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 			return stopping
 		case <-hold.Lost():
 			return holdLost
+		case <-passLost:
+			return holdLost
 		case <-disconnectedFor:
 			// A reconnect's event can wait in nats.go's callback queue behind a slow callback
 			// queued before it, so ConnectionChanged has not closed although the client is
@@ -695,6 +767,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
 	deps.lanes.afterGateWait = o.afterGateWait
+	deps.afterIntentSend = o.afterIntentSend
+	deps.afterIntentSettle = o.afterIntentSettle
+	deps.wakeIntents = o.signalIntents
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
 	// is the process's, still tells a stop from an end of this scan's own making.
 	batches, endBatches := context.WithCancel(ctx)
@@ -892,7 +967,8 @@ func (l *lanes) statement(fn func() error) error {
 // copy the outbox held back for a mention (publishFallbackCopies), falls due, read from the
 // database's clock, and false when neither waits on one. Both are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
-// of it that does, is retried retry.BaseDelay later.
+// of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
+// part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true

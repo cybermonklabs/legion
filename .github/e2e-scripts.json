@@ -117,6 +117,17 @@
       "jj": false
     },
     {
+      "script": "dispatch-delivery-intents.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 45,
+      "why_hosted": "LEGION_TEST_PG_DSN is required and must name a loopback host, where the run creates a database of its own; its prerequisite loop takes go, bun, curl, psql and python3, it builds the Envoy listener, natsd and envoy-dispatch from the checkout, and it starts no container",
+      "jj": false
+    },
+    {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["postgresql-client"],

@@ -51,6 +51,10 @@ type xidFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
+	// served is the server Register mounted, whose Background.RelayIntent a step settles a
+	// delivery intent through on its own goroutine (relaySeededIntents): no outbox runs beside
+	// this fixture, so nothing of the relay's falls inside a measured window.
+	served   *server
 	tracer   *storetest.XidTracer
 	issueKey string
 	specID   string
@@ -113,7 +117,12 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	fixture.issueKey, fixture.specID = seed.issueKey, seed.specID
 	fixture.comments, fixture.asks, fixture.spare = slices.Clone(seed.comments), slices.Clone(seed.asks), slices.Clone(seed.spare)
 	options.tracer = fixture.tracer
-	fixture.handler, fixture.database, fixture.deps = newTestServer(t, options)
+	// No relay and no LISTEN hub beside this server: a transaction-id window measures the
+	// statements of one request, and a relay's settle or a hub's connection inside the window
+	// would be counted with them. A step that needs a delivery settled relays it itself
+	// (relaySeededIntents), on the test's own goroutine, outside every measured window.
+	options.noRelay = true
+	fixture.handler, fixture.database, fixture.deps, fixture.served = newRegisteredTestServer(t, options)
 	awaitQuietDatabase(t, fixture.database, false)
 	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(fixture.specID)
 	t.Logf("xid fixture: spec of %d bytes, %d requirement cells, %d open anchored comments and %d open anchored asks, seeded in %s from template %q",

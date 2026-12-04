@@ -122,11 +122,12 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 	})
 	assertCreatedOnClosedIssue(t, "a mentioning comment", created)
 	comment := decodeMentionedComment(t, created)
-	// The comment answers as soon as it commits, its attempt pending and pinned to s1; the mention
-	// sender delivers it after that response (INFRA-606).
+	// The comment answers as soon as it commits, its attempt pending and naming no session: this
+	// build's write commits the mention's delivery intent and resolves nothing, and the relay
+	// names the session when it sends it (dispatch://INFRA-7343).
 	if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != "pending" || comment.Deliveries[0].Attempt != 1 ||
-		comment.Deliveries[0].SessionID == nil || *comment.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("closed issue's mention delivery = %#v, want attempt 1 pending for s1", comment.Deliveries)
+		comment.Deliveries[0].SessionID != nil {
+		t.Fatalf("closed issue's mention delivery = %#v, want attempt 1 pending, naming no session yet", comment.Deliveries)
 	}
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("closed issue's mention attempts = %#v, want attempt 1 sent", settled)
@@ -140,8 +141,14 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry a mention on a closed issue: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.Attempt != 2 || attempt.State != "sent" {
-		t.Fatalf("closed issue's mention retry = %#v, want attempt 2 sent", attempt)
+	// The Retry answers the attempt the relay settled, or that attempt pending where the relay
+	// had not settled it within the request's second (spec R5), so the settled row is what this
+	// reads (dispatch://INFRA-7343).
+	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.Attempt != 2 {
+		t.Fatalf("closed issue's mention retry = %#v, want its own attempt 2", attempt)
+	}
+	if state := awaitAttemptSettled(t, database, comment.ID, "session:s1", 2); state != "sent" {
+		t.Fatalf("closed issue's mention retry settled %s, want attempt 2 sent", state)
 	}
 	if got := sends.Load(); got != 2 {
 		t.Fatalf("listener sends = %d, want the first attempt and the retry", got)
