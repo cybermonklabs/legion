@@ -775,7 +775,7 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 	const former, claimant, role = "ses_epoch_ahead_holder", "ses_epoch_ahead_claimant", "epoch-answer-ahead"
 	lane := contracts.RoleTopicPrefix + role
 	if !errors.Is(store.ErrRoleEpochAheadOfClock, store.ErrRoleClaimContended) {
-		t.Fatalf("store.ErrRoleEpochAheadOfClock (%v) does not wrap store.ErrRoleClaimContended, which the claim route answers 503", store.ErrRoleEpochAheadOfClock)
+		t.Fatalf("errors.Is does not match store.ErrRoleEpochAheadOfClock (%v) to store.ErrRoleClaimContended, which the claim route answers 503", store.ErrRoleEpochAheadOfClock)
 	}
 	rig := newEpochAnswerRig(t)
 	ahead := openEpochListenerStore(t, rig.client, store.WithClock(func() time.Time { return time.Now().Add(time.Hour) }))
@@ -796,7 +796,7 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 	}
 	if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" ||
 		!strings.Contains(refusal.Error, store.ErrRoleEpochAheadOfClock.Error()) || strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
-		t.Fatalf("a claim over a claim an hour ahead of the clock answered %d, Retry-After %q, %s; want 503 with Retry-After: 1 naming %q, the contention the claim's budget ended in, and not a bus that did not answer",
+		t.Fatalf("a claim over a claim an hour ahead of the clock answered %d, Retry-After %q, %s; want 503 with Retry-After: 1 naming %q, the refusal of an epoch ahead of the clock, and not a bus that did not answer",
 			answer.Code, answer.Header().Get("Retry-After"), answer.Body.String(), store.ErrRoleEpochAheadOfClock)
 	}
 	// The refusal names its own cause, an epoch read ahead of the clock past the claim's budget,

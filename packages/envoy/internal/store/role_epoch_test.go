@@ -995,7 +995,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("timed-out wait error = %v, want ErrRoleEpochAheadOfClock", err)
 		}
 		if !errors.Is(err, ErrRoleClaimContended) {
-			t.Fatalf("ErrRoleEpochAheadOfClock (%v) must wrap ErrRoleClaimContended", err)
+			t.Fatalf("errors.Is must match ErrRoleEpochAheadOfClock (%v) to ErrRoleClaimContended", err)
 		}
 
 		stood := storedRoleClaim(t, reg2, role)

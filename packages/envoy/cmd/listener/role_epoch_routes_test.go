@@ -668,9 +668,9 @@ func edgeHeld(t *testing.T, session string, projects ...string) context.Context 
 // later epoch, and refuse nothing over a role no record claims, which tells a session of one
 // project whether another project's role is claimed and, stating one value after another, at
 // which epoch. So an unsubscribe from a session of epochRouteEdgeProject naming the lane of
-// epochRouteRole, another project's role, and stating an older epoch for it, under its bare name
-// and under the new form naming the token's own project, by the session's process (a release) and
-// by none (a hand-back), answers what the same request stating no epoch answers, whether or not
+// epochRouteRole, another project's role, and stating an older epoch for it, under its bare name,
+// under the new form naming the token's own project and under the new form naming the role's own
+// project, by the session's process (a release) and by none (a hand-back), answers what the same request stating no epoch answers, whether or not
 // another session holds the role, and writes nothing for the role. A role of the token's own
 // project stated older at the edge is still refused superseded.
 //
