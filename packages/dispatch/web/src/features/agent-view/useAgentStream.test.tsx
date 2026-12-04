@@ -428,6 +428,47 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
   }
 });
 
+test("a metadata-only reconnect marks the first new live turn and a replacement chain clears the gap", () => {
+  const { result } = renderStream(PLANNER);
+  const first = sockets.latest();
+  act(() => first.open());
+  replay(first, PLANNER, {
+    conversation: chain("old", 1),
+    earlier: null,
+    frames: [turn("oldest kept", 1, 2), turn("newest kept", 2, 3)],
+  });
+
+  act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const second = sockets.latest();
+  act(() => second.open());
+  responder(second, PLANNER, true);
+  const context = { contextWindow: 100, kind: "context", seq: 4, tokens: 50, v: 1 } as const;
+  replay(second, PLANNER, { frames: [context] });
+  expect(result.current.conversation.context).toEqual(context);
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+    "oldest kept",
+    "newest kept",
+  ]);
+  expect(result.current.history.gaps).toEqual([]);
+
+  liveFrame(second, PLANNER, turn("first new live", 5, 5));
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+    "oldest kept",
+    "newest kept",
+    "first new live",
+  ]);
+  expect(result.current.history.gaps).toEqual([
+    { beforeMessageId: "first new live", kind: "unavailable" },
+  ]);
+
+  const replacement = chain("new", 6, true);
+  liveFrame(second, PLANNER, replacement);
+  replay(second, PLANNER, { conversation: replacement, earlier: null });
+  liveFrame(second, PLANNER, turn("new chain live", 7, 7));
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new chain live"]);
+  expect(result.current.history.gaps).toEqual([]);
+});
+
 test("a history reply in flight is discarded when the view changes session", async () => {
   const page = {
     frames: [turn("planner history", 1, 1)],

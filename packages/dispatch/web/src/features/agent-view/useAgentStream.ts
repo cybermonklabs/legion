@@ -23,6 +23,7 @@ import {
   beginHistoryPage,
   EMPTY_HISTORY,
   finishHistoryProbe,
+  gapNewerTurn,
   type HistoryPageRead,
   type PageableGap,
   pauseHistory,
@@ -393,16 +394,22 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [automatic, loadGap, scope]);
 
-  const gaps = useMemo<readonly GapControl[]>(
-    () =>
-      history.gaps.map((gap) => {
-        const beforeMessageId = gap.newer.id;
-        return gap.kind === "unavailable"
+  const gapMessages = history.gaps.some((gap) => gap.newer === undefined)
+    ? heard.conversation.messages
+    : EMPTY_CONVERSATION.messages;
+  const gaps = useMemo<readonly GapControl[]>(() => {
+    const controls: GapControl[] = [];
+    for (const gap of history.gaps) {
+      const beforeMessageId = gapNewerTurn(gap, gapMessages)?.id;
+      if (beforeMessageId === undefined) continue;
+      controls.push(
+        gap.kind === "unavailable"
           ? { beforeMessageId, kind: "unavailable" }
-          : { beforeMessageId, disabled, error: gap.error, kind: "gap", load: () => loadGap(gap) };
-      }),
-    [disabled, history.gaps, loadGap]
-  );
+          : { beforeMessageId, disabled, error: gap.error, kind: "gap", load: () => loadGap(gap) }
+      );
+    }
+    return controls;
+  }, [disabled, gapMessages, history.gaps, loadGap]);
   let control: AgentHistoryView["control"];
   const page = top.kind === "loading" ? top.page : top;
   if (page.kind === "page" || page.kind === "error") {

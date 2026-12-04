@@ -512,3 +512,67 @@ test("a cursorless reconnect marks an unavailable gap between retained and repla
     await context.close();
   }
 });
+
+test("a cursorless reconnect with no replayed turns marks the gap before the first live turn @phone", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    sessionId,
+    {
+      frames: [turn(0, "First retained turn."), turn(1, "Last retained turn.")],
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    await page.goto(`/agents/${sessionId}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    await expect(turns).toHaveText(["First retained turn.", "Last retained turn."]);
+
+    await rebuildThroughResubscribe(sessionId, {
+      frames: [
+        {
+          contextWindow: 100_000,
+          kind: "context",
+          seq: 4,
+          tokens: 34_000,
+          v: AGENT_STREAM_PROTOCOL,
+        },
+      ],
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    // This figure only comes from the reconnect replay, not a live frame.
+    await expect(view.getByTestId("agent-context-ring")).toContainText("34%");
+    await expect(turns).toHaveText(["First retained turn.", "Last retained turn."]);
+
+    await publishAgentStreamFrame(sessionId, turn(8, "First live turn after reconnect."));
+    const gap = thread.getByTestId("agent-history-gap");
+    await expect(gap).toHaveCount(1);
+    const status = gap.getByRole("status");
+    await expect(status.getByText("Some turns may be missing.", { exact: true })).toBeVisible();
+    await expect(
+      status.getByText("This session cannot send earlier turns.", { exact: true })
+    ).toBeVisible();
+    await expect(gap.getByRole("button")).toHaveCount(0);
+    await expect(turns).toHaveText([
+      "First retained turn.",
+      "Last retained turn.",
+      "First live turn after reconnect.",
+    ]);
+    await expect(
+      thread.locator(
+        '[data-message-id="turn-1"] + [data-testid="agent-history-gap"] + [data-message-id="turn-8"]'
+      )
+    ).toHaveText("First live turn after reconnect.");
+  } finally {
+    await context.close();
+  }
+});

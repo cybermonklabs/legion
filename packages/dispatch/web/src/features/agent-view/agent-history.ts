@@ -22,7 +22,16 @@ export interface PageableGap extends GapBounds {
   readonly replayBefore: string;
 }
 
-type HistoryGap = PageableGap | (GapBounds & { readonly kind: "unavailable" });
+type AnchoredGap = PageableGap | (GapBounds & { readonly kind: "unavailable" });
+type HistoryGap =
+  | AnchoredGap
+  | {
+      readonly kind: "unavailable";
+      readonly older: AgentStreamMessage;
+      readonly newer: undefined;
+      /** An update of a retained turn is not the first turn after the gap. */
+      readonly keptIds: ReadonlySet<string>;
+    };
 type UnpagedTop = "unknown" | "unsupported" | "refreshing";
 
 interface PageableTop {
@@ -101,6 +110,27 @@ function reachesTurn(oldest: AgentStreamMessage, turn: AgentStreamMessage): bool
   return oldest.id === turn.id || compareMessages(oldest, turn) <= 0;
 }
 
+/** An empty replay has no newer boundary until there is a new turn to mark. */
+export function gapNewerTurn(
+  gap: HistoryGap,
+  messages: readonly AgentStreamMessage[]
+): AgentStreamMessage | undefined {
+  if (gap.newer !== undefined) return gap.newer;
+  return messages.find(
+    (message) => !gap.keptIds.has(message.id) && !reachesTurn(message, gap.older)
+  );
+}
+
+function gapBetween(
+  older: AgentStreamMessage,
+  newer: AgentStreamMessage,
+  before: string | null | undefined
+): AnchoredGap {
+  return typeof before === "string"
+    ? { before, error: false, kind: "gap", newer, older, replayBefore: before }
+    : { kind: "unavailable", newer, older };
+}
+
 /** A replay can change a held turn's tie, so ordering alone is not proof of a gap. */
 function overlapsTurns(frames: readonly unknown[], kept: readonly AgentStreamMessage[]): boolean {
   const ids = new Set<string>();
@@ -114,22 +144,35 @@ function overlapsTurns(frames: readonly unknown[], kept: readonly AgentStreamMes
 
 function gapsAfterReplay(
   gaps: readonly HistoryGap[],
+  messages: readonly AgentStreamMessage[],
+  frames: readonly unknown[],
   bounds: MessageBounds | undefined,
   before: string | null | undefined
 ): readonly HistoryGap[] {
-  if (bounds === undefined || gaps.length === 0) return gaps;
-  const { first, last } = bounds;
-  return gaps.flatMap((gap) => {
+  if (gaps.length === 0 || (bounds === undefined && gaps.at(-1)?.newer !== undefined)) {
+    return gaps;
+  }
+  return gaps.flatMap((held) => {
+    const { older } = held;
+    const newer = gapNewerTurn(held, messages);
+    if (newer === undefined) {
+      if (bounds === undefined) return [held];
+      const { first, last } = bounds;
+      if (overlapsTurns(frames, [older])) return [];
+      if (compareMessages(last, older) < 0) return [held];
+      return reachesTurn(first, older) ? [] : [gapBetween(older, first, before)];
+    }
+    const gap = held.newer === undefined ? gapBetween(older, newer, undefined) : held;
+    if (bounds === undefined) return [gap];
+    const { first, last } = bounds;
     if (last.id !== gap.newer.id && compareMessages(last, gap.newer) < 0) return [gap];
     const startsAfter = first.id !== gap.newer.id && compareMessages(first, gap.newer) > 0;
-    if (!startsAfter && reachesTurn(first, gap.older)) return [];
+    const reachesOlder =
+      reachesTurn(first, older) || (held.newer === undefined && overlapsTurns(frames, [older]));
+    if (!startsAfter && reachesOlder) return [];
     if (gap.kind === "unavailable") {
       if (startsAfter) return [gap];
-      return [
-        typeof before === "string"
-          ? { ...gap, before, error: false, kind: "gap", newer: first, replayBefore: before }
-          : { ...gap, newer: first },
-      ];
+      return [gapBetween(older, first, before)];
     }
     // A new replay cursor can restart a failed walk even if its tail starts after the gap.
     // Neither a cursorless replay nor the same replay can overwrite a cursor further back.
@@ -182,18 +225,31 @@ export function acceptHistoryReplay(
     (typeof earlier === "string" || (earlier === undefined && history.beforeReplay !== undefined));
   const bounds = canLeaveGap || history.gaps.length > 0 ? messageBounds(frames) : undefined;
   const first = bounds?.first;
-  let gaps = gapsAfterReplay(history.gaps, bounds, earlier);
+  let gaps = gapsAfterReplay(history.gaps, previous.conversation.messages, frames, bounds, earlier);
   const disjoint =
     canLeaveGap &&
     first !== undefined &&
     !reachesTurn(first, older) &&
     !overlapsTurns(frames, kept);
-  if (disjoint) {
-    const gap: HistoryGap =
-      typeof earlier === "string"
-        ? { before: earlier, error: false, kind: "gap", newer: first, older, replayBefore: earlier }
-        : { kind: "unavailable", newer: first, older };
-    gaps = [...gaps, gap];
+  const lastGap = gaps.at(-1);
+  if (canLeaveGap && lastGap?.older.id !== older.id) {
+    if (disjoint) {
+      gaps = [...gaps, gapBetween(older, first, earlier)];
+    } else if (
+      first === undefined &&
+      earlier === undefined &&
+      (lastGap === undefined || lastGap.newer !== undefined)
+    ) {
+      gaps = [
+        ...gaps,
+        {
+          keptIds: new Set(kept.map(({ id }) => id)),
+          kind: "unavailable",
+          newer: undefined,
+          older,
+        },
+      ];
+    }
   }
   // A cursor for an inline gap cannot replace the cursor at the top of the transcript.
   const replayEarlier =
@@ -241,7 +297,13 @@ export type HistoryPageRead =
 
 export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): AgentHistory {
   return read.kind === "top"
-    ? { ...history, top: { kind: "loading", page: read.cursor } }
+    ? {
+        ...history,
+        top: {
+          kind: "loading",
+          page: read.cursor.kind === "error" ? { ...read.cursor, kind: "page" } : read.cursor,
+        },
+      }
     : { ...history, loadingGap: read.cursor };
 }
 
