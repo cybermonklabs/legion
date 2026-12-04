@@ -853,6 +853,13 @@ var fallbackShapes = []fallbackShape{
 	{"***x@y.co/.%.@y.c****o*)\n", baseLinksTier, baseLinksTier, "[***x@y.co***](mailto:x@y.co)***/.%***[***.@y.c***](mailto:.@y.c)*\\*\\*o*)\n", ""},
 	{"- [x@y.co](mailto:x@y.co)/www.Z_@example-project.iam.gserviceaccount.*com.www*.q.com\n", baseStoredTier, baseStoredTier, "- x@y.co/www.Z\\_@example-project.iam.gserviceaccount.*com.www*.q.com\n", ""},
 	{"<a@b.co>/www.9.&#45;@example-project.iam.gserviceaccount.[co](http://x.co)m/x\n", baseStoredTier, baseStoredTier, "a@b.co/www.9.-@example-project.iam.gserviceaccount.[co](http://x.co)m/x\n", ""},
+	// Review shapes 2560, 9031, 11419, 11990: each holds a non-whole address beside a
+	// trailing-underscore run that neither R1's rule nor main links; the fallback drops the phantom
+	// link that only the rule tree's failed first rendering (`ats: false`) makes.
+	{"> `x` \\-&#x2D;ftp://éx@y.co*@e.co_@d.cowww..!$_@a.b.c.test/x**(?(\\-@e.co_**\n", baseLinksTier, baseLinksTier, "> `x` --ftp://é[x@y.co](mailto:x@y.co)*\\@[e.co\\_@d.cowww](mailto:e.co_@d.cowww)..!$[_@a.b.c.test](mailto:_@a.b.c.test)/x\\*\\*(?(-\\@e.co\\_**\n", ""},
+	{"1. ;}www.b.c@a_b.c%c@d.co `y`/.,&period;@www.e.co_*]<br>#$@b&*\n", baseLinksTier, baseLinksTier, "1. ;}[www.b.c@a_b.c](mailto:www.b.c@a_b.c)%[c@d.co](mailto:c@d.co) `y`/.,.\\@www.e.co\\_*]*<br>*#$\\@b&*\n", ""},
+	{"- a\n  - &amp;<http://a.b>ZZ@x_y.com%c@d.co_a@b.co+){&period;_www.@example.com. and y@z.co_\n", baseLinksTier, baseLinksTier, "- a\n  - &<http://a.b>[ZZ@x_y.com](mailto:ZZ@x_y.com)%[c@d.co_a](mailto:c@d.co_a)\\@b.co+){.[\\_www.@example.com](mailto:_www.@example.com). and y\\@z.co\\_\n", ""},
+	{"ref[^1]\n\n[^1]: [_e_}é&#45;@a.b.c.test&amp;c@d.co](http://l.k);agent-hosts_www.@e.c_o'c@d.co_q/;b.c@example.com. and y@z.co_\n", baseLinksTier, baseLinksTier, "ref[^1]\n\n[^1]: [*e*}é-@a.b.c.test&c@d.co](http://l.k);[agent-hosts_www.@e.c_o](mailto:agent-hosts_www.@e.c_o)'[c@d.co_q](mailto:c@d.co_q)/;[b.c@example.com](mailto:b.c@example.com). and y\\@z.co\\_\n", ""},
 }
 
 // fallbackStores is tree's rendering, and whether a write stores tree as that rendering: it reads

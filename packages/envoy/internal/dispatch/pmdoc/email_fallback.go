@@ -144,36 +144,20 @@ type liveKeep struct {
 // keep is tree, a tier's tree of doc, with each link the tier adds on text doc holds with no link
 // taken off where R1's rule links that run whole (EmailLink.Whole), reading the textblock as Go
 // reads doc's rendering (emailLinksRead over backs, or EmailLinksInText of a textblock backs pairs
-// with none), and reading it so in the tree left too: a link the reader would not make once the
-// tier's other links are written - an address after an email link the renderer writes explicit -
-// stays, since no editor links it then either, and its version would hold none. Only the
+// with none), and reading it so in the tree left too, or where the textblock left reads back as
+// itself (inlineEqual): a phantom link that only doc's failed first writing (`ats: false`) made
+// stays off because the textblock without it reads back as written, while a link the reader would
+// neither link nor read back cleanly once the tier's other links are written stays. Only the
 // textblocks tree changed are read. It answers the tree left with the read-back of its rendering;
 // tree itself, and no read-back, where no link comes off; and doc where the tier changes nothing
 // else. err is an error reading the tree left back that is no refusal; a refused read-back takes
 // no link off.
 func (k liveKeep) keep(tree *Node) (*Node, *WrittenReadBack, error) {
-	drops := map[*Node][]EmailLink{}
-	changedTextblocks(k.doc, tree, func(room, repaired *Node) {
-		var links []EmailLink
-		if back, ok := k.backs[room]; ok {
-			links = emailLinksRead(room, back)
-		} else {
-			links = EmailLinksInText(room)
-		}
-		if added := wholeLinksAdded(room, repaired, links); len(added) > 0 {
-			drops[room] = added
-		}
-	})
+	drops := wholeDrops(k.doc, tree, k.backs)
 	for len(drops) > 0 {
-		inline := map[*Node][]*Node{}
-		changedTextblocks(k.doc, tree, func(room, repaired *Node) {
-			if kept := withoutLinksOver(repaired.Children, drops[room]); !inlineEqual(kept, room.Children) {
-				inline[room] = kept
-			}
-		})
-		kept, read, backs := k.doc, k.read, k.backs
-		if len(inline) > 0 {
-			kept = withInline(k.doc, inline)
+		kept := withoutDrops(k.doc, tree, drops)
+		read, backs := k.read, k.backs
+		if kept != k.doc {
 			var err error
 			if read, err = readBackWritten(kept, maxSpanCells); err != nil {
 				return tree, nil, notRefusal(err)
@@ -190,6 +174,9 @@ func (k liveKeep) keep(tree *Node) (*Node, *WrittenReadBack, error) {
 			}
 			var reread []EmailLink
 			if back, ok := backs[textblock]; ok {
+				if inlineEqual(asWritten(textblock).Children, back.Children) {
+					continue
+				}
 				reread = emailLinksRead(textblock, back)
 			}
 			held := slices.DeleteFunc(slices.Clone(drop), func(link EmailLink) bool { return !slices.Contains(reread, link) })
@@ -205,6 +192,43 @@ func (k liveKeep) keep(tree *Node) (*Node, *WrittenReadBack, error) {
 		}
 	}
 	return tree, nil, nil
+}
+
+// wholeDrops is each textblock of doc that tree changes mapped to the links tree adds on text doc
+// holds with no link that R1's rule links whole on doc's textblock (emailLinksRead over backs, or
+// EmailLinksInText where backs pairs the textblock with none).
+func wholeDrops(doc, tree *Node, backs map[*Node]*Node) map[*Node][]EmailLink {
+	var drops map[*Node][]EmailLink
+	changedTextblocks(doc, tree, func(room, repaired *Node) {
+		var links []EmailLink
+		if back, ok := backs[room]; ok {
+			links = emailLinksRead(room, back)
+		} else {
+			links = EmailLinksInText(room)
+		}
+		if added := wholeLinksAdded(room, repaired, links); len(added) > 0 {
+			if drops == nil {
+				drops = map[*Node][]EmailLink{}
+			}
+			drops[room] = added
+		}
+	})
+	return drops
+}
+
+// withoutDrops is tree with each link drops names taken off, or doc where no textblock then
+// differs from doc.
+func withoutDrops(doc, tree *Node, drops map[*Node][]EmailLink) *Node {
+	inline := map[*Node][]*Node{}
+	changedTextblocks(doc, tree, func(room, repaired *Node) {
+		if kept := withoutLinksOver(repaired.Children, drops[room]); !inlineEqual(kept, room.Children) {
+			inline[room] = kept
+		}
+	})
+	if len(inline) == 0 {
+		return doc
+	}
+	return withInline(doc, inline)
 }
 
 // changedTextblocks calls visit with each textblock of doc that tree, a tier's tree of doc, which
@@ -348,9 +372,10 @@ func misreadJudge(stale func() (staleMisreads, error)) func(next, back *Node) (b
 // Where keep leaves doc of the first tier's tree, that tier gives no tree; where it leaves doc of
 // the second tier's, done is not asked, and the third tier judges that tier's whole tree against
 // doc's own read-back, answering doc where stored takes it. Otherwise what keep leaves is what the
-// tier answers, judged by done and stored as the tier's whole tree against the read-back of what
-// keep leaves: so it reads back as the tier's tree, the reader putting back the links keep took
-// off.
+// tier answers, judged by done and stored as the tier's whole tree, or as what keep leaves where
+// that reads back as itself, against the read-back of what keep leaves: so it reads back as the
+// tier's tree, the reader putting back the links keep took off, or as itself without phantom links
+// that only doc's failed first writing (`ats: false`) made.
 //
 // A reader links an address only from text holding an `@`, so where doc's text holds none
 // (TextHoldsAt) every reading of the base is the rule's, and no tier is tried: a tree of the base
@@ -364,6 +389,7 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 		return doc, noFallback, read, notRefusal(err)
 	}
 	tree, back, treeBase := doc, read, base
+	var docBacks map[*Node]*Node
 	for round := range maxEmailFallbackRounds {
 		if round > 0 {
 			if treeBase, err = parseRenderingAsBase(back.Markdown); err != nil {
@@ -376,6 +402,26 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 		next, ok := withBaseLinks(tree, back.Tree, treeBase)
 		if !ok {
 			break
+		}
+		if round == 0 {
+			docBacks = readTextblocks(doc, read.Tree)
+		}
+		// Drop any link added on a run R1's rule links whole on doc's textblock before the repair
+		// when the tree without those links reads back as itself: a trailing-underscore run such
+		// as `y@z.co_` that neither the rule nor main links is only linked in read.Tree because
+		// another misread in the textblock kept the renderer on its `ats: false` first writing.
+		if drops := wholeDrops(doc, next, docBacks); len(drops) > 0 {
+			if trimmed := withoutDrops(doc, next, drops); trimmed != doc {
+				if trimmedRead, err := readBackWritten(trimmed, maxSpanCells); err != nil {
+					if err := notRefusal(err); err != nil {
+						return doc, noFallback, read, err
+					}
+				} else if finished, err := done(trimmed, trimmedRead.Tree); err != nil {
+					return doc, noFallback, read, err
+				} else if finished && differsInLinksAlone(doc, trimmed) {
+					return trimmed, baseLinksTier, trimmedRead, nil
+				}
+			}
 		}
 		kept, keptRead := next, (*WrittenReadBack)(nil)
 		if keep != nil {
@@ -395,6 +441,9 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 			return doc, noFallback, read, err
 		}
 		finished, err := done(next, back.Tree)
+		if err == nil && !finished && kept != next {
+			finished, err = done(kept, back.Tree)
+		}
 		if err != nil {
 			return doc, noFallback, read, err
 		}
@@ -427,6 +476,9 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 			return doc, noFallback, read, notRefusal(err)
 		}
 		finished, err := done(whole, wholeBack.Tree)
+		if err == nil && !finished && kept != whole {
+			finished, err = done(kept, wholeBack.Tree)
+		}
 		if err != nil {
 			return doc, noFallback, read, err
 		}

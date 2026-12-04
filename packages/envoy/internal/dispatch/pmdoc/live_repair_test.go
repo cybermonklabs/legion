@@ -145,18 +145,64 @@ func TestTheLiveRepairAddsNoLinkOnARunTheRuleLinksWhole(t *testing.T) {
 			t.Errorf("%s: the live repair %s reads back otherwise where the room's tree did not: %q (%v)", row.name, inlineSummaries(tree), misread, err)
 		}
 	}
+	// Four pasted shapes main stores (review shapes 2560, 9031, 11419, 11990) each hold both a
+	// non-whole address whose rule tree has no spelling and a trailing-underscore run (`-@e.co_`,
+	// `.@www.e.co_`, `y@z.co_`) that neither R1's rule nor main links. The rule tree's failed first
+	// rendering escapes the trailing `_` without escaping `@`, so ReadBack(room) links that run
+	// whole (EmailLinksInText(room) reports Whole: true). Leaving that phantom link off lets the
+	// renderer escape `@`, so the repaired tree reads back as itself and equals both an upload and
+	// main's parseWriteAsBase.
+	for _, row := range []struct {
+		name, markdown, linked, plain string
+	}{
+		{"shape 2560", "> `x` \\-&#x2D;ftp://éx@y.co*@e.co_@d.cowww..!$_@a.b.c.test/x**(?(\\-@e.co_**\n", "_@a.b.c.test", "-@e.co_"},
+		{"shape 9031", "1. ;}www.b.c@a_b.c%c@d.co `y`/.,&period;@www.e.co_*]<br>#$@b&*\n", "c@d.co", ".@www.e.co_"},
+		{"shape 11419", "- a\n  - &amp;<http://a.b>ZZ@x_y.com%c@d.co_a@b.co+){&period;_www.@example.com. and y@z.co_\n", "c@d.co_a", "y@z.co_"},
+		{"shape 11990", "ref[^1]\n\n[^1]: [_e_}é&#45;@a.b.c.test&amp;c@d.co](http://l.k);agent-hosts_www.@e.c_o'c@d.co_q/;b.c@example.com. and y@z.co_\n", "c@d.co_q", "y@z.co_"},
+	} {
+		doc, err := Parse(row.markdown)
+		if err != nil {
+			t.Fatalf("%s: Parse(%q): %v", row.name, row.markdown, err)
+		}
+		tree, changed, err := FallBackEmailLinks(doc)
+		if err != nil || !changed {
+			t.Errorf("%s: FallBackEmailLinks = %s, changed %t (%v); want repair", row.name, inlineSummaries(tree), changed, err)
+			continue
+		}
+		for _, link := range addedLinks(doc, tree) {
+			if link.whole || link.wholeInRoom {
+				t.Errorf("%s: live repair adds %s on %q (wholeInRoom=%t, whole=%t), want no link on a run the rule links whole",
+					row.name, link.href, inlineText(link.textblock.Children)[link.from:link.to], link.wholeInRoom, link.whole)
+			}
+		}
+		if run := runHolding(tree, row.linked); run != (inlineRun{Text: row.linked, Link: "mailto:" + row.linked}) {
+			t.Errorf("%s: live repair holds %v for %s, want linked", row.name, run, row.linked)
+		}
+		if run := runHolding(tree, row.plain); run.Text == "" || run.Link != "" {
+			t.Errorf("%s: live repair holds %v for %s, want plain", row.name, run, row.plain)
+		}
+		if reading := liveReading(tree); reading != "" {
+			t.Errorf("%s: live repair reads back otherwise (%s)", row.name, reading)
+		}
+		if uploaded, _, _, err := parseWritten(row.markdown, nil); err != nil || !withoutBlockIDs(tree).Equal(withoutBlockIDs(uploaded)) {
+			t.Errorf("%s: live repair %s differs from upload %s (%v)", row.name, inlineSummaries(tree), inlineSummaries(uploaded), err)
+		}
+		if base, err := parseWriteAsBase(row.markdown); err != nil || !withoutBlockIDs(tree).Equal(withoutBlockIDs(base)) {
+			t.Errorf("%s: live repair %s differs from base %s (%v)", row.name, inlineSummaries(tree), inlineSummaries(base), err)
+		}
+	}
 }
 
 // addedLink is a link a tree of the live repair holds on text the room's tree holds with no link:
 // the repaired textblock, the link's text's offsets in its inline text, its href, and whether
-// R1's rule, reading that textblock with the link taken off, links the run whole
-// (EmailLinksInText): whether it is an address the browser editor would link itself once the
-// person ended it, in the room as the repair leaves it.
+// R1's rule links the run whole (EmailLinksInText) in the room's textblock before the repair
+// (wholeInRoom) or in the repaired textblock with the link taken off (whole).
 type addedLink struct {
-	textblock *Node
-	from, to  int
-	href      string
-	whole     bool
+	textblock   *Node
+	from, to    int
+	href        string
+	whole       bool
+	wholeInRoom bool
 }
 
 // addedLinks is each link tree, the live repair of doc, holds on text doc holds with no link, in
@@ -180,6 +226,7 @@ func addedLinks(doc, tree *Node) []addedLink {
 			return
 		}
 		roomLinks := heldLinks(room.Children)
+		inRoom := EmailLinksInText(room)
 		for _, run := range heldLinks(repaired.Children) {
 			if slices.ContainsFunc(roomLinks, func(held heldLink) bool { return held.from < run.to && run.from < held.to }) {
 				continue
@@ -188,7 +235,8 @@ func addedLinks(doc, tree *Node) []addedLink {
 			left := &Node{Type: repaired.Type, Attrs: repaired.Attrs, Children: withoutLinksOver(repaired.Children, []EmailLink{link})}
 			link.Whole = true
 			whole := slices.Contains(EmailLinksInText(left), link)
-			added = append(added, addedLink{textblock: repaired, from: run.from, to: run.to, href: run.href, whole: whole})
+			wholeInRoom := slices.Contains(inRoom, link)
+			added = append(added, addedLink{textblock: repaired, from: run.from, to: run.to, href: run.href, whole: whole, wholeInRoom: wholeInRoom})
 		}
 	}
 	walk(doc, tree)
@@ -336,8 +384,8 @@ func TestTheLivePathStoresEveryReviewShapeAsTheRulingSays(t *testing.T) {
 		}
 		for _, link := range addedLinks(doc, live) {
 			added++
-			if link.whole {
-				fail("shape %d: the live repair of %q adds a link to %s on %q, a run R1's rule links whole in %s", index, shape.Markdown, link.href, inlineText(link.textblock.Children)[link.from:link.to], inlineSummary(link.textblock))
+			if link.whole || link.wholeInRoom {
+				fail("shape %d: the live repair of %q adds a link to %s on %q (wholeInRoom=%t, whole=%t), a run R1's rule links whole in %s", index, shape.Markdown, link.href, inlineText(link.textblock.Children)[link.from:link.to], link.wholeInRoom, link.whole, inlineSummary(link.textblock))
 			}
 		}
 		reading := liveReading(live)
