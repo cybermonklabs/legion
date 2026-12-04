@@ -5,17 +5,22 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every database this package hands a test runs with JIT off, as production's does, and the
 // setting is the database's own, not the server's: a server whose own jit were off would answer off
-// from its default. Open's clone answers it on its own pool and on a second one, OpenFromTemplate's
-// clone of a template made from Open's on its own pool, and Empty's database on a connection of its
-// own. Dispatch's pools send jit = off at startup (store.sessionSettings), so a session of Open's
-// pools reads the setting from the client, and the database's own setting is read from the
-// server's catalog (pg_db_role_setting), where WithoutJIT writes it; a server default is never
-// there. A template refuses connections, so Open's and OpenFromTemplate's own settings are read from
-// the catalog too: a copy of a database's files carries none of its settings.
+// from its default. Open's clone answers it on its own pool and on a second one,
+// OpenFromTemplate's clone of a template made from Open's on its own pool, OpenFilled's clone on
+// its own pool, and Empty's database on a connection of its own. OpenFilled's clone is of a Filled
+// of this test's own, whose Fill writes one row the clone must hold, so the setting read is a
+// clone of that template's, not of Open's. Dispatch's pools send jit = off at startup
+// (store.sessionSettings), so a session of Open's, OpenFromTemplate's and OpenFilled's pools reads
+// the setting from the client, and the database's own setting is read from the server's catalog
+// (pg_db_role_setting), where WithoutJIT writes it; a server default is never there. A template
+// refuses connections, so Open's, OpenFromTemplate's and the filled template's own settings are
+// read from the catalog too: a copy of a database's files carries none of its settings.
 func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,29 +44,43 @@ func TestEveryDatabaseRunsWithoutJIT(t *testing.T) {
 	database := Open(t)
 	requireNoJIT("Open's clone", database.Pool.QueryRow(ctx, read))
 	requireNoJIT("a second pool on Open's clone", SecondProcess(t, database).Pool.QueryRow(ctx, read))
-	templateOff := func(key string) {
+	requireTemplateNoJIT := func(what, key string) {
 		t.Helper()
 		templates.Lock()
 		template := templates.byKey[key].name
 		templates.Unlock()
-		var off bool
+		var templateOff bool
 		if err := database.Pool.QueryRow(ctx, `
 			select coalesce(bool_or(setting = 'jit=off'), false)
 			from pg_database d
 			join pg_db_role_setting s on s.setdatabase = d.oid and s.setrole = 0, unnest(s.setconfig) setting
-			where d.datname = $1`, template).Scan(&off); err != nil {
-			t.Fatalf("read the settings of the template %s of %q: %v", template, key, err)
+			where d.datname = $1`, template).Scan(&templateOff); err != nil {
+			t.Fatalf("read the settings of %s %s: %v", what, template, err)
 		}
-		if !off {
-			t.Errorf("the template %s of %q holds no jit = off of its own (pg_db_role_setting); want the one WithoutJIT writes", template, key)
+		if !templateOff {
+			t.Errorf("%s %s holds no jit = off of its own (pg_db_role_setting); want the one WithoutJIT writes", what, template)
 		}
 	}
-	templateOff(openKey)
+	requireTemplateNoJIT("Open's template", openKey)
 	// A key of this run's own, so a later run of the test in the binary (-count) makes one too.
 	seededKey := randomName(t, "jit_test_")
 	seeded := OpenFromTemplate(t, seededKey, openKey, func(string) error { return nil })
 	requireNoJIT("OpenFromTemplate's clone", seeded.Pool.QueryRow(ctx, read))
-	templateOff(seededKey)
+	requireTemplateNoJIT("OpenFromTemplate's template", seededKey)
+	filled := Filled{Key: t.Name(), Fill: func(ctx context.Context, database *store.Store) error {
+		if _, err := database.Pool.Exec(ctx, "create table jit_test_filled (filled boolean not null)"); err != nil {
+			return err
+		}
+		_, err := database.Pool.Exec(ctx, "insert into jit_test_filled values (true)")
+		return err
+	}}
+	filledClone := OpenFilled(t, filled)
+	var rows int
+	if err := filledClone.Pool.QueryRow(ctx, "select count(*) from jit_test_filled").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("OpenFilled's clone holds %d rows of its Fill (%v); want the 1 its Fill wrote", rows, err)
+	}
+	requireNoJIT("OpenFilled's clone", filledClone.Pool.QueryRow(ctx, read))
+	requireTemplateNoJIT("the filled template", filled.Key)
 	conn, err := pgx.Connect(ctx, Empty(t))
 	if err != nil {
 		t.Fatalf("connect to Empty's database: %v", err)

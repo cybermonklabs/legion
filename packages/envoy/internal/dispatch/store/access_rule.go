@@ -7,6 +7,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PersonSignedInFilterSQL filters people to those who have signed in.
+const PersonSignedInFilterSQL = `signed_in_at is not null`
+
+// PersonSignedInSQL reports whether the person named by emailExpr has signed in.
+// A row with a null signed_in_at is an email an admin registered before its first sign-in.
+func PersonSignedInSQL(emailExpr string) string {
+	return `exists (select 1 from people where email = ` + emailExpr + ` and ` + PersonSignedInFilterSQL + `)`
+}
+
 // PersonSeesProjectSQL is the rule for one person over one project row: true when the person,
 // whose member kind memberExpr answers, sees the project projectAlias names: they own it, its
 // access list names them, its list names a group they are a member of, or it is public and they
@@ -14,9 +23,9 @@ import (
 // people row, so a group admits a limited member as a direct listing does, and a member nobody has
 // signed in as yet from the moment they sign in: the rule is read only for a caller who has a
 // person. It is the access package's rule (access: the package comment), written here because the
-// store's own RecordReachedProjects reads it too, as a later slice's writes of a person's member
-// kind (PgPeopleStore) do, and the access package imports this one. It starts with the access
-// package's marker and its own name (access.Marker), as every fragment of that package does
+// store's own RecordReachedProjects reads it too. access.SetMemberKind uses it to check whether a
+// downgrade took a project away. It starts with the access package's marker and its own name
+// (access.Marker), as every fragment of that package does
 // (access.TestEverySQLFragmentStartsWithTheMarker).
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
 	return PersonSeesProjectSQLIn("", personExpr, memberExpr, projectAlias)
@@ -56,19 +65,20 @@ const SessionOwnerLock = "dispatch-session-owner"
 // as every credential's person does in access.VisibleProjectsSQL). Its callers name only people who
 // saw the project before the change: the access package's writes name the person taken off the
 // list, every member of a group taken off the list or deleted, limited members among them, the
-// members taken out of a group and the owner the project was taken from; a later slice's writes of
-// a member kind (PgPeopleStore) are to name the person whose kind they change, with the projects
-// that person saw under the kind the row held. A switch of a project to private records nothing
-// for the people tied to a session (access: projectMadePrivateFunctionBody). A session's
-// transcript holds what it read while its person saw the project, so the content rule reads each
+// members taken out of a group and the owner the project was taken from. On a downgrade,
+// access.SetMemberKind passes the downgraded person's login and the public projects they saw as a
+// full member. A switch of a project to private records nothing for people tied to a session
+// (access: projectMadePrivateFunctionBody). A session's transcript holds what it read while its
+// person saw the project, so the content rule reads each
 // pair as a project the session acted in (access.SessionContentClause); nothing removes one.
 //
 // It runs as the owner (AsOwner) in tx: the sessions it reads are the people's, which a request's
 // viewer need not see, and a pair it misses would leave a session reading a project its person
 // lost. It first takes each person's SessionOwnerLock, exclusive, in login order
 // (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
-// cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
-// it, as session_projects' are.
+// cycle; it is the last advisory lock its callers take, after the lock of the bucket
+// envoy_private_projects, which an access write that writes the bucket takes just before it
+// (access: bucketLockSQL). A pair is written only where no row holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil

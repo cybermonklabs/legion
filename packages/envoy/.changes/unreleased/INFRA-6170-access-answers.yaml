@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can tell the secrets broker whether a person can see a project and what kind of member
+  they are. Only verified service accounts listed in `DISPATCH_ACCESS_ACCOUNTS` can read these
+  answers. With the setting unset, no caller can read them and existing routes are unchanged.
+time: 2026-11-28T21:40:04Z
+custom:
+    Issue: INFRA-6170

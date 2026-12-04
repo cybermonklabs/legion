@@ -643,6 +643,8 @@ func bearerRefusalMessage(refusal apicode.Code) string {
 	switch refusal {
 	case apicode.AcceptForbidden:
 		return "accept requires an agent bearer token"
+	case apicode.AccessAccountRequired:
+		return "this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS"
 	case apicode.HandoffForbidden:
 		return "a handoff is written by an agent session under a bearer token, naming itself in actor"
 	case apicode.ReplyForbidden:

@@ -30,8 +30,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// connectListenerBus opens the listener's main client. Its start, every listener's, an edge one's
-// included, waits out a refusal of its credential for up to start's wait (natsStart.options,
+// connectListenerBus opens the listener's main client as instance. Its start, every listener's, an
+// edge one's included, waits out a refusal of its credential for up to start's wait (natsStart.options,
 // bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
 // it lasts and which forgets it once the connect has got in (natsStart.admitted). Every listener
 // but an edge one (edge nil) owns the stream (bus.ConnectOwningStream, listenerStreamOptions): it
@@ -48,12 +48,13 @@ import (
 // (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
 // ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
 // raises a bucket after.
-func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
+func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
+	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
-		return bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), start.options()...)...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
-	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), readStream), start.options()...)...)
+	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), name, readStream), start.options()...)...)
 }
 
 // edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock
@@ -134,19 +135,22 @@ func (g *edgeGrant) connectOptions() []bus.ConnectOption {
 }
 
 // publishesException reports whether the listener publishes item's delivery exception: whether
-// the exception's lane (bus.ExceptionTopicPrefix followed by item.Topic) is under one of its
-// grant's publish entries, which every other listener's (a nil grant) is. The edge's grant
-// publishes the exception lanes of the agent subjects and of its projects' role subjects, so what
-// it does not publish is the report of a fan-out refusal on any other topic a session follows - a
-// GitHub or Dispatch event whose delivery mode the session does not advertise, or that no one can
-// read (fanoutRefusalOutcome) - and the refusal of a role topic that names none of its projects.
-// The server would refuse that publish, and the listener would log exceptionPublishFailedLine,
-// which the deployed publish-failure alarm matches, for a lane the grant leaves out on purpose.
+// the exception's lane (bus.ExceptionSubject of item.Topic) is under one of its grant's publish
+// entries, which every other listener's (a nil grant) is. The lane is the public form: an edge
+// listener's grant refuses envoy_private_projects (natsgrant.Edge),
+// so its view reads every project public and it publishes no exception in a private form. The
+// edge's grant publishes the exception lanes of the agent subjects and of its projects' role
+// subjects, so what it does not publish is the report of a fan-out refusal on any other topic a
+// session follows - a GitHub or Dispatch event whose delivery mode the session does not
+// advertise, or that no one can read (fanoutRefusalOutcome) - and the refusal of a role topic that
+// names none of its projects. The server would refuse that publish, and the listener would log
+// exceptionPublishFailedLine, which the deployed publish-failure alarm matches, for a lane the
+// grant leaves out on purpose.
 func (g *edgeGrant) publishesException(item contracts.Envelope) bool {
 	if g == nil {
 		return true
 	}
-	lane := bus.ExceptionTopicPrefix + item.Topic
+	lane := bus.ExceptionSubject(item.Topic)
 	return slices.ContainsFunc(g.publish, func(entry string) bool { return bus.SubjectContains(entry, lane) })
 }
 

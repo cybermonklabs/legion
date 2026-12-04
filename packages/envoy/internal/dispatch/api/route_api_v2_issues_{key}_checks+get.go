@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerLookupIssueLinksAtURL, store.OwnerLookupPullRequestHeadOf, store.OwnerLookupPullRequestHeadsAtCommit, store.OwnerLookupPullRequestHeadsMergedFrom, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerLookupIssueLinksAtURL, store.OwnerLookupPullRequestHeadOf, store.OwnerLookupPullRequestHeadsAtCommit, store.OwnerLookupPullRequestHeadsMergedFrom, store.OwnerOweWindowReads, store.OwnerSessionProject, store.OwnerStampRefusedWindowHead, store.OwnerUnparkLinkedRead},
 		Read:       declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
 			"serves (the references of the statements its " +

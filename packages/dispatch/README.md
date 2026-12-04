@@ -13,6 +13,12 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The project page's Access tab shows the project's owner, visibility, and access list.
+The owner can change the list, transfer ownership, and revoke personal tokens that list the project.
+Settings → Agent tokens shows and edits the private projects each personal token lists.
+Settings → Groups is for full members and lets group owners manage their groups.
+Settings → Members lets administrators change member kinds and register emails before first sign-in.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -21,8 +27,10 @@ margin holds Comments and Pinned. Each issue-owned anchored comment thread is on
 replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
 behind `Resolved (N)`. Project-document thread replies are handled by the margin-by-owner
 surface. Below the `xl` breakpoint, navigation is a drawer and the margin is a bottom sheet;
-opening a thread uses a full-height view with a bottom-pinned composer. Controls use 44 px
-minimum touch targets.
+opening a thread uses a full-height view with a bottom-pinned composer. Below the `xl` breakpoint
+(1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
+is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
+by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
@@ -92,18 +100,22 @@ harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
 refuses any other `Host`. The server process has no caller Home or XDG
 directory and receives no inherited `DISPATCH_*`, `ENVOY_*` or `NATS_*`
 variable, so neither a shell setting nor `~/.config/legion/envoy.json` /
-`~/.local/share/dispatch` can redirect it. There are two ways in from outside.
-One is the broker switch below: a URL in `DISPATCH_E2E_AGENT_SECRETS_URL`, with the token
-of a ServiceAccount that broker lists in
-`DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, points the server's credential
+`~/.local/share/dispatch` can redirect it. Use the harness's own inputs to change
+the server's settings. A URL in `DISPATCH_E2E_AGENT_SECRETS_URL` and the
+token of a ServiceAccount that broker lists in
+`DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` point the server's credential
 requests at a broker the caller runs, as the secrets broker's docs rig
 (`docs/site/media/broker/rig.sh`) does with the token its local issuer
-(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
-`DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
+(`packages/envoy/cmd/dev-oidc-issuer`) keeps.
+
+`DISPATCH_E2E_NATS_URLS` is a NATS address that reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+
+The Members test starts a separate stack and sets `DISPATCH_E2E_ADMINS` on that stack alone.
+`run-server.sh` passes those emails as `DISPATCH_ADMINS`. The shared stack uses no admins.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated

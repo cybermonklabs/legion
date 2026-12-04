@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,15 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitGroupLockWaiter waits up to ten seconds for a backend of database to wait on a group's
-// name lock (LockGroupName's statement), and fails the test if the call under test answers on
-// answered first: that call never waited for the lock the test holds.
+// awaitGroupLockWaiter waits for a backend of database to wait on a group's name lock
+// (LockGroupName's statement), and fails the test if the call under test answers on answered
+// first: that call never waited for the lock the test holds. A call that neither waits nor
+// answers fails the test by name where every shared wait gives up (testwait.Until).
 func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, what+" to wait on its group's name lock (the waiters last read)", func() (int, bool) {
 		select {
 		case err := <-answered:
 			t.Fatalf("%s finished (%v) while a write naming its group held the group's name lock; want it to wait", what, err)
@@ -29,19 +29,13 @@ func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answ
 		if err != nil {
 			t.Fatalf("count the waiters on a group's name lock: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never waited on its group's name lock within 10s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // listWrite is one write of a project's list as the routes run it: LockForAccessWrite, then the
 // write, in the one transaction tx.
-type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
+type listWrite func(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
 // raceAgainstDelete opens a write of project's list naming group crew, takes its locks, starts a
 // delete of crew in another transaction, and only then writes and commits, so the delete reaches
@@ -71,26 +65,21 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 				return err
 			}
 			defer tx.Rollback(context.Background())
-			if _, err := DeleteGroup(context.Background(), tx, broker, "crew", by); err != nil {
+			if _, err := DeleteGroup(context.Background(), tx, noBucket(), broker, "crew", by); err != nil {
 				return err
 			}
 			return tx.Commit(context.Background())
 		}()
 	}()
 	awaitGroupLockWaiter(t, database, "the delete of crew", deleted)
-	if _, _, err := write(ctx, open, broker, project, PrincipalGroup, "crew", by); err != nil {
+	if _, _, err := write(ctx, open, noBucket(), broker, project, PrincipalGroup, "crew", by); err != nil {
 		t.Fatalf("write crew on %s's list while its delete waits: %v", project, err)
 	}
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the list write: %v", err)
 	}
-	select {
-	case err := <-deleted:
-		if err != nil {
-			t.Fatalf("delete crew after the list write committed: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the delete of crew never finished after the list write committed")
+	if err := testwait.Receive(t, "the delete of crew to finish after the list write committed", deleted); err != nil {
+		t.Fatalf("delete crew after the list write committed: %v", err)
 	}
 
 	var rows int
@@ -154,7 +143,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		appended, err := DeleteGroup(context.Background(), tx, broker, "crew", by)
+		appended, err := DeleteGroup(context.Background(), tx, noBucket(), broker, "crew", by)
 		if err == nil {
 			err = tx.Commit(context.Background())
 		}
@@ -163,18 +152,13 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	if got, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the delete of crew", deleted); answered {
 		t.Fatalf("the delete of crew finished (%v) while a write of OTHER's list held OTHER's lock; want it to wait", got.err)
 	}
-	if _, _, err := SetOwner(ctx, open, broker, "OTHER", carol, by); err != nil {
+	if _, _, err := SetOwner(ctx, open, noBucket(), broker, "OTHER", carol, by); err != nil {
 		t.Fatalf("make %s OTHER's owner while the delete of crew waits: %v", carol, err)
 	}
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the list write: %v", err)
 	}
-	var got result
-	select {
-	case got = <-deleted:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the delete of crew never finished after the list write committed")
-	}
+	got := testwait.Receive(t, "the delete of crew to finish after the list write committed", deleted)
 	if got.err != nil {
 		t.Fatalf("delete crew after the list write committed: %v", got.err)
 	}

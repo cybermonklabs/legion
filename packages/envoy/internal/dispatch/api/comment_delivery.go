@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
@@ -126,7 +127,11 @@ type sendOutcome struct {
 // route is the delivery's route as its row names it (a mention's target, a message's target),
 // whose role, for a route to a role, the send is marked with (routeRole, dispatchenvoy.SendInput.Role).
 // connectedOnly asks the listener to refuse a stopped target rather than store the message for
-// it (pendingMessageDelivery.connectedOnly).
+// it (pendingMessageDelivery.connectedOnly). project is the project of the comment's or message's
+// issue or document, "" for one of neither: the send names it when it is closing or private
+// (privateProjectOf, dispatchenvoy.SendInput.Project), so the listener stores the message in that
+// project's private form, and names none for a public one. A read of that which fails is the
+// send's failure, and nothing is sent.
 //
 // Every failure comes with a nil envelope. The dashboard reads a failed attempt row that carries
 // an envelope id as one its session answered with an error (rowAnsweredWithError in
@@ -160,7 +165,7 @@ type sendOutcome struct {
 // sends nothing and records why (frameUnreadFailure), which the next try reads again.
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool, project string,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
@@ -173,10 +178,14 @@ func (s *server) sendResolvedDelivery(
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
 	}
+	private, err := s.privateProjectOf(ctx, project)
+	if err != nil {
+		return sendOutcome{failure: err.Error()}
+	}
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, encoded, connectedOnly,
 	)
-	input.Role = role
+	input.Role, input.Project = role, private
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
@@ -209,6 +218,28 @@ func routeRole(route string) string {
 		return ""
 	}
 	return parsed.ID
+}
+
+// privateProjectOf is project when it is closing or private (access.ClosedToDeveloperBoxesSQL),
+// and "" for a public project, for one no row holds and for no project at all: the project a send
+// of Dispatch's names to the listener (dispatchenvoy.SendInput.Project), and whose private form a
+// message Dispatch queues itself takes (queueForUnknownSession). It is read on the system store,
+// which meets no policy, at each send, so a send made once the project's closing state has begun
+// names it.
+func (s *server) privateProjectOf(ctx context.Context, project string) (string, error) {
+	if project == "" {
+		return "", nil
+	}
+	private, err := access.ProjectClosed(ctx, s.deps.System.Pool, project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read whether project %s is closing or private: %w", project, err)
+	case !private:
+		return "", nil
+	}
+	return project, nil
 }
 
 // listenerSendInput is the listener send of one delivery to sessionID in mode delivery, carrying
@@ -922,7 +953,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, created.Project)
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {
@@ -1045,14 +1076,15 @@ type mentionHeldForOrder struct {
 // send is the mention sender's send that takes the held attempt up again, for a caller that holds
 // no lane of its own (resumeOwedDelivery, retryCommentMention): bound to the attempt and the
 // claim the held call left on it, queued on the lane of the session it waits to reach, as actor,
-// with a take-over window of its own, held from now behind the event it waits behind, or behind
-// none when the read of the rule failed (held).
-func (h *mentionHeldForOrder) send(created model.Event, actor model.Actor, takeover takeoverRetry) mentionSend {
+// with a take-over window of its own, held from now, a moment the caller read on the mention
+// sender's clock (mentionSender.sendClock), behind the event it waits behind, or behind none when
+// the read of the rule failed (held).
+func (h *mentionHeldForOrder) send(created model.Event, actor model.Actor, takeover takeoverRetry, now time.Time) mentionSend {
 	item := mentionSend{
 		comment: h.comment, created: created, mention: h.target, actor: actor,
 		attempt: h.claim.attempt, claimed: h.claim.claimedAt, takeover: takeover,
 	}
-	item.held(h)
+	item.held(h, now)
 	return item
 }
 
@@ -1397,7 +1429,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		// attempt is pending, and the mention sender's lane for that session sends it once the
 		// outbox has sent that event. The answer is the pending attempt, as a send still on its
 		// way is.
-		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry()))
+		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
 	}
 	// A Retry of a mention of a session the caller does not see reads as one of a session id that
 	// does not exist (maskCommentDeliveryAnswer).

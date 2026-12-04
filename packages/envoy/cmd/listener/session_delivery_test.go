@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -59,7 +60,7 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, deliveryOptions...)
+		client, harness.config.privateProjects, harness.sessions, harness.config.logger, deliveryOptions...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -166,13 +167,15 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 	return id
 }
 
-// filters is the filter set of sessionID's consumer, sorted.
+// filters is the filter set of sessionID's consumer, sorted, once the consumer stands
+// (consumerInfo).
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
+	return consumerFilters(rig.consumerInfo(t, sessionID))
+}
+
+// consumerFilters is the filter set of the consumer info reports, sorted.
+func consumerFilters(info *jetstream.ConsumerInfo) []string {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
@@ -181,14 +184,40 @@ func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string 
 	return filters
 }
 
-// startSeq is the stream sequence sessionID's consumer was created at.
+// consumerInfo is sessionID's consumer as the server reports it, once it stands: a restart
+// deletes the consumer and creates it again (bus.SessionConsumers.RestartAtFloor, and a filter
+// write that gives the consumer a project's private form, which the rewind rule restarts), and a
+// read between the two finds none, so a read that finds none waits for the create.
+func (rig *sessionConsumerRig) consumerInfo(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
+	t.Helper()
+	return rig.awaitConsumer(t, "the consumer of "+sessionID+" to stand", sessionID, func(*jetstream.ConsumerInfo) bool { return true })
+}
+
+// awaitConsumer waits until sessionID's consumer stands and met takes it as the server reports
+// it, and returns that report; a read that finds no consumer waits on (consumerInfo). It gives up
+// where testwait.Eventually does.
+func (rig *sessionConsumerRig) awaitConsumer(t *testing.T, what, sessionID string, met func(*jetstream.ConsumerInfo) bool) *jetstream.ConsumerInfo {
+	t.Helper()
+	var info *jetstream.ConsumerInfo
+	testwait.Eventually(t, what, func() bool {
+		read, err := rig.consumers.Info(context.Background(), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		info = read
+		return met(read)
+	})
+	return info
+}
+
+// startSeq is the stream sequence sessionID's consumer was created at, once it stands
+// (consumerInfo).
 func (rig *sessionConsumerRig) startSeq(t *testing.T, sessionID string) uint64 {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
-	return info.Config.OptStartSeq
+	return rig.consumerInfo(t, sessionID).Config.OptStartSeq
 }
 
 // awaitPending waits until sessionID's consumer has want messages pending (awaitCount). Pending is
@@ -896,6 +925,72 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 	if entry.Delivery != session.DeliveryConsumer || entry.Epoch != "epoch-7" || !entry.SelfSubscribed || entry.MachineID != "test-machine" {
 		t.Fatalf("session entry after the role claim %+v, want consumer delivery at epoch-7, self-subscribed, on test-machine", entry)
 	}
+}
+
+// A role claim's refresh over a session whose record the bucket no longer holds writes the
+// machine, the self-subscription, the claim token's projects and a stamped UpdatedAt and nothing
+// else (session.SessionRegistry.PutClearingGap), no delivery set. The claim route reads the claimant
+// through the cache (session.SessionRegistry.Get), so it reaches that write when the bucket lost
+// the record with no delete marker, as its maximum age removes one, while the cache still holds it.
+// A message sent to the session meanwhile is held on its consumer, neither delivered elsewhere nor
+// acknowledged away: the relay stops for a record that is not on consumer delivery
+// (sessionRelays.wanted), and the session's next heartbeat writes its full record and the relay
+// delivers the message then, once.
+//
+// Control: a relay that reads the bare record as final - it goes on relaying a record that names
+// its machine whatever the record's delivery, and acknowledges undelivered each frame of a session
+// whose record records no consumer delivery - takes the message off the consumer, and the session
+// never receives it after the heartbeat.
+func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	const sessionID = "ses_claim_over_missing"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	// The relay is pulling: a message stored now reaches the session, which answers it.
+	first, firstSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+
+	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
+	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves
+	// allowed), so the watcher hears nothing and the cache still holds it.
+	if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, sessionID)}); err != nil {
+		t.Fatalf("remove the record of %s from the bucket: %v", sessionID, err)
+	}
+	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
+		t.Fatalf("precondition: the cache reads %s as %+v, want the registration on consumer delivery", sessionID, entry)
+	}
+
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"claim-over-missing"}`)
+	waitFor(t, "the cache to read the claim's bare record of "+sessionID, func() bool {
+		entry, err := rig.harness.sessions.Get(sessionID)
+		return err == nil && entry.Delivery == ""
+	})
+	bare := rig.entry(t, sessionID)
+	if bare.MachineID != "test-machine" || !bare.SelfSubscribed || bare.Epoch != "" || bare.ConsumerStart != 0 || bare.Title != "" {
+		t.Fatalf("the claim over the missing record wrote %+v, want test-machine, self-subscribed and no delivery set", bare)
+	}
+	// The relay stops for the bare record: its hand-over line is written once the run has returned.
+	stopped, _ := relayHandOverLines(relayCancelNotOurs)
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
+	}) {
+		t.Errorf("the relay of %s did not stop for the bare record within 5 s", sessionID)
+	}
+
+	sent, _ := rig.storeEvent(t, agent)
+	standIn.none(t, time.Second)
+	rig.awaitPending(t, sessionID, 1)
+
+	// The heartbeat, carrying the resume point of the last frame the session received.
+	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
+		"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":"`+rig.streamID(t)+`","seq":`+jsonUint(firstSeq)+`}}}`)
+	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
+		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
+	}
+	requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	standIn.none(t, time.Second)
 }
 
 // recordingRelay records what the session-consumer manager tells the relay.

@@ -113,9 +113,11 @@ func HoldsPooledConnection(ctx context.Context) bool { return holdsConnection(ct
 
 // InXidWindow reports whether ctx's caller holds one of this pool's connections and its
 // transaction is inside its xid window: a test's statement tracer saw a statement of it write
-// (OpenXidWindow), so it holds a transaction id from there until it ends. The xid window rigs'
-// collaborator check (storetest/collabtest) reads it. Nothing in production opens a window, so
-// there it is always false, and nothing in production reads it.
+// (OpenXidWindow), so it holds a transaction id from there until it ends. storetest.XidTracer's
+// openWindow reads it before it opens a window (store.OpenXidWindow), and a rig that wraps a
+// collaborator can read it to refuse a call made inside the window; no rig wraps one today.
+// Nothing in production opens a window, so there it is always false, and nothing in production
+// reads it.
 func InXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && state.connection.Load() && state.wrote.Load()
@@ -373,6 +375,9 @@ const roomAppendsApplicationName = "dispatch-room-appends"
 // so one is not a ration but the whole design.
 const healthPoolSize = 1
 
+// healthApplicationName is how a connection of the health pool names itself in pg_stat_activity.
+const healthApplicationName = "dispatch-health"
+
 // healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
 // argument for why the probe is bounded at all. Every prober treats silence as a dead process:
 // the ALB fails a poll at five seconds and three consecutive failures replace the task,
@@ -563,8 +568,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the two delivery intakes' and the Legion state intake's) and the keyword fill's hold
-// are taken on, and the keyword fill's batches run on. The requirement is one connection per
+// (duty.Hold: the two delivery intakes' and the Legion state intake's two) and the keyword fill's
+// hold are taken on, and the keyword fill's batches run on. The requirement is one connection per
 // caller that can be using one at the same moment, and it is a caller and not a lease or a hold
 // that needs one.
 //
@@ -583,11 +588,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
 // after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
-// intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
+// intake's legion-state-events and legion-state-private-events) and the server process
+// registry's prune (processes.RunPrune), the embeddings project_key fill
+// (api.RunEmbeddingProjectKeyFill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
-// merge-window-reconcile) and R25's one-time fix of parents' statuses at boot
+// merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
+// the one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
@@ -601,12 +608,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
-// Each of the three intakes also holds its durable's hold, whose every statement is one statement
-// on a connection of this pool for that statement alone. Two can be in flight per intake at once:
-// the hold's renewal goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval),
-// and the intake's own goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time),
-// whose SetToken runs inside the take-over and so needs a connection beside the one its lease is
-// held on. That is six more callers.
+// Each of the four held durables - the two delivery intakes' and the Legion state intake's two -
+// also holds its hold, whose every statement is one statement on a connection of this pool for
+// that statement alone. Two can be in flight per durable at once: the hold's renewal goroutine
+// (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the durable's own
+// goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
+// inside the take-over and so needs a connection beside the one its lease is held on. That is
+// eight more callers.
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -624,16 +632,18 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // caller on. The document compaction holds only its lease here: each document it compacts reads
 // and writes on the compaction pool (Pool.Compaction).
 //
-// The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
-// lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more and the
-// search items fill one more, and that is what they cost the instance: a serving process opens at
-// most 123 (ConnectionsPerProcess), where it opened 112 without them, and the default tier's 500
-// connections less PostgreSQL's 3 reserved slots still admit four app pods holding connections at
-// once (492 of 497) and still refuse five (615), exactly as they did at 112 (448 and 560), so none
-// of them moves a replica boundary. A deployment on another tier reads SHOW max_connections
-// against its own roll, as systemPoolSize's note says.
+// The Legion state intake (legion.Intake) is six of those callers - for each of its two durables,
+// the public form's and the private form's, the consumer lease, the hold's statements and the
+// hold's renewal (legion.ReserveLeases) - the keyword fill's hold two more, the CI verify loop one
+// more, the parents' status fix at boot one more, the reference forms drain one more, the
+// per-issue Legion facts one more, the merge window reconcile one more, the merge window's
+// evaluator one more and the search items fill one more, and that is what they cost the instance:
+// a serving process opens at most 127 (ConnectionsPerProcess), where it opened 112 without them.
+// The default tier's 500 connections less PostgreSQL's 3 reserved slots admitted four app pods
+// holding connections at once at 112 (448 of 497) and refused five (560); at 127 they admit three
+// (381) and refuse four (508), so these callers move that replica boundary down by one pod. A
+// deployment on another tier reads SHOW max_connections against its own roll, as systemPoolSize's
+// note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -647,7 +657,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 32
+const LeasePoolSize = 36
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -898,7 +908,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", "")
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName)
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and

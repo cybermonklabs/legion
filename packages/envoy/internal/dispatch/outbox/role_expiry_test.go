@@ -58,7 +58,7 @@ func expiryNoticeOf(t *testing.T, role string, stored bus.StoredMessage) bus.Kep
 	item := envelopeOf(t, stored)
 	return bus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, bus.KeptRoleSubject(role)),
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}
@@ -70,7 +70,7 @@ func expire(t *testing.T, client *bus.Client, role string, stored bus.StoredMess
 	t.Helper()
 	notice := expiryNoticeOf(t, role, stored)
 	ctx := testwait.Context(t)
-	if err := client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(role), notice); err != nil {
 		t.Fatalf("store the expiry notice of role %s's copy %d: %v", role, stored.Sequence, err)
 	}
 	return notice
@@ -158,8 +158,8 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
-	if len(lane) != 1 || lane[0].MsgID != bus.KeptMsgID(key, role) {
-		t.Fatalf("role %s's kept lane holds %d copies (first id %q), want the scan's one under %q", role, len(lane), msgIDOf(lane), bus.KeptMsgID(key, role))
+	if len(lane) != 1 || lane[0].MsgID != bus.KeptMsgID(key, bus.KeptRoleSubject(role)) {
+		t.Fatalf("role %s's kept lane holds %d copies (first id %q), want the scan's one under %q", role, len(lane), msgIDOf(lane), bus.KeptMsgID(key, bus.KeptRoleSubject(role)))
 	}
 
 	expire(t, rig.client, role, lane[0])
@@ -170,10 +170,10 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 		t.Fatalf("role %s's kept lane holds %d copies after the first copy's hour ended, want the copy kept again", role, len(lane))
 	}
 	again := envelopeOf(t, lane[1])
-	if lane[1].MsgID != bus.KeptAttemptMsgID(key, role, 2) || again.DedupeKey != key || again.EventID != key ||
-		bus.KeptCopyAttempt(lane[1].MsgID, again.DedupeKey, role) != 2 {
+	if lane[1].MsgID != bus.KeptAttemptMsgID(key, bus.KeptRoleSubject(role), 2) || again.DedupeKey != key || again.EventID != key ||
+		bus.KeptCopyAttempt(lane[1].MsgID, again.DedupeKey, bus.KeptRoleSubject(role)) != 2 {
 		t.Fatalf("the copy kept again is %q under id %q, want event %s under its own key and id %q (attempt 2)",
-			again.EventID, lane[1].MsgID, key, bus.KeptAttemptMsgID(key, role, 2))
+			again.EventID, lane[1].MsgID, key, bus.KeptAttemptMsgID(key, bus.KeptRoleSubject(role), 2))
 	}
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 ||
 		rows[0].sequence != lane[0].Sequence || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "kept" {
@@ -335,7 +335,7 @@ func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *tes
 		t.Fatalf("the outbox recorded %+v, want the copy's expiry once, at attempt 1, kept again", rows)
 	}
 	after := keptLane(t, rig.client, role)
-	if len(after) != 2 || after[1].MsgID != bus.KeptAttemptMsgID(envelopeOf(t, lane[0]).DedupeKey, role, 2) {
+	if len(after) != 2 || after[1].MsgID != bus.KeptAttemptMsgID(envelopeOf(t, lane[0]).DedupeKey, bus.KeptRoleSubject(role), 2) {
 		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's and one keep again under attempt 2", role, len(after), lastMsgID(after))
 	}
 	if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 1 {
@@ -378,7 +378,7 @@ func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *tes
 	if len(rows) != 2 || rows[1].attempt != 2 || rows[1].sequence != lane[2].Sequence {
 		t.Fatalf("the outbox recorded %+v, want the takeover copy's expiry as attempt 2", rows)
 	}
-	if lane := keptLane(t, rig.client, role); len(lane) != 4 || lane[3].MsgID != bus.KeptAttemptMsgID(taken.DedupeKey, role, 3) {
+	if lane := keptLane(t, rig.client, role); len(lane) != 4 || lane[3].MsgID != bus.KeptAttemptMsgID(taken.DedupeKey, bus.KeptRoleSubject(role), 3) {
 		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the event kept a third time under attempt 3", role, len(lane), lastMsgID(lane))
 	}
 }
@@ -511,7 +511,7 @@ func TestTheOutboxsCountDecidesAnExpirysAttempt(t *testing.T) {
 	lane := keptLane(t, rig.client, role)
 	notice := expiryNoticeOf(t, role, lane[0])
 	notice.Attempt = 5
-	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(role), notice); err != nil {
 		t.Fatalf("store the notice: %v", err)
 	}
 
@@ -548,7 +548,7 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	}
 	unrouted := expiryNoticeOf(t, role, lane[0])
 	unrouted.Role, unrouted.Sequence = other, planted.Sequence
-	if err := rig.client.PublishKeptCopyExpiry(ctx, unrouted); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(other), unrouted); err != nil {
 		t.Fatalf("store the notice for a role the event was never routed to: %v", err)
 	}
 	misfiled, err := json.Marshal(expiryNoticeOf(t, role, lane[0]))
@@ -603,7 +603,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	}
 	notice := expiryNoticeOf(t, role, lane[0])
 	notice.Role, notice.Sequence = invalid, planted.Sequence
-	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+	if err := rig.client.PublishKeptCopyExpiry(ctx, bus.KeptExpiredSubject(invalid), notice); err != nil {
 		t.Fatalf("store the notice for role %s: %v", invalid, err)
 	}
 	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptExpiredSubject(invalid), 1)

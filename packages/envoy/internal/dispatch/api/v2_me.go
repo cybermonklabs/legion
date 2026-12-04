@@ -61,6 +61,9 @@ func markWriteRefusals() []apicode.Refusal {
 // change of them (tokenScopes).
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
+// tokenProjectsInvalidRefusal is the refusal of a personal token's project list (tokenProjects).
+var tokenProjectsInvalidRefusal = apicode.Refusal{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput}
+
 // markKinds are the kinds of mark (the route map's section (e)), in the order a list of every kind
 // answers them.
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
@@ -170,7 +173,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
+	tokens, err := s.agentTokensOf(r.Context(), actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -219,9 +222,8 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// updateAgentTokenV2 answers PATCH /api/v2/me/agent-tokens/{id}: the scopes PATCH
-// /api/v1/me/agent-tokens/{id} sets (updateAgentTokenScopesFrom), the token held to be the
-// caller's first.
+// updateAgentTokenV2 replaces the named scopes or projects as the v1 PATCH does, after checking
+// that the caller holds the token.
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {

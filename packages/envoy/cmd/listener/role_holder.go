@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -111,11 +112,20 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
 }
 
-// resolveRoleHolderFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the
-// buckets' stream leaders alone: its claim from the role bucket stream's leader (leaderRoleClaims)
-// and its holder's session record from the session bucket stream's leader (leaderHolderSessions).
-// It is the resolution of every decision on a miss that no later read takes back: the publish
-// route's refusal, with nothing kept, of a send whose keep would tell nobody
+// resolveFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the buckets'
+// stream leaders alone: its claim from the role bucket stream's leader (leaderRoleClaims) and its
+// holder's session record from the session bucket stream's leader (leaderHolderSessions). It asks
+// the view nothing: resolveRoleHolderFromLeaders reads its live holder against the view
+// (seeingHolder), and a marked send's resolution does so itself, keeping the answer as the form of
+// its forwards (roleSend.resolve).
+func resolveFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
+	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+}
+
+// resolveRoleHolderFromLeaders is role's holder as resolveFromLeaders resolves it within ctx, a
+// live holder that does not see the role's closing or private project read as none
+// (seeingHolder). It is the resolution of every decision on a miss that no later read takes back:
+// the publish route's refusal, with nothing kept, of a send whose keep would tell nobody
 // (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
 // is handed to the daemon of the role's stopped Legion agent (roleSend.missConfirmed), and the
 // marked send's resolution before it hands the send off or keeps it (handOffOrKeepRoleSend). A
@@ -124,7 +134,63 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // live holder can take, or give it to the daemon of a stopped agent while the holder never
 // receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
-	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+	resolved, err := resolveFromLeaders(ctx, d, role)
+	return seeingHolder(d.view(), roleProject(role), resolved), err
+}
+
+// seeingHolder is resolved, a resolution of a role whose messages take project's form ("" for
+// none), with a live holder whose stored record does not see project as view answers it now
+// (answerOf, projectAnswer.seeing) read as not live: Lapsed. A resolution that found no live
+// holder asks the view nothing.
+func seeingHolder(view *privateProjects, project string, resolved roles.Resolution) roles.Resolution {
+	if resolved.State != roles.Live {
+		return resolved
+	}
+	return answerOf(view, project).seeing(resolved)
+}
+
+// seeing is resolved, a resolution of a role whose messages take the form of a's project, with a
+// live holder whose stored record does not see that project (seenBy), one that answers private or
+// unknown, read as a holder that is not live: Lapsed, its holder, record and state as the
+// resolution read them. So a role message such a holder would never get - its token stopped
+// listing the project, or the project's value stopped naming its person, after it claimed the
+// role, or the view cannot tell yet - is kept for the role's next holder, as a role with no live
+// holder is (roleKeptReason), its kept copy is handed to no such holder, and no hand-off or 200
+// names it. Every other resolution is returned as it is. A caller that forwards to the holder it
+// returns stores the forward in the form of the same answer (form), so no forward is stored in the
+// private form of a project the view could not tell: an unknown answer returns no live holder.
+func (a projectAnswer) seeing(resolved roles.Resolution) roles.Resolution {
+	if resolved.State == roles.Live && !a.public() && !a.seenBy(resolved.Entry.Projects, resolved.Entry.Person) {
+		resolved.State = roles.Lapsed
+	}
+	return resolved
+}
+
+// privateRoleRefusal answers a claim of role, as the claim route names it, under r's verified
+// caller, and reports whether it did. A claim of a role whose project (contracts.CanonicalRole)
+// answers unknown, whatever the copy last held, is one the view of envoy_private_projects (d.view)
+// cannot decide yet: 503 private_projects_unconfirmed (writeUnconfirmed). A claim of a role of a
+// closing or private project by a session whose token does not see it (projectAnswer.seenBy: the
+// token lists the project and the project's value names its person) is refused 403
+// role_not_in_project, as the edge refuses a claim of another project's role (edgeRoleRefusal),
+// and so is a claim that presented no broker token. Every other claim is answered nothing here.
+func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps, role string) bool {
+	caller, _ := brokerCaller(r)
+	project, _, _ := contracts.CanonicalRole(role)
+	answer := projectAnswer{project: project, state: projectPublic}
+	if project != contracts.NoProject {
+		answer = d.view().project(project)
+	}
+	if answer.unknown() {
+		writeUnconfirmed(w, nil)
+		return true
+	}
+	if answer.state == projectPrivate && !answer.seenBy(caller.Projects, caller.Person) {
+		refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
+			fmt.Sprintf("role %s is not claimed here: it works for %s, a closing or private project the claiming session does not see", role, project), "role").write(w)
+		return true
+	}
+	return false
 }
 
 // writeRoleHolderError writes the 404 of a role whose claim has no live holder
@@ -179,17 +245,22 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 
 // liveSessionEntry is sessionID's record and the state that record puts its session in, for a
 // decision that turns on whether that session is still answering: a soft claim, the reapers, a
-// session lookup, a session-addressed send and an agent delivery. accept is the caller's rule
-// about that state, and read the caller's read of the session bucket.
+// session lookup, a session-addressed send, an agent delivery, a pass of a handover record and
+// the Legion hand-off. accept is the caller's rule about that state, and read the caller's read
+// of the session bucket.
 //
 // A caller that may act on a session which merely stopped answering passes notGone: the send
 // route, whose message is stored for such a session; the agent delivery path; both reapers
-// (sessionMayBeLive); and GET /v1/registry/<id> asked with include=unresponsive. The two that
-// may act only on a session answering now pass sessionIsLive: that same lookup asked without
-// include, and a soft claim weighing the holder it found (roleSupersessionVerdict). A
+// (sessionMayBeLive); the Legion hand-off's read of the agent's session
+// (legionHandoff.handOffToLegion); and GET /v1/registry/<id> asked with include=unresponsive. The
+// three that may act only on a session answering now pass sessionIsLive: that same lookup asked
+// without include, a soft claim weighing the holder it found (roleSupersessionVerdict), and a
+// pass of a handover record weighing the session the claimant replaced (sessionLiveNow). A
 // role-holder resolution reads its holder through a roles.SessionLookup of this file
 // (roleHolderSessions, cachedThenLeaderHolderSessions, leaderHolderSessions) instead, which asks
 // the same reads in the order its freshness needs and leaves the judgement to internal/roles.
+// The claim route's read of its claimant turns on no state, so it does not read through here: it
+// takes the claimant's record in any state while the bucket would still hold it (roleSetHandler).
 //
 // The cache answers when it holds a record accept takes (session.SessionRegistry.Lookup, which
 // judges the record's own age and never its membership of the cache); otherwise the session is
@@ -203,10 +274,10 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 // caught up with.
 //
 // read is session.SessionRegistry.RefreshFromLeader for a caller that takes something away from
-// the session on a miss, and Refresh, a direct get, for one that only answers or waits on it. On a
-// replicated bucket a copy that has not applied a registration made a moment ago answers that the
-// session has no record, and a caller that acts on that miss would act on a live session as if it
-// were gone.
+// the session on a miss, and Refresh, a direct get, for one that only answers or waits on it. On
+// a replicated bucket a copy that has not applied a registration made a moment ago answers that
+// the session has no record, and a caller that acts on that miss would act on a live session as
+// if it were gone.
 //
 // nats.ErrKeyNotFound is the answer for a session the bucket holds no record of and for one whose
 // record accept refuses, and the state returned with it says which: session.Gone for the first,
@@ -245,16 +316,16 @@ func liveSessionEntry(
 // (session.SessionRegistry.RefreshFromLeader) and from nowhere else, for the decisions that must
 // not be made on a cached entry or a copy's because they turn on the entry's client instance id: a
 // soft claim naming a predecessor, which reads that predecessor's id to decide whether the role
-// passes to the claimant (POST /v1/roles/set), and the registration view of GET
-// /v1/registry/<session_id> (writeSessionRegistration), whose caller names that id in the delete
-// that follows. It asks the cache nothing, not even as a first answer the way liveSessionEntry
-// does, because the cache follows the bucket through a watcher and so trails it: the entry it
-// still holds can carry an instance id that session has since replaced, or no id at all where the
-// bucket has one, and a stale entry would then decide who keeps a role - handing it to a client
-// instance the predecessor no longer belongs to, which is the whole point of reading the id. A
-// direct get trails the leader the same way on a replicated bucket: a copy that has not applied
-// the predecessor's registration answers that it has no record, and the soft claim would take a
-// live predecessor's role out of the instance that still runs it.
+// passes to the claimant (POST /v1/roles/set, roleSupersessionVerdict), and the registration view
+// of GET /v1/registry/<session_id> (writeSessionRegistration), whose caller names that id in the
+// delete that follows. It asks the cache nothing, not even as a first answer the way
+// liveSessionEntry does, because the cache follows the bucket through a watcher and so trails it:
+// the entry it still holds can carry an instance id that session has since replaced, or no id at
+// all where the bucket has one, and a stale entry would then decide who keeps a role - handing it
+// to a client instance the predecessor no longer belongs to, which is the whole point of reading
+// the id. A direct get trails the leader the same way on a replicated bucket: a copy that has not
+// applied the predecessor's registration answers that it has no record, and the soft claim would
+// take a live predecessor's role out of the instance that still runs it.
 //
 // A role's holder is read through it too where a resolution's miss is acted on and no later read
 // takes it back (resolveRoleHolderFromLeaders).
@@ -354,13 +425,14 @@ const (
 // as that claim's own record says (store.Registry.RenewRoleClaims). So, once the claim's renewal
 // is older than the window, three states of this listener refuse the claim, each with an error
 // that names it, nothing claimed and nothing written. None of the three makes a bucket call. The
-// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as every
-// route answers a role claim view that cannot be served, and on which a relaunched Legion pane
-// stops after envoy-client's two attempts, as on main; the other
-// two are the grant guard's own and answer roleGrantGuarded, which the route answers as it
-// answers roleHeldByAnotherProcess, with the 409 naming the claimant's own session id as the
-// holder, and with an error under grantGuardPrefix, since the bus answered every read they rest
-// on. The claimant waits that 409 out as it waits out a standing claim of another process
+// first answers roleHolderUnread, which the route answers as the bus-unavailable 503, as the
+// session routes (GET /v1/sessions, GET /v1/registry/<session_id>) answer a role claim view that
+// cannot be served, and on which a relaunched Legion pane's claim boot makes the claim again after
+// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts); the other
+// two are the grant guard's own and answer roleGrantGuarded, which the route answers as it answers
+// roleHeldByAnotherProcess, with the 409 naming the claimant's own session id as the holder, and
+// with an error under grantGuardPrefix, since the bus answered every read they rest on. The
+// claimant waits that 409 out as it waits out a standing claim of another process
 // (writeGrantGuardRefusal, which says why it is no 503).
 //
 //   - The role claim view cannot be served (store.Registry.RoleViewErr): there is no watcher, its
@@ -496,19 +568,20 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 
 // roleHolderReadTimeout bounds each of the role paths' session-bucket reads, well inside the
 // listener's 10 s HTTP write timeout (main.go) and the 10 s JetStream MaxWait the read would
-// otherwise wait out, and each claim read the role lane and the kept lane make outside any
-// request (roleLaneClaims, readRoleClaimHolder). A resolution's read (roleHolderSessions.Holder,
+// otherwise wait out, and, as listenerClaimReadTimeout in every build that does not set
+// claimReadTimeoutBuild, each claim read the role lane and the kept lane make outside any request
+// (roleLaneClaims, readRoleClaimHolder). A resolution's read (roleHolderSessions.Holder,
 // roleLaneClaims) is bounded by its caller's context as well, and so ends at the earlier of the
 // two; the role lane's resolution holds no deadline of its own, so each of its two reads has the
-// whole of this bound.
+// whole of its bound.
 //
 // A role path's read times this bound on the clock of the code that makes it
 // (clock.WithShownTimeout, in liveSessionEntry, bucketSessionEntry and each read of its own), so a
 // test that asserts the bound moves a clocktest.Fake past it rather than waiting it out:
 //   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
-//     writeSessionRegistration), the claim route's (roleSetHandler, claimRefreshProjects,
-//     roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's resolutions
-//     and confirmations (roleSend, resolveRoleHolderFromLeaders);
+//     writeSessionRegistration), the claim route's (roleSetHandler's read of its claimant on a
+//     cache miss, roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's
+//     resolutions and confirmations (roleSend, resolveRoleHolderFromLeaders);
 //   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
 //     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
 //     (cachedThenLeaderHolderSessions, readRoleClaimHolder) and the takeover passes' session read
@@ -522,3 +595,21 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // (recordedPrincipal, under handoverReadBound); and a Legion hand-off's session read
 // (handOffToLegion), which passes clock.Real.
 const roleHolderReadTimeout = 2 * time.Second
+
+// claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
+// reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
+// session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
+// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
+// "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
+// read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a
+// step the test holds, and the role lane's claim reads of the messages the test sends do not end
+// 2 s into a step it waits on, however slowly a loaded machine runs the listener; no verdict reads
+// the value. It is empty in every other build, and a build that set it to no positive duration
+// stops at the start.
+var claimReadTimeoutBuild string
+
+// listenerClaimReadTimeout is the bound of a read of a role's claim this binary runs with, through
+// readRoleClaimHolder and through roleLaneClaims.RoleClaim: roleHolderReadTimeout, or
+// claimReadTimeoutBuild in a test build that set it. No other read takes it.
+var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadTimeout)

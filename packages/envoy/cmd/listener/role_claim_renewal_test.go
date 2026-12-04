@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
 	// and the first registration of every holder here is one: the rig's session cache has never
 	// seen it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)})
+	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil, sessions)})
 	return &roleClaimRenewalRig{
 		t:         t,
 		deps:      deps,
@@ -441,7 +442,7 @@ func TestARegistrationFromAnotherProcessRenewsNothing(t *testing.T) {
 
 	rig.register(sessionID, secondProcess)
 
-	if stored := rig.stored(role); stored != seeded {
+	if stored := rig.stored(role); !reflect.DeepEqual(stored, seeded) {
 		t.Fatalf("the claim is now %+v, want it exactly as the holding process left it, %+v", stored, seeded)
 	}
 }
@@ -526,7 +527,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 	}
 	stored := rig.stored(role)
 	stored.Revision = 0
-	if stored != winner {
+	if !reflect.DeepEqual(stored, winner) {
 		t.Fatalf("the claim is now %+v, want the claim that won the race, %+v", stored, winner)
 	}
 }

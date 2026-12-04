@@ -1621,7 +1621,7 @@ export const dispatchToolSpecs = [
       `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
       `A quote anchor is pinned to its block. ${ASK_BOUND_RULE} The lines images appends count ` +
       `toward that bound, and an ask has at most 8 options. ${RELATED_CHECK_RESULT} ` +
-      `An ask among the related items says whether it is answered, by whom and with which options. ` +
+      `An ask among the related items shows its state and a link to the original ask. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2960,7 +2960,7 @@ export const dispatchToolSpecs = [
       "first), each ask with whether it is answered. Use it to check a draft before filing it. " +
       "It calls the POST form of the related route, which is the form that also lists the " +
       "answered asks of other projects: at most two answered questions of another project, " +
-      "each naming the project it is in, its answer and who gave it, ranked by meaning alone " +
+      "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; when " +
@@ -3095,7 +3095,8 @@ export const dispatchToolSpecs = [
       "credential acts for. A call that names none under a credential acting for no person is " +
       "refused with 400 INVALID_PROJECT naming default_assignee, so ask a person who it should " +
       "be rather than choosing one. A login nobody has signed in with is refused with 400 " +
-      "ASSIGNEE_NOT_ALLOWED. The answer names the default the project took. When no person " +
+      "ASSIGNEE_NOT_ALLOWED. A limited default assignee is refused with 400 OWNER_NOT_ALLOWED. " +
+      "The answer names the default the project took. When no person " +
       "asked for a project and an existing project already covers the work, do not create a project. File an " +
       "issue in that project with dispatch issue.",
     arguments: (z) => ({

@@ -52,11 +52,11 @@ const (
 	// walk sends the copy's dead letter.
 	KeptCopySession KeptCopyKind = iota
 	// KeptCopyUnanswered is a copy the listener kept whose publish named no source session: no
-	// one hears of its end, and the walk's line for that end is an ERROR. The publish route keeps no
-	// such send for a role with no live holder (cmd/listener, roleSend.keepTellsNobody), nor does
-	// the send route for a send Dispatch marked with its role (handOffOrKeepRoleSend); a message
-	// published straight onto the role's subject, and a marked send kept for a session that holds
-	// the role live, can still leave one.
+	// one hears of its end, and the walk's line for that end is an ERROR. The publish route
+	// refuses this copy for a role with no live holder by default (cmd/listener, roleSend.noHolder).
+	// Old-daemon compatibility mode can keep it. The send route still refuses it for a send
+	// Dispatch marked with its role (handOffOrKeepRoleSend). A message published straight onto
+	// the role's subject, or a marked send kept for a session that holds the role live, can leave one.
 	KeptCopyUnanswered
 	// KeptCopyOutbox is a copy Dispatch's outbox kept for a role-routed event, under a key of its
 	// own and the event's decimal id as its source event id. The walk ends it with an expiry
@@ -185,7 +185,8 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 const keptAttemptSeparator = ":attempt:"
 
 // KeptAttemptMsgID is the Nats-Msg-Id Dispatch's outbox keeps the attempt'th copy of a role-routed
-// event under, whose dedupe key is dedupeKey, on role's kept lane. The first keep is KeptMsgID,
+// event under, whose dedupe key is dedupeKey, on keptSubject: the role's kept subject in the form
+// of the event's project (KeptMsgID). The first keep is KeptMsgID,
 // the id the listener keeps the same message under, so the two writers of the lane still store one
 // copy of it. A later keep - the outbox keeping the event again after its copy's hour ended with
 // no session taking it (internal/dispatch/outbox, keepExpiredCopiesAgain) - adds the attempt,
@@ -194,20 +195,21 @@ const keptAttemptSeparator = ":attempt:"
 // store nothing. The copy's envelope keeps its own dedupe key, so a holder that already took an
 // earlier copy drops the later one. The listener reads the attempt back from the stored copy's id
 // (KeptCopyAttempt).
-func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
-	id := KeptMsgID(dedupeKey, role)
+func KeptAttemptMsgID(dedupeKey, keptSubject string, attempt int) string {
+	id := KeptMsgID(dedupeKey, keptSubject)
 	if attempt <= 1 {
 		return id
 	}
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
-// KeptCopyAttempt is the attempt a copy stored on role's kept lane under msgID was kept for, whose
-// envelope's dedupe key is dedupeKey: the one KeptAttemptMsgID wrote into the id, and 1 for every
-// other id - the first keep, the listener's own keep, a takeover's copy under a key of its own, and
-// a copy an earlier outbox kept before it named attempts.
-func KeptCopyAttempt(msgID, dedupeKey, role string) int {
-	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
+// KeptCopyAttempt is the attempt a copy stored on keptSubject, a role's kept subject in either
+// form, under msgID was kept for, whose envelope's dedupe key is dedupeKey: the one
+// KeptAttemptMsgID wrote into the id, and 1 for every other id - the first keep, the listener's
+// own keep, a takeover's copy under a key of its own, a copy of another form's subject, and a copy
+// an earlier outbox kept before it named attempts.
+func KeptCopyAttempt(msgID, dedupeKey, keptSubject string) int {
+	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, keptSubject))
 	if !ok {
 		return 1
 	}
@@ -257,16 +259,20 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return dispatchCopyKind(n.DedupeKey, n.SourceEventID)
 }
 
-// PublishKeptCopyExpiry stores notice on its role's expiry subject (KeptExpiredSubject) under the
-// copy's own message id (KeptExpiryMsgID), within ctx's bound as every stored publish is. A
-// notice the stream already holds under that id is no error. Its refusals are those of every raw
-// stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
+// PublishKeptCopyExpiry stores notice on subject, its role's expiry subject (KeptExpiredSubject)
+// in the form of the copy's project: KeptExpiredSubject(notice.Role) for a public one, and its
+// private form (contracts.PrivateSubject) for a closing or private project's copy, as the copy
+// itself is kept. It stores it under the copy's own message id
+// (KeptExpiryMsgID), which names no form, so the stream holds one notice for each copy whichever
+// form each listener's walk stored it in, within ctx's bound as every stored publish is. A notice
+// the stream already holds under that id is no error. Its refusals are those of every raw stored
+// write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
 // failure that wraps ErrUnacknowledged when the stream may hold the notice.
-func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+func (c *Client) PublishKeptCopyExpiry(ctx context.Context, subject string, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	_, err = c.publishStoredRaw(ctx, subject, data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
 	return err
 }

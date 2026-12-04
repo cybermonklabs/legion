@@ -141,4 +141,5 @@ var OwnerMachinery = []SecurityDefiner{
 	{"user_threads_record", "called by triggers alone: a reply moves every other participant's row of user_threads"},
 	{"search_coverage_issue_refresh", "called by the search coverage triggers and by the embed queue on the system pool, the server's own work"},
 	{"delivery_change_log", "called by the delivery tables' triggers alone (20261202234015_limited_member_own_writes): writes the change log's one row of the write that fired it, and reads no row"},
+	{"priority_members_recompute", "called by the deferred constraint triggers on issues and priority_tuples alone (20261203101735_row_security_priority_members): recomputes stored priority membership over every issue and tuple as the owner, writes only priority_members and returns nothing"},
 }

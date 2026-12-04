@@ -3,12 +3,13 @@
 package main
 
 // A role claim renews its claimant's session record on whichever listener takes it: it reads the
-// record and writes it back (roleSetHandler), and the write names the key it is stored under
-// (session.SessionRegistry.PutWithin). The edge reads a record that names no key, which an earlier
-// build wrote, as no project's, since such a record cannot be told from another session's record
-// the server copied under this key. These rows hold that a renewal does not undo that: it carries
-// the projects over only from a record that names its own key, and otherwise writes the projects
-// of the token the claim was made with.
+// record from the bucket stream's leader and writes it back at that read's revision
+// (roleSetHandler, through session.SessionRegistry.PutClearingGap), and the write names the key it
+// is stored under. The edge reads a record that names no key, which an earlier build wrote, as no
+// project's, since such a record cannot be told from another session's record the server copied
+// under this key. These rows hold that a renewal does not undo that: it carries the projects over
+// only from a record that names its own key, and otherwise writes the projects of the token the
+// claim was made with.
 
 import (
 	"context"
@@ -33,9 +34,10 @@ import (
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
-	deps := withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions})
+	deps := withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions,
+		delivery: &listenerDeliveryHandlerConfig{privateProjects: allPublicView()}})
 	bare = roleSetHandler(deps, "shared-listener", logger)
-	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
+	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), privateProjects: allPublicView(), logger: logger}, bare)
 }
 
 // claimThrough sends sessionID's claim of role to handler, under token when it is not empty, and
@@ -140,14 +142,13 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.requireShown(t, token, priv, "after S_heir's renewal under its own PRIV token", heir)
 }
 
-// D1-T: the role-claim refresh keeps the projects of the one record the stream's leader returns
-// (session.SessionRegistry.StoredByWriter), never the direct get's. A direct get and the leader
-// read are two reads of one key, and a writer's write landing between them makes them diverge. The
-// registry's leader-read seam forces that divergence from a handler row: the direct get
-// (bucketSessionEntry) reads the claimant's record naming its key and listing [PRIV PUB], while the
-// leader read answers a writer's record of that key listing [PRIV]. After the claim the stored
-// record lists [PRIV], the leader's. Control: with `entry.Projects = confirmed.Projects` removed
-// (api.go), the refresh keeps the direct get's [PRIV PUB].
+// D1-T: the role-claim refresh keeps the projects of the record the stream's leader returns
+// (session.SessionRegistry.PutClearingGap's leader read), not those of the [PRIV PUB] registration
+// the claimant has in the bucket and the cache. The registry's leader-read seam answers a writer's
+// record of the claimant's key listing [PRIV] while that registration lists [PRIV PUB]. After the
+// claim the stored record lists [PRIV], the leader's. Control: with PutClearingGap's own-record
+// case writing the claim token's projects in place of the record's, the refresh stores the bare
+// claim's [].
 func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -159,17 +160,17 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 	defer restore()
 	renewed := rig.claimThrough(t, bare, "", claimant, "renewal-d1t-reviewer")
 	if !slices.Equal(renewed.Projects, []string{"PRIV"}) {
-		t.Errorf("the claim refresh stored projects %v, want the leader's [PRIV], not the direct get's [PRIV PUB]", renewed.Projects)
+		t.Errorf("the claim refresh stored projects %v, want the leader's [PRIV], not the registration's [PRIV PUB]", renewed.Projects)
 	}
 }
 
-// D1-r: "names its key" is judged on the record the leader returns, not on the direct get. The
-// direct get reads the claimant's record naming its key and listing [PRIV PUB]; the leader read
+// D1-r: "names its key" is judged on the record the stream leader returns, not on the [PRIV PUB]
+// registration naming its key that the claimant has in the bucket and the cache: the leader read
 // answers a writer's record that names NO key (session.DecodeEntry reads an empty SessionID)
 // listing [PUB]. A record naming no key is no registration of this key, so its projects are not
 // kept: the refresh writes the claim token's projects (registeringProjects, [PRIV] here). Control:
-// `keepProjects = ok` without the `confirmed.SessionID == body.SessionID` test (api.go) keeps the
-// no-key record's [PUB].
+// PutClearingGap's case of a record naming no key keeping that record's projects keeps the no-key
+// record's [PUB].
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -187,15 +188,17 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 
 // H1/T1/N5: a role-claim refresh over a record the stream leader holds no writer's record for
 // carries back none of that record's fields - only the machine, the self-subscription and the claim
-// token's projects. A RePublish can store, at its own session's key, a record naming the key with a
-// chosen title and directory, a non-consumer delivery that would pause its relay, a gap mark, a
-// client instance id, capabilities, and display fields (Host, TmuxPlace, ConsumerStart, Plugin,
-// PluginVersion); the refresh must write none of them back as the session's own registration, as the
-// gap and renewal writes carry back nothing of a server-written record (the F3 rule). The
-// leader-read seam answers no writer's record, as the leader does over a RePublish, while the direct
-// get (bucketSessionEntry) still reads the forged fields. The whole written entry is compared, so a
-// field left uncleared, or a new field added to SessionEntry later, fails the row. Control: carrying
-// any one field (the api.go clearForged block keeping it) fails the compare.
+// token's projects and person, with UpdatedAt stamped. A RePublish can store, at its own session's
+// key, a record naming the key with a chosen title and directory, a non-consumer delivery that
+// would pause its relay, a gap mark, a client instance id, capabilities, and display fields (Host,
+// TmuxPlace, ConsumerStart, Plugin, PluginVersion); the refresh must write none of them back as the
+// session's own registration, as the gap and renewal writes carry back nothing of a server-written
+// record (the F3 rule). The leader-read seam answers no writer's record, as the leader does over a
+// RePublish, while the registration the claimant has in the bucket and the cache still carries the
+// forged fields: the refresh clears from the record the leader returns, not from that registration.
+// The whole written entry is compared, so a field left uncleared, or a new field added to
+// SessionEntry later, fails the row. Control: carrying any one field in PutClearingGap's case of a
+// record no writer's stands for fails the compare.
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -232,9 +235,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		MachineID:      "shared-listener",
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
+		Person:         "outside@example.com",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription and the claim token's projects - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and person and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

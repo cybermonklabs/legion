@@ -37,6 +37,9 @@ type roleForward struct {
 	item       contracts.Envelope
 	sessionID  string
 	resolvedAt time.Time
+	// project is the project the subject the message arrived on names in its private form, ""
+	// for one that arrived public: the form its forward takes (copyForm).
+	project string
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -123,7 +126,14 @@ func (f *roleForwarder) enqueue(forward roleForward) {
 // (refreshStaleRoleForward) and goes to the holder that resolution finds, or is kept or refused as
 // the lane keeps or refuses a message on that resolution: a takeover's copy reads the previous
 // holder's subject for its record's life, and a forward started on a fresher resolution is stored
-// where that copy reads it.
+// where that copy reads it. Each forward is stored on the holder's agent subject in the form of
+// the message (copyAnswer): the project its arrival named, and for a message that arrived public
+// its role's project, so a role message of a closing or private project goes to
+// private.<P>.notifications.agent.<holder>, with the role topic in its envelope. The view's answer
+// for that project is taken once, as the publish starts, and decides both things: a project the
+// view cannot tell then has its message kept and no forward made (keepUnconfirmed), since the
+// holder's consumer reads the private form of a project only as the view answered when its filter
+// was last written.
 func (f *roleForwarder) publish(sessionID string) {
 	for {
 		f.mu.Lock()
@@ -146,8 +156,14 @@ func (f *roleForwarder) publish(sessionID string) {
 			}
 			forward = refreshed
 		}
-		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout)
+		role, _ := roleOfLaneTopic(forward.item.Topic)
+		answer := f.cfg.copyAnswer(role, forward.project)
+		if answer.unknown() {
+			f.keepUnconfirmed(forward, role)
+			continue
+		}
+		subject := answer.form(contracts.LegacyAgentSubject(forward.sessionID))
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -159,20 +175,44 @@ func (f *roleForwarder) publish(sessionID string) {
 	}
 }
 
+// keepUnconfirmed ends forward, a forward to role's holder whose message's project the view cannot
+// tell as its publish starts, with no forward: the message is kept on the role's kept lane for the
+// role's holder, as the lane keeps one for a role with no live holder (keepRoleLaneMessage), under
+// roleKeptUnconfirmed with that holder named on the kept line, and the walk the keep starts stops
+// at the copy and forwards it once the view answers its project (walkKeptRole). The attempt the
+// resolution recorded is cleared first, so that walk offers the copy to the holder rather than
+// passing it over as one already on its way. A keep that kept nothing is reported delivery_failed,
+// as the lane reports a lapsed holder whose keep failed.
+func (f *roleForwarder) keepUnconfirmed(forward roleForward, role string) {
+	item, sessionID := forward.item, forward.sessionID
+	f.cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+	if !keepRoleLaneMessage(f.cfg, role, forward.project, item, roleKeptUnconfirmed, sessionID) {
+		applyMessageOutcome(f.cfg, item, forward.project, deliveryOutcome{
+			sessionID:    sessionID,
+			metricStatus: "failed",
+			log: func(logger *logging.Logger) {
+				logger.DeliveryLog(slog.LevelWarn, "listener role forward was not made while the view cannot tell the message's project, and the message was not kept", sessionID, item.Topic, item.EventID, "failed")
+			},
+			exceptionReason: "delivery_failed",
+		})
+	}
+	f.release()
+}
+
 // lateForwardFailure is err, or the failure of a forward the stream stored later than its
 // resolution's fence and the wait that forward ran under (roles.ForwardStoredTooLate,
-// roleForwardTimeout): a forward whose process was held between the fence check and the
+// listenerLaneForwardTimeout): a forward whose process was held between the fence check and the
 // acknowledgement. Its holder may have lost the role, and the takeover record that would copy the
 // message to the next holder may have ended (takeoverRecordLife), so the copy is no delivery: it
 // is reported failed (roles.ErrForwardStoredTooLate), which clears the attempt, and the sender's
 // next send resolves the holder again. A forward whose resolution is zero - the kept lane's walk,
 // which reads the claim before each copy - is never late.
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
-	if err != nil || !roles.ForwardStoredTooLate(forward.resolvedAt, cfg.now(), roleForwardTimeout) {
+	if err != nil || !roles.ForwardStoredTooLate(forward.resolvedAt, cfg.now(), listenerLaneForwardTimeout) {
 		return err
 	}
 	return fmt.Errorf("%w: resolved %s ago, the fence is %s and the wait %s",
-		roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, roleForwardTimeout)
+		roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
 }
 
 // refreshStaleRoleForward resolves the holder of forward's role again, for a forward whose
@@ -189,12 +229,13 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.project)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to
 // report: one whose fresh resolution kept or refused the message and reported that
-// (refreshStaleRoleForward).
+// (refreshStaleRoleForward), and one kept for the role's holder while the view cannot tell its
+// project, whose keep, or failed keep, keepUnconfirmed reports.
 func (f *roleForwarder) release() {
 	<-f.slots
 	f.pending.Done()
@@ -311,9 +352,9 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 
 // drain ends the role lane at shutdown: it drains the lane's client within timeout, so the handler
 // takes every role message the server already delivered and no more, then waits for the forwards it
-// handed over, the forward window after that at most, since a forward published by then has its
-// outcome within it. A forward still waiting then is logged and left to the main client's drain. A
-// lane with no client, an edge listener's, waits for the forwards alone.
+// handed over, the forward window (listenerLaneForwardTimeout) after that at most, since a forward
+// published by then has its outcome within it. A forward still waiting then is logged and left to
+// the main client's drain. A lane with no client, an edge listener's, waits for the forwards alone.
 func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	if l.stopWatch != nil {
 		l.stopWatch()
@@ -323,7 +364,7 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 			logger.Warn("role lane drain error", slog.String("error", err.Error()))
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), listenerLaneForwardTimeout)
 	defer cancel()
 	if !l.forwards.wait(ctx) {
 		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.outstanding()))

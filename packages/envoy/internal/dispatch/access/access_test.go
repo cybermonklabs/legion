@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
 // and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
@@ -210,6 +210,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	for name, fragment := range map[string]string{
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
+		"ClaimedSessionHiddenSQL":    store.ClaimedSessionHiddenSQL("$1"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"OpenClause":                 OpenClause("$1"),
@@ -229,6 +230,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"SightListSQL":               SightListSQL("s.id", "p"),
 		"SightMayWithholdSQL":        SightMayWithholdSQL("p"),
 		"SessionSightSQL":            SessionSightSQL,
+		"ClosedToDeveloperBoxesSQL":  ClosedToDeveloperBoxesSQL("p"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")

@@ -590,7 +590,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
-		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, time.Now().UTC()); err != nil {
+		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, s.clock().Now().UTC()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -702,21 +702,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The related-item check runs after the write committed, whatever writeAdvice
-	// answered, and waits at most relatedAllowance; its result rides the advice, or advice of its
-	// own when the write-advice read failed. An answered ask it offers carries the display tree
-	// of that answer where this request asked for the trees, which its reader fills before the
-	// response is written.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,
 		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
 		record:  true,
-		trees:   trees,
 	})
-	trees.resolve()
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck

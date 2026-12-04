@@ -12,11 +12,14 @@ import {
 } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
+  accessGroupsQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
   myRepliesKey,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1059,11 +1062,13 @@ function priorityWriteTargets(
  *   follower's arrival or departure and a hand-on to another person (`ask.asked_of`), which move
  *   no block - can change the map of its document and of each document whose copied block
  *   carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project - its own access list, or the members of a group
+ *   a list names - can change every map the reader holds, and which document a source's text
+ *   belongs to for that reader.
  * - `none`: every other event moves no question block.
  */
 export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
@@ -1103,6 +1108,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.created": "none",
   "issue.deployed": "none",
   "issue.pull_request_attribution_changed": "none",
+  "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
@@ -1436,10 +1442,22 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
     // What the reader may see of each question map is read again by `questionMapTargets`.
-    return [];
+    // A project the reader gains shows here. A project they lose leaves the list at its next read
+    // (on refocus or navigation) because they cannot read the event that took it away.
+    return [
+      { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectsKey },
+    ];
+  }
+  if (event.type === "access_group.changed") {
+    // A change of a group's members changes who may see each project that lists the group,
+    // so the projects list and, through `questionMapTargets`, every question map are read again.
+    return [
+      { exact: true, queryKey: accessGroupsQuery().queryKey },
+      { exact: true, queryKey: projectsKey },
+    ];
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
@@ -1542,6 +1560,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
     // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
     // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    return targets;
+  }
+  if (event.type === "issue.pull_request_closed") {
+    // The close event adds a log entry; only the pull_request webhook changes the stored head.
     return targets;
   }
   if (event.type === "artifact.human_edited") {
@@ -1994,12 +2016,13 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
  * neither an issue nor a project document. An issue's event is on the issue or on something it
  * owns - a comment, an ask, a message, a document and its blocks - each written under
  * `dispatch://<KEY>`, with `/` or `#` next. The issue's own address, `dispatch://<KEY>`, is
- * named by the issue's title and by nothing else, since the names read names an issue by its
- * title alone and every other target by its own words, a document by its name and a block by its
- * text (the server's `refs.TargetNames`). So a write that changes the title (`issue.updated`) is
- * on that one address, and every other event is on the addresses under it and never on that one,
- * since none of them changes the title: a child's page cites its parent by its bare address, and
- * a new version of the parent's spec leaves the name of that address as it was. A project
+ * named by the issue's title and its status and by nothing else, since the names read names an
+ * issue by its title and its status alone and every other target by its own words, a document by
+ * its name and a block by its text (the server's `refs.TargetNames`). So a write of the issue
+ * itself (`issue.updated`, `issue.closed`) is on that one address, and every other event is on
+ * the addresses under it and never on that one, since none of them changes the title or the
+ * status: a child's page cites its parent by its bare address, and a new version of the parent's
+ * spec leaves the name of that address as it was. A project
  * document's event is on the document or on an ask, a comment or a block of it, each written
  * under `dispatch://<PROJECT>/artifact/<slug>`, with `@`, `/` or `#` next. An event whose payload
  * carries that slug (`projectDocumentSlug`) is on those addresses, and one that names the
@@ -2009,7 +2032,7 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
 function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | undefined {
   if (event.issue_key !== null) {
     const issue = buildDispatchReference({ key: event.issue_key, kind: "issue" });
-    if (event.type === "issue.updated") {
+    if (event.type === "issue.updated" || event.type === "issue.closed") {
       return (address) => address === issue;
     }
     return (address) => address !== issue && addressUnder(address, issue, "/#");
@@ -2101,9 +2124,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * never by their age, and a names read's key is the set of addresses it names, so a page that
  * comes to hold another set reads again under a key of its own: only a change of words under the
  * same address needs a rule.
- * An issue's write that changes its title (`issue.updated` naming `title` among its changes, or
- * naming none, as an older server sends it) renames the issue's own address, since a names read
- * names an issue by its title, so it refreshes the reads naming that address, and only those
+ * An issue's write that changes its title or its status (`issue.updated` naming `title`,
+ * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
+ * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
+ * names an issue by its title and answers its status beside it (a status change costs the reads a
+ * title change costs), so it refreshes the reads naming that address, and only those
  * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
@@ -2175,10 +2200,16 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "comment.deleted":
     case "message.edited":
     case "message.deleted":
+    case "issue.closed":
       return [namesReadsNaming(event)];
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("title") ? [namesReadsNaming(event)] : [];
+      return changes === undefined ||
+        changes.has("title") ||
+        changes.has("status") ||
+        changes.has("closed_at")
+        ? [namesReadsNaming(event)]
+        : [];
     }
     default:
       return [];

@@ -76,29 +76,29 @@ type staleFixture struct {
 // and no write of the access package.
 func staleFixtures() []staleFixture {
 	listReader := func(t *testing.T, w *staleWorld) {
-		w.accessWrite(t, "list "+staleReader+" on "+rlsHush, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			_, _, err := access.AddPrincipal(ctx, tx, broker, rlsHush, access.PrincipalPerson, staleReader, by)
+		w.accessWrite(t, "list "+staleReader+" on "+rlsHush, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+			_, _, err := access.AddPrincipal(ctx, tx, bucket, broker, rlsHush, access.PrincipalPerson, staleReader, by)
 			return err
 		})
 	}
 	unlistReader := func(t *testing.T, w *staleWorld) {
-		w.accessWrite(t, "take "+staleReader+" off "+rlsHush, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			_, _, err := access.RemovePrincipal(ctx, tx, broker, rlsHush, access.PrincipalPerson, staleReader, by)
+		w.accessWrite(t, "take "+staleReader+" off "+rlsHush, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+			_, _, err := access.RemovePrincipal(ctx, tx, bucket, broker, rlsHush, access.PrincipalPerson, staleReader, by)
 			return err
 		})
 	}
 	groupReader := func(t *testing.T, w *staleWorld) {
-		w.accessWrite(t, "put "+staleReader+" in "+staleGroup+" and list it on "+rlsHush, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			if _, _, err := access.PutGroup(ctx, tx, broker, staleGroup, rlsOwner, []string{staleReader}, by); err != nil {
+		w.accessWrite(t, "put "+staleReader+" in "+staleGroup+" and list it on "+rlsHush, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+			if _, _, err := access.PutGroup(ctx, tx, bucket, broker, staleGroup, rlsOwner, []string{staleReader}, by); err != nil {
 				return err
 			}
-			_, _, err := access.AddPrincipal(ctx, tx, broker, rlsHush, access.PrincipalGroup, staleGroup, by)
+			_, _, err := access.AddPrincipal(ctx, tx, bucket, broker, rlsHush, access.PrincipalGroup, staleGroup, by)
 			return err
 		})
 	}
 	ungroupReader := func(t *testing.T, w *staleWorld) {
-		w.accessWrite(t, "take "+staleReader+" out of "+staleGroup, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			_, _, err := access.PutGroup(ctx, tx, broker, staleGroup, rlsOwner, nil, by)
+		w.accessWrite(t, "take "+staleReader+" out of "+staleGroup, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+			_, _, err := access.PutGroup(ctx, tx, bucket, broker, staleGroup, rlsOwner, nil, by)
 			return err
 		})
 	}

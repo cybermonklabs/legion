@@ -165,6 +165,9 @@ type rlsServerConfig struct {
 	// the present lets its meaning statement run alone before its keyword read starts beside it
 	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
 	searchHedgeAfter time.Duration
+	// mergeWindowRepos is DepsInput.MergeWindowRepos (DISPATCH_MERGE_WINDOW_REPOS): the
+	// repositories the merge window runs for; nil is the window off.
+	mergeWindowRepos []string
 }
 
 // rlsServer is one test server and what it was built of.
@@ -258,6 +261,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.SearchHedgeAfter = config.searchHedgeAfter
+	input.MergeWindowRepos = config.mergeWindowRepos
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	input.TestHooksEnabled = config.testHooks
 	input.LegionStatusScope = config.legionStatusScope
@@ -275,7 +279,10 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	deps.LiveSocketClock = config.liveSocketClock
 	mux := newRecordingMux()
 	served := register(mux, t.Context(), deps)
-	served.readWorkers = &backgroundWork{}
+	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
+	// background work and its document service's; the registration counts its read workers too,
+	// which awaitWork waits for.
+	registerQuietServer(t, database, served, documents)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: database}
 }
@@ -422,24 +429,21 @@ func listOnProject(t *testing.T, database *store.Store, project, kind, principal
 }
 
 // makeRLSPrivate makes project private with rlsOwner its owner, in one transaction of the system
-// store, as the project-owner command does.
+// store, as the project-owner command does, writing no bucket (access.NoBucket).
 func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: rlsOwner}
-	if _, _, err := access.SetOwner(ctx, tx, broker, project, rlsOwner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, rlsOwner, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, broker, project, rlsOwner, by); err != nil {
+			return fmt.Errorf("give %s to %s: %w", project, rlsOwner, err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, bucket, broker, project, model.ProjectPrivate, by); err != nil {
+			return fmt.Errorf("make %s private: %w", project, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the visibility write: %v", err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -174,12 +175,26 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // stay closed to it as they are on /api/v1, held by the state check (gateApproveOnlyStates).
 func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.T) {
 	t.Parallel()
+	// Access management is not an approval. It requires approve scope but does not grant
+	// access to a credential restricted to the approve-only list.
+	accessManagement := []string{
+		"PUT /access-groups/{name}", "DELETE /access-groups/{name}",
+		"GET /members", "PUT /members/{email}",
+		"PATCH /projects/{key}/access", "PUT /projects/{key}/access",
+		"PUT /projects/{key}/access/groups/{name}", "DELETE /projects/{key}/access/groups/{name}",
+		"PUT /projects/{key}/access/people/{email}", "DELETE /projects/{key}/access/people/{email}",
+		"PUT /projects/{key}/access/persons/{email}", "DELETE /projects/{key}/access/persons/{email}",
+		"DELETE /projects/{key}/access/tokens/{id}",
+	}
 	rig := newBrokerTokenRig(t)
 	var want []string
 	for _, route := range approveRows(rig.served) {
 		name := route.Method + " " + route.Pattern
 		if name == "POST /api/v1/me/agent-tokens" || name == "PATCH /api/v1/me/agent-tokens/{id}" ||
 			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" {
+			continue
+		}
+		if slices.Contains(accessManagement, route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))) {
 			continue
 		}
 		want = append(want, name)

@@ -192,6 +192,15 @@ A boot that still sets one of the two settings that did is refused, naming what 
 
 Every project has an owner, and a boot over a project with none refuses to serve until `DISPATCH_PROJECT_OWNER_FALLBACK` names a full member to own it, or an operator gives it one (Giving a project to another owner, below).
 
+`DISPATCH_ADMINS` lists the lowercase email addresses allowed to list, pre-register and change members, separated by commas.
+An invalid address refuses startup.
+The member routes require `person` and `approve`, and answer an otherwise eligible caller `403 ADMIN_REQUIRED` when the list is unset.
+The `member-kind` operator command does not need this setting.
+
+`DISPATCH_ACCESS_ACCOUNTS` lists the verified service-account subjects allowed to read the project and person access answers, separated by commas.
+When it is unset, no caller can read those answers and existing routes behave as before.
+The setting does not grant an account access to any other route.
+
 `DISPATCH_SERVER_URL` is Dispatch's canonical address, the first of the addresses it serves.
 `DISPATCH_SERVED_ORIGINS` lists the others (below).
 Where browser sign-in is configured, `DISPATCH_SERVER_URL` is a sign-in callback origin:
@@ -493,7 +502,11 @@ The broker's proxy replaces the placeholder with the token, which is bound to th
 The proxy never releases the token to the box.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
+Dispatch serves it on the routes its approve list names.
+That list comes from `routeDecl.ApproveOnly` in each route's file under `internal/dispatch/api` (`approveList` in `approve_policy.go`).
+It names the answer of an approval request, a document's review and Keep, a credential request's approve, deny and machine lookup, and the revoke of a credential grant, a sign-in, a machine login or a personal token.
+The other routes that need `approve` do not accept this token.
+These are the mint and change of a personal token, the member list, and writes to a project's access, access groups, a member's kind and a project's tokens.
 Each route on the list is an `/api/v1` route.
 The token may call, on `/api/v2`, the route each of them has as its successor in the route table and no other, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
@@ -613,6 +626,7 @@ A read-only token may name a service and no person too, an account entry's narro
 
 The project check is a no-op for a credential that carries no project
 — a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
+A personal token's list of projects is no part of that check: what such a token reaches is its viewer's (`access.Resolve`), which row security holds every request to.
 The session check is a no-op only for a credential that proves no session
 — a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
@@ -767,10 +781,63 @@ Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 
+## Closing stale pull requests
+
+Set `DISPATCH_CLOSE_PULL_REQUESTS=on` to let the delivery reconcile close stale pull requests after refreshing their heads, whether or not delivery settings are saved.
+Unset leaves the close step off, and any other set value, including an empty one, refuses startup.
+Leave it unset on test, development and load-run servers that use real GitHub App credentials with their own database.
+Dispatch logs whether the step is enabled at startup.
+
+The step considers open pull requests that Dispatch attributes to an issue and whose head branch is in the same repository as the base.
+It does not write to locked conversations or archived repositories.
+It closes a pull request of a `done` issue, or an issue in `backlog` for at least an hour, unless the issue has an unfinished Legion phase.
+If no event records the move to `backlog`, the hour starts at the issue's last update (`issues.updated_at`).
+The status of a parent issue does not make a pull request eligible.
+For other statuses, the issue must advance a live priority, its own or inherited, and the pull request's GitHub update time must be more than seven days old.
+An active Legion phase or an admission entry of the issue or its nearest ancestor labelled `legion` keeps the pull request open, as does a live or unresponsive session's claim on the issue.
+Without an Envoy client the step skips idle priority closes; if the listener cannot answer a session lookup, it skips the remaining idle priority closes in that pass.
+
+The step tries unfinished attempts with no refusal, then new `done` and `backlog` entries before new idle priority entries, newest entry first within each group.
+Refused writes and locked or archived pull requests use the remaining reads, oldest refusal first.
+An unlock or unarchive lets the attempt proceed again.
+The step drops a new fork entry so it is not read again for that entry.
+Each pass reads at most 20 pull requests afresh and records at most five closes.
+Before writing to GitHub it reads the pull request and issue again to confirm that the pull request is still open, attributed to the same issue and eligible for the same entry.
+It records the attempt in `pull_request_closes` before writing.
+It posts one comment before the close, naming the Dispatch issue, the rule and how to keep the pull request.
+A retry first reads the pull request and recovers a missing comment ID from the App's marker, starting one minute before the attempt to allow for differences between clocks.
+Before checking whether it can write again, the step repairs an unrecorded close on the original issue, even if attribution or eligibility has changed.
+For a closed pull request with a recorded comment, GitHub's issue events decide if Dispatch closed it.
+The newest close event must name the App's bot and be at or after the comment.
+Dispatch drops attempts for merged pull requests and closed pull requests without that evidence.
+If Dispatch sent a close and the pull request is open, it checks the same events for a close by the App.
+If the App closed it and someone reopened it, Dispatch records the close without sending another close request.
+A GitHub 4xx other than a rate limit clears the sent marker.
+A 5xx keeps the marker, which Dispatch clears if the pull request is open and the events show no close by the App.
+Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction.
+The event uses the issue status that Dispatch checked before the close request, even if the issue changes status before repair.
+If an open pull request is no longer eligible, the step drops an attempt with a posted comment and deletes one without a comment.
+A reopen after a `done` or `backlog` close stays open until the issue enters one of those statuses again.
+Reopening an idle pull request counts as a GitHub update and starts the seven-day wait over.
+
+`githubapp` mints Dispatch's ordinary installation token with only the reads the installation grants from `readPermissions`: Actions, checks, contents, issues, metadata, pull requests and statuses.
+The close step uses that token for its ordinary reads and mints a separate token for the comment and close, after checking the installation's grant.
+The close token covers one repository and grants `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`.
+It stays out of the read-token cache and is reused only for that repository within the pass.
+A missing write grant is logged once per affected installation per pass and skips the writes without failing the pass.
+Once the step knows that an installation lacks the grant, it skips fresh reads for that installation except for stored closed heads and attempts with a sent close.
+If a sent close did not apply, the attempt costs one fresh read and one issue-events lookup.
+The step clears the sent marker and skips later reads once it knows the grant is missing.
+If GitHub cannot return a pull request and confirms the App is not installed on its repository, the step skips that repository for the rest of the pass.
+A GitHub rate limit stops the close step; other GitHub refusals are logged for the affected pull request.
+
 ## Merge window
 
-`DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again.
-Empty turns the window off; a name that is not `owner/name`, or a list beside `DISPATCH_NATS_DISABLED=1`, refuses the start, since the facts come through NATS.
+`DISPATCH_MERGE_WINDOW_REPOS` is a comma-separated list of `owner/name` repositories whose merge window facts Dispatch records and reads again, and whose pull requests the window judges.
+An empty list turns the window off.
+The worker refuses repository names that start with `.` or `-`.
+Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DISABLED=1` is set with a nonempty list.
+`DISPATCH_MERGE_WINDOW_WORKER_URL` is the conflict worker's address (`cmd/merge-window`, `packages/envoy/README.md`, "Merge window conflict worker"), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
 
 Roll the listener before Dispatch.
@@ -778,17 +845,19 @@ The listener's pull request payload carries `draft`, `stack_read` and the pull r
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
 
-Two prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
+Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
 
-- GitHub sends `merge_group` only to an App that holds the Merge queues read permission and subscribes to the event, and the Envoy App's manifest (`scripts/github-apps/envoy.json`) has neither.
-  Until a person grants both and each installation accepts them, merge groups come only from the reconcile's queue read.
+- GitHub sends `merge_group` only to an App that holds Merge queues read and subscribes to the event.
+  Until the deployed App has that grant and subscription, merge groups come only from the reconcile's queue read.
 
 - The measurement below used a person's `gh` token.
   Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
 
+- Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
+
 Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
-`pull_request_window_facts` holds draft, fork, stack and queue observations.
+`pull_request_window_facts` holds draft, fork, stack, queue and closed-head observations.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
@@ -807,15 +876,54 @@ A stack's chain of base branches steps onto no fork's pull request, since a fork
 
 The merge window reconcile reads each repository at start and every five minutes, with a four-minute pass deadline.
 It reads the merge queue, the default branch's rules, a search of the approved open pull requests, and directly each open pull request absent from the search that Dispatch holds as approved, as queued or with its reviews unread.
+For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
+It reads paginated rules in full.
+A failed read does not refresh the stored rule facts.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
-For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due.
+For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit or the refresh's deadline ends it and marks unread each approval it did not read, and any other failure leaves its other reads to run.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
 The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
-An open pull request the read returns that has no open head row gets one, as the delivery reconcile writes it (`Attributor.RefreshPullRequestHead`), since the window starts from the head rows.
+An open pull request gets a head row if none exists.
+If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.RefreshPullRequestHead`.
+An agreeing row needs no GitHub read for attribution.
+If an issue link already owes a read, that read repairs the row instead.
+An incomplete attribution read leaves the rank unread and records the retry with the head row.
+The complete pass takes old retries before repairs can add new ones, so it does not retry a failed repair in the same pass.
+If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
+This observation does not record a merge or change issue attribution.
+An authoritative open read or a newer event that says the pull request is open clears it.
+An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile, as the owner in a transaction of its own, so it marks a head row its caller does not see as well.
+For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
+It records the change even if the first pull request head is not yet visible.
+A pending read without a head uses no GitHub requests or places in the refresh batch.
+A head repair that makes the pull request readable wakes its pending refresh.
+That statement reads the head rows without a lock and locks only its own rows, last in the write's batch, so the issue write takes no head row and no owner for it, and a head write that holds the pull request's row does not hold the issue write.
+A process that dies after the commit leaves the read owed, and the window's complete pass, at its start and every five minutes under its lease, reads it with no notification.
+A repository the window does not run for, one it read before included, and a process whose window is off owe no such read and wake nothing; the delivery reconcile reads those rows.
+The process and its API each hold that one list (`Attributor.WithMergeWindow`, `api.DepsInput.MergeWindowRepos`).
+A complete pass or refresh reads at most 20 owed attributions per repository, oldest first.
+The window owes a read after an issue link changes or a head repair cannot finish attribution.
+Other unread heads remain the delivery reconcile's responsibility.
+The head row stores none of the other facts the attribution reads (the body, the commit messages, the head repository), so that one read of the pull request applies the link, at the refresh the link wakes rather than at the delivery reconcile's next pass; until it does, the row keeps the issue of its last read for the results and the delivery timeline.
+While the read is owed, the window says `Not judged: the Dispatch issue of #<n>` where it needs that issue's rank.
+The window posts no new success from that rank, and a queued pull request keeps its queued verdict.
+Stamping a head row as checked does not settle an owed read.
+A read deletes the owed row only where it still holds the generation the read selected, and wakes the evaluator in the same statement, also where the issue did not change: each link change writes a newer generation, so a change made during the read keeps its own read owed.
+A read GitHub refuses puts the owed row a minute ahead with its generation (`windowLinkRetryAfter`), so no refresh asks for it again before then and the complete pass asks for it once; a new link change brings it back to now; a rate limit or the deadline leaves it as it is.
+A response that supplies no attribution or omits a required input, such as unread commit messages, leaves the read owed.
+Only a read that completes attribution settles it.
+If a refused head lookup stamps an open head without an issue, the same write marks its attribution pending for the window.
+The delivery reconcile keeps its stamp.
+A targeted refresh waits until the retry is due.
+A merged pull request's pending entry ends without reading GitHub.
+A complete pass parks an entry for a closed but unmerged or not-yet-seen pull request without spending a request or a batch place, and the next head write that stores it as open or merged makes the entry due again.
+The head write and the pass take the same transaction advisory lock for the pull request before they change its pending read.
+If the head write commits first, the pass sees the open or merged head and does not park the entry.
+A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
 A reconcile write does not replace head or review facts an event wrote after the read began.
@@ -832,7 +940,11 @@ One repository's failed read does not stop the next one's; a rate limit, on a Gr
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
-Each pass logs its queries, points, GitHub time, waits, what it could not read and its wall time (`dispatch: merge window reconcile pass`).
+Each pass logs its queries, points, GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
+It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
+The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
+It includes retries, attribution reads, installation lookups, and token mints.
+An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
 A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
 
 | Repository | Approved open pull requests | Queries | Points | GitHub time | Waits | Complete pass |
@@ -841,6 +953,70 @@ A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
 A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestAHeavyCompletePassStaysWithinItsBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
+
+### The `merge-window` check run
+
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit or queued, and to each open merge group's commit.
+It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
+A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+Worker reads share a five-minute deadline.
+Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
+Approval carry uses the worker's commit-parentage rule.
+It permits ordinary merge conflict resolution; it does not prove that a merge commit's tree contains no other edits or that the approved diff is unchanged.
+The completed input is shared in Postgres under the evaluator's lease.
+A changed pass invalidates it before posting, and only a complete pass restores it, so a partial pass or another replica cannot skip a stale verdict.
+It is the input of one build: the commit the image build stamps (`buildversion.ConnectionBuild`), the version of the verdict rules and the conflict method's version, so a new release judges each repository once again, and writes only the verdicts that change.
+While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
+A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
+
+A pull request waits only while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A head that several pull requests share is judged at its highest-ranked ready pull request.
+If ready pull requests tie at the top, the head is held only when every tied pull request is held.
+If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
+The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
+If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
+Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
+For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
+A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
+The window recomputes this on each pass.
+A stale, unread, or broken stack does not lend rank.
+A failed stack read does not establish a trunk for a pull request based on another branch.
+Only a selected in-repository branch defines each lower layer.
+Members of a valid stack do not hold one another.
+Every verdict is `completed`:
+
+| Verdict | Conclusion | Title |
+| --- | --- | --- |
+| Free | success | `No ready pull request of higher delivery rank conflicts with #<n>` |
+| Queued | success | `In the merge queue: #<n> lands` |
+| Conflicts with the default branch | success | `#<n> conflicts with main: GitHub holds it until main is merged in` |
+| Merge group | success | `Merge group: the queued pull requests land` |
+| Held | failure | `Held by #<q>[, #<q2>...]` |
+| Not judged | failure | `Not judged: <the first fact not read>` |
+
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
+A stale stack says `the stack of #<n>, not up to date`.
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+
+A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
+A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
+`merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
+Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
+Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
+Failures post first, and deferred writes wait until both limits allow them.
+Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
+It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
+A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
+An App without Checks write is tried again every minute, so these lines show what those tries cost.
+The evaluator asks for a token restricted to the configured repository and Checks write.
+Without that grant it posts nothing and logs one error per repository until it can mint the token.
+The conflict worker receives a separate token restricted to the repository and Contents read.
+The ordinary Dispatch client continues to mint only read tokens.
+
+The production App needs Checks write and, for merge-group deliveries, Merge queues read and the `merge_group` event.
+The deployment and GitHub ruleset stay unchanged until those changes are approved for the App and installations that will run the window.
+GitHub holds each merge-group commit to every required check for 180 minutes (the ruleset's `check_response_timeout_minutes`), so once the check is required a Dispatch down that long fails every merge group; a merge group's success needs no read and no worker.
+Until a ruleset requires `merge-window`, the window runs in shadow: its runs show on every approved pull request and hold nothing.
 
 ## CI reconcile
 
@@ -956,10 +1132,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.
-  Like the listener, Dispatch excludes that App's check suites and excludes `legion-verdict` check runs from every App.
-  If neither setting names an App, the pass records no `tester` or `architect` runs and keeps every completed suite.
-  Set Dispatch and the listener to the same verdict App.
-  Otherwise a GitHub read can re-arm a settled record with a suite the listener excluded.
+  Only a suite whose App can hold a head is recorded, GitHub Actions' (App 15368) or one naming no App (`contracts.GithubSuiteCanHold`), as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
+  The App is the suite object's own `app.id` as GitHub answers it; every check run is still recorded, whatever its App.
+  Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
+  If neither setting names an App, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
+  Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
@@ -1010,8 +1187,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A status in `success`, `failure` or `error` is recorded through `contracts.GithubStatusObservation`, and a `pending` or `expected` one is not; the record keeps the newest status of each context (`recordStatus`, `packages/envoy/internal/cistore/cistore.go`).
   A failed status read costs the head its statuses alone, named at WARN, `ci reconcile read no commit status of a head`, and a rate limit stops the read, as at any request.
   With `ENVOY_CI_VERIFY=on`, the verify read before each announcement is what takes a settled head's statuses: a required status that lands before the head's last check run completes, as a GitHub Actions `ci` status can land seconds before the job's last check run, is written by that read, which moves the record's snapshot, so the listener asks again and the settlement it publishes names the status.
-  With `ENVOY_CI_VERIFY` off, the listener's default, a head whose record a webhook marked gets no status read at all: the pass stamps it with no GitHub call, and no read request asks for a head that settles.
-  So a required status reaches the record only of a head the pass read itself (one whose record no webhook had marked) or one a read request named, the Legion daemon never counts a required status context green nor names a failed one, and the merge window, which reads its failed checks from the settlements and the record (`delivery.WindowReconcile`, Merge window, above), names no failed status either; run the listener with `ENVOY_CI_VERIFY=on` wherever required statuses matter.
+  With `ENVOY_CI_VERIFY` off, the listener's default, a head that settles from its webhooks gets no extra GitHub read.
+  Dispatch reads commit statuses only when the reconcile pass reads an unread head or the listener asks it to read a head that is still waiting for a check.
+  Use `ENVOY_CI_VERIFY=on` wherever the daemon or merge window must see required commit statuses before settlement.
   A status that changes after its head has settled reaches no record of a head webhooks write, whatever the setting: the listener drops `status` events, and no read follows a settled head; the Legion daemon's `classify.ClassifySettlement` would merge such a status as `SettlementStatusesOnly` if a settlement carried it, and the merge window's failed checks keep the status the settlement named.
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
@@ -1270,7 +1448,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
 
 `--database-url` is required.
 `--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
-`--scale 0.01` is about 200 issues and is what the CI test runs.
+`--scale 0.01` is about 200 issues.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
@@ -1654,7 +1832,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-four names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-two (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-six names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events` and `legion-state-private-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the eight callers of the four held durables' holds and for each of the two callers of the keyword fill's hold, thirty-six (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -1859,24 +2037,24 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 48 + 16 + 32 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 48 + 16 + 36 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 127 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens; it keeps 2 of them open while idle (`requestPoolMinConns`), within that count, so a hedged search's keyword read finds one open beside its meaning read. |
 | System (`systemPoolSize`) | 16 | The migrations, the background loops, settlements, the document service, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's statements before it has a viewer, its credential's (a personal token's read of its row and the update that records its use) and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
-| Leases (`store.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 36 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's two, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The `/healthz` probe. |
+| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 246, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 254, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2088,6 +2266,8 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
+The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -2268,12 +2448,14 @@ A process that finds it held tries again
   GitHub has no feed of what these three would miss.
   A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
   It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
-  every other step of the pass is gated on the settings and on that check, so a deployment with no settings runs the head pass and nothing else.
+  the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
+  Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh and the close step, if enabled, run.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub.
   It needs NATS, whose `envoy_ci_state` bucket it binds and never creates, and the App private key; without either it is off and says so at start.
   Configure its verdict App to match the listener, as described in “CI reconcile” above.
+  It records only the check suites whose App can hold a head, GitHub Actions' or one naming no App (`contracts.GithubSuiteCanHold`), whatever that App setting holds.
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.
   That interval is the pass's own bound too: a pass that cannot take up every head it set out to take up within it ends there, logs its line and leaves the rest for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
 
@@ -2497,6 +2679,11 @@ That wait can outlive the usual shutdown reserve only while `Client.Close` waits
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.
+It also takes them from a second durable, `legion-state-private-events`, on `private.*.notifications.legion.*.state`, the private form a closing or private project's state message is stored in, under a hold and on a NATS connection of its own (`dispatch-legion-private-intake`).
+A message of either form is recorded for the project its payload names, as the other form's would be, and a project's starting point runs on the durable of the project's form as the database holds it: the private one for a private or closing project, the public one for every other.
+The private durable is a durable of its own because a second filter on `legion-state-events` would change that durable's create subject, which the NATS grant of an earlier Dispatch does not hold.
+A grant that refuses it is logged `dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute` at WARN, at once and then at most once a minute, and the durable tries again a minute later, while `legion-state-events` keeps delivering and the start goes on.
+A whole read whose snapshot is older than what the project's cursor already holds, which a project whose messages ran on both durables for a moment around a switch of its form can make, records nothing but its start and leaves every reason the cursor owes owed, logged `legion intake: a whole read's snapshot is older than what the project's cursor already holds, so it is not recorded` at INFO.
 A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot, wait or step role, a role's claim, the admission block, or its boot.
 An issue's step role (`stepRole`) is the role of the deployment whose step the issue runs or is held from, so a move from one step of the deployment to another, which moves no phase, publishes a message that names the step role.
 Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and the intake applies no message of another store than the one its starting point read, and no message at all while no good whole read has given the project's cursor a store.
@@ -2651,10 +2838,11 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261202234111_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261203222853_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
-It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`).
+It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
+Nor does it hold one on the merge window evaluator's tables, `merge_window_verdicts`, `merge_window_passes` and `merge_window_post_attempts`, or on the last one's identity sequence, which hold the check runs posted to, the passes judged over and the posts tried on the heads of every project's repositories and are read and written only on the system pool, by the evaluator (`mergewindow.Run`, `20261129143843` and `20261129191113`).
 The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
@@ -2676,7 +2864,8 @@ A session's rows, a message on no issue and a graph node of no project pass by t
 A table of class N holds machinery or identity and no content of a project (`people`, `agent_tokens`, `request_keys`, `text_trees` and the loops' cursors among them): it has no policy, and row security stays off.
 
 **Each rule runs as its owner.**
-A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`, and `dispatch_pull_request_visible` of `20261201042846_row_security_pull_request_reads`).
+A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`, `dispatch_pull_request_visible` of `20261201042846_row_security_pull_request_reads`, and `dispatch_search_record_id_visible` of `20261202081226_row_security_controllers_search_records`).
+Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery wrapped in `coalesce(..., false)` where the key is unique, and an `offset 0` barrier where the key is not unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan does not evaluate the rule on every unmatched parent row.
 Postgres never inlines such a function, so a policy that reads a parent does not pull the parent's policy, and its parents', into the statement.
 Written inline, a statement on a document's child table carried every policy of the issue, the document, the session rules and the item above it: about 550 KiB of cached plan a statement, 30 times the owner's, and 10 to 130 ms of planning for a read the owner plans in 0.4 ms.
 The graph node rule, `dispatch_node_visible`, is plpgsql and runs only the branch of its node's kind: written as one SQL statement, each call started the subplans of every kind, about 80 µs a call where its branch costs under 10 µs.
@@ -2711,9 +2900,17 @@ A session group's membership of that same session, which puts itself in a group 
 Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
 The title rule reads that session's own title as the owner too, by its id alone (`delivery`'s `actorTitle`), so a write that would leave the session outside a group named its title is refused `409 SESSION_GROUP_NAME_IS_SESSION_TITLE` while a project is private, as with every project public.
 The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
+Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`), which holds in the three cases below.
+A session that the request's broker token proved is the viewer's own and is never hidden, and no session is hidden from an open viewer while no project is private.
+Past those guards, the test holds in three cases: a project is private and `session_projects_filled` has no row; a `session_projects` pair of that session names a project the viewer does not see (`dispatch_sees_project`); or the session has no pair and its listener record (`route_roster_session_projects.projects`, under its id) lists such a project.
+A session tied only to projects the viewer sees, or that nothing ties to a project (no pair, and no listener record or an empty list), passes.
+For a viewer that is not open, the second case also hides a session whose pairs name a project she sees and a public project she does not see, which the session rule shows her: the test fails safe there.
+Where the test holds, a group write that adds, removes or tests that session as a member, or whose title rule reads its title, answers `404 NOT_FOUND`, as for a hidden object, and changes nothing (`delivery.ErrSessionHidden`).
+A write that only records that session as its actor answers as for a session that no row holds: it writes the session's node with `do nothing` and the facts of what it makes, such as `authored_by`, and leaves the session's title as it is (`events_session_title`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
+The merge window's reads that a request owes, rows of `pull_request_link_reads` that hold only a pull request's repository and number, are written as the owner too: an issue write's read of each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read, its read owed for an overtaken attribution and its read owed for a refused read of GitHub (`delivery`'s `writeHeadAttributionAndLinkRead`, `oweWindowReads` and `stampRefusedWindowHead`), so the table's policy, which passes a row by its repository or by its pull request, refuses and hides none of them; none returns a row the request reads.
 
 **Each route names the owner operations its handler may make.**
 Each call of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` names its rule, a `store.OwnerRule` of `internal/dispatch/store/owner_rules.go` whose comment gives its reason, and a statement names a lookup of `store.OwnerLookups` by calling it, `dispatch_<name>(`.
@@ -2784,13 +2981,13 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Every writer of the release before this one already stores the lower case form (the API's `parseIssueRepo` through `refs.ExternalRepo`, then `renamedRepo`, and the boot's rename pass, whose rename targets `store.ReadRepoRenames` lowers), so that release runs beside the check unchanged.
   Should either census count an issue, a migration that lowers those rows ships first.
 
-- `20261201042846_row_security_pull_request_reads` gives a policy to the four tables of GitHub's reads of a pull request, which a later merge of `main` brought (class R-repo), with catalog-only statements as above.
+- `20261201042846_row_security_pull_request_reads` gives a policy to the four tables of GitHub's reads of a pull request (class R-repo), with catalog-only statements as above.
   `commit_pull_reads` reads by the repository rule.
   `pull_request_texts` and `pull_request_reads_owed` hold no issue, and each reads as its pull request's stored head row does, through `dispatch_pull_request_visible`, which the migration makes: the issue that row names, else its repository, and the repository rule where no head row is stored.
   So the title and body of a pull request of an issue a viewer cannot see stay hidden from a viewer who reads its repository, and the read that the triggers of `pull_request_heads` owe as their invoker passes wherever the head's own write does.
   `pull_request_attribution_moves` reads through each issue it names (`from_key`, `to_key`), and by the repository rule where it names none.
 
-- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P, brought by a later merge of `main`) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
+- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
 
 - `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
 
@@ -2809,17 +3006,38 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
 
-- `20261202234111_dispatch_app_role`, the role above.
-
 - `20261203064547_person_node_full_member` replaces `dispatch_node_visible`, whose person arm now reads a person no `people` row holds as a full member, as `access.VisibleProjectsSQL` reads such a person for every credential: a limited member who sees a public project reads that person's node, as she reads the node of a full member on no access list; `create or replace function` writes the catalog alone.
 
+- `20261203094538_events_session_title_claimed` replaces `events_session_title` so that it writes no title for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer, a session that a shared-token or personal-token request names in its body and that is tied to a project the viewer does not see; `create or replace function` writes the catalog alone.
+
 - `20261203094756_going_request_asked_project` adds the nullable `going_requests.asked_project`: a question of the going route whose asker sees no project of the key it names is recorded of no project, which the policy gives its asker alone, with that key in `asked_project`, which every read answers as its project, so a question of a project the asker may not see is answered as one of a key no project holds and writes no row of that project.
+
+- `20261203101735_row_security_priority_members` gives `priority_members` (class FP) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
+  So while a project is private no request reads a row of it: the table is computed as the owner over every issue, and it holds a pair that the walk under a viewer leaves out, a visible issue that takes a priority only through an issue above it the viewer does not see, which a policy on the member's own issue would show.
+  The priorities read sends the statement over `priority_members` only on the fast path, and walks the issues otherwise, as at a cut (`api/priority_queries.go`, `readPriorities`).
+  It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
+  `priority_members_fill` holds no content of a project and stays class N; the fill and the priorities read's check of its record run as the server's own work, on the system pool.
 
 - `20261203144126_search_record_of_no_project` replaces `dispatch_search_record_visible`, so a search record that names no project, a search over every project its maker saw, passes, while a project is private, only its maker and a viewer who sees every project of the deployment, as the read route's `searchRecordSeenSQL` now reads it too; with no project private nothing changes; `create or replace function` writes the catalog alone.
 
 - `20261203162743_coverage_counts_of_no_project` adds `dispatch_viewer_sees_every_project` and alters the `USING` of the policies of `search_coverage_project_counts` and `search_coverage_project_deltas`, so their row of no project (`project_key` `''`, the counts of a conversation's files and of messages on no issue) passes, while a project is private, only a viewer who sees every project; `WITH CHECK` keeps the open viewer's arm, so a request that writes an item of no project still appends its delta row; the function writes the catalog alone, and each `alter policy` takes its small table's lock for a moment and reads no row.
 
+- `20261203163628_row_security_keyed_lookups` replaces twelve id-keyed rule functions so each evaluates its visibility rule only on the row its key matches, using a scalar subquery wrapped in `coalesce(..., false)` where the key is a primary key or unique constraint and an `offset 0` barrier for `document_blocks.node_id` in `dispatch_ref_visible`, keeping every signature and cost unchanged; `create or replace function` writes the catalog alone.
+
+- `20261203200909_events_session_title_tied` replaces `events_session_title` so that it asks the three-arm `store.ClaimedSessionHiddenSQL`: it leaves the title of a claimed session as it is while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project; `create or replace function` writes the catalog alone.
+
 - `20261203201347_member_kind_announced` adds `announce_member_kind_changed`, which notifies `dispatch_access_changed` (`store.AccessChangedChannel`), and three row triggers on `people` that run it for an inserted row that is not `full`, a deleted row that was not `full`, a changed `member_kind` and a limited member's row moved to another email, so every process resolves each open socket's viewer again and ends the subscriptions of a full member made limited, and a sign-in's record of a person a row holds (an insert that does nothing) notifies nothing; each statement writes the catalog alone.
+
+- `20261203222711_row_security_pull_request_link_reads` gives `pull_request_link_reads` (class R-repo) a policy, with catalog-only statements as above.
+  It holds no issue, and it passes by the repository rule or by its pull request's rule (`dispatch_pull_request_visible`).
+  Each write a request makes of it that the policy could refuse or hide runs as the owner: an issue write's read owed for each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read and its reads owed for an overtaken attribution and for a refused read of GitHub (`unparkLinkedRead`, `oweWindowReads`, `stampRefusedWindowHead`), the last with the stamp it shares a statement with.
+  The read a head write owes for an incomplete attribution (`incompleteWindowAttribution`) runs under the request role because no request reaches that statement: only `delivery.Attributor.FreshPullRequestHead` sets `windowAttributionPending`, and only for a head GitHub answers as open, while the only refresh on the request pool, `refreshMerge` (`api/results_merge.go`), refreshes merged rows.
+
+- `20261203222800_row_security_document_matches_own_list` replaces `dispatch_document_matches` so that it admits a document of a project in the viewer's own list before it calls `dispatch_artifact_row_visible`, the form `dispatch_issue_matches` takes; `create or replace function` writes the catalog alone.
+  An issue's document holds its issue's project, and no artifact's project changes, so the arm admits only documents the rule admits; an agent's file, which has no project, and a public project that an open viewer's list does not name still reach the rule.
+  While a project is private, the near-copy gate's scoring then reads in that function the buffers it reads with every project public, and `TestTheNearCopyGatesDocumentMatchesStayNearTheFastPathWhileAProjectIsPrivate` holds it to four times those at 100 and at 400 identical specs.
+
+- `20261203222853_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -3476,6 +3694,35 @@ It takes a row lock on each issue it writes, and skips each row another transact
 A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
 Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
 
+Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
+`priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
+It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so the census sizes no other table for it.
+`20261203101732` creates the table, its index on `issue_key`, the functions `priority_members_lock` and `priority_members_recompute`, and two deferred constraint triggers on `issues`: after an insert with a parent, and after an update that changes `parent_key`.
+`20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
+`priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
+It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row, so two writes that each change what the other's recompute reads are recomputed one after the other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see a write committed while it waited for that lock.
+An event append's update of `issues` sets no `parent_key`, so it fires no trigger.
+Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
+The two tables' triggers are two migrations because a priority write locks `priority_tuples` and then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held the lock of one table while it waited for the other would wait for a write that waits for it, until its `lock_timeout` ended the attempt (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`).
+`20261203101734` creates `priority_members_fill`, the fill's one progress row: its cursor, `done`, and `migration_xid`, the migration's own transaction id, later than the commits of both trigger migrations.
+Every statement of the two trigger migrations is catalog-only, so the census exempts them from its table-size limit, and `20261203101734` locks only the table it creates (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
+Each census answers `0`.
+
+The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
+Before its first batch it waits until every write transaction older than `migration_xid` has ended (`pg_snapshot_xmin(pg_current_snapshot())` past it), so a write that began before a trigger existed is visible to it and none is missed.
+That wait counts the write transactions of every database on the Postgres server, not this database's alone, so a long write in another database on the same server holds the fill back until it ends.
+Each batch is one short transaction on the shared pool that takes `priority_members_lock`, then the progress row `for update`, recomputes the next 500 issues above the cursor in key order (`store.PriorityMembersBatch`), moves the cursor and commits; the batch that finds no issue left sets `done`, so two processes share the batches and each stops once `done` reads true.
+It logs `dispatch: the priority_members fill began` with its cursor and batch size, `dispatch: the priority_members fill is filling` every 30 s while it runs, and `dispatch: the priority_members fill finished` with its issues, batches and duration.
+A pass that has to wait for older transactions also logs `dispatch: the priority_members fill is waiting for transactions older than the migration` once, and a pass that finds the record done logs `dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership` and reads nothing else.
+A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
+
+Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
+Until then, and at a cut (`as_of`), they send the walking statements, and the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
+`graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
+The tests run it; the `census` subcommand does not.
+A rollback to the release before leaves the table, its functions, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
 `message_deliveries_session` (`0051`) keys `session_id` alone, so through it that read fetched the session's whole delivery history and filtered it by time:
@@ -3765,6 +4012,7 @@ So the newest titled event keeps the title, and an event that carries no title t
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title, which is the order the read it replaces took.
 Two transactions of one session that start in the same microsecond also give their events one `created_at`: the one that commits first keeps the title, where the read it replaces could name the other, and a later titled event of the session replaces either.
 The row is written in the event's own transaction, at its commit: a reader sees the new title exactly when it sees the event, and the title row is locked after every lock the transaction's statements took.
+It writes no row for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer (migrations `20261203094538_events_session_title_claimed` and `20261203200909_events_session_title_tied`): a session that a shared-token or personal-token request names in its body keeps the title it stamped itself while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project.
 It is a trigger rather than a write in `events.Broker.Append` because a process of an earlier release over this schema, and every test that seeds events with a bare insert, write events without that code.
 A function and a trigger are the migration's only two statements, which exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`): neither reads a row of `events`.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
@@ -4058,6 +4306,24 @@ The release before this one keeps working across the drop: its unread term is `s
 The new index is not built first under a name of its own: that order holds `SHARE` and then asks for `ACCESS EXCLUSIVE`, and a head write that records an attribution move holds `ROW SHARE` from its `for no key update` read while its insert waits behind the `SHARE`, which is a deadlock Postgres breaks by aborting one side, and the runner does not retry a migration aborted that way.
 Its census answers `0`.
 
+`pull_request_link_reads` holds one pending attribution per pull request, keyed by lowercase canonical `repo` and `number`.
+An issue link change or an incomplete head repair writes a generation from `pull_request_link_read_generations`.
+The window settles a read only when the selected generation still matches.
+The rename pass moves the entry to the new name and folds it into any entry already present.
+An index on `(repo, due_at)` serves the window's selection of due reads.
+A new table and sequence: nothing existing is read, locked or rewritten, and the release before this one neither reads nor writes them, so both builds can run together; a link a process of that release writes owes the window no read, and the delivery reconcile's pass reads that pull request's head row.
+Its census answers `0`.
+
+Migration `20261202010920_pull_request_window_facts_closed_head` adds the nullable `closed_head` column.
+The window records the head of a pull request it reads as closed or merged under the same write fence as its other facts.
+The stack does not include that pull request while the observation applies.
+The migration adds no default or check and rewrites no rows.
+The runner bounds acquisition of the table lock.
+The migration holds it through commit.
+Older builds ignore the column.
+A newer build waits for an open read or a newer open event to clear an observation that an older build leaves in place.
+Its census answers `0`.
+
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.
 From this release the reconcile's head pass reads an open row only while no read has decided it (`delivery.ListStalePullRequestHeads`), where it read every open row again once its read was 4.5 minutes old.
 That re-read was the one repair of an open row stored wrong and stamped: a closed pull request an earlier release stored as open from an event's action, and a row an older attribution rule judged.
@@ -4194,6 +4460,11 @@ a recorded result makes one, and so does the read of an issue's results, which s
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
 
+Migration `20261202061244_pull_request_closes` records the comment ID, when Dispatch marked the close request as sent, and when the attempt was refused, dropped or recorded closed.
+It saves the issue status that Dispatch checked before its latest close request, or the status at attempt creation if it sent no close request.
+It keeps one row per pull request, issue, rule and entry, using the issue's status-entry event for `done` and `backlog` or GitHub's last update time for `idle`.
+Its census answers `0`; the previous release neither reads nor writes the table.
+
 Migration `20261102122400_default_branch_commits` creates `default_branch_commits`, what Dispatch's GitHub App answered about one commit of one repository: whether the repository's default branch carries it.
 It cached the answer the results read asked for while that one question decided an `after_merge` and a `default_branch` check alike, a yes kept for good and a no re-read after five minutes.
 `20261107234701_branch_commits` below took that answer over, keyed by the branch as well and seeded by a merge with its own merge commit on the base branch, and `20261110004829_drop_default_branch_commits` drops this table.
@@ -4236,8 +4507,10 @@ With it, "dismissed" is what it is on the other half
 Every census in the run answers `0`, and each up-file names the lock it takes and the row count its window was judged against.
 
 Migration `20261105014808_comments_answers` gives `comments` a nullable `answers`, the comment a reply answers, and re-states `graph_edges` with one more arm, `answers` from the reply to that comment ("Reference graph" below).
-A comment write climbs the reply chain to the head of the thread before it stores, which is what every thread read selects on, so `reply_to` holds the head and the comment the writer answered was lost;
-`answers` holds the comment the request named, written whenever the request named one, and `reply_to` keeps exactly the value it held before, so every thread read answers as it did.
+A comment write stores the thread head in `reply_to` and the comment it answers in `answers`.
+A read of the thread head follows `reply_to`.
+A focused read of a reply also follows `answers` below it.
+Earlier replies without an `answers` value still follow `reply_to`.
 A reply whose `answers` and `reply_to` name the same comment is listed once, by `replies_to`, wherever `replies_to` is listed;
 an explicit `answers` query still lists it.
 A reply listed under a current comment block is not also listed as an answer to the whole comment, including when that comment is nested;
@@ -4304,18 +4577,21 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-one lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_reads_owed.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
+It writes twenty-three lines of fields in this order, each line in one transaction:
+`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
 A scope of the delivery reconcile's progress matches where it holds the old name as a token.
 The transaction of each line takes the pass's one advisory lock (`repoRenameLockNamespace`, `0`) and a five-second `lock_timeout`, so two processes that boot at once take turns on each line, and the second finds nothing left to write.
 Where the new name gives a row the key of another row, the row under the new name stays, and the pass deletes the row under the old name and logs it at WARN with its table and key.
+For pending window attributions, the pass instead keeps one entry with the earlier due time and a new generation.
+This prevents a read that began before the rename from settling the combined entry.
 The lines of `delivery_pull_requests` and `delivery_runs` move each row to the new name as a copy, in one statement for every pair that is the line's first to log a delivery change: a row a webhook write stores under the new name while the line runs is then a collision like any other, and the line waits for that write before it takes the change log's lock, so the two neither deadlock nor fail on the duplicate key.
 The lines of `delivery_pull_requests`, `delivery_runs` and `delivery_settings` write only the rows they locked when they began, and the lines of `delivery_pull_requests` and `delivery_runs` the copies they make of those rows under the new name: a row another writer, such as the release before during a roll, stores naming an old name after those locks stays as it is, a run with its jobs, among the rows left that the pass counts below, and the next boot rewrites it.
 The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to the next line.
-It writes no other column, `updated_at` included, and appends no event.
+Except for that fold, it writes no other column, including `updated_at`.
+It appends no event.
 It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
 Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
 Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
@@ -4510,7 +4786,8 @@ while a deployment rolls, the old build's connections are still open and still h
 
 ### Giving a project to another owner
 
-Every project has one owner, the full member who changes its access list and whether it is public or private (`projects.owner`).
+Every project has one owner, who can change its access list, transfer ownership, or set visibility to `public` (`projects.owner`).
+The HTTP API refuses a change to `private` until the private-project switch ships.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh
@@ -4519,9 +4796,12 @@ envoy-dispatch project-owner <KEY> <email>
 
 It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
-It exits 0 once the change commits;
-2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
-and 1 when the database cannot be opened or written.
+It exits 0 once the change commits, or when there is nothing to change;
+2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
+and 1 when the database or the bucket of closing and private projects cannot be opened or written.
+A change of a closing or private project, or one whose former or new owner is a limited member, also writes that bucket before it commits ("The bucket of closing and private projects", below).
+For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the NATS credential, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket; a client connecting by an nkey seed asks the hub for no bucket and refuses the write.
+With no NATS server configured such a write is refused, naming the bus, and with `DISPATCH_NATS_DISABLED=1` the command writes no bucket, as the server does.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
 Giving a project to the person who owns it already writes nothing, and the command says so.
 
@@ -4539,6 +4819,57 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+The boot may run before its bus connects: when the bucket does not take a closing or private project's grant, the boot leaves the project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
+Give such a project an owner with the command, which connects to the bus itself.
+
+### Registering a member or changing their kind
+
+An operator can set a member's kind with the database credential alone, even when no server is running:
+
+```sh
+envoy-dispatch member-kind <email> <full|limited>
+```
+
+The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
+A change of a member's kind, and an email registered limited, also writes the limited members to the bucket of closing and private projects before it commits, so the command reads and needs the server's bus settings as `project-owner` does, and with `DISPATCH_NATS_DISABLED=1` writes no bucket.
+To make an owner limited, first give each project and group the command names to another full member.
+An email that has never signed in can be pre-registered as either kind.
+Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
+Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
+The admin member list includes pre-registered rows and answers `signed_in: false` for them.
+
+A full member can see public projects.
+A limited member can see only projects they own or whose access list names them directly or through a group.
+For either kind, a personal or broker token also needs each private project on its own list.
+
+### The bucket of closing and private projects
+
+Every Envoy listener reads which projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, and holds a closing or private project's messages to the people who see it (`packages/envoy/deploy/README.md`, "Closing and private projects").
+Dispatch is its only writer (`internal/dispatch/access`).
+A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
+The bucket holds one key for each such project, which names its Slack channels and the people who see it, and the key `limited-members`, which names each limited member with every project the person sees.
+A project's key also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form: Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key, a put into a recreated bucket among them.
+
+An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
+It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
+Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
+Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
+A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
+Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
+A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
+A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
+Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
+
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
+A run on a bucket that already equals the tables writes nothing.
+A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
+So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
+A Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`) makes no request for the bucket, logging `dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket envoy_private_projects` once at start: its reconcile reads the bucket as refused, writes nothing and makes no NATS request, and every write that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`.
+A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
+With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
 
@@ -5989,6 +6320,13 @@ Each item below names a field of the line, then what it holds.
   So a `200` naming `keyword` is a marked answer, whichever way the keyword read was started, and a line naming neither ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
+- `cut`
+
+  Only on the line of a request served at a past time.
+  `as_of` when the query's `as_of` set the cut, or `token` when the cut came from the caller's read-only token, even if the request also sent `as_of`.
+  No `cut` appears on a request served at the present, including a cut token's read of `GET /api/v1/whoami` or `GET /api/v2/me`, or on a request refused before it was served at the cut.
+  The field carries no time of the cut.
+
 - `web_build`
 
   Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.
@@ -6405,6 +6743,15 @@ Production Dispatch uses cookie identity through the sign-in pool.
 The `/api/v1` routes in it are as `/api/v1` serves them:
 `GET /api/v2` and the docs site's reference describe each `/api/v2` route, and an `/api/v1` answer's `Link` header names the one that answers for it, or `GET /api/v2` for a route awaiting its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`), for an unknown path, for the cookie-origin guard's refusal, for the `410` after the end and for a refusal sent before the handler resolves a value the successor's path needs.
 
+The access and member routes below use the same authentication, scope, limited-token, `as_of`, input and database checks as other routes.
+Their entries name the refusals specific to each operation.
+The OAuth scope check answers `403 OAUTH_SCOPE_REQUIRED` if the credential lacks a required scope.
+Handlers that act for the caller's person can also answer `403 ACTOR_SESSION_MISMATCH` if `?session=` contradicts the credential's proven session.
+The project write check can answer `403 PROJECT_SCOPE` before a handler, and the deployment write check can answer `403 PROJECT_SCOPE_DEPLOYMENT`.
+The access and member GET routes answer the present only, so the `as_of` check can answer `400 AS_OF_NOT_SERVED` or `403 AS_OF_TOKEN_NOT_SERVED`.
+The writes that take JSON can answer `415 JSON_CONTENT_TYPE` or `413 REQUEST_TOO_LARGE`.
+Malformed JSON is `400 INVALID_JSON`, except on the member PUT, which answers `400 MEMBER_INPUT` for body decoding errors with status 400.
+
 Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v2` (GET; none)
@@ -6480,7 +6827,8 @@ Each item below names a path with its method and identity, then its purpose.
   Read GitHub as the GitHub App installation that covers the repository:
   a pull request (`repos/{o}/{r}/pulls/{n}`) or an issue (`repos/{o}/{r}/issues/{n}`), with no query, a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`, the query at most a numeric `per_page` and `page`, each once) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
-  The installation token holds only the supported reads the installation grants; a missing read does not prevent minting the token or using its other reads.
+  The proxy's read token holds only the supported reads the installation grants; a missing read does not prevent minting the token or using its other reads.
+  The [close step's write token](#closing-stale-pull-requests) is never used by the proxy.
   Without Actions read, `/actions/runs` answers `403` and the checks pill is not shown; issue and pull-request reads remain available.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
   any other path, any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
@@ -6559,7 +6907,7 @@ Each item below names a path with its method and identity, then its purpose.
   - An attempt is one pass a loop runs under its lease, on the process that holds the lease (`duty.Exclusive`): one sweep, one import of every enabled source, one delivery reconcile pass or one CI reconcile pass.
     It opens in the function the lease runs and in nothing a route or a command also calls, so `envoy-dispatch redeliver-webhooks`, the Settings Refresh of a source and `dispatch architecture-sync` record nothing.
     It is recorded when the pass ends (`githubreads.Finish`), in place of the attempt before it:
-    nothing when the pass sent GitHub nothing and noted no failure (the sweep before NATS connects, a CI reconcile that binds no CI record writer or covers no repository, an architecture import with no enabled source, a delivery reconcile with no settings and no pull request head to re-read), nothing when this process's shutdown cut the pass short, `failed` when a failure was noted, and `succeeded` otherwise.
+    nothing when the pass sent GitHub nothing and noted no failure (the sweep before NATS connects, a CI reconcile that binds no CI record writer or covers no repository, an architecture import with no enabled source, a delivery reconcile with no work in its head refresh or optional close step and no settings), nothing when this process's shutdown cut the pass short, `failed` when a failure was noted, and `succeeded` otherwise.
     The write runs on a context of its own bounded at five seconds, so a CI reconcile pass that ends on its own bound is still recorded, and a failed write is logged at ERROR and changes nothing else of the pass.
     A CI reconcile pass can end `complete` in `ci_reconcile_passes` and record `failed` here: that row says how the pass ended, and this record says whether a GitHub read of it failed.
 
@@ -6588,7 +6936,7 @@ Each item below names a path with its method and identity, then its purpose.
     the redelivery sweep where its listing of the App webhook's deliveries fails (`Sweep`), where GitHub refuses a redelivery request (`decide`, `RequestRefused`), and where a rate limit stops the sweep (`Report.RateLimitedUntil`);
     the CI reconcile where a repository it reads gets no token, no answer to its identity read, a name that is not `owner/name` or no listing of its open pull requests, where a project's default repository is one the App is not installed on (`appAbsent`, at every pass the fault stands for, the passes that hold GitHub's answer included), where a head cannot be read (`headFailed`, an answer too large included), where it reads none of a head's commit statuses (`statusesUnread`: any `errors` entry a query answers at or under the head commit's `status` field, whatever its type, and any failure of the REST status read but a rate limit and the pass's own end, a 403, 404 or 422, a 5xx, a transport error, an answer it cannot decode and a listing past its page bound included), and where a rate limit ends the pass, one in force at its start included (`Pass`), but not where the pass's own ending killed the read (`cutShort`);
     the architecture import where a source's sync fails at one of its four steps that read GitHub, `resolve` (the installation token), `Ref`, `Dir` or `DirFiles` (`Importer.syncOnce`), which covers the App not installed on the repository, a missing Contents permission and a branch GitHub does not have, but not where `DirFiles` refuses a note over `notes.MaxFileSize` (`notes.ErrFileTooLarge`);
-    and the delivery reconcile where the deploy repository's permission check fails (`DeliveryPermissions`), where a step that reads GitHub returns an error (`recordRead` in `Reconcile.runOnce`: the merged, partial and head pull request steps, both workflows' runs, and the attribution inputs of stored pull requests), and where it gives up one row of such a step after the answers it takes as data: a head it cannot re-read (`reconcilePullRequestHeads`), a head attributed without its commit messages (`attributeHead`), a partial pull request it cannot complete (`completePartialPullRequest`, a 403 included) and a stored pull request whose attribution inputs it cannot read (`readAttributionInputs`).
+    and the delivery reconcile where the deploy repository's permission check fails (`DeliveryPermissions`), where a step that reads GitHub returns an error (`recordRead` in `Reconcile.runOnce`: the merged, partial and head pull request steps, the close step, both workflows' runs, and the attribution inputs of stored pull requests), and where it gives up one row of such a step after the answers it takes as data: a head it cannot re-read (`reconcilePullRequestHeads`), a head attributed without its commit messages (`attributeHead`), a partial pull request it cannot complete (`completePartialPullRequest`, a 403 included) and a stored pull request whose attribution inputs it cannot read (`readAttributionInputs`).
     One failed request can be noted twice, once by the client and once by the loop, and the cause is the first noted.
 
   - These are no failure, and an attempt that meets only them stays `succeeded`:
@@ -6856,9 +7204,96 @@ Each item below names a path with its method and identity, then its purpose.
   Create a project from `key`, `name` and an optional `default_assignee`, for a person or an agent session alike.
   Every project names a default assignee, the last step of the chain that decides who a question reaches, so the create takes the login `default_assignee` names, else the person creating the project, else the person its credential acts for.
   A call that can name none — a credential that acts for no person and names no `default_assignee` — is `400 INVALID_PROJECT` naming the field, and a login nobody has signed in with, whether the call names it or it is the person the credential acts for (a broker-issued token's owner comes from the broker, not from `people`), is `400 ASSIGNEE_NOT_ALLOWED`.
+  The default assignee becomes the new project's owner, so a limited default assignee is `400 OWNER_NOT_ALLOWED`.
   The answer is the project plus the `default_assignee` it took; the `project.created` event carries the project alone.
   It also rejects a key that is not a project key, an empty name, a name holding a control character or a bidi embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), and a name with no visible character (a letter, number, punctuation or symbol other than the blank fillers U+115F, U+1160, U+3164, U+FFA0 and U+2800, or a code point Go's Unicode tables leave unassigned, such as an emoji newer than them, other than a noncharacter (U+FDD0-U+FDEF and each code point ending in FFFE or FFFF) or a reserved default-ignorable (U+2065, U+FFF0-U+FFF8, U+E0000-U+E0FFF);
   combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`.
+
+- `/api/v1/projects/{key}/access` (GET, PATCH) and `/api/v2/projects/{key}/access` (GET, PUT)
+
+  Both versions accept a cookie, trusted header or bearer.
+  GET needs `person`, and PATCH and PUT need `person` and `approve`.
+  GET returns the owner, visibility, listed people and groups, the project's Slack channel list and its last change time, and which listed people have not signed in.
+  PATCH in v1 and PUT in v2 accept `{owner?, visibility?}` from the owner and return the updated record.
+  Both changes in one request commit together.
+  The new owner must be a full member who has signed in (`400 OWNER_NOT_ALLOWED`).
+  No change named or an invalid visibility is `400 PROJECT_ACCESS_INPUT`.
+  `visibility: "private"` is `409 PRIVATE_PROJECTS_OFF` until the private-project switch ships.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler.
+  A visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH and PUT.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed ("The bucket of closing and private projects").
+
+- `/api/v1/projects/{key}/access/people/{email}` and `/api/v2/projects/{key}/access/persons/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, add or remove an email and return the updated access record.
+  The person need not have signed in before the owner adds them.
+  An invalid email is `400 PROJECT_ACCESS_INPUT`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
+  A direct removal that needs to record machine-login revocation can be refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
+
+- `/api/v1/projects/{key}/access/groups/{name}` and `/api/v2/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, add an existing group or remove a group from the list, and return the updated access record.
+  A member of a listed group can see the project, including a limited member.
+  An invalid name is `400 PROJECT_ACCESS_INPUT`, a group that does not exist on PUT is `404 GROUP_NOT_FOUND`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
+
+- `/api/v1/projects/{key}/access/tokens` and `/api/v2/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
+
+  As the project owner, list live personal tokens that explicitly list the project, newest first, including read-only tokens.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
+  Each row gives the person, name, prefix, scopes, visible project keys and timestamps, never the plaintext token.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND`, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+
+- `/api/v1/projects/{key}/access/tokens/{id}` and `/api/v2/projects/{key}/access/tokens/{id}` (DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, revoke the entire live personal token, not just its access to this project, and return `204`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  An invalid token id is `400 TOKEN_ID_INPUT`.
+  A token that is missing, already revoked, or does not list this project is `404 NOT_FOUND` in v1 and `404 PROJECT_TOKEN_NOT_FOUND` in v2.
+
+- `/api/v1/access-groups` and `/api/v2/access-groups` (GET; cookie, trusted header, or bearer; needs `person`)
+
+  List access groups in name order, with their owners, member emails and which members have not signed in.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
+  An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
+  A limited member receives `403 FULL_MEMBER_REQUIRED`.
+
+- `/api/v1/access-groups/{name}` and `/api/v2/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  PUT creates a group the caller owns or replaces all members of a group they own, returning the group.
+  Send `{members, owner?}` and use `[]` for an empty group.
+  Set `owner` on an existing group to transfer it to a full member who has signed in.
+  DELETE returns `204` and also removes the group from every project access list that names it.
+  A name is 1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit.
+  An invalid name or member email, omitted or null `members`, or an attempt to create a group for another owner is `400 PROJECT_ACCESS_INPUT`.
+  An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
+  A limited member who changes or deletes a group receives `403 FULL_MEMBER_REQUIRED`.
+  A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
+
+- `/api/v1/access/projects/{key}` and its successor `/api/v2/access-answers/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+
+  Answer whether the person named by `?person=` can see this project, plus its owner, visibility and Slack channels.
+  The response gives `member_kind` as `full`, `restricted` or `none`.
+  A login with no member row is reported as `none` and evaluated as full.
+  With no person specified, `visible` is true only for a public project.
+  A project the person cannot see still returns `200` with `visible: false`.
+  A missing project is `404 PROJECT_NOT_FOUND`.
+  An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
+
+- `/api/v1/access/person` and `/api/v2/access/person` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+
+  Answer `{person, member_kind, as_of, held}` for the login named by `?person=`.
+  The query must name a nonblank person (`400 INVALID_QUERY`).
+  `member_kind` is `full`, `restricted` or `none`, and `as_of` is the database time of the read.
+  This route always answers `held: false` and does not return a project list.
+  An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
 
 - `/api/v1/projects/{key}/proven-sessions` (PUT, DELETE; cookie, trusted header, or bearer; DELETE needs the `person` scope)
 
@@ -7001,21 +7436,65 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 
-  List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
+  GET lists metadata for the caller's personal tokens, newest first, including revoked and read-only tokens, with their scopes and visible project keys.
+  The owner's browser also receives `projects_hidden: true` if the response omits any project keys.
+  POST mints a personal token from `{name, scopes?, projects?}` and returns its plaintext only once.
+  A missing or blank name is `400 AGENT_TOKEN_INPUT`.
+  The `projects` list defaults to `[]`.
+  Dispatch sorts and deduplicates the list and refuses more than 16 distinct keys or any key the minting credential cannot see (`400 TOKEN_PROJECTS_INPUT`).
+  The same rule applies to read-only tokens.
+  The list limits private-project access, not access to public projects the token's person can see.
   `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
   A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
   A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
   Settings → Agent tokens offers `read` as "Read only", and offers `p0` as "Set P0" once `GET /api/v1/whoami` names `p0`.
+  Dispatch stores only personal tokens in these token tables.
+  The broker checks a person's requested projects against the project access answer before minting.
+  Its tokens live 15 minutes by default.
+  Removing the person's access stops the broker from minting new tokens for that project once it sees the change.
+  Dispatch checks the person's current access when the token is used.
+  For a broker token acting for no person, its project selection comes from the broker's exchange settings, not a person's access answer.
+  A personless entry in `BROKER_EXCHANGE_ACCOUNTS` names no project, while a job entry in `BROKER_EXCHANGE_JOB_ACCOUNTS` can supply one.
+  See [`AccountEntry` in `internal/cipher/exchange/exchange.go`](../../internal/cipher/exchange/exchange.go).
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `POST` from a confirmed box sign-in's token.
 
 - `/api/v1/me/agent-tokens/{id}` (PATCH, DELETE; cookie, trusted header, or bearer; needs the `person` and `approve` scopes)
 
-  PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token.
-  A credential without `p0` that names `p0` in the set is refused `403 OAUTH_SCOPE_REQUIRED` naming `p0`, also for a token that holds `p0` already, since the set sent is the whole set.
-  DELETE revokes the token, a token that writes or a read-only one.
-  No token changes to or from `read`: a set that holds `read`, and any change to a read-only token, is `400 TOKEN_SCOPES_INPUT`, since a person makes a new token for that.
-  Another person's token, or none, is `404 NOT_FOUND`.
+  PATCH replaces the scopes, the project list, or both (`{scopes?, projects?}`), with the mint's scope and list refusals.
+  An omitted field stays the same, and `projects: []` clears the project list.
+  If both fields are absent, the response is `400 TOKEN_SCOPES_INPUT`.
+  A read-only token can change its projects but not its scopes, and a token that writes cannot add `read` (`400 TOKEN_SCOPES_INPUT`).
+  A personal token cannot edit a token whose current list includes a project the caller cannot see, even to replace or clear that list.
+  Dispatch refuses with `400 TOKEN_PROJECTS_INPUT` without naming any project in the current list.
+  A supplied key that the caller cannot see gets the same refusal as a nonexistent key.
+  Only a key supplied in the request can appear in a project refusal.
+  A browser can edit its own token's scopes without naming hidden projects, and the response omits those keys and sets `projects_hidden: true`.
+  DELETE revokes the token, a token that writes or a read-only one, and a repeat on the caller's already revoked token still returns `204`.
+  An invalid token id is `400 TOKEN_ID_INPUT`.
+  Another person's token, or one that does not exist, is `404 NOT_FOUND`.
+
+- `/api/v1/members` and `/api/v2/members` (GET; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As an administrator, list `{email, member_kind, signed_in}` rows in email order.
+  The list includes pre-registered people.
+  Both versions return `{items, total, limit, offset}`.
+  `limit` is 1–100 (default 100), and `offset` starts at 0.
+  An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
+  A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+
+- `/api/v1/members/{email}` and `/api/v2/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As an administrator, set `{member_kind: "full"}` or `{member_kind: "limited"}` and return the member record.
+  Dispatch registers an unknown email without signing that person in.
+  An invalid email or kind is `400 MEMBER_INPUT`, and malformed JSON is `400 INVALID_JSON`.
+  A request to make a project or group owner limited is `409 MEMBER_OWNS`.
+  The refusal names visible projects and counts projects the caller cannot see.
+  It names groups for callers who can list them and counts the groups for other callers.
+  Give each project and group to another full member before changing the member to limited.
+  A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+  A change of kind the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `PATCH` from a confirmed box sign-in's token.
     The refusal does not apply to `DELETE`.
@@ -7023,23 +7502,38 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   Everyone who has signed in, as `{users: [{login}]}` sorted by email — the assignee picker's options.
+  The list excludes people who are only pre-registered.
 
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
 
-  Who the server takes the caller for: `{kind: "user", login, scopes}` for a person (`login` their lowercase email), `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}` for every other credential (`owner` is a personal token's owner or a broker-issued token's person, by lowercase email, null for the shared token and for a broker-issued token that names a service;
-  `service` is a verified service-account token's Kubernetes subject, or the service a broker-issued token naming no person names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account an exchange entry lists (an exchange entry's account token), or a job's identity as its job entry lists it (a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address), null for every other credential;
-  `session` is the session the credential itself proved, which only a broker-issued token does, null otherwise;
-  `project` is the project key that credential's token names, null where it names none: a job's token whose entry names one project answers that project, and a job's token whose entry names `public`, which names no one project, answers null;
-  `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), left out for every other credential: `named` for a token an operator's or a job's entry mapped to its project, and for an exchange entry's account token, `public` for a job's token, `person` for a person's own token and for a machine's, and `none` for a read entry's token, while a token narrowed to reading answers the word it narrows;
-  `cut` is the past time a read-only credential reads at, an RFC 3339 time in UTC, null for a credential with no cut;
-  `sign_in_required` is true where Dispatch refuses every write of the credential `403 SIGN_IN_REQUIRED` until a person signs in on its machine, which is a machine's broker-issued token, and false for every other credential, a job's token and an exchange entry's account token and every read-only credential among them; it is the decision the sign-in check makes, and an older Dispatch omits it).
-  A token that names a project also writes other projects' objects, as a credential that names none does, except in a private project it does not name.
-  A read-only token that carries a cut is answered here.
-  A route that answers `as_of` answers such a token as of its cut, and every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
-  A Legion daemon's own broker token answers `["legion-status"]`: with `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential make the three writes of a Legion issue that `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST) refuse to any other, but for the owning architect's status write (`/api/v1/issues/{key}` (PATCH), below).
-  Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
-  The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
-  A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.
+  A browser gets `{kind: "user", login, scopes, admin, member_kind}`: lowercase email, scopes, `DISPATCH_ADMINS` membership, and `full` or `limited`.
+  Other credentials get `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}`.
+
+  - `owner` is the personal token's owner or the broker token's person (lowercase email), or null for shared tokens and broker service tokens.
+
+  - `service` is the Kubernetes subject of a verified service-account token, or the service named by a broker-issued token that acts for no person.
+    The broker can name a fleet for a machine nobody has signed in on, the service from a read entry, or the Kubernetes account from an exchange entry.
+    A job entry can name a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address.
+    For every other credential, `service` is null.
+
+  - `session` is the session a broker token proves, or null for every other credential.
+
+  - `project` is the project key the credential's token names, and is null when it names none.
+    A job's token whose entry names one project answers that project, while an entry that names `public` answers null.
+    A token can also write to other projects, except to a private project it does not name.
+
+  - `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), omitted for every other credential.
+    It is `named` for a token an operator's or job's entry mapped to its project or for an exchange entry's account token.
+    It is `public` for a job's token, `person` for a person's own token or a machine's, and `none` for a read entry's token.
+    A token narrowed to reading answers the scope it narrows.
+
+  - `cut` is the past time a read-only credential reads at, an RFC 3339 time in UTC, or null for a credential with no cut.
+    A route that answers `as_of` answers such a token as of its cut.
+    Every other read except whoami refuses it with `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
+
+  - `sign_in_required` is true when a machine's broker-issued token receives `403 SIGN_IN_REQUIRED` for every write until a person signs in on its machine.
+    It is false for every other credential, including a job's token, an exchange entry's account token, and every read-only credential.
+    An older Dispatch omits it.
 
   - `scopes` lists the credential's OAuth scopes, or `[]` if it holds none.
     A person in a browser gets `["person", "approve", "p0"]`, and a personal token gets the set its row names.
@@ -7047,8 +7541,20 @@ Each item below names a path with its method and identity, then its purpose.
     An ordinary broker-issued token acting for its person without `approve` gets `["person"]`.
     A Dispatch sign-in's token gets the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`).
     A Legion daemon's own broker token gets `["legion-status"]`.
+    With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
+    The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
     The shared token, a service-account token and other broker-issued tokens get `[]`.
     For a read-only token, Dispatch appends `read` after the other scopes.
+    With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
+    The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
+
+  Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
+  The `dispatch` command recognizes references at those origins regardless of its configured address.
+  On a failed call or absent `origins`, it recognizes only its configured address.
+
+  Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
+  The `dispatch` command recognizes references at those origins regardless of its configured address.
+  On a failed call or absent `origins`, it recognizes only its configured address.
 
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
@@ -8059,7 +8565,7 @@ Each item below names a path with its method and identity, then its purpose.
   `line` is the pull-request body line the result implies:
 
   - The line is `- Check <id> (<when>): <verdict> at <commit>, recorded by <role>.` and the reading, and `recorded with no role of the issue.` where the stored role is `""`, which is true for a session that holds no role, for a session whose credential does not prove it on a project that records proven sessions, and for a person: the line names neither the session nor the issue's key, which is a word the reading leaves out.
-    It goes into a pull request, which can be public, so the reading keeps only plain words: a word every rune of which is a visible letter, a digit or one of `. , ; : ! ? ' " - ( ) /`.
+    It goes into a pull request, which can be public, so the reading keeps only plain words: a word every rune of which is a visible letter, a digit or one of `. , ; : ! ? ' " - + ( ) /`.
     Every other rune drops its word whole: many of them, such as emphasis and strikethrough (`*`, `_`, `~`), code, HTML, links, escapes, character references, math, mentions and every Unicode dash, quotation mark or invisible character, can split, join, hide or forge a key or a host once the pull request renders it, and the rule allows these few runes rather than list which; `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` and `it’s` leave the line too, while the record keeps the whole reading.
     Of the plain words it also leaves out every one that holds `://`, a host below `.internal.` or ending in `.internal`, a Tailscale MagicDNS host, this Dispatch's own host, or an issue key of a project this Dispatch holds, judged as written and under NFKC; a public host written as `www.` and a domain, which GitHub renders as a link, stays.
     The public text check refuses a host below `.internal.` everywhere, and one ending in `.internal` only in a pull request's own text, where it still lets `metadata.google.internal` and `host.docker.internal` pass: over the whole repository such names are well known, while the line is pasted into public text with no reader in between and drops them too.
@@ -8957,6 +9463,46 @@ Each item below names a status and code, then its meaning.
 
   An agent artifact route's `session_id` is empty or holds `/`, `?`, `#`, whitespace, a control character or a character that ends a reference in text, so no reference could name what it owns; nothing is written.
 
+- `400 PROJECT_ACCESS_INPUT`, `400 OWNER_NOT_ALLOWED`, `400 MEMBER_INPUT`
+
+  The access write is missing a required field or has an invalid value, the proposed owner is not a signed-in full member, or the member write has invalid input, respectively.
+
+- `400 AGENT_TOKEN_INPUT`, `400 TOKEN_ID_INPUT`, `400 TOKEN_SCOPES_INPUT`, `400 TOKEN_PROJECTS_INPUT`
+
+  The name is blank, the token id is invalid, the requested scope set or scope change is invalid, or the requested project list exceeds its cap or names a project the caller cannot see, respectively.
+  `TOKEN_PROJECTS_INPUT` also refuses a token caller's edit that leaves any project it cannot see on the edited token.
+
+- `400 CAP_EXCEEDED`, `409 ACCESS_LIST_FULL`, `409 GROUP_FULL`
+
+  The owner would have more than 100 groups, the project would list more than 500 entries, or the group would have more than 1,000 distinct members, respectively.
+
+- `403 PROJECT_OWNER_REQUIRED`, `403 GROUP_OWNER_REQUIRED`, `403 FULL_MEMBER_REQUIRED`, `403 ADMIN_REQUIRED`, `403 ACCESS_ACCOUNT_REQUIRED`
+
+  The caller does not own the visible project, does not own the group, is a limited member who lists, changes or deletes a group, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
+
+- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`, `404 PROJECT_TOKEN_NOT_FOUND`
+
+  The project is not visible or does not exist, or the group does not exist where required.
+  The token routes in v1 return `NOT_FOUND` when the token does not match the route's ownership and live-token rules.
+  The project token revoke route in v2 returns `PROJECT_TOKEN_NOT_FOUND` when the token is missing, already revoked or does not list the project.
+
+- `409 PRIVATE_PROJECTS_OFF`, `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`
+
+  The project write requests private visibility before that switch ships, or an access removal cannot record a machine-login revocation while another transaction holds the person's approval lock.
+
+- `409 MEMBER_OWNS`
+
+  The member cannot become limited while they own projects or groups.
+  The `projects` and `groups` fields list only the names the caller may see.
+
+- `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`
+
+  An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, the server connects by an nkey seed, the hub did not answer within 5 seconds, or the server's bus is not connected;
+  the value it would write is larger than the hub's max payload;
+  or a switch to private names a Slack channel that another closing or private project lists, which the message names only to a caller who sees that project, respectively.
+  The message of the first two is a fixed sentence that names no project.
+  The write is not made.
+
 - `400 QUERY_KEY_UNKNOWN`
 
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks (`/api/v2/_test/…`), and on the `/api/v1` path of a decoded row served in both versions: the query names a key the route does not declare, a misspelt filter among them.
@@ -8967,6 +9513,7 @@ Each item below names a status and code, then its meaning.
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
+  The person access answer also returns `INVALID_QUERY` for a missing or blank `person`.
 
 - `400 POSITION_INVALID`
 

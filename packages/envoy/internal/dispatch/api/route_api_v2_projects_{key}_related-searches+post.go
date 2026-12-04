@@ -13,7 +13,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerLookupAskAnsweredEvents, store.OwnerLookupAskMatches, store.OwnerLookupCommentMatches, store.OwnerLookupDocumentMatches, store.OwnerLookupIssueMatches, store.OwnerLookupIssueMessageMatches},
+		OwnerRules: []store.OwnerRule{store.OwnerLookupAskMatches, store.OwnerLookupCommentMatches, store.OwnerLookupDocumentMatches, store.OwnerLookupIssueMatches, store.OwnerLookupIssueMessageMatches},
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+
@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"search_note, search_query and related, with up to 3 open issues before any item of another kind and "+
 			"everything a done issue owns last. include=other_projects adds other_projects beside related where the "+
 			"check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 "+
-			"answered question asks of other projects, each with its ask state, its answer and the project it stands in, "+
+			"answered question asks of other projects, each with its state, a link to the ask and its project, "+
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",

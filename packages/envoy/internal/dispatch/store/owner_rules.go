@@ -197,6 +197,64 @@ const (
 	// it, and the opened hits only of those records (api's searchRecordsReach, pageOfSearchRecords
 	// and readSearchRecordItems).
 	OwnerSearchRecords OwnerRule = "search-records"
+	// OwnerPrivateBucket is the private-projects bucket's values (envoy_private_projects) computed
+	// on an access write, settle or reconcile (access's BucketWrite.rewrite, Bucket.settle and
+	// ReconcilePrivateBucket): each closing or private project's value and limited-members are read
+	// from every project, access list and person, hidden ones included, so a request's transaction
+	// running as dispatch_app under its caller's viewer still names every person who sees each
+	// closing or private project and every project each limited member sees.
+	OwnerPrivateBucket OwnerRule = "private-bucket"
+	// OwnerSharedSlackChannel is the shared Slack channel refusal (access's
+	// refuseSharedSlackChannel): reads every closing or private project's Slack channels as the
+	// owner so a channel listed by a project the caller's viewer hides is still refused, naming
+	// that project only where the caller's viewer sees it.
+	OwnerSharedSlackChannel OwnerRule = "shared-slack-channel"
+	// OwnerAccessGroupWrite is an access group write's sweep of every access list that names the
+	// group, hidden lists included (api's writeAccessGroup): a group's owner can change or delete
+	// the group even when another owner's private project lists it.
+	OwnerAccessGroupWrite OwnerRule = "access-group-write"
+	// OwnerMemberKindChange is a member kind change's read of every project and group the target
+	// member owns or can lose (api's putMember): an admin changes a person's kind even across
+	// private projects the admin cannot see, and refusals name only projects and groups the admin
+	// sees.
+	OwnerMemberKindChange OwnerRule = "member-kind-change"
+	// OwnerClaimedSessionHidden is the one test an owner section keyed on a session the request
+	// only claims takes before it runs (ClaimedSessionHidden over ClaimedSessionHiddenSQL): whether
+	// the session a shared-token or personal-token request names in its body is hidden from the
+	// request's viewer by a session_projects pair, its listener record or an unfilled marker; it
+	// reads that session's ties and returns one boolean.
+	OwnerClaimedSessionHidden OwnerRule = "claimed-session-hidden"
+	// OwnerLinkedReadsOwed is the merge window's read an issue write owes for each pull request
+	// whose link it changes (delivery.Attributor.QueueLinkedReads): a row of pull_request_link_reads
+	// holding only the repository and number of a link the caller wrote, inserted or renewed as the
+	// owner so the table's policy does not refuse a link whose repository or head the caller does
+	// not see; it returns no row the request reads.
+	OwnerLinkedReadsOwed OwnerRule = "linked-reads-owed"
+	// OwnerUnparkLinkedRead is the unpark of the merge window's parked read of the pull request a
+	// results read's head write stores under its caller's viewer (delivery's
+	// writeHeadAttributionAndLinkRead): the row of pull_request_link_reads is keyed by the
+	// repository in lower case while the pull request's rule matches the head's spelling, so the
+	// policy hides the row from a viewer who reads the head by its issue alone; it returns no row
+	// the request reads.
+	OwnerUnparkLinkedRead OwnerRule = "unpark-linked-read"
+	// OwnerOweWindowReads is the merge window's read a results read's head write owes for an
+	// attribution the links overtook (delivery.Attributor.oweWindowReads): a row of
+	// pull_request_link_reads holding only the repository and number of the pull request the write
+	// stored under its caller's viewer, written as the owner so the policy does not refuse a viewer
+	// who reads the head by its issue alone; it returns no row the request reads.
+	OwnerOweWindowReads OwnerRule = "owe-window-reads"
+	// OwnerStampRefusedWindowHead is the stamp of a head row whose read GitHub refused and the
+	// merge window's read it owes in one statement (delivery's stampRefusedWindowHead): the owed
+	// read is keyed by the repository's canonical name, which a viewer who sees a former name need
+	// not see, so the policy would refuse the row and the stamp with it; it returns no row the
+	// request reads.
+	OwnerStampRefusedWindowHead OwnerRule = "stamp-refused-window-head"
+	// OwnerLinkedHeadsUnread is the mark an issue write leaves after its commit on the head rows of
+	// the pull requests whose links it changed (delivery.Attributor.LeaveLinkedHeadsUnread): it
+	// clears checked_at on the open or merged head rows of those pull requests as the owner so the
+	// delivery reconcile reads again a head row the caller does not see; it returns no row the
+	// request reads.
+	OwnerLinkedHeadsUnread OwnerRule = "linked-heads-unread"
 )
 
 // OwnerAsOfShadows is the as-of shadows' reads of an item's history: asof.Bind puts the shadows in

@@ -112,7 +112,10 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 // natsversion.VersionWait passes keeps nothing of the stream that pass and logs why, since an
 // empty version is no reading of the server; a pass runs only while the client is connected
 // (keep). Its requests go through the client's JetStream context (Client.JS), so a pass the
-// connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own refusal.
+// connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own refusal. A refused
+// update that only adds this build's private forms (privateFormsRefused) is logged as the start
+// logs it (warnPrivateFormsRefused), at most once every privateFormsWarnEvery, so a hub that
+// refuses it for good costs a line a minute while every period asks again.
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
@@ -142,9 +145,12 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 			return err
 		})
 	}
+	var privateForms *privateFormsRefused
 	switch {
 	case err != nil && c.stopped():
 		return
+	case errors.As(err, &privateForms):
+		c.warnPrivateFormsRefused(privateForms)
 	case err != nil:
 		c.log().Warn("envoy nats keeper could not restore the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("error", err.Error()))
 	case len(restored) > 0:
@@ -184,6 +190,29 @@ func (c *Client) awaitKeeper() {
 	}
 }
 
+// privateFormsWarnEvery is how often, at most, a client logs one refusal of this build's private
+// forms that it asks again for on its own, so a hub that refuses them for good, as every hub whose
+// grants predate them does, costs a line a minute: the update that adds them to the deployed stream
+// (privateFormsRefused), which an owning client's start logs and a later ensure or keeper pass,
+// every period, logs again only once this has passed since the last line; and each request of them
+// a connection's server refused (refusalThrottle), such as the role lane's subscribe of the private
+// role lanes, sent again at every self-health probe.
+const privateFormsWarnEvery = time.Minute
+
+// privateFormsRefusedLine is the line warnPrivateFormsRefused logs.
+const privateFormsRefusedLine = "envoy nats stream: the hub refused the update that adds this release's private forms of the stream's subjects; the client serves on the deployed stream, which carries every public subject, and the keeper asks again every period"
+
+// warnPrivateFormsRefused logs refused at WARN, with the private forms it would have added and the
+// server's refusal, unless the client logged it less than privateFormsWarnEvery ago, read on the
+// keeper's clock (WithKeepClock), whose periods ask again (privateFormsWarn).
+func (c *Client) warnPrivateFormsRefused(refused *privateFormsRefused) {
+	if !c.privateFormsWarn.allow(Stream) {
+		return
+	}
+	c.log().Warn(privateFormsRefusedLine, slog.String("name", c.name), slog.String("stream", Stream),
+		slog.Any("missing", refused.missing), slog.String("error", refused.err.Error()))
+}
+
 // keepStream puts back what cfg, this binary's stream with the deployment's settings, asks of the
 // stream and a concurrent start or an operator took away. It writes keptStream: the stream as it
 // read it, with copies below cfg's count raised to it, a byte limit below cfg's, or none, raised to
@@ -220,7 +249,8 @@ func (c *Client) awaitKeeper() {
 // build's or carrying the role lanes, the two streams a first read leaves alone; the fields it
 // returns are those of the last update against the read it was made from, so a field another
 // writer set between two sends is not reported as one this pass restored. The lines of its reads
-// sent again go to logger.
+// sent again go to logger. A refusal of an update that only adds this build's private forms comes
+// back as a privateFormsRefused (refusedUpdate), as a start's does (ensureStreamWithConfig).
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
@@ -248,7 +278,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	})
 	switch {
 	case err != nil:
-		return nil, refusedSettings(err, &update.from.Config, &update.sent)
+		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
 	case update.declined && !newerBuild(update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:

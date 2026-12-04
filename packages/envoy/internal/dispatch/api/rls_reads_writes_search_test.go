@@ -1622,6 +1622,33 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("priority_members_passes_no_request_while_hush_is_private_and_passes_every_row_when_every_project_is_public", func(t *testing.T) {
+		// priority_members (class FP) passes every role but dispatch_app, and dispatch_app on the
+		// fast path alone (an open viewer while no project is private): with HUSH private, neither
+		// bob, alice nor lena reads a row of it; with every project public (AnyPrivate false), an
+		// open viewer reads all of its rows. The rows name a priority no priority node holds, so no
+		// read of the priorities counts them.
+		seed(t, `insert into priority_members (priority_id, issue_key, own, inherited) values
+			('prio-rls-fp', $1, true, false), ('prio-rls-fp', $2, false, true)`, hush.issue, open.issue)
+		const members = `select count(*) from priority_members where priority_id = 'prio-rls-fp'`
+		for _, viewer := range []struct {
+			who    string
+			viewer model.Viewer
+		}{
+			{"bob, an unlisted open viewer while HUSH is private", bobSees},
+			{"alice, who sees every project while HUSH is private", aliceSees},
+			{"lena, a limited member HUSH lists", personViewer(t, w.database, rlsGrouped)},
+		} {
+			if read := countAs(t, viewer.viewer, members); read != 0 {
+				t.Errorf("%s, reads %d priority_members rows, want none", viewer.who, read)
+			}
+		}
+		allPublic := model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsHush, rlsList, rlsOpen, rlsVeil}, AnyPrivate: false}
+		if read := countAs(t, allPublic, members); read != 2 {
+			t.Errorf("bob, an open viewer with every project public, reads %d priority_members rows, want all 2", read)
+		}
+	})
+
 	t.Run("a_row_of_githubs_reads_of_a_pull_request_is_read_by_its_repository_or_the_issue_it_is_of", func(t *testing.T) {
 		// The four tables of GitHub's reads of a pull request (class R-repo). HUSH's default
 		// repository is acme/widgets, and no issue or project names acme/elsewhere, which every
@@ -1725,6 +1752,250 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if read := countAs(t, bobSees, `select count(*) from pull_request_reads_owed where repo = 'acme/widgets' and number = 87`); read != 1 {
 			t.Errorf("bob reads the read his own write owes %d times, want 1", read)
+		}
+	})
+
+	t.Run("an_owed_link_read_of_a_pull_request_is_read_by_its_repository_or_its_pull_request", func(t *testing.T) {
+		// pull_request_link_reads (class R-repo) holds a read of a pull request the merge window is
+		// owed, keyed by its repository's name in lower case and its number; it names no issue.
+		// HUSH's default repository is acme/widgets, whose pull request 88 is HUSH-1's, and OPEN's
+		// is acme/gadgets, whose pull request 89 has no head row, so its read goes by the repository.
+		// bob, an unlisted open viewer while HUSH is private, sees neither acme/widgets nor HUSH-1,
+		// so he reads the owed read of 89 alone; alice, who sees every project, reads both; lena, a
+		// limited member HUSH lists, reads the one of 88 alone. OPEN's default repository is cleared
+		// after the row, so the rows after it find OPEN with none.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
+		t.Cleanup(func() {
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+		})
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/widgets', 88, 'head-88', 'feature/88', 'main', 'open', $1)`, hush.issue)
+		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at) values
+			('acme/widgets', 88, nextval('pull_request_link_read_generations'), now()),
+			('acme/gadgets', 89, nextval('pull_request_link_read_generations'), now())`)
+		const owed = `select count(*) from pull_request_link_reads where repo = $1 and number = $2`
+		readBy := func(viewer model.Viewer) []int {
+			return []int{countAs(t, viewer, owed, "acme/widgets", 88), countAs(t, viewer, owed, "acme/gadgets", 89)}
+		}
+		for _, reader := range []struct {
+			who    string
+			viewer model.Viewer
+			want   []int
+		}{
+			{"bob, an unlisted open viewer while HUSH is private,", bobSees, []int{0, 1}},
+			{"alice, who sees every project,", aliceSees, []int{1, 1}},
+			{"lena, a limited member HUSH lists,", personViewer(t, w.database, rlsGrouped), []int{1, 0}},
+		} {
+			if read := readBy(reader.viewer); !slices.Equal(read, reader.want) {
+				t.Errorf("%s reads the owed link reads of [HUSH's acme/widgets#88, OPEN's acme/gadgets#89] %v times, want %v", reader.who, read, reader.want)
+			}
+		}
+	})
+
+	// The merge window's read that an issue write owes for each pull request whose link it changes
+	// (delivery.Attributor.QueueLinkedReads) is a row of pull_request_link_reads that holds only the
+	// repository and number of the caller's own link. The write inserts it as the owner, last in its
+	// own transaction, so the table's policy, which passes a row by its repository or by its pull
+	// request, refuses no link the caller makes, and the statement reads the head rows as with every
+	// project public. windowed is a server of the same world whose merge window runs for
+	// acme/outside, acme/widgets and acme/sprockets.
+	windowed := newRLSServer(t, w.database, rlsServerConfig{mergeWindowRepos: []string{"acme/outside", "acme/widgets", "acme/sprockets"}})
+	const owedLinkRead = `select count(*) from pull_request_link_reads where repo = $1 and number = $2`
+	ownerCount := func(t *testing.T, sql string, args ...any) int {
+		t.Helper()
+		var count int
+		if err := w.database.Pool.QueryRow(ctx, sql, args...).Scan(&count); err != nil {
+			t.Fatalf("count as the owner: %v", err)
+		}
+		return count
+	}
+	pullLink := func(repo string, number int) []map[string]string {
+		return []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)}}
+	}
+	unlink := func(t *testing.T, issues ...string) {
+		t.Helper()
+		for _, issue := range issues {
+			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"external_links": []map[string]string{}}, http.StatusOK)
+		}
+	}
+	t.Run("a_limited_members_link_to_a_pull_request_of_a_repository_outside_her_list_commits_with_the_merge_window_on", func(t *testing.T) {
+		// lena, a limited member HUSH lists through crew, links pull request 7 of acme/outside on
+		// HUSH-1. acme/outside is the repository of no project, so she sees it by no rule, and
+		// Dispatch holds no head row of it: the owed read's row passes neither arm of the policy
+		// for her.
+		lena := personViewer(t, w.database, rlsGrouped)
+		if seen := countAs(t, lena, `select dispatch_repo_visible('acme/outside')::int`); seen != 0 {
+			t.Fatalf("lena sees acme/outside by the repository rule (%d), so her link proves nothing", seen)
+		}
+		t.Cleanup(func() {
+			unlink(t, hush.issue)
+			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 7`)
+		})
+		linked := windowed.as(t, rlsGrouped, http.MethodPatch, "/api/v1/issues/"+hush.issue, map[string]any{"external_links": pullLink("acme/outside", 7)})
+		if linked.Code != http.StatusOK {
+			t.Errorf("lena's link of acme/outside#7 on %s with the merge window on: status=%d body=%s, want 200 as with every project public", hush.issue, linked.Code, cutBody(linked.Body.String()))
+		}
+		if stored := ownerCount(t, `select count(*) from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/outside/pull/7'`, hush.issue); stored != 1 {
+			t.Errorf("%s holds the link to acme/outside#7 %d times after lena's write, want 1", hush.issue, stored)
+		}
+		if owed := ownerCount(t, owedLinkRead, "acme/outside", 7); owed != 1 {
+			t.Errorf("the merge window is owed %d reads of acme/outside#7 after lena's link, want 1", owed)
+		}
+		if read := countAs(t, lena, owedLinkRead, "acme/outside", 7); read != 0 {
+			t.Errorf("lena reads the owed read of acme/outside#7 %d times, want 0: the policy still guards every read of the request role", read)
+		}
+	})
+	t.Run("an_open_viewers_link_to_a_pull_request_of_a_private_projects_repository_commits_with_the_merge_window_on", func(t *testing.T) {
+		// HUSH's default repository is acme/widgets, which HUSH-1 resolves to, so bob, an unlisted
+		// open viewer while HUSH is private, sees it by no rule. He links its pull request 90, of
+		// which Dispatch holds no head row, on OPEN-1: the owed read's row passes neither arm of the
+		// policy for him. Then he links pull request 91 of acme/sprockets on LIST-1. No issue
+		// resolves to acme/sprockets, so he sees it, and its head row is merged and credited to
+		// HUSH-1, so he does not read that row. With every project public the write reads the head
+		// merged and owes no read of it, and so does his, since the statement reads the head as the
+		// owner.
+		list := w.content[rlsList]
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/sprockets', 91, 'head-91', 'feature/91', 'main', 'merged', $1)`, hush.issue)
+		t.Cleanup(func() {
+			unlink(t, open.issue, list.issue)
+			seed(t, `delete from pull_request_link_reads where (repo, number) in (('acme/widgets', 90), ('acme/sprockets', 91))`)
+			seed(t, `delete from pull_request_heads where repo = 'acme/sprockets' and number = 91`)
+		})
+		const mergedHead = `select count(*) from pull_request_heads where repo = 'acme/sprockets' and number = 91`
+		widgets, sprockets, head := countAs(t, bobSees, `select dispatch_repo_visible('acme/widgets')::int`),
+			countAs(t, bobSees, `select dispatch_repo_visible('acme/sprockets')::int`), countAs(t, bobSees, mergedHead)
+		if widgets != 0 || sprockets != 1 || head != 0 {
+			t.Fatalf("bob sees acme/widgets %d times (want 0) and acme/sprockets %d (want 1), and reads the merged head of acme/sprockets#91 %d times (want 0), so his links prove nothing",
+				widgets, sprockets, head)
+		}
+		linked := windowed.as(t, rlsMember, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pullLink("acme/widgets", 90)})
+		if linked.Code != http.StatusOK {
+			t.Errorf("bob's link of acme/widgets#90 on %s with the merge window on: status=%d body=%s, want 200 as with every project public", open.issue, linked.Code, cutBody(linked.Body.String()))
+		}
+		if owed := ownerCount(t, owedLinkRead, "acme/widgets", 90); owed != 1 {
+			t.Errorf("the merge window is owed %d reads of acme/widgets#90 after bob's link, want 1", owed)
+		}
+		if read := countAs(t, bobSees, owedLinkRead, "acme/widgets", 90); read != 0 {
+			t.Errorf("bob reads the owed read of acme/widgets#90 %d times, want 0: the policy still guards every read of the request role", read)
+		}
+		linked = windowed.as(t, rlsMember, http.MethodPatch, "/api/v1/issues/"+list.issue, map[string]any{"external_links": pullLink("acme/sprockets", 91)})
+		if linked.Code != http.StatusOK {
+			t.Errorf("bob's link of acme/sprockets#91 on %s with the merge window on: status=%d body=%s, want 200", list.issue, linked.Code, cutBody(linked.Body.String()))
+		}
+		if owed := ownerCount(t, owedLinkRead, "acme/sprockets", 91); owed != 0 {
+			t.Errorf("the merge window is owed %d reads of acme/sprockets#91, whose head is merged, after bob's link, want 0 as with every project public", owed)
+		}
+	})
+	t.Run("a_head_write_the_viewer_reads_by_its_issue_unparks_its_owed_link_read", func(t *testing.T) {
+		// A results read's head write runs under its caller's viewer (delivery.UpsertPullRequestHead,
+		// through delivery.Attributor.ReadThroughCommitPulls) and makes the merge window's parked
+		// read of that pull request due (unparkLinkedRead). The parked row is keyed acme/outside, in
+		// lower case, and GitHub spells the head Acme/Outside: lena, a limited member HUSH lists,
+		// reads the head by HUSH-1, its issue, and the row by no rule, since acme/outside is the
+		// repository of no project and the rule of the row's pull request finds no head row of that
+		// spelling. The unpark runs as the owner, so her write makes the read due as with every
+		// project public.
+		lena := personViewer(t, w.database, rlsGrouped)
+		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at)
+			values ('acme/outside', 8, nextval('pull_request_link_read_generations'), 'infinity')`)
+		t.Cleanup(func() {
+			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 8`)
+			seed(t, `delete from pull_request_heads where repo = 'Acme/Outside' and number = 8`)
+		})
+		if read := countAs(t, lena, owedLinkRead, "acme/outside", 8); read != 0 {
+			t.Fatalf("lena reads the parked read of acme/outside#8 %d times, so her write proves nothing", read)
+		}
+		issue, read := hush.issue, time.Now()
+		if err := delivery.UpsertPullRequestHead(store.WithViewer(ctx, lena), w.deps.Store.Pool, nil, delivery.PullRequestHead{
+			Repo: "Acme/Outside", Number: 8, HeadSHA: "head-8", HeadRef: "feature/8", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: "title_body", AttributionComplete: true, Title: issue + ": the work",
+			URL: "https://github.com/Acme/Outside/pull/8", CheckedAt: &read,
+		}); err != nil {
+			t.Fatalf("lena's write of the head of Acme/Outside#8, %s's pull request: %v", issue, err)
+		}
+		if stored := countAs(t, lena, `select count(*) from pull_request_heads where repo = 'Acme/Outside' and number = 8`); stored != 1 {
+			t.Fatalf("lena reads the head of Acme/Outside#8 her write stored %d times, want 1", stored)
+		}
+		if parked := ownerCount(t, `select count(*) from pull_request_link_reads where repo = 'acme/outside' and number = 8 and due_at = 'infinity'`); parked != 0 {
+			t.Errorf("lena's head write of Acme/Outside#8 left its owed link read parked, where with every project public the write makes it due")
+		}
+	})
+	t.Run("a_link_change_leaves_unread_the_head_row_of_a_pull_request_the_caller_does_not_see", func(t *testing.T) {
+		// An issue write that adds or removes a link to a pull request leaves that pull request's
+		// open or merged head row unread after its commit, so the delivery reconcile reads it again
+		// with the links as they now stand (delivery.Attributor.LeaveLinkedHeadsUnread). The mark is
+		// the write's own bookkeeping and runs as the owner, so it reaches a head row the caller does
+		// not see, as with every project public. lena, a limited member HUSH lists, links on HUSH-1
+		// pull requests of acme/outside, the repository of no project, whose head rows credit no
+		// issue; bob, an unlisted open viewer while HUSH is private, links on OPEN-1 pull requests of
+		// acme/widgets, HUSH's repository, whose head rows credit HUSH-1, one open and one merged.
+		// Neither reads the heads he links. First with the merge window off (the world's server):
+		// every head is left unread. Then with it on (windowed) for four more: every head is left
+		// unread, and the window is owed a read of each but the merged one.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, checked_at) values
+			('acme/outside', 17, 'head-17', 'feature/17', 'main', 'open', null, now()),
+			('acme/outside', 18, 'head-18', 'feature/18', 'main', 'open', null, now()),
+			('acme/widgets', 93, 'head-93', 'feature/93', 'main', 'open', $1, now()),
+			('acme/widgets', 94, 'head-94', 'feature/94', 'main', 'merged', $1, now()),
+			('acme/widgets', 95, 'head-95', 'feature/95', 'main', 'open', $1, now()),
+			('acme/widgets', 96, 'head-96', 'feature/96', 'main', 'merged', $1, now())`, hush.issue)
+		t.Cleanup(func() {
+			unlink(t, hush.issue, open.issue)
+			seed(t, `delete from pull_request_link_reads where (repo, number) in
+				(('acme/outside', 17), ('acme/outside', 18), ('acme/widgets', 93), ('acme/widgets', 94), ('acme/widgets', 95), ('acme/widgets', 96))`)
+			seed(t, `delete from pull_request_heads where (repo, number) in
+				(('acme/outside', 17), ('acme/outside', 18), ('acme/widgets', 93), ('acme/widgets', 94), ('acme/widgets', 95), ('acme/widgets', 96))`)
+		})
+		lena := personViewer(t, w.database, rlsGrouped)
+		const outsideHeads = `select count(*) from pull_request_heads where repo = 'acme/outside' and number in (17, 18)`
+		const widgetsHeads = `select count(*) from pull_request_heads where repo = 'acme/widgets' and number in (93, 94, 95, 96)`
+		if lenas, bobs := countAs(t, lena, outsideHeads), countAs(t, bobSees, widgetsHeads); lenas != 0 || bobs != 0 {
+			t.Fatalf("lena reads %d of the heads of acme/outside#17-18 and bob %d of acme/widgets#93-96, want none, so their links prove nothing", lenas, bobs)
+		}
+		links := func(urls ...string) []map[string]string {
+			out := make([]map[string]string, len(urls))
+			for i, url := range urls {
+				out[i] = map[string]string{"url": url}
+			}
+			return out
+		}
+		const outside, widgets = "https://github.com/acme/outside/pull/", "https://github.com/acme/widgets/pull/"
+		unread := func(t *testing.T, repo string, number int) bool {
+			t.Helper()
+			return ownerCount(t, `select count(*) from pull_request_heads where repo = $1 and number = $2 and checked_at is null`, repo, number) == 1
+		}
+		for _, pass := range []struct {
+			window       string
+			server       *rlsServer
+			lenas, bobs  []map[string]string
+			outside      int
+			open, merged int
+		}{
+			{"off", w.rlsServer, links(outside + "17"), links(widgets+"93", widgets+"94"), 17, 93, 94},
+			{"on", windowed, links(outside+"17", outside+"18"), links(widgets+"93", widgets+"94", widgets+"95", widgets+"96"), 18, 95, 96},
+		} {
+			if linked := pass.server.as(t, rlsGrouped, http.MethodPatch, "/api/v1/issues/"+hush.issue, map[string]any{"external_links": pass.lenas}); linked.Code != http.StatusOK {
+				t.Errorf("window %s: lena's link of acme/outside#%d on %s: status=%d body=%s, want 200", pass.window, pass.outside, hush.issue, linked.Code, cutBody(linked.Body.String()))
+			}
+			if linked := pass.server.as(t, rlsMember, http.MethodPatch, "/api/v1/issues/"+open.issue, map[string]any{"external_links": pass.bobs}); linked.Code != http.StatusOK {
+				t.Errorf("window %s: bob's links of acme/widgets#%d and #%d on %s: status=%d body=%s, want 200", pass.window, pass.open, pass.merged, open.issue, linked.Code, cutBody(linked.Body.String()))
+			}
+			for _, head := range []struct {
+				repo   string
+				number int
+			}{{"acme/outside", pass.outside}, {"acme/widgets", pass.open}, {"acme/widgets", pass.merged}} {
+				if !unread(t, head.repo, head.number) {
+					t.Errorf("window %s: the head row of %s#%d is still read after a link to it changed, where with every project public the write leaves it unread", pass.window, head.repo, head.number)
+				}
+			}
+		}
+		owed := []int{ownerCount(t, owedLinkRead, "acme/outside", 18), ownerCount(t, owedLinkRead, "acme/widgets", 95), ownerCount(t, owedLinkRead, "acme/widgets", 96)}
+		if !slices.Equal(owed, []int{1, 1, 0}) {
+			t.Errorf("with the window on, the window is owed %v reads of [acme/outside#18, acme/widgets#95, acme/widgets#96 (merged)], want [1 1 0] as with every project public", owed)
 		}
 	})
 

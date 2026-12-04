@@ -157,7 +157,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
-			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
+			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 			`"pull_requests":[{"number":` + number + `}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	}
 	checkRun := `{"action":"completed","check_run":{"id":987654321,"name":"unit-tests","status":"completed","conclusion":"failure",` +
@@ -237,6 +237,16 @@ func (p observedWebhookPublish) PublishEachWithin(ctx context.Context, item cont
 	return err
 }
 
+// PublishStoredAs observes a private project's Slack event's publish as PublishEachWithin observes
+// a public one's (webhook.SlackPublisher); the routes here name no private project, so it is the
+// interface's alone.
+func (p observedWebhookPublish) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+	p.started <- ctx
+	err := p.client.PublishStoredAs(ctx, subject, item, msgID)
+	p.result <- err
+	return err
+}
+
 // A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
 // an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
 // answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is
@@ -263,7 +273,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	type route struct {
 		name, delivery  string
 		client          *bus.Client
-		handler         func(webhook.Publisher, ...webhook.HandlerOption) http.Handler
+		handler         func(webhook.SlackPublisher, ...webhook.HandlerOption) http.Handler
 		control, frozen *http.Request
 		frozenOpts      []webhook.HandlerOption
 		cancelRequest   bool
@@ -271,8 +281,8 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	routes := []route{
 		{
 			name: "slack", delivery: "a Slack event", client: frozen.client,
-			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
-				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil),
+			handler: func(pub webhook.SlackPublisher, opts ...webhook.HandlerOption) http.Handler {
+				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject,
 					append(opts, webhook.WithSlackClock(slackClock))...)
 			},
 			control:    slackDelivery(slackClock.Now(), slackEvent("Ev_control", "hello world")),
@@ -281,7 +291,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		},
 		{
 			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
-			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
+			handler: func(pub webhook.SlackPublisher, _ ...webhook.HandlerOption) http.Handler {
 				return webhook.GitHubHandler(webhookSecret, "@legion", "", pub, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 			},
 			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),

@@ -449,7 +449,7 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 			try := sendOutcome{failure: w.served.withheldFromDelivery(ctx, target, &issue, nil)}
 			if try.failure == "" {
 				try = w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m1:btw", nil,
-					contracts.ExpectsReplyOptional, outboundFrame{}, false)
+					contracts.ExpectsReplyOptional, outboundFrame{}, false, "")
 			}
 			tries = append(tries, try)
 			return try.failure
@@ -513,7 +513,7 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 		failer.armed.Store(true)
 		takeover := w.served.newTakeoverRetry()
 		if err := takeover.retry(ctx, func() string {
-			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false)
+			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false, "")
 			tries = append(tries, try)
 			return try.failure
 		}, nil); err != nil {

@@ -6,8 +6,11 @@ import { LEGION_NOTICE_TOPIC_PREFIX } from "./subject";
  * The subject the Envoy listener hands a stopped Legion agent's message off to its daemon on:
  * `notifications.legion.<project>.agents.<session>`, `project` the Legion project token role
  * tokens carry (not the Dispatch project key) and `session` the agent session the message is for.
- * The notification stream retains `notifications.legion.>` for a prospective durable consumer on
- * `notifications.legion.<project>.agents.>`; no daemon opens that reader yet. Mirrored in Go as
+ * A closing or private Dispatch project's hand-off is stored on its private form,
+ * `private.<P>.notifications.legion.<project>.agents.<session>`. The notification stream retains
+ * both forms, under `notifications.legion.>` and `private.*.notifications.legion.>`, for a
+ * prospective durable consumer on `notifications.legion.<project>.agents.>`; no daemon opens that
+ * reader yet, and every listener's durable acknowledges a hand-off unread. Mirrored in Go as
  * `listenerwire.LegionHandoffSubject` (packages/envoy/listenerwire), which the listener publishes on.
  */
 export function legionAgentHandoffSubject(project: string, session: string): string {
