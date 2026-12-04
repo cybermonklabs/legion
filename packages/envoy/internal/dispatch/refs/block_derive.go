@@ -131,6 +131,16 @@ type derivation struct {
 	// row, so the rows the index holds do not say what every block of the document cites and a
 	// pass cannot derive the version's mentions from them (ScannedBlocks).
 	nodes bool
+	// repeated is, for each id more than one block of the version holds, the position of the
+	// first block holding it, as the permutation the merge ordered the blocks by found them
+	// (blockIDOrder). The plan over the same blocks takes them from here
+	// (BlockIndex.repeatedBlocks) rather than ordering those blocks again, so one pass over a
+	// document builds one permutation.
+	repeated map[string]int
+	// merged is the version's blocks as the merge read them, the list repeated stands for: a
+	// plan over that very list takes repeated, and a plan over any other - another render of
+	// the same document - works out its own.
+	merged []model.ArtifactBlock
 }
 
 // derives reports whether the pass reads block id: every block for a whole read (ReadBlockIndex,
@@ -171,6 +181,29 @@ func (i BlockIndex) holdsRows() bool {
 	return i.derived.rows
 }
 
+// repeatedBlocks is, for each id more than one block of blocks holds, the position of the first
+// block holding it, which is the node the index keys (uniqueBlocks). A derived read merged the
+// stored rows against a permutation of the version's blocks by id and found them as it went
+// (deriveBlocks), so a plan over that very block list takes them from here and orders the same
+// blocks no second time: one pass over a document builds one permutation, which a pass finding
+// no buffer to take costs 4 bytes a block. A whole read compared no block of the version, and
+// a plan over any other list builds the permutation it needs itself (repeatedBlockIDs).
+func (i BlockIndex) repeatedBlocks(blocks []model.ArtifactBlock) map[string]int {
+	if i.derived != nil && sameBlocks(i.derived.merged, blocks) {
+		return i.derived.repeated
+	}
+	return repeatedBlockIDs(blocks)
+}
+
+// sameBlocks reports whether two block lists are the one list: the same length over the same
+// array, which is what one pass hands its derived read and its plan (docs' indexVersion).
+func sameBlocks(a, b []model.ArtifactBlock) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
+}
+
 // deriveBlocks streams the stored rows of the document, compares each of the version's blocks
 // with the row the index holds for it and records on the index the ids the pass must read and
 // the ids the version no longer holds. The stream reads of each row only what the comparison
@@ -179,10 +212,15 @@ func (i BlockIndex) holdsRows() bool {
 // document's rows nor joins them to anything, and the rows of the blocks the comparison found a
 // difference at are read whole afterwards, in one statement for those ids alone
 // (storedBlocksOf).
+//
+// The permutation it orders the blocks by is the pass's one permutation: the merge keeps the
+// ids more than one block holds, which the plan after it reads (BlockIndex.repeatedBlocks)
+// rather than ordering the same blocks again, so a pass that finds no buffer to take
+// (blockIDOrders) builds 4 bytes a block once and no more.
 func (i *BlockIndex) deriveBlocks(ctx context.Context, q Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) error {
-	order, nodes := blockIDOrder(blocks)
+	order, repeated, nodes := blockIDOrder(blocks)
 	defer putBlockIDOrder(order)
-	i.derived.nodes = nodes
+	i.derived.nodes, i.derived.repeated, i.derived.merged = nodes, repeated, blocks
 	i.derived.rows = len(queued.blocks) > 0 || len(queued.dropped) > 0
 	var sums blockSummer
 	// The blocks of the version a stored row named, a bit a block: what is left are the blocks
@@ -370,18 +408,22 @@ func compareIDBytes(id string, stored []byte) int {
 }
 
 // blockIDOrder is the version's blocks by block id in Go's byte order, each as its position among
-// blocks, and whether every block of the version is a node of the index: the permutation the
-// derived read merges the stored rows against, 4 bytes a block, which the plan has the render
-// keep beside the offsets it writes. Blocks the index can key no row for are left out, as
-// uniqueBlocks leaves them out, and every holder of a repeated id is kept, in document order, so
-// the merge stands at the first of them as uniqueBlocks does.
+// blocks; the ids more than one of those blocks holds, each as the position of the first block
+// holding it (repeatedBlockIDs); and whether every block of the version is a node of the index:
+// the permutation the derived read merges the stored rows against, 4 bytes a block, which the
+// plan has the render keep beside the offsets it writes. Blocks the index can key no row for are
+// left out, as uniqueBlocks leaves them out, and every holder of a repeated id is kept, in
+// document order, so the merge stands at the first of them as uniqueBlocks does.
 //
-// The 4 bytes a block are one buffer the passes share (blockIDOrders): a pass holds the
-// permutation only while it merges and hands it back when it is done, so the passes after it
-// over a document of any size allocate nothing for it. The plan reaches the same end by having
-// every render keep it beside the offsets it writes; this build's renders do not, and no pass
-// keeps one.
-func blockIDOrder(blocks []model.ArtifactBlock) ([]int32, bool) {
+// The 4 bytes a block are one buffer the passes share (blockIDOrders), which no collection
+// takes: a pass holds the permutation while it reads it and hands it back when it is done, and
+// the pass after it over a document no bigger takes that buffer and allocates nothing at all.
+// A pass that finds none - the first over a document of its size, or one running beside another
+// - builds one, and one is all it builds, whatever reads it: the merge's permutation answers
+// the repeated ids the plan after it needs (BlockIndex.repeatedBlocks). The plan reaches the
+// same end by having every render keep the permutation beside the offsets it writes; this
+// build's renders do not, and no pass keeps one.
+func blockIDOrder(blocks []model.ArtifactBlock) ([]int32, map[string]int, bool) {
 	order := takeBlockIDOrder(len(blocks))
 	nodes := true
 	for position, block := range blocks {
@@ -397,34 +439,62 @@ func blockIDOrder(blocks []model.ArtifactBlock) ([]int32, bool) {
 		}
 		return cmp.Compare(a, b)
 	})
+	var repeated map[string]int
 	for position := 1; position < len(order); position++ {
-		if blocks[order[position-1]].ID == blocks[order[position]].ID {
-			nodes = false
-			break
+		id := blocks[order[position]].ID
+		if blocks[order[position-1]].ID != id {
+			continue
+		}
+		if repeated == nil {
+			repeated = map[string]int{}
+		}
+		if _, held := repeated[id]; !held {
+			repeated[id] = int(order[position-1])
 		}
 	}
-	return order, nodes
+	return order, repeated, nodes && repeated == nil
 }
 
-// blockIDOrders holds the permutation buffers the derived reads share. A pass takes one of at
-// least the size it needs, grows it where none is big enough, and hands it back at the end of
-// its merge (deriveBlocks); nothing outlives that merge, since the permutation is read only
-// while the stream and the version's blocks are walked together.
-var blockIDOrders sync.Pool
+// blockIDOrders holds the permutation buffer the passes share: the one buffer no pass is
+// reading, the largest a pass has handed back. A pass takes it where it is big enough, builds
+// one of its own where it is not, and hands back the bigger of the two once it has read it
+// (deriveBlocks, repeatedBlockIDs); nothing outlives that read, since the permutation is read
+// only while the stream and the version's blocks are walked together, and a pass running beside
+// another takes none, builds its own and hands that back.
+//
+// It is held here rather than in a sync.Pool because the collector empties a pool, and whatever
+// a pass finds empty it pays for: 4 bytes a block, 40 KB over a document of 10,000, which is
+// the whole cost this buffer exists to spare and which the row that measures an edit's index
+// reads as the document's own (docs' TestAnEditsIndexAllocatesInProportion, where a pass over
+// 10,000 blocks collects inside the measured window and a pass over 100 does not). What is held
+// is one buffer of 4 bytes a block of the largest document this process has indexed; the plan
+// holds the same permutation per document instead, beside the offsets a render writes, which
+// this build's renders do not keep.
+var blockIDOrders struct {
+	sync.Mutex
+	held []int32
+}
 
 // takeBlockIDOrder is an empty permutation that holds blocks positions.
 func takeBlockIDOrder(blocks int) []int32 {
-	if held, ok := blockIDOrders.Get().(*[]int32); ok {
-		if order := *held; cap(order) >= blocks {
-			return order[:0]
-		}
+	blockIDOrders.Lock()
+	if held := blockIDOrders.held; cap(held) >= blocks {
+		blockIDOrders.held = nil
+		blockIDOrders.Unlock()
+		return held[:0]
 	}
+	blockIDOrders.Unlock()
 	return make([]int32, 0, blocks)
 }
 
-// putBlockIDOrder hands a permutation back for the pass after this one.
+// putBlockIDOrder hands a permutation back for the pass after this one, which keeps it while no
+// bigger one is held: a buffer that serves the largest document serves every smaller one.
 func putBlockIDOrder(order []int32) {
-	blockIDOrders.Put(&order)
+	blockIDOrders.Lock()
+	if cap(order) > cap(blockIDOrders.held) {
+		blockIDOrders.held = order
+	}
+	blockIDOrders.Unlock()
 }
 
 // ScannedBlocks is, of blocks, the position of each top-level block whose own bytes a pass over

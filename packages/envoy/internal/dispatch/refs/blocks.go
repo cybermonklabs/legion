@@ -334,7 +334,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	stale := index.stand.stale()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes := indexing.indexedNodes(version.Blocks)
+	nodes := indexing.indexedNodes(index, version.Blocks)
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, now)
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
 	statement, err := indexing.planBlockNodes(ctx, q, stale, nodes, texts, version, now)
@@ -385,7 +385,7 @@ type versionNodes struct {
 	blocks []model.ArtifactBlock
 	refKey string
 	// repeated is, for each id more than one block of the version holds, the position of the
-	// first block holding it (repeatedBlockIDs).
+	// first block holding it (BlockIndex.repeatedBlocks).
 	repeated map[string]int
 	// every says every block of the version counts, whatever its id: the reading a mention's
 	// excerpt takes, which shows the innermost block holding the mention and not the innermost
@@ -426,10 +426,12 @@ func (n versionNodes) id(position int) string {
 
 // indexedNodes is the step of a pass that reads the version's render (blocks): it answers the
 // version's nodes (versionNodes), which every later step walks in place, and it logs a warning
-// naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) versionNodes {
+// naming the document and the version for the blocks past either bound. index is what the
+// document's block index holds, which answers the ids more than one block of the version holds
+// where a derived read of it found them already (BlockIndex.repeatedBlocks).
+func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBlock) versionNodes {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: repeatedBlockIDs(blocks)}
+	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: index.repeatedBlocks(blocks)}
 	long, longest, unaddressable := 0, 0, 0
 	for position, block := range blocks {
 		if !blockIDIndexable(block.ID) {
@@ -459,23 +461,11 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) versionNodes 
 // first block holding it, which is the node the index keys (uniqueBlocks). It reads the ids
 // through a permutation of the blocks by id, which the passes share (blockIDOrder), rather than
 // through a set of every id, so a version whose ids are distinct - almost every one - keeps
-// nothing at all.
+// nothing at all. A pass whose derived read ordered the same blocks takes what that merge found
+// instead of ordering them again (BlockIndex.repeatedBlocks).
 func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
-	order, _ := blockIDOrder(blocks)
-	defer putBlockIDOrder(order)
-	var repeated map[string]int
-	for at := 1; at < len(order); at++ {
-		id := blocks[order[at]].ID
-		if blocks[order[at-1]].ID != id {
-			continue
-		}
-		if repeated == nil {
-			repeated = map[string]int{}
-		}
-		if _, held := repeated[id]; !held {
-			repeated[id] = int(order[at-1])
-		}
-	}
+	order, repeated, _ := blockIDOrder(blocks)
+	putBlockIDOrder(order)
 	return repeated
 }
 
