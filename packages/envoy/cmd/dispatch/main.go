@@ -1203,13 +1203,14 @@ func main() {
 		// by the windows this deployment gave its listeners (roleHolderWindows).
 		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
 		outboxPublisher = outbox.New(outbox.Deps{
-			Store:      &store.Store{Pool: outboxPool},
-			Publisher:  natsClient,
-			Broker:     broker,
-			Listen:     database.Pool.Listener,
-			RoleClaims: holders,
-			Sessions:   holders,
-			KeptLanes:  natsClient,
+			Store:       &store.Store{Pool: outboxPool},
+			UnsentReads: database.Pool,
+			Publisher:   natsClient,
+			Broker:      broker,
+			Listen:      database.Pool.Listener,
+			RoleClaims:  holders,
+			Sessions:    holders,
+			KeptLanes:   natsClient,
 			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 				post := postSystemMessage.Load()
 				if post == nil {

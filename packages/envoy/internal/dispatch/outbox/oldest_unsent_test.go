@@ -2,9 +2,11 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,7 +48,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	unsent := newOldestUnsent(fake)
 	requireOldestUnsent(t, unsent, 0, false, "before the holder's loop runs")
 	unsent.serve(true)
-	unsent.readIfDue(ctx, database.Pool)
+	unsent.readIfDue(ctx, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, true, "no event owed")
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
@@ -65,7 +67,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 			}
 		}
 		fake.Set(created.Add(after))
-		unsent.readIfDue(ctx, database.Pool)
+		unsent.readIfDue(ctx, database.Pool, fake.Now())
 	}
 	step(12*time.Second, "")
 	requireOldestUnsent(t, unsent, 12, true, "one event owed for 12 s")
@@ -82,19 +84,22 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	failed, cancel := context.WithCancel(ctx)
 	cancel()
 	fake.Set(created.Add(36 * time.Second))
-	unsent.readIfDue(failed, database.Pool)
+	unsent.readIfDue(failed, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, false, "the last read failed")
 	fake.Set(created.Add(42 * time.Second))
-	unsent.readIfDue(ctx, database.Pool)
+	unsent.readIfDue(ctx, database.Pool, fake.Now())
 	requireOldestUnsent(t, unsent, 0, true, "the read after it answered")
 	fake.Set(created.Add(42*time.Second + oldestUnsentStale + time.Second))
 	requireOldestUnsent(t, unsent, 0, false, "the last read older than 30 s")
 
 	// The gauge on /metrics is the holder's alone: it has a sample while the outbox publishes and
-	// none once it stops.
+	// none once it stops. The outbox runs as cmd/dispatch wires it, publishing on its own pool and
+	// reading the gauge through the shared one (Deps.UnsentReads).
 	registry := metrics.New()
 	_, url := testnats.Start(t)
-	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) { deps.Metrics = registry }, nil)
+	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) {
+		deps.Metrics, deps.UnsentReads = registry, database.Pool
+	}, nil)
 	waitFor(t, "the outbox taking the publisher hold", process.outbox.Publishing)
 	testwait.Until(t, "the holder's gauge to have a sample", func() (string, bool) {
 		text := string(registry.Text(OldestUnsentMetric))
@@ -104,6 +109,130 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	if text := string(registry.Text(OldestUnsentMetric)); strings.Contains(text, "\n"+OldestUnsentMetric+" ") {
 		t.Fatalf("a stopped outbox still serves a sample:\n%s", text)
 	}
+}
+
+// The holder reads its oldest owed event on a ticker of its own, beside its publish loop, so a
+// send that waits for its acknowledgement does not stop the gauge: while the one owed event's send
+// is held unanswered, each tick of the gauge's clock reads it again, and the gauge's age rises with
+// every step, still served past the 30 s after which a read is too old to serve. The fake clock
+// drives those ticks alone, at the database's moments, and a tick's read is done once the tick
+// after it is armed. Once the send is answered, the next tick reads the drained outbox as 0. The
+// outbox runs on the test's one pool with no Deps.UnsentReads, so the gauge reads through it.
+func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	var began time.Time
+	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	fake := clocktest.New(began)
+	broker := events.NewBroker()
+	publisher := &heldPublisher{}
+	outbox := outboxOn(database, publisher, broker)
+	outbox.unsent.clock = fake
+	stop := runOn(t, outbox)
+	defer stop()
+	waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
+	// The holder reads once as it takes the hold, before any event is owed, and arms its next tick
+	// one interval in.
+	tick := began.Add(oldestUnsentReadEvery)
+	fake.AwaitArmedAt(t, "the gauge's tick after its read at the hold's start", tick)
+	testwait.Until(t, "the holder's first read, with no event owed", func() (string, bool) {
+		age, sampled := outbox.unsent.value()
+		return fmt.Sprintf("%d (sampled %v)", age, sampled), sampled && age == 0
+	})
+
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"},
+	})
+	waitFor(t, "the event's send made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
+	var created time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
+		t.Fatalf("read the event's created_at: %v", err)
+	}
+	// The send is held from the event's commit on: the first step is the gauge's first tick after
+	// it, and each step after that is one tick, until the send has been held past 35 s.
+	for !tick.After(created) {
+		tick = tick.Add(oldestUnsentReadEvery)
+	}
+	previous := int64(-1)
+	for {
+		fake.Set(tick)
+		fake.AwaitArmedAt(t, "the gauge's tick after its read at "+tick.Format(time.RFC3339Nano), tick.Add(oldestUnsentReadEvery))
+		held := tick.Sub(created)
+		if age, sampled := outbox.unsent.value(); !sampled || age <= previous {
+			t.Fatalf("the event's send held %v: the gauge reads %d (sampled %v), want a sample above the last step's %d", held, age, sampled, previous)
+		}
+		requireOldestUnsent(t, outbox.unsent, int64(held/time.Second), true, fmt.Sprintf("the event's send held %v", held))
+		previous = int64(held / time.Second)
+		if held > 35*time.Second {
+			break
+		}
+		tick = tick.Add(oldestUnsentReadEvery)
+	}
+	if publishedAt(t, database, event.ID) != nil {
+		t.Fatal("the event was marked published while its send was held unanswered")
+	}
+
+	answered := 0
+	waitFor(t, "the event marked published once its sends were answered", func() bool {
+		sent := len(publisher.sent())
+		publisher.accept(answered, sent)
+		answered = sent
+		return publishedAt(t, database, event.ID) != nil
+	})
+	tick = tick.Add(oldestUnsentReadEvery)
+	fake.Set(tick)
+	fake.AwaitArmedAt(t, "the gauge's tick after its read once the send was answered", tick.Add(oldestUnsentReadEvery))
+	requireOldestUnsent(t, outbox.unsent, 0, true, "the outbox drained")
+	stop()
+}
+
+// A tick that the gauge's reader takes late skips no read: reads are spaced on the ticker's grid,
+// so the tick after a late one, taken on time, still reads. The reader takes its tick at began+5 s
+// 2 s late, an event is committed after that read, and the tick at began+10 s must find it. Were
+// the spacing measured on the clock's reading at each read, that tick would come 3 s after the
+// late read, skip its read, and the gauge would still read 0.
+func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	var began time.Time
+	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	fake := clocktest.New(began)
+	unsent := newOldestUnsent(fake)
+	unsent.serve(true)
+	reads, endReads := context.WithCancel(ctx)
+	var reader sync.WaitGroup
+	reader.Go(func() { unsent.readEvery(reads, database.Pool) })
+	defer func() {
+		endReads()
+		reader.Wait()
+	}()
+	late := began.Add(oldestUnsentReadEvery)
+	fake.AwaitArmedAt(t, "the tick after the reader's first read", late)
+	fake.Set(late.Add(2 * time.Second))
+	next := late.Add(oldestUnsentReadEvery)
+	fake.AwaitArmedAt(t, "the tick after the read taken 2 s late", next)
+	requireOldestUnsent(t, unsent, 0, true, "no event owed at the late tick")
+
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"},
+	})
+	var created time.Time
+	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
+		t.Fatalf("read the event's created_at: %v", err)
+	}
+	fake.Set(next)
+	fake.AwaitArmedAt(t, "the tick after the read taken on time", next.Add(oldestUnsentReadEvery))
+	requireOldestUnsent(t, unsent, int64(next.Sub(created)/time.Second), true, "the event committed after the late tick, read by the tick after it")
 }
 
 // busSeries is the bus path of LiveDeliveryMetric: its count and its sum.

@@ -83,8 +83,15 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store     *store.Store
-	Publisher Publisher
+	Store *store.Store
+	// UnsentReads is the pool the holder reads its oldest owed event through (OldestUnsentMetric),
+	// on a ticker of its own beside the publish loop (oldestUnsent.readEvery). It is not Store's
+	// pool: cmd/dispatch gives that one two connections, one for serve's statements and one for
+	// the publisher hold's renewal, and a third user beside them could hold a renewal back.
+	// cmd/dispatch passes the shared pool. Nil reads through Store's pool, as this package's tests
+	// run it.
+	UnsentReads *store.Pool
+	Publisher   Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes

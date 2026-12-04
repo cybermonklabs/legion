@@ -6265,7 +6265,8 @@ A series exists only once what it counts has happened.
   A pool opened from `store.Pool.Config`, the process registry's among them, observes none.
 
 - `envoy_dispatch_outbox_oldest_unsent_seconds` is the age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included until it is published.
-  The process that holds the publisher hold reads it on its publish loop at most every 5 s, through `events_outbox_fresh` and `events_outbox_retry`, never on a scrape.
+  The process that holds the publisher hold reads it at most every 5 s, on a ticker of its own beside its publish loop, so a send waiting for its acknowledgement does not stop the read.
+  It reads through the shared pool, which leaves the outbox's own two connections to its publishing and its hold's renewal, and through `events_outbox_fresh` and `events_outbox_retry`, never on a scrape.
   It is `0` when the outbox owes none, and there is no sample on a process that does not hold the hold, after a read that failed, or once the last read is older than 30 s.
 
 - `envoy_dispatch_live_delivery_seconds{path}` is the time from an event's commit to its delivery.
