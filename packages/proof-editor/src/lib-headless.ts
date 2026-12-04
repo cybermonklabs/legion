@@ -13,20 +13,17 @@
  * `createProofEditor`'s own shape.
  */
 
-import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
-import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
+import { type BlockIdGenerator, mintBlockId, withBlockIds } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
 import {
-  blockSchemaPlugins,
   remarkTypedBlocks,
   type BlockSchema,
   type HostBlockRenderer,
 } from './block-schema.js';
-import { configureDispatchLinks } from './dispatch-links.js';
-import { schema as gfmSchema } from '@milkdown/preset-gfm';
-import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
+import { type Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
 import { ParserState, SerializerState } from '@milkdown/transformer';
+import { createProofSchema, type MarkdownParsedSpec } from './proof-schema.js';
+import type { RawHtml, SoftBreaks } from './markdown-policies.js';
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
@@ -34,11 +31,8 @@ import remarkStringify from 'remark-stringify';
 import type { Options as RemarkStringifyOptions } from 'remark-stringify';
 import { unified } from 'unified';
 
-import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
-import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks';
 import { remarkProofMarks, proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
-import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from './dispatch-marks.js';
+import { remarkDispatchMarks, dispatchMarkHandler } from './dispatch-marks.js';
 import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
@@ -48,32 +42,9 @@ import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
 import { remarkReadOnlyDirectives } from './read-only-directives.js';
 import { remarkUnfitTypedBlocks } from './typed-block-drawing.js';
-import { relaxAskContentCheck } from './ask-content.js';
 import { remarkRawHtmlAsText } from './raw-html.js';
 
-/**
- * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
- * default, is what a document means by it: agents hard-wrap Markdown at a column, and the
- * lines are one paragraph (`remarkSoftBreakAsSpace`). `'line'` keeps it as a line break, for
- * text whose author meant the lines as lines: a model's streamed turn in the live view, where
- * `First, check the config.\nThen, verify the credentials.` is two lines, and joining them
- * reads as the one run-on line the document default would make of it.
- */
-export type SoftBreaks = 'space' | 'line';
-
-/**
- * What raw HTML in the source becomes. Neither policy throws over it and neither draws it as
- * HTML: the schema has no node for a block of raw HTML, so the parse draws that block as a
- * paragraph of the same characters (`remarkHtmlBlockParagraphs`, ./html-blocks.ts), and an
- * inline tag-shaped span stays the commonmark preset's `html` atom, whose DOM is a span of its
- * own value as text. The two differ in the HTML comment alone. `'refuse'`, the default, is what
- * a document means by it: a comment is kept as the characters its author wrote, which is how a
- * document writes one back byte for byte. `'text'` is what a comment, message or reply body
- * means by it: an HTML comment draws as nothing, as GitHub draws it (`remarkRawHtmlAsText`), so
- * the `<!-- legion: … -->` footer an agent appends is not read back to a reader, while every
- * other raw HTML still reads as the literal text its author typed.
- */
-export type RawHtml = 'refuse' | 'text';
+export type { RawHtml, SoftBreaks } from './markdown-policies.js';
 
 export interface HeadlessProofEditor {
   schema: Schema;
@@ -150,10 +121,6 @@ function countMarkOpens(state: unknown): void {
   };
 }
 
-type MarkdownParsedSpec = {
-  readonly parseMarkdown?: { readonly runner: (...args: never[]) => void };
-};
-
 function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
   const parse = spec.parseMarkdown;
   if (parse === undefined) return spec;
@@ -171,68 +138,13 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 }
 
 export async function createHeadlessProof(options: HeadlessProofOptions = {}): Promise<HeadlessProofEditor> {
-  const editor = Editor.make();
-  const ctx = editor.ctx;
-
-  // These slices are normally injected by Milkdown's init plugin. We only need enough
-  // context for schema plugins to materialize their node/mark specs.
-  ctx.inject(nodesCtx, []);
-  ctx.inject(marksCtx, []);
-  ctx.inject(remarkStringifyOptionsCtx, { handlers: {}, encode: [] } as RemarkStringifyOptions);
-
-  // Some schema serializers reference the editor view (e.g. paragraph serialization
-  // checks if the node is the last block). Provide a minimal stub updated per
-  // serialization run to avoid ctx lookup errors in headless mode.
   let currentDoc: ProseMirrorNode | null = null;
-  ctx.inject(editorViewCtx, {
-    state: {
-      get doc() {
-        return currentDoc;
-      },
-    },
-  } as never);
-
-  const plugins = [
-    // First, as the live editor uses it (./lib.ts), so `link` is the first mark the schema ranks.
-    // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
-    // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
-    // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
-    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
-    ...linkSchema,
-    ...commonmarkSchema,
-    ...gfmSchema,
-    // Frontmatter must be registered after commonmark so `---` parses as YAML.
-    ...frontmatterSchema,
-    ...codeBlockExtPlugins,
-    ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
-    ...blockIdSchemas,
-    // Some schema nodes reference proof marks (e.g. code_block allows them).
-    ...proofMarkPlugins,
-    ...dispatchMarkPlugins,
-  ].flat();
-
-  // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
-  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
-  // keeps rank 0.
-  for (const plugin of new Set(plugins)) {
-    const runner = plugin(ctx);
-    if (typeof runner === 'function') {
-      // Schema plugins are async but typically complete synchronously.
-      await runner();
-    }
-  }
-
-  configureDispatchLinks(ctx);
-  const nodes = Object.fromEntries(
-    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
-  );
-  const marks = Object.fromEntries(
-    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
-  );
-  const schema = new Schema({ nodes: nodes as never, marks: marks as never });
-  // An ask or a decision a live document holds off its content rule is built, not refused
-  // (./ask-content.ts).
-  relaxAskContentCheck(schema);
+  const schema = await createProofSchema({
+    blockSchema: options.blockSchema,
+    renderBlock: options.renderBlock,
+    viewDoc: () => currentDoc,
+    wrapSpec: withCountedRunner,
+  });
 
   // Match the browser editor's GFM features (tables, task lists, strikethrough,
   // autolinks, ...), plus proof span and dispatchAsk span parsing. The schema and plugin list

@@ -3,7 +3,10 @@ import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown
 import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import type { BlockMark } from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
+
+export type { BlockMark };
 
 type HighlightTarget = "mark" | "block";
 
@@ -19,11 +22,6 @@ const PULSE_DURATION_MS = 1200;
 interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
-}
-export interface BlockMark {
-  readonly blockId: string;
-  readonly className: string;
-  readonly title?: string;
 }
 
 interface BlockMarkDrawing {

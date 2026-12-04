@@ -7,11 +7,11 @@ import { createHeadlessProof } from '../lib-headless.js';
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
-  createBlockIdsPlugin,
   isIdentifiedBlock,
   setBlockIdGenerator,
   withBlockIds,
 } from '../editor/schema/block-ids.js';
+import { createBlockIdsPlugin } from '../editor/schema/block-ids-plugin.js';
 
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);

@@ -98,6 +98,11 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
+33. The collab-free display entry (`@legion/proof-editor/display`).
+    `src/editor/schema/block-ids.ts` keeps the schema half and `withBlockIds`, and drops the ProseMirror plugin half and its `y-prosemirror` import, which move to `./block-ids-plugin.ts`; `src/tests/block-ids.test.ts` and `src/tests/typed-block-commands.test.ts` import `createBlockIdsPlugin` from `./block-ids-plugin.js`.
+    `src/lib-headless.ts` builds its schema through `createProofSchema` from `./proof-schema.js` instead of calling `Editor.make()`, and re-exports `SoftBreaks` and `RawHtml` from `./markdown-policies.js`.
+    `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepUnselectedAskBlocks` from `./ask-content-plugin`, and re-exports the shared display types and values (`BlockAttributeKind`, `BlockAttributeSchema`, `BlockMark`, `BlockSchema`, `BlockTypeSchema`, `BlockWidget`, `ChangeDecorations`, `DocumentJSON`, `DocumentMarkJSON`, `EditorReferences`, `HostBlockRenderer`, `OfferedReference`, `QuoteAnchor`, `ReferenceCandidate`, `ReferenceTarget`, `TextDecoration`, `BLOCK_ID_ATTR`, `BLOCK_ID_DOM_ATTR`, `blockIdOf`, `isIdentifiedBlock`, `quoteAnchor`) from `./display`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

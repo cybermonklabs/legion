@@ -4,7 +4,8 @@ import { EditorState, TextSelection } from '@milkdown/kit/prose/state';
 
 import { createHeadlessProof } from '../lib-headless.js';
 import { createTypedBlockCommands } from '../lib.js';
-import { blockIdOf, createBlockIdsPlugin, setBlockIdGenerator } from '../editor/schema/block-ids.js';
+import { blockIdOf, setBlockIdGenerator } from '../editor/schema/block-ids.js';
+import { createBlockIdsPlugin } from '../editor/schema/block-ids-plugin.js';
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);

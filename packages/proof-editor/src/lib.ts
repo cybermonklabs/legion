@@ -21,9 +21,10 @@
  * any app-shell singleton.
  */
 
-import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from './editor/schema/block-ids';
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from './editor/schema/block-ids';
+import { blockIdPlugins } from './editor/schema/block-ids-plugin';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
-import { documentFromJSON, type DocumentJSON } from './document-json';
+import { documentFromJSON, type DocumentJSON } from './display';
 import {
   assertCreatable,
   blockSchemaPlugins,
@@ -78,7 +79,8 @@ import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from './htm
 import { libraryRemarkNestedLinksPlugin } from './nested-links';
 import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
 import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
-import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
+import { relaxAskContentCheck } from './ask-content';
+import { brokenAskInputGuards, keepUnselectedAskBlocks } from './ask-content-plugin';
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
 import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
 
@@ -122,17 +124,17 @@ import {
   setActiveHighlights,
   setBlockMarks as applyBlockMarks,
 } from './editor-highlights';
-import type { BlockMark } from './editor-highlights';
+import type { BlockMark } from './display';
 import {
   editorChangeDecorationsPlugin,
   setChangeDecorations as applyChangeDecorations,
 } from './editor-change-decorations';
-import type { ChangeDecorations } from './editor-change-decorations';
+import type { ChangeDecorations } from './display';
 import {
   referenceDecorationsPlugin,
   setReferences as applyReferences,
 } from './reference-decorations';
-import type { EditorReferences } from './reference-decorations';
+import type { EditorReferences } from './display';
 import {
   insertReference as applyReferenceInsertion,
   referencePickerPlugin,
@@ -145,20 +147,27 @@ import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
 export type { ProofEditorAccess } from './dispatch-action-bar';
 export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOutcome } from './record-mark-retype';
-export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
-export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
-export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
-export type { BlockMark } from './editor-highlights';
-export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
+  BlockMark,
   BlockSchema,
   BlockTypeSchema,
+  BlockWidget,
+  ChangeDecorations,
+  DocumentJSON,
+  DocumentMarkJSON,
+  EditorReferences,
   HostBlockRenderer,
-} from './block-schema';
+  OfferedReference,
+  QuoteAnchor,
+  ReferenceCandidate,
+  ReferenceTarget,
+  TextDecoration,
+} from './display';
+export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
 export type { StoredMark } from 'proof-sdk-upstream/src/editor/plugins/marks';
-export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock } from './editor/schema/block-ids';
+export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock, quoteAnchor } from './display';
 export { createTypedBlockCommands } from './typed-block-commands';
 export type {
   TypedBlockAttributeValue,
@@ -704,7 +713,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -727,7 +736,7 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
+  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;

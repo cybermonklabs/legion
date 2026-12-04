@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-
-import { quoteAnchor } from "./quote-anchor";
+import { quoteAnchor } from "../src/quote-anchor";
 
 const schema = new Schema({
   marks: { strong: {} },

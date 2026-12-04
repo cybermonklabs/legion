@@ -1,6 +1,6 @@
 # @legion/proof-editor
 
-Dispatch's document editor: the Milkdown/ProseMirror entry point (`src/lib.ts`), the DOM-free parse and serialize engine (`src/lib-headless.ts`), the typed-block grammar and block ids.
+Dispatch's document editor: the Milkdown/ProseMirror entry point (`src/lib.ts`), the collab-free display entry (`src/display.ts`), the DOM-free parse and serialize engine (`src/lib-headless.ts`), the typed-block grammar and block ids.
 Its consumers are `packages/dispatch` and the pmdoc fixture generator.
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles.
 `docs/copied-files.md` says which files are copies and how they may change;

@@ -1,4 +1,4 @@
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 
 /** A selection named by its text: the quote, and which match of it, from zero, it is. */
 export interface QuoteAnchor {
