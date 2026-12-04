@@ -35,9 +35,9 @@ type issueListCounts struct {
 	Issues, Open int
 	// Events are the events of the corpus's issues.
 	Events int
-	// Subtree869 is how many issues stand below the root of the corpus's 869-issue subtree, the
+	// LargestSubtree is how many issues stand below the root of the corpus's largest subtree, the
 	// root not counted, and Deepest how many links below its root the deepest issue stands.
-	Subtree869, Deepest int
+	LargestSubtree, Deepest int
 	// Priorities are the live priorities' lists, the largest first: the corpus's issues that
 	// advance each by a relation of their own or of an issue above them, and the open ones among
 	// them; Advancing is how many issues advance any.
@@ -123,8 +123,8 @@ func readIssueListCounts(ctx context.Context, db issueListDB, corpus issuelistse
 	if err := db.QueryRow(ctx, issueListEventsStatement, projects).Scan(&c.Events); err != nil {
 		return c, fmt.Errorf("count the issue list's events: %w", err)
 	}
-	if err := db.QueryRow(ctx, issueListBelowStatement, corpus.Subtree869, walk).Scan(&c.Subtree869); err != nil {
-		return c, fmt.Errorf("count the issues below %s: %w", corpus.Subtree869, err)
+	if err := db.QueryRow(ctx, issueListBelowStatement, corpus.LargestSubtree, walk).Scan(&c.LargestSubtree); err != nil {
+		return c, fmt.Errorf("count the issues below %s: %w", corpus.LargestSubtree, err)
 	}
 	if err := db.QueryRow(ctx, issueListDeepestStatement, projects, walk).Scan(&c.Deepest); err != nil {
 		return c, fmt.Errorf("read the issue list's deepest issue: %w", err)
@@ -161,30 +161,44 @@ func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 	}
 	return []string{
 		fmt.Sprintf("%d issues (%d open) and %d events in %d projects: %s", c.Issues, c.Open, c.Events, len(c.Projects), strings.Join(projects, ", ")),
-		fmt.Sprintf("%d issues below %s; the deepest issue %d levels below its root", c.Subtree869, corpus.Subtree869, c.Deepest),
+		fmt.Sprintf("%d issues below %s; the deepest issue %d levels below its root", c.LargestSubtree, corpus.LargestSubtree, c.Deepest),
 		fmt.Sprintf("%d issues advance a priority: %s", c.Advancing, strings.Join(priorities, ", ")),
 	}
 }
 
-// issueListProfile is the profile `loadgen seed-issue-lists --issues <issues>` seeds:
-// issuelistseed.Production with no count (0), the corpus of the issue list's route mix, and
-// issuelistseed.ProductionAt(issues) with a positive count, Production's shape at that many issues,
-// which the stack's corpus issue-list-scale seeds for the continuation cost run. A negative count
-// is refused.
-func issueListProfile(issues int) (issuelistseed.Profile, error) {
-	switch {
-	case issues == 0:
-		return issuelistseed.Production, nil
-	case issues > 0:
-		return issuelistseed.ProductionAt(issues), nil
+// issueListProfiles are the corpora loadgen seed-issue-lists seeds, by the word -profile names:
+// production's shape at its sizes, and at ten times the data for the /api/v2 list's measurement
+// (R7), which the issue list's Job's v2-explain mode seeds.
+var issueListProfiles = map[string]issuelistseed.Profile{
+	issuelistseed.Production.String(): issuelistseed.Production,
+	issuelistseed.Tenfold.String():    issuelistseed.Tenfold,
+}
+
+// issueListProfile is the profile `loadgen seed-issue-lists` seeds: with -issues n above 0,
+// issuelistseed.ProductionAt(n), Production's shape at that many issues, which the stack's corpus
+// issue-list-scale seeds for the continuation cost run; else the profile -profile names
+// (issueListProfiles). An unknown profile, a negative count, and -issues beside a -profile other
+// than production are refused.
+func issueListProfile(name string, issues int) (issuelistseed.Profile, error) {
+	profile, ok := issueListProfiles[name]
+	if !ok {
+		return issuelistseed.Profile{}, fmt.Errorf("-profile %q is neither %s nor %s", name, issuelistseed.Production, issuelistseed.Tenfold)
 	}
-	return issuelistseed.Profile{}, fmt.Errorf("-issues %d is no count of issues", issues)
+	switch {
+	case issues < 0:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d is no count of issues", issues)
+	case issues == 0:
+		return profile, nil
+	case profile != issuelistseed.Production:
+		return issuelistseed.Profile{}, fmt.Errorf("-issues %d seeds ProductionAt(%d), Production's shape at that many issues, and takes no -profile %s", issues, issues, name)
+	}
+	return issuelistseed.ProductionAt(issues), nil
 }
 
 // seedIssueLists writes the issue list's corpus at profile on the database db reaches, keeps the
 // corpus it answers in corpusOut, which the placeholders of the issue list's route mix read, and
 // reads its counts back.
-func seedIssueLists(ctx context.Context, db issueListDB, corpusOut string, profile issuelistseed.Profile) (issuelistseed.Corpus, issueListCounts, error) {
+func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.Profile, corpusOut string) (issuelistseed.Corpus, issueListCounts, error) {
 	corpus, err := issuelistseed.Seed(ctx, db, profile)
 	if err != nil {
 		return corpus, issueListCounts{}, err
@@ -202,15 +216,17 @@ func seedIssueLists(ctx context.Context, db issueListDB, corpusOut string, profi
 
 // runSeedIssueLists is `loadgen seed-issue-lists`, which `stack.sh seed --corpus issue-lists` runs
 // first on the database the seed builds, once the selected Dispatch build's boot has migrated it
-// and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at its Production
-// profile, the one body the issue list's tests seed too, or with --issues at ProductionAt of that
-// count, as `stack.sh seed --corpus issue-list-scale` runs it), over a direct connection to
-// Postgres, kept in $LOADTEST_ROOT/issue-list-corpus.json, and then the counts it reads back by SQL.
+// and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at the profile
+// -profile names, issuelistseed.Production by default, the one body the issue list's tests seed
+// too, or with -issues at ProductionAt of that count, as `stack.sh seed --corpus
+// issue-list-scale` runs it), over a direct connection to Postgres, kept in
+// $LOADTEST_ROOT/issue-list-corpus.json, and then the counts it reads back by SQL.
 func runSeedIssueLists(args []string) error {
 	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
+	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes) or "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues)")
 	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -218,7 +234,7 @@ func runSeedIssueLists(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	profile, err := issueListProfile(*issues)
+	profile, err := issueListProfile(*profileName, *issues)
 	if err != nil {
 		return err
 	}
@@ -241,7 +257,7 @@ func runSeedIssueLists(args []string) error {
 		return fmt.Errorf("connect to Postgres for the issue list's corpus: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	corpus, counts, err := seedIssueLists(ctx, conn, *corpusOut, profile)
+	corpus, counts, err := seedIssueLists(ctx, conn, profile, *corpusOut)
 	if err != nil {
 		return err
 	}

@@ -26,7 +26,8 @@ import (
 // one form of GET /api/v1/issues, GET /api/v2/issues or GET /api/v2/projects/{key}/issues, at its
 // rate a second, sent with the headers of the clients that send it in production, over the corpus
 // `loadgen seed-issue-lists` writes (issuelistseed.Production), whose keys the line's placeholders
-// take.
+// take. routes-INFRA-7548-v2-tenfold.txt is the same kind of mix of every /api/v2 form R7 names,
+// over the corpus at ten times the data (seed-issue-lists -profile tenfold, issuelistseed.Tenfold).
 
 // issueListCorpusFileName is the issue list's corpus under $LOADTEST_ROOT, which loadgen
 // seed-issue-lists writes (issuelistseed.Corpus) and the issue list's placeholders read.
@@ -169,24 +170,29 @@ const changedAfterHole = "il_changed_after"
 // priority page reads (listForm.priorityPage).
 const largestPriorityHole = "il_largest_priority"
 
-// issueListPlaceholders are the placeholders of the issue list's mix, in the order the refusal of
+// issueListPlaceholders are the placeholders of the issue list's mixes, in the order the refusal of
 // an unknown placeholder lists them. Each takes its value from the corpus loadgen
 // seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor.
 var issueListPlaceholders = []string{
 	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project",
-	"il_subtree_869", "il_subtree_869_project", "il_parent_20", "il_leaf",
+	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
 	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
+	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to",
 }
 
 // issueListValues are the values the issue list's placeholders take from corpus, each URL-escaped
-// for a query: {il_big_project} the largest project (7,558 issues in Production);
-// {il_project_2243}, {il_project_108}, {il_project_12_to_49} and {il_one_issue_project} the projects
-// of 2,243, 108, 12 to 49 issues and one issue; {il_subtree_869} the root of the 869-issue subtree
-// and {il_subtree_869_project} its project; {il_parent_20} an issue with 20 children; {il_leaf} an
-// issue with none; {il_largest_priority} the priority of the largest list and {il_open_priority}
-// the one whose open list holds 100 to 600 issues; {il_keys_100} the corpus's 100 keys as 100
-// key= pairs; and {il_after_every_update} a moment after every issue's update, in RFC 3339. A value
-// the corpus does not hold, the 100 keys among them, is "", which bindIssueList refuses.
+// for a query: {il_big_project} the largest project (7,558 issues in Production, 75,580 in
+// Tenfold); {il_project_2243}, {il_project_108}, {il_project_12_to_49} and {il_one_issue_project}
+// the projects of 2,243, 108, 12 to 49 issues and one issue; {il_subtree_869} the root of the
+// 869-issue subtree and {il_subtree_869_project} its project; {il_largest_subtree} the root of the
+// largest subtree (Production's 869 issues, Tenfold's 8,690) and {il_largest_subtree_project} its
+// project; {il_parent_20} an issue with 20 children; {il_leaf} an issue with none;
+// {il_largest_priority} the priority of the largest list and {il_open_priority} the one whose open
+// list holds 100 to 600 issues; {il_keys_100} the corpus's 100 keys as 100 key= pairs;
+// {il_after_every_update} a moment after every issue's update; and {il_updated_from} and
+// {il_updated_to}, {il_closed_from} and {il_closed_to}, the windows of the newest tenth of the
+// updates and of the closes. Each moment is in RFC 3339. A value the corpus does not hold, the 100
+// keys among them, is "", which bindIssueList refuses.
 func issueListValues(c issuelistseed.Corpus) map[string]string {
 	largest := ""
 	if len(c.Priorities) > 0 {
@@ -200,27 +206,37 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		}
 		keys = strings.Join(pairs, "&")
 	}
-	moment := ""
-	if !c.AfterEveryUpdate.IsZero() {
-		moment = c.AfterEveryUpdate.UTC().Format(time.RFC3339)
+	moment := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
 	}
-	subtreeProject := ""
-	if cut := strings.LastIndexByte(c.Subtree869, '-'); cut > 0 {
-		subtreeProject = c.Subtree869[:cut]
+	projectOf := func(key string) string {
+		if cut := strings.LastIndexByte(key, '-'); cut > 0 {
+			return key[:cut]
+		}
+		return ""
 	}
 	values := map[string]string{
-		"il_big_project":         c.LargestProject,
-		"il_project_2243":        c.ProjectOf2243,
-		"il_project_108":         c.ProjectOf108,
-		"il_project_12_to_49":    c.ProjectOf12To49,
-		"il_one_issue_project":   c.OneIssueProject,
-		"il_subtree_869":         c.Subtree869,
-		"il_subtree_869_project": subtreeProject,
-		"il_parent_20":           c.ParentOf20,
-		"il_leaf":                c.Leaf,
-		largestPriorityHole:      largest,
-		"il_open_priority":       c.OpenListPriority,
-		"il_after_every_update":  moment,
+		"il_big_project":             c.LargestProject,
+		"il_project_2243":            c.ProjectOf2243,
+		"il_project_108":             c.ProjectOf108,
+		"il_project_12_to_49":        c.ProjectOf12To49,
+		"il_one_issue_project":       c.OneIssueProject,
+		"il_subtree_869":             c.Subtree869,
+		"il_subtree_869_project":     projectOf(c.Subtree869),
+		"il_largest_subtree":         c.LargestSubtree,
+		"il_largest_subtree_project": projectOf(c.LargestSubtree),
+		"il_parent_20":               c.ParentOf20,
+		"il_leaf":                    c.Leaf,
+		largestPriorityHole:          largest,
+		"il_open_priority":           c.OpenListPriority,
+		"il_after_every_update":      moment(c.AfterEveryUpdate),
+		"il_updated_from":            moment(c.UpdatedWindow.From),
+		"il_updated_to":              moment(c.UpdatedWindow.To),
+		"il_closed_from":             moment(c.ClosedWindow.From),
+		"il_closed_to":               moment(c.ClosedWindow.To),
 	}
 	for hole, value := range values {
 		values[hole] = url.QueryEscape(value)

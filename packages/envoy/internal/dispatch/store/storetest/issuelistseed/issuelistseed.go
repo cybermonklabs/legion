@@ -1,12 +1,12 @@
 // Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on
 // (dispatch://INFRA-7548, plan task 1): production's projects, issue trees, priorities and
-// per-issue fields at production's sizes of 2026-12-03 (Production) or scaled to any count of
-// issues (ProductionAt), a tree of two projects, one of them private, for the access rule and the
-// descendants filter (AccessTree), and one project of any size in Production's per-issue shape for
-// the streamed listing (Scale). The api package's issue list tests and the built-server tests of
-// cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
-// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the tree
-// of the base commit, whose tests run against it there.
+// per-issue fields at production's sizes of 2026-12-03 (Production), scaled to any count of
+// issues (ProductionAt) and at ten times the data (Tenfold), a tree of two projects, one of them
+// private, for the access rule and the descendants filter (AccessTree), and one project of any
+// size in Production's per-issue shape for the streamed listing (Scale). The api package's issue
+// list tests and the built-server tests of cmd/dispatch seed it into a database of their own, the
+// load test's seed of the stack (`loadgen seed-issue-lists`) calls the same body on its pool, and a
+// copy of the package builds in the tree of the base commit, whose tests run against it there.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -46,7 +46,7 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// Profile is a corpus Seed writes: Production, ProductionAt(n), AccessTree or Scale(n).
+// Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, AccessTree or Scale(n).
 type Profile struct {
 	name   string
 	issues int
@@ -70,6 +70,25 @@ var (
 	// actor, a route on about 1%, blocked_by links on about 31% (0.56 an issue), and an
 	// issue.created and later events on every issue.
 	Production = Profile{name: "production"}
+	// Tenfold is Production's shape at ten times the data, for R7's measurement of the /api/v2
+	// list (tenfoldLayout): 163,710 issues, ten times the 16,371 of the baseline R7 names, in
+	// Production's 25 projects, P01 at ten times its 7,558 (75,580) and P02 to P25 at Production's
+	// sizes apportioned over the 88,130 left (apportion: 24,957, 21,244, 19,879, 9,696, 9,306, 957,
+	// 434, 346, 221, 195, 195, 151, 106, 106, 80, 71, 53, 44, 35, 18, 18, 9, 9 and 0); its twelve
+	// priorities' lists, their open issues and the issues advancing none Production's scaled by
+	// 163,710 over 17,502 as Scale scales them (scaleGroups: the four largest lists 36,152 (10,158
+	// open), 27,724 (12,010), 14,853 (6,332) and 6,079 (3,984) issues), so 46,881 issues are open, in
+	// production's shares of the open statuses; the subtrees of 869 and 525 issues below their
+	// roots at ten times, 8,690 and 5,250, each 5 levels deep as Production's are (6 children an
+	// issue, where Production's have 4: tenfoldTrees); and Production's shares of issues with a
+	// parent (about 75%) and of parents in another project (about 8%, tenfoldSwapEvery). Each
+	// issue's fields and events are Production's (layout.go's fill and planEvents): about 590,000
+	// events. What stands for a shape and not a size is as Production has it: the parent of
+	// exactly 20 children, the tree 6 levels deep (100 issues; ten times them at 2 children an issue
+	// would reach deeper), the regular trees' sizes, each project's six components, the ten people
+	// and 200 sessions, the 40 pins of person-0, the corpus's 100 keys, and the 180 days the issues
+	// were made over.
+	Tenfold = Profile{name: "tenfold"}
 	// AccessTree is a tree 6 levels deep of 900 issues under one root in project PA, a part of it
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
 	// person-2, a full member, is not, so PB is hidden from person-2 alone. An issue of PA at depth 3
@@ -122,17 +141,21 @@ type Corpus struct {
 	ProjectOf12To49 string `json:"project_of_12_to_49,omitempty"`
 	OneIssueProject string `json:"one_issue_project,omitempty"`
 
-	// Subtree869 and Subtree525 are the roots of the subtrees of 869 and 525 issues (the root not
-	// counted), DeepTree the root of a tree whose deepest issue is 6 levels below it, and
-	// ParentOf20 an issue with exactly 20 children. ThreeBelowRoot is an issue 3 levels below its
-	// root, with children of its own, and Leaf an issue with no child: in Production and Scale both
-	// are in the largest tree, in AccessTree in its tree.
-	Subtree869     string `json:"subtree_869,omitempty"`
-	Subtree525     string `json:"subtree_525,omitempty"`
-	DeepTree       string `json:"deep_tree,omitempty"`
-	ParentOf20     string `json:"parent_of_20,omitempty"`
-	ThreeBelowRoot string `json:"three_below_root,omitempty"`
-	Leaf           string `json:"leaf"`
+	// LargestSubtree is the root of the profile's largest tree, with LargestSubtreeIssues issues
+	// below it (the root not counted): Production's subtree of 869, Tenfold's of 8,690. Subtree869
+	// and Subtree525 are the roots of the subtrees of 869 and 525 issues (the root not counted),
+	// DeepTree the root of a tree whose deepest issue is 6 levels below it, and ParentOf20 an issue
+	// with exactly 20 children. ThreeBelowRoot is an issue 3 levels below its root, with children of
+	// its own, and Leaf an issue with no child: in Production, Tenfold and Scale both are in the
+	// largest tree, in AccessTree in its tree.
+	LargestSubtree       string `json:"largest_subtree,omitempty"`
+	LargestSubtreeIssues int    `json:"largest_subtree_issues,omitempty"`
+	Subtree869           string `json:"subtree_869,omitempty"`
+	Subtree525           string `json:"subtree_525,omitempty"`
+	DeepTree             string `json:"deep_tree,omitempty"`
+	ParentOf20           string `json:"parent_of_20,omitempty"`
+	ThreeBelowRoot       string `json:"three_below_root,omitempty"`
+	Leaf                 string `json:"leaf"`
 
 	// Priorities are the profile's priorities, the largest list first, with the issues and open
 	// issues each list holds; OpenListPriority is the largest of them whose open list holds 100 to
@@ -148,6 +171,11 @@ type Corpus struct {
 	// AfterEveryUpdate is a moment after every issue's updated_at, which `updated_since` finds
 	// nothing after.
 	AfterEveryUpdate time.Time `json:"after_every_update"`
+	// UpdatedWindow and ClosedWindow hold the newest tenth of the issues' updated_at and of the
+	// done issues' closed_at (newestTenth), which `updated_from` and `updated_to`, and
+	// `closed_from` and `closed_to`, read from them answer.
+	UpdatedWindow Window `json:"updated_window"`
+	ClosedWindow  Window `json:"closed_window"`
 	// PinnedBy pins Pinned open issues (`?pinned=true`).
 	PinnedBy string `json:"pinned_by"`
 	Pinned   int    `json:"pinned"`
@@ -185,6 +213,13 @@ type PriorityList struct {
 	Open   int    `json:"open"`
 }
 
+// Window is a window of moments, from From, inclusive, to To, exclusive, as the /api/v2 list's
+// `<field>_from` and `<field>_to` read one.
+type Window struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
 // Seed writes profile's corpus on a migrated Dispatch database that holds none of its projects,
 // and answers what it wrote. It lays the corpus out and counts it (layout.count) before its first
 // statement, writes each part in a statement of its own, so a failure names the part, and all of
@@ -194,6 +229,8 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 	switch {
 	case profile == Production:
 		l = productionLayout()
+	case profile == Tenfold:
+		l = tenfoldLayout()
 	case profile == AccessTree:
 		l = accessTreeLayout()
 	case profile.name == "scale" && profile.issues > maxRankedNumber:

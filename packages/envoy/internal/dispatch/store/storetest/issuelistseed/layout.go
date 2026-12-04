@@ -192,6 +192,40 @@ const (
 	productionOpen   = 5012
 )
 
+// tenfoldIssues and tenfoldLargest are Tenfold's issues and its largest project's: ten times the
+// 16,371 issues of the baseline that R7 of dispatch://INFRA-7548 names, and ten times P01's 7,558.
+const (
+	tenfoldIssues  = 163710
+	tenfoldLargest = 75580
+)
+
+// The roles of Tenfold's two subtrees, ten times production's 869 and 525 issues below their roots.
+const (
+	roleSubtree8690 = "subtree-8690"
+	roleSubtree5250 = "subtree-5250"
+)
+
+// tenfoldTrees are Tenfold's special trees in the place of production's, by production's role:
+// the subtrees of 869 and 525 issues below their roots at ten times their issues, 8,690 and 5,250,
+// with 6 children an issue, the fewest that keep each 5 levels deep below its root as production's
+// trees of 4 children an issue are; so no tree of Tenfold is deeper than production's deepest. The
+// parent of 20 and the tree 6 levels deep stand for their shape, 20 children and 6 levels, which
+// ten times their issues would change, so Tenfold keeps them as production has them.
+var tenfoldTrees = map[string]special{
+	roleSubtree869: {roleSubtree8690, 8691, 6},
+	roleSubtree525: {roleSubtree5250, 5251, 6},
+}
+
+// productionSwapEvery and tenfoldSwapEvery are how far apart swapHalves swaps a group's issues:
+// every 32nd of the first half in Production (and Scale), about 8% of the parents in another
+// project; and every 27th in Tenfold, whose trees cut from consecutive issues of a group cross from
+// one project into the next less often, its projects being ten times larger, so it swaps more of
+// them to hold the same share (77‰ of the parents in both).
+const (
+	productionSwapEvery = 32
+	tenfoldSwapEvery    = 27
+)
+
 // regularTreeSizes are the sizes of the trees cut from a group after its special ones, repeated in
 // order, each a binary heap, so the largest reaches 3 levels below its root: 74 issues over 20
 // trees, which with the special trees gives about 75% of the issues a parent, as production has.
@@ -362,22 +396,22 @@ func (b *builder) plant(nodes []int, branching int) {
 	}
 }
 
-// swapHalves swaps every 32nd issue of the first half of a group's list (from the 8th) with the
-// one half the list further on, which lies in another project: so a share of the trees cut from
-// the list hang an issue of one project under an issue of another, as production's do.
-func swapHalves(list []int) {
+// swapHalves swaps every every'th issue of the first half of a group's list (from the 8th) with
+// the one half the list further on, which lies in another project: so a share of the trees cut
+// from the list hang an issue of one project under an issue of another, as production's do.
+func swapHalves(list []int, every int) {
 	half := len(list) / 2
-	for k := 7; k < half; k += 32 {
+	for k := 7; k < half; k += every {
 		list[k], list[k+half] = list[k+half], list[k]
 	}
 }
 
 // groupedLayout lays out a profile of projects whose issues fall into groups: each group's issues
-// spread evenly over every project's (interleave), its trees cut from them, the special trees
-// first, and the roots of a priority group's trees each stating that group's priority, prefix and
-// its number its id. It answers the layout and the issues of each special tree, by role, and of
-// the largest tree.
-func groupedLayout(profile string, projects []project, groups []group, prefix string) (*layout, map[string][]int, []int) {
+// spread evenly over every project's (interleave), every swapEvery'th of its first half swapped
+// with one of its second (swapHalves), its trees cut from them, the special trees first, and the
+// roots of a priority group's trees each stating that group's priority, prefix and its number its
+// id. It answers the layout and the issues of each special tree, by role, and of the largest tree.
+func groupedLayout(profile string, projects []project, groups []group, prefix string, swapEvery int) (*layout, map[string][]int, []int) {
 	b := newBuilder(projects)
 	sizes := make([]int, len(groups))
 	for index, g := range groups {
@@ -392,7 +426,7 @@ func groupedLayout(profile string, projects []project, groups []group, prefix st
 	var priorities []priority
 	for index, g := range groups {
 		list := lists[index]
-		swapHalves(list)
+		swapHalves(list, swapEvery)
 		var stated *priority
 		if g.priority {
 			priorities = append(priorities, priority{
@@ -686,8 +720,8 @@ func encodeActor(actor model.Actor) string {
 }
 
 // count plans the events (planEvents), fills each priority's counts, down the trees its roots
-// stand at the top of, each project's and the corpus's totals, and picks person-0's pins. Seed
-// calls it once, on the profile's whole layout, before it writes a row.
+// stand at the top of, each project's and the corpus's totals and windows, and picks person-0's
+// pins. Seed calls it once, on the profile's whole layout, before it writes a row.
 func (l *layout) count() {
 	children := l.planEvents()
 	for k := range l.priorities {
@@ -707,6 +741,8 @@ func (l *layout) count() {
 		l.corpus.Projects[index] = ProjectSize{Key: p.key, Issues: p.issues}
 	}
 	var open []int
+	var closed []time.Time
+	updated := make([]time.Time, 0, len(l.issues))
 	for index, node := range l.issues {
 		l.corpus.Issues++
 		if node.open {
@@ -714,10 +750,14 @@ func (l *layout) count() {
 			l.corpus.Projects[node.project].Open++
 			open = append(open, index)
 		}
-		l.corpus.AfterEveryUpdate = maxTime(l.corpus.AfterEveryUpdate, node.updatedAt)
+		updated = append(updated, node.updatedAt)
+		if !node.closed.IsZero() {
+			closed = append(closed, node.closed)
+		}
 	}
 	l.corpus.Events = len(l.events)
-	l.corpus.AfterEveryUpdate = l.corpus.AfterEveryUpdate.Add(time.Second).Truncate(time.Second)
+	l.corpus.UpdatedWindow, l.corpus.ClosedWindow = newestTenth(updated), newestTenth(closed)
+	l.corpus.AfterEveryUpdate = l.corpus.UpdatedWindow.To
 	for k, index := range open {
 		if spread(k, min(pinsPerProfile, len(open)), len(open)) {
 			l.pins = append(l.pins, index)
@@ -736,6 +776,20 @@ func (l *layout) count() {
 			l.corpus.OpenListPriority = p.ID
 			break
 		}
+	}
+}
+
+// newestTenth is the window, in whole seconds, that holds the newest tenth of moments: from the
+// moment nine tenths of them in, in time order, to a second past the newest. The zero window for
+// no moment.
+func newestTenth(moments []time.Time) Window {
+	if len(moments) == 0 {
+		return Window{}
+	}
+	slices.SortFunc(moments, time.Time.Compare)
+	return Window{
+		From: moments[len(moments)*9/10].Truncate(time.Second),
+		To:   moments[len(moments)-1].Add(time.Second).Truncate(time.Second),
 	}
 }
 
@@ -804,9 +858,9 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
-// productionProjects are the projects P01 to P25 holding sizes, in Production's order, the first
-// six with a repository an issue with none of its own resolves to.
-func productionProjects(sizes []int) []project {
+// groupedProjects are the projects P01 onwards of sizes, in their order, the first six with a
+// default repository.
+func groupedProjects(sizes []int) []project {
 	projects := make([]project, len(sizes))
 	for index, size := range sizes {
 		projects[index] = project{key: fmt.Sprintf("P%02d", index+1), issues: size}
@@ -819,8 +873,8 @@ func productionProjects(sizes []int) []project {
 
 // productionLayout is Production's layout.
 func productionLayout() *layout {
-	projects := productionProjects(productionSizes)
-	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-")
+	projects := groupedProjects(productionSizes)
+	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
 	l.corpus.Profile = Production.String()
 	for _, p := range projects {
 		switch {
@@ -838,14 +892,42 @@ func productionLayout() *layout {
 	return l
 }
 
-// scaledGroups are production's groups scaled by n over production's 17,502 issues: each priority
-// list and its open issues rounded down, the issues advancing none taking what they leave, each
-// special tree written where its group holds it.
-func scaledGroups(n int) []group {
+// tenfoldLayout is Tenfold's layout: Production's 25 projects with P01 at 75,580 issues and the
+// other 24 production's apportioned over the 88,130 issues the 163,710 leave, and production's
+// groups scaled to 163,710 as Scale scales them, tenfoldTrees in the place of the two subtrees.
+func tenfoldLayout() *layout {
+	sizes := append([]int{tenfoldLargest}, apportion(tenfoldIssues-tenfoldLargest, productionSizes[1:])...)
+	l, roles, largest := groupedLayout("tenfold", groupedProjects(sizes), scaleGroups(tenfoldIssues, tenfoldTrees), "priority-", tenfoldSwapEvery)
+	l.corpus.Profile = Tenfold.String()
+	l.nameTrees(roles, largest)
+	return l
+}
+
+// scaleLayout is Scale(n)'s layout: one project, PS, of n issues, its groups production's scaled
+// to n (scaleGroups), each special tree written where its group holds it.
+func scaleLayout(n int) *layout {
+	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
+	l, roles, largest := groupedLayout("scale", projects, scaleGroups(n, nil), "scale-", productionSwapEvery)
+	l.corpus.Profile = Scale(n).String()
+	l.nameTrees(roles, largest)
+	return l
+}
+
+// scaleGroups are productionGroups scaled by n over production's 17,502 issues: each priority's
+// list and its open issues rounded down, the issues advancing none taking the issues the lists
+// leave and, of them, the open issues production's share of n leaves; each special tree
+// production's, or the one trees holds under its role.
+func scaleGroups(n int, trees map[string]special) []group {
 	groups := make([]group, len(productionGroups))
 	sized, opened := 0, 0
 	for index, g := range productionGroups {
-		groups[index] = group{priority: g.priority, specials: g.specials}
+		groups[index] = group{priority: g.priority, specials: make([]special, len(g.specials))}
+		for k, s := range g.specials {
+			if tree, ok := trees[s.role]; ok {
+				s = tree
+			}
+			groups[index].specials[k] = s
+		}
 		if g.priority {
 			groups[index].size = n * g.size / productionIssues
 			groups[index].open = n * g.open / productionIssues
@@ -862,34 +944,25 @@ func scaledGroups(n int) []group {
 	return groups
 }
 
-// scaleLayout is Scale(n)'s layout: one project, PS, of n issues, its groups production's scaled to
-// n (scaledGroups).
-func scaleLayout(n int) *layout {
-	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
-	l, roles, largest := groupedLayout("scale", projects, scaledGroups(n), "scale-")
-	l.corpus.Profile = Scale(n).String()
-	l.nameTrees(roles, largest)
-	return l
-}
-
 // productionAtSizes are Production's 25 project sizes scaled from 17,502 to n issues by their
 // shares, the largest remainders taking what the floors leave (apportion), so they sum to n and
 // each is its production size scaled, within one.
 func productionAtSizes(n int) []int { return apportion(n, productionSizes) }
 
 // productionAtLayout is ProductionAt(n)'s layout: Production's projects at productionAtSizes(n),
-// their issues falling into production's groups scaled to n (scaledGroups), as Scale(n)'s fall into
-// its one project's. Production's named projects of 2,243, 108, 12 to 49 and one issue hold other
-// sizes here, so the corpus names none of them.
+// their issues falling into production's groups scaled to n (scaleGroups, with production's
+// special trees), as Scale(n)'s fall into its one project's, a group's issues swapped across
+// projects as Production's are (productionSwapEvery). Production's named projects of 2,243, 108,
+// 12 to 49 and one issue hold other sizes here, so the corpus names none of them.
 func productionAtLayout(n int) *layout {
-	l, roles, largest := groupedLayout("production", productionProjects(productionAtSizes(n)), scaledGroups(n), "priority-")
+	l, roles, largest := groupedLayout("production", groupedProjects(productionAtSizes(n)), scaleGroups(n, nil), "priority-", productionSwapEvery)
 	l.corpus.Profile = ProductionAt(n).String()
 	l.nameTrees(roles, largest)
 	return l
 }
 
-// nameTrees names in the corpus the roots of the special trees, the first issue 3 levels below
-// the root of the largest tree, and that tree's last issue, a leaf.
+// nameTrees names in the corpus the roots of the special trees, the largest tree's root and the
+// issues below it, the first issue 3 levels below that root, and that tree's last issue, a leaf.
 func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 	root := func(role string) string {
 		if nodes := roles[role]; len(nodes) > 0 {
@@ -898,6 +971,7 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 		return ""
 	}
 	l.corpus.LargestProject = l.projects[0].key
+	l.corpus.LargestSubtree, l.corpus.LargestSubtreeIssues = l.issues[largest[0]].key, len(largest)-1
 	l.corpus.Subtree869, l.corpus.Subtree525 = root(roleSubtree869), root(roleSubtree525)
 	l.corpus.DeepTree, l.corpus.ParentOf20 = root(roleDeep), root(roleParentOf20)
 	for _, index := range largest {

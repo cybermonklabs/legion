@@ -20,7 +20,7 @@ same step before and after its change, and compares the two rows.
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `seedlists.go` | `loadgen seed-lists`: the list seed of [INFRA-7293](dispatch://INFRA-7293) (`listseed.Seed` at c-limits' sizes) by SQL, its stored roster made stale, then the people's agent tokens, which `seedtokens.go` mints (The ten-times corpus and the list seed, below) |
-| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, or with `--issues <n>` at `ProductionAt(n)`) by SQL, `issue-list-corpus.json`, and the counts it reads back (The issue list's corpus, below) |
+| `seedissuelists.go` | `loadgen seed-issue-lists`: the issue list's corpus of [INFRA-7548](dispatch://INFRA-7548) (`issuelistseed.Seed` at its `Production` profile, `Tenfold` with `-profile tenfold`, or with `--issues <n>` `ProductionAt(n)`) by SQL, `issue-list-corpus.json`, and the counts it reads back (The issue list's corpus, below) |
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` and `--corpus issue-list-scale` run |
 | `tokens.go` | The people's own agent tokens: their mint through `POST /api/v1/me/agent-tokens`, `tokens.json` (mode 600), and who a route's request is sent as (`requestIdentity`), a line's one person of `person:<login>` among them |
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
@@ -107,6 +107,7 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-INFRA-7293.txt` | The route mix of [INFRA-7293](dispatch://INFRA-7293)'s read limits: each of its routes at its rate a second (The INFRA-7293 mix, below) |
 | `routes-INFRA-7548.txt` | The route mix of [INFRA-7548](dispatch://INFRA-7548)'s issue list: each form of the issue list at its rate a second, with the encoding and the headers of the clients that send it (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, which the issue list's Job's `v2-explain` mode explains (The INFRA-7548 mix, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages, refusals, access lines and `/healthz` bodies that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`, beside a base server; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
@@ -1052,7 +1053,12 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    keeps. It keeps the corpus in `$LOADTEST_ROOT/issue-list-corpus.json` (`-corpus-out` writes it
    elsewhere), whose keys the `{il_*}` placeholders read (Route mix, below), and prints the counts
    it reads back by SQL: each project's issues and open issues, the events, the issues below the
-   869-issue subtree's root, the deepest level, and each priority's list.
+   largest subtree's root, the deepest level, and each priority's list.
+   With `LOADTEST_ISSUE_LIST_PROFILE` set, `stack.sh` runs it with `-profile` at that value:
+   `tenfold` is `issuelistseed.Tenfold`, production's shape at ten times the data,
+   163,710 issues with `P01` at 75,580, subtrees of 8,690 and 5,250 issues,
+   and the priorities' lists scaled by 163,710 over 17,502,
+   which the issue list's Job's `v2-explain` mode seeds (The issue list's checks in a Job, below).
 3. `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`.
 4. `loadgen seed-tokens` (log `$LOADTEST_ROOT/logs/seed-tokens.log`): the token half of
    `seed-lists` alone, one personal agent token for each of `person-0` to `person-6`, minted
@@ -1068,6 +1074,10 @@ it drops anything, so a loadgen that cannot finish the corpus seed is refused wi
 place, and a seed drops the old `issue-list-corpus.json` with the old template. The corpus is
 written under the selected Dispatch build (`LOADTEST_DISPATCH_COMMIT`), at the base commit and at
 the head alike, so the template holds exactly that build's migrations.
+`seed.meta.json` records the corpus and not its profile,
+so a template of one profile is taken as it stands by a seed that asks for the other:
+reseed with `stack.sh seed --force --corpus issue-lists` when `LOADTEST_ISSUE_LIST_PROFILE` changes.
+`issue-list-corpus.json` names the profile it holds (`profile`).
 
 ### The issue list's corpus at a count of issues (`--corpus issue-list-scale`)
 
@@ -1674,17 +1684,22 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     review index; `{search_term}`, a proposal name, which is the target of a requirement query;
     and `{status_term}`, one of the six words a thread's status ends under (`live`, `met`,
     `rejected`, `parked`, `withdrawn`, `other`).
-  - Fourteen more are the issue list's corpus (`{il_*}`), which `loadgen run` reads from
+  - Twenty more are the issue list's corpus (`{il_*}`), which `loadgen run` reads from
     `$LOADTEST_ROOT/issue-list-corpus.json` (`-issue-list-corpus` names another file), which
     `loadgen seed-issue-lists` writes, and only for a mix that uses one: `{il_big_project}`, the
     largest project (7,558 issues); `{il_project_2243}`, `{il_project_108}`,
     `{il_project_12_to_49}` and `{il_one_issue_project}`, the projects of 2,243, 108, 12 to 49
     issues and one issue; `{il_subtree_869}`, the root of the 869-issue subtree, and
-    `{il_subtree_869_project}`, its project; `{il_parent_20}`, an issue with 20 children;
+    `{il_subtree_869_project}`, its project;
+    `{il_largest_subtree}`, the root of the largest subtree (869 issues, 8,690 in `Tenfold`),
+    and `{il_largest_subtree_project}`, its project; `{il_parent_20}`, an issue with 20 children;
     `{il_leaf}`, an issue with none; `{il_largest_priority}`, the priority of the largest list,
     and `{il_open_priority}`, the one whose open list holds 100 to 600 issues; `{il_keys_100}`,
     the corpus's 100 keys as 100 `key=` pairs; `{il_after_every_update}`, a moment after every
-    issue's update, in RFC 3339; and `{il_changed_after}`, the line's own cursor. Each value is
+    issue's update;
+    `{il_updated_from}` and `{il_updated_to}`, the window of the newest tenth of the issues' updates,
+    and `{il_closed_from}` and `{il_closed_to}`, that of the newest tenth of their closes,
+    each moment in RFC 3339; and `{il_changed_after}`, the line's own cursor. Each value is
     URL-escaped for a query. Before any connection, `loadgen run` refuses a placeholder the corpus
     holds no value of, naming it, its route and the file, and a `pinned=true` line that reads as
     anyone but the person who pins the corpus's issues (its `pinned_by`), whom it names.
@@ -1810,8 +1825,8 @@ line a form and each line's weight its rate a second, so a step run with `--requ
 sum of the weights, drives each form at its rate over the issue list's corpus (The issue list's
 corpus, above). Each line names its encoding, so each is a form (Route mix, above), and its caller
 is the form's name. `TestTheIssueListMixNamesEveryFormAtItsRate` holds the file to the plan's
-table of forms and rates, and every other committed mix to holding no form and no `{il_*}`
-placeholder.
+table of forms and rates, and every other committed mix but `routes-INFRA-7548-v2-tenfold.txt`
+(below) to holding no form and no `{il_*}` placeholder.
 
 | Lines | Rate a second | Forms |
 | --- | ---: | --- |
@@ -1839,6 +1854,21 @@ line to), so its answer is that person's pins and falls in its class. Which clas
 falls in depends on the corpus, and the access-log report refuses a run whose shares of the
 classes are off production's (The access-log report, below), after which the forms' weights are
 set again.
+
+`routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
+over the corpus `seed-issue-lists -profile tenfold` writes:
+each form c-v2-tenfold names, one line a form at 1 a second, `--requests 33` in all.
+`GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
+and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
+`moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
+`ancestor` (the largest subtree), `changed_after` and `key`, and `GET /api/v2/issues` with `ref` too,
+which the project's route does not take: 33 forms, each at `limit=250`, in `identity`, with a person's own token.
+The plain forms are 1 a second too: ten times their baseline means
+(297 and 3 requests in the 24 hours from 2026-11-30T04:00Z) are below 1 a second.
+The issue list's Job's `v2-explain` mode explains each form at its first page and at its last.
+`TestTheV2TenfoldMixNamesEveryFormAtOneASecond` holds the file to those forms,
+and both mixes are held to the checks every issue-list mix keeps (`checkIssueListMix`):
+each form named once, each placeholder one the corpus fills, and the rates summed to the header's `--requests`.
 
 ### Editors
 
@@ -3671,6 +3701,31 @@ mode, which the script's header describes in full:
   and for each table its updates, its heap-only (HOT) updates and their share,
   and its heap's, its indexes' and each index's size at both snapshots.
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
+- `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
+  before c-v2-tenfold's run, at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
+  `load`'s setup, with `routes-INFRA-7548-v2-tenfold.txt`, every `/api/v2` form that c-v2-tenfold names
+  (The INFRA-7548 mix, below),
+  and `seed --corpus issue-lists` with `LOADTEST_ISSUE_LIST_PROFILE=tenfold`,
+  which `stack.sh` hands `loadgen seed-issue-lists` as `-profile tenfold`
+  (`issuelistseed.Tenfold`: 163,710 issues, the largest project of 75,580).
+  Then `load`'s `EXPLAIN` of the forms, each form at its first page and at its last:
+  the last page is a form of its own, `<form>-last`, with its own User-Agent,
+  at `offset=` the last multiple of the page's limit below the first page's `total`,
+  or, where the `total` is null (`changed_after`), at `changed_after=` the first page's `changed_through`
+  while it says `changed_complete: false`; a form whose first page is its last has no last page.
+  It writes `explain-v2.md` and `explain-v2.json`:
+  for each form and page its path, status, bytes and server time
+  (`elapsed_ms`, `db_ms` and `db_calls` of its line in Dispatch's log);
+  for each of its statements, on the custom plan and on the generic one,
+  the execution and planning time, the shared hit and read buffers and the rows;
+  and each top-level term's share of the execution time:
+  each CTE, `InitPlan` and `SubPlan` that hangs off the main plan's tree, and the main plan,
+  each the actual total time of its node times its loops, as a percentage of the execution time.
+  A node's time holds the time of every node below it,
+  and PostgreSQL runs a CTE's plan where its `CTE Scan` first reads it,
+  so a CTE's time is also inside the time of the term that scans it:
+  each share is of the whole execution, and the shares do not add up to 100.
+  No step and no judge: it passes once both files are in the bucket and every statement ran under `EXPLAIN`.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,
@@ -3734,7 +3789,7 @@ exits 143: a Spot reclaim's SIGTERM then copies `logs.tgz` once the command runn
 The manifest is agent-infra's `build-warm` template.
 `check-stream`, `v1-same` and `lint-counts` run under gVisor, as the issue pod runs Postgres and the same tests.
 `load` is a timed comparison of the base and the head, whose latency must not move with the pods beside it,
-and `heap-only` runs in the same shape, as c-heap-only asks,
+and `heap-only` and `v2-explain` run in the same shape, as c-heap-only asks and as R7 measures,
 so their render sets the container's CPU request equal to its limit,
 gives the pod template the label `theorem.dev/cpu-qos: "guaranteed"`, so the CPU-burst policy keeps that request,
 and deletes `runtimeClassName`, so Postgres and Dispatch are timed without gVisor's syscall cost
@@ -3749,6 +3804,7 @@ that still holds a `${NAME}`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline,
+`v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
 and the other modes on Spot.
 The image and the bucket are the deployment's, named at render and never in the repository, which is public:
 
@@ -3763,6 +3819,7 @@ ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-1 bash issue-list-run.sh rend
 ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=heap-only-base-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-base-2.yaml"
 ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-1.yaml"
 ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-2.yaml"
+ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-explain-head-1 bash issue-list-run.sh render v2-explain >"$TMPDIR/infra-7548-v2-explain-head-1.yaml"
 ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
