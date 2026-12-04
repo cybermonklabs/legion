@@ -484,19 +484,20 @@ func readPaneUser(cfg config.Config, environ []string, lookup func(string) (stri
 // probedPaneUser is pane once the boot's probe has run through its switch (paneUserProbe). Where
 // the probe answered with no fault, finished and read its self-test helper's /proc entry it is
 // pane alone. Where this host's /proc is mounted to hide that user's processes from the daemon,
-// which the probe reads from the daemon's own mount before it runs any helper, where sudo refused
-// the rule, or where the probe answered a fault — another user, a variable sudo dropped, a key of
-// the daemon's that user reads — it is the probe's refusal, which stops the boot and fails
-// `legion config check`. Where a helper of the probe ended or was stopped before it answered or
-// finished, or the daemon could not read the self-test helper's /proc entry while it ran
-// (unansweredProbe), which a pane running as that user can make happen and which so proves no
+// which run judges from the daemon's own mount before any helper runs (paneUserProbe.run), where
+// sudo refused the rule, or where the probe answered a fault — another user, a variable sudo
+// dropped, a key of the daemon's that user reads — it is the probe's refusal, which stops the
+// boot and fails `legion config check`. Where a helper of the probe ended or was stopped before it
+// answered or finished, or the daemon could not read the self-test helper's /proc entry while it
+// ran (unansweredProbe), which a pane running as that user can make happen and which so proves no
 // fault, it is pane with the probe each launch runs again before its pane starts (launchProbe):
 // the boot goes on, logging that end as one warning, and no pane starts on a setup no probe has
-// proven. Which of the two a failed run is, is read first from the daemon's own mount, which no
-// pane can change and which so refuses whatever a helper then does, one a pane kills before it
-// answers among them; then from what its helper answered, since a fault it answered refuses
-// however it then ended; and otherwise from how it ended (paneuser.Unanswered), which says why no
-// pane can make a clean rule read as refused, nor a refused one read as ended.
+// proven. Which of the two a failed run is, is read first from the daemon's own mount, which run
+// judges before any helper runs and no pane can change, so it refuses whatever a helper then does,
+// one a pane kills before it answers among them; then from what its helper answered, since a
+// fault it answered refuses however it then ended; and otherwise from how it ended
+// (paneuser.Unanswered), which says why no pane can make a clean rule read as refused, nor a
+// refused one read as ended.
 func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRead, error) {
 	err := probe.run(context.Background())
 	var unanswered *unansweredProbe
@@ -593,7 +594,8 @@ const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployme
 // `legion config check` make (readTmux): one `self-test`, which proves the operator's sudo rule
 // works, that sudo dropped none of the pane environment and that this host shows the daemon that
 // user's processes, and one `can-read`, which proves that the pane user reads none of the
-// daemon's own keys and every overlay a pane names.
+// daemon's own keys and every overlay a pane names. Before any helper runs, run judges the
+// daemon's own /proc mount (refuseHiddenProcesses).
 //
 // It runs before the daemon has written anything, so an operator learns of a rule that is not
 // there, of a key the pane user can read, and of an overlay it cannot, from `legion config
@@ -1069,8 +1071,9 @@ type CheckedNATS struct {
 // stopped before it answered or finished, or could not read its self-test helper's /proc entry,
 // which refuses nothing at boot either (probedPaneUser):
 // the check reads the probe by the boot's rule, refusing where this host's /proc hides the pane
-// user's processes from the daemon, where sudo refused the rule or where the probe answered a
-// fault. The store refuses a postgres_dsn pgx cannot parse, such as a
+// user's processes from the daemon, which the probe's run judges from the daemon's own mount
+// before any helper runs (paneUserProbe.run), where sudo refused the rule or where the probe
+// answered a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
 // leaves unset from the process's own PG* environment variables, whatever environ holds, as it

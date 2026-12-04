@@ -1524,9 +1524,11 @@ directory a pane reads is given that group:
 The process limit is the operator's too.
 Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
 A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
-Without a process limit of the pane user's own, such a pane makes the boot probe's sudo fail: either the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1.
-The boot then refuses, naming the sudo rule.
-That remedy is wrong here: the sudo rule needs no change, and the fix is the limit below.
+Without a process limit of the pane user's own, a start while such a pane runs refuses at the first of its forks that fails, and names that step.
+`legion start` first loads the configuration, which runs a GitHub App's `private_key_command`, or `secrets get` for its `private_key_secret`, and a failed one names that setting.
+The boot then forks `mise where <tool>`, where a role runs on Oh My Pi and `omp_invocation` names a mise tool with `LEGION_OMP_PATH` unset, and `jj --version`, where `projects` holds the daemon's own `project`: a failed `mise where` names that tool, and a failed read of jj's version names `LEGION_JJ_PATH`.
+The boot probe's sudo comes next: either the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1, and the boot names the sudo rule.
+None of what those steps name needs a change: the fix is the limit below.
 Give the pane user a process limit of its own, below the one it shares with the daemon, so that a pane that reaches it fails its own forks and not the daemon's; the daemon sets no such limit itself.
 One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d` (`legion-pane hard nproc <n>`), which `pam_limits` applies to every helper and pane sudo starts as that user.
 That limit applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.

@@ -213,8 +213,8 @@ const probeWarning = "legion daemon: the boot probe of the pane user ended befor
 // shows no hidepid option and that hides one user's processes from another all the same (a Linux
 // security module) causes too: the rows whose read the kernel refuses, or answers no such process
 // or no such file, are a probe with no answer, which warns. Each refusal the mount makes holds
-// whatever that read would answer and whatever the helper does, since the probe reads the
-// daemon's own mount, which no pane can change, before it runs the helper.
+// whatever that read would answer and whatever the helper does, since run judges the daemon's
+// own mount, which no pane can change, before any helper runs.
 //
 // A pane runs as the pane user, so it can end or stop the probe's helper before it answers. The
 // rows after the table read the probe's own helper through a stand-in this process runs: sudo
@@ -394,12 +394,11 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "the helper's own /proc entry is not there, on a /proc with no hidepid",
 			readProc: plantedProc("rw,relatime", statFails(fs.ErrNotExist)), warns: append([]string{"file does not exist"}, readFailed...)},
 		// Each refusal the mount makes is the daemon's own mount, which no pane changes and which
-		// the probe reads before it runs the helper: it refuses whether the read of the helper's
-		// own entry would fail or succeed.
-		{name: "the /proc mount hides it outright, and the read of the helper's entry fails",
+		// run judges before any helper runs. Each row's read of the helper's own entry fails too,
+		// which alone would warn, so a probe that read it before the mount would warn here rather
+		// than refuse.
+		{name: "the /proc mount hides it outright",
 			readProc: plantedProc("rw,hidepid=2", statFails(syscall.ESRCH)), says: hidesOutright},
-		{name: "the /proc mount hides it outright, and the read of the helper's entry succeeds",
-			readProc: plantedProc("rw,hidepid=2", nil), says: hidesOutright},
 		// What the refusal tells the operator to do passes: the mount's `gid=` names the daemon's
 		// own gid, or one of its supplementary groups, and the kernel shows that group every
 		// process, the helper's among them.
@@ -409,14 +408,10 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			readProc: plantedProc("rw,gid=1007,hidepid=noaccess", nil)},
 		{name: "the /proc mount names no gid=, and the daemon is in group 0, the kernel's default",
 			readProc: plantedProc("rw,hidepid=invisible", nil), groups: []int{0}},
-		{name: "the /proc mount shows every process to a group the daemon is not in, and the read of the helper's entry fails",
+		{name: "the /proc mount shows every process to a group the daemon is not in",
 			readProc: plantedProc("rw,gid=1001,hidepid=invisible", statFails(syscall.ESRCH)), says: outsideItsGroup},
-		{name: "the /proc mount shows every process to a group the daemon is not in, and the read of the helper's entry succeeds",
-			readProc: plantedProc("rw,gid=1001,hidepid=invisible", nil), says: outsideItsGroup},
-		{name: "hidepid=ptraceable hides it from the daemon whatever its groups, and the read of the helper's entry fails",
+		{name: "hidepid=ptraceable hides it from the daemon whatever its groups",
 			readProc: plantedProc("rw,gid=1000,hidepid=ptraceable", statFails(syscall.ESRCH)), says: ptraceable, absent: []string{"a `gid=` naming"}},
-		{name: "hidepid=ptraceable hides it from the daemon whatever its groups, and the read of the helper's entry succeeds",
-			readProc: plantedProc("rw,gid=1000,hidepid=ptraceable", nil), says: ptraceable, absent: []string{"a `gid=` naming"}},
 		{name: "the configuration file holds the database URL", cfg: withDSN, readable: []string{withDSNPath},
 			says: []string{"the configuration file", withDSNPath, "chmod o-rwx,g-rwx"}},
 		{name: "the configuration file holds an App's private key", cfg: withAppKey, readable: []string{withAppKeyPath},
@@ -573,11 +568,10 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
-	// mounted stands in for this host's /proc, mounted with options, where the read of a helper's
-	// own /proc entry fails, and for the daemon's groups.
+	// mounted stands in for this host's /proc, mounted with options, and for the daemon's groups.
 	mounted := func(options string) func(*paneUserProbe) {
 		return func(p *paneUserProbe) {
-			p.readProc = plantedProc(options, statFails(syscall.ESRCH))
+			p.readProc = plantedProc(options, nil)
 			p.groups = func() []int { return theDaemonsGroups }
 		}
 	}
@@ -596,13 +590,15 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			refuses: []string{"could not run `legion worker-shim host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
 		{name: "a pane killed the helper before it answered", helper: "kill -KILL $$\n",
 			warns: []string{"the self-test of `legion worker-shim host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
-		// The mount is the daemon's own, which the probe reads before it runs the helper: one that
-		// hides the pane user's processes refuses the boot and the check, naming it, though a pane
-		// kills the helper before it answers.
+		// The mount is the daemon's own, which run judges before any helper runs: each of the
+		// three that hide the pane user's processes refuses the boot and the check, naming it,
+		// though a pane kills the helper before it answers.
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid=2 and no gid=", helper: "kill -KILL $$\n",
 			proc: mounted("rw,hidepid=2"), refuses: hidesOutright},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid outside the daemon's gid= group", helper: "kill -KILL $$\n",
 			proc: mounted("rw,gid=1001,hidepid=invisible"), refuses: outsideItsGroup},
+		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid=ptraceable", helper: "kill -KILL $$\n",
+			proc: mounted("rw,gid=1000,hidepid=ptraceable"), refuses: ptraceable},
 		{name: "a pane stopped the helper", helper: paneusertest.Stops(), bound: paneusertest.RowBound,
 			warns: []string{"the self-test helper had not finished when its bound of " + paneusertest.RowBound.String() + " passed", "each launch under that user runs the probe again"}},
 	} {
@@ -670,13 +666,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		})
 	}
 
-	// killedBeforeItAnswers is a helper of account's whose self-test a pane kills before it
-	// answers.
-	killedBeforeItAnswers := func(t *testing.T, account paneuser.Account) *probedHelper {
-		helper := &probedHelper{}
-		helper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
-		return helper
-	}
 	// launchAfterAKill is the gate each launch runs of a boot under a pane user with cfg
 	// (probedLaunchGate), where a pane killed the probe's self-test helper before it answered, so
 	// that each launch runs the probe again: the gate, the helper each run of the probe goes to,
@@ -685,7 +674,8 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	launchAfterAKill := func(t *testing.T, cfg config.Config) (func(context.Context) error, *probedHelper, paneuser.Account, paneuser.SelfTestAnswer) {
 		t.Helper()
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-		helper := killedBeforeItAnswers(t, account)
+		helper := &probedHelper{}
+		helper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
 		launch, answered := probedLaunchGate(t, cfg, account, helper)
 		return launch, helper, account, answered
 	}
@@ -758,12 +748,10 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 
 	// selfTestStops is a self-test helper that answers the clean answer with fault made in it,
-	// where fault is not nil, and then stops.
+	// and then stops.
 	selfTestStops := func(fault func(*paneuser.SelfTestAnswer)) func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 		return func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
-			if fault != nil {
-				fault(&clean)
-			}
+			fault(&clean)
 			h := &probedHelper{}
 			h.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 			return h
@@ -783,20 +771,11 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	// when a pane stops the helper after it wrote its line: how the helper ended then reads as
 	// unanswered, which takes back nothing the helper already answered. The rows are every fault
 	// either op answers: each wrong uid and a dropped name, of the self-test, and a readable key and
-	// an unreadable overlay, of the can-read. Beside them stand the /proc mounts that hide the pane
-	// user's processes, which are no answer of the helper's: the probe reads the daemon's own mount,
-	// which no pane changes, before it runs the helper, so each refuses the boot and the check
-	// whatever the helper then does, and though the read of a helper's own /proc entry fails
-	// (mounted). No launch follows such a boot. A launch runs the probe again only after a boot
-	// that went on, one whose self-test helper a pane killed before it answered (launchAfterAKill),
-	// and on a hiding mount that boot is refused too, naming the mount: that refusal is what a
-	// mount row's launch reads.
+	// an unreadable overlay, of the can-read.
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
-		// proc changes the probe of every boot of the row, where it stands in for this host's
-		// /proc; overlay is whether the row's deployment names the overlay can-read answers of.
-		proc    func(*paneUserProbe)
+		// overlay is whether the row's deployment names the overlay can-read answers of.
 		overlay bool
 		says    []string
 	}{
@@ -814,10 +793,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				a.Names = slices.DeleteFunc(slices.Clone(a.Names), func(name string) bool { return name == "HOME" })
 			}),
 			says: []string{"sudo dropped HOME", "`Defaults:<daemon user> env_delete -= \"HOME\"`"}},
-		{name: "a /proc mounted hidepid outside the daemon's gid= group, beside a self-test helper a pane stops after its answer",
-			setup: selfTestStops(nil), proc: mounted("rw,gid=1001,hidepid=invisible"), says: outsideItsGroup},
-		{name: "a /proc mounted hidepid=ptraceable, beside a self-test helper a pane stops after its answer",
-			setup: selfTestStops(nil), proc: mounted("rw,gid=1000,hidepid=ptraceable"), says: ptraceable},
 		{name: "can-read answers a readable key and then a pane stops the helper",
 			setup: canReadStops(paneuser.CanReadAnswer{Path: ownEnviron, Readable: true}),
 			says:  []string{"this daemon's own environment", ownEnviron, "chmod o-rwx,g-rwx"}},
@@ -839,7 +814,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				}
 				var unanswered *unansweredProbe
 				if errors.As(err, &unanswered) {
-					t.Errorf("%s = %q, want the refusal and not an unanswered probe", what, err)
+					t.Errorf("%s = %q, want the answered fault and not an unanswered probe", what, err)
 				}
 			}
 			// deployment is a configuration of the row's own, with the probe's bound short and
@@ -852,35 +827,26 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				}
 				return cfg, paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 			}
-			// boot is what the boot of the row's deployment cfg under account answers, whose probe
-			// runs through helper on the row's /proc.
-			boot := func(cfg config.Config, account paneuser.Account, helper *probedHelper) error {
-				cfg, panes := probedStandInPaneUser(cfg, account, helper, tc.proc)
-				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-				o.paneUser = panes
-				_, err := prepare(cfg, quietLogger(), o)
-				return err
-			}
 			t.Run("boot", func(t *testing.T) {
 				t.Parallel()
 				cfg, account := deployment(t)
-				checkRefusal(t, "the boot", boot(cfg, account, tc.setup(t, account, cleanFor(cfg, account))))
+				helper := tc.setup(t, account, cleanFor(cfg, account))
+				cfg, panes := probedStandInPaneUser(cfg, account, helper)
+				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+				o.paneUser = panes
+				_, err := prepare(cfg, quietLogger(), o)
+				checkRefusal(t, "the boot", err)
 			})
 			t.Run("config check", func(t *testing.T) {
 				t.Parallel()
 				cfg, account := deployment(t)
 				helper := tc.setup(t, account, cleanFor(cfg, account))
-				cfg, panes := probedStandInPaneUser(cfg, account, helper, tc.proc)
+				cfg, panes := probedStandInPaneUser(cfg, account, helper)
 				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
 				checkRefusal(t, "legion config check", err)
 			})
 			t.Run("launch", func(t *testing.T) {
 				t.Parallel()
-				if tc.proc != nil {
-					cfg, account := deployment(t)
-					checkRefusal(t, "the boot each launch would follow", boot(cfg, account, killedBeforeItAnswers(t, account)))
-					return
-				}
 				cfg, _ := deployment(t)
 				launch, bootHelper, account, answered := launchAfterAKill(t, cfg)
 				faulty := tc.setup(t, account, answered)
