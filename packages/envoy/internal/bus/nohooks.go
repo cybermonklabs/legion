@@ -12,8 +12,8 @@ func awaitFirstConnectGate() {}
 // sockets and its close. The testhooks build's twin calls AfterSeverResetForTest's hook.
 func afterSeverReset() {}
 
-// clientSeams is empty: the production build runs neither afterInstall nor watchWentOn. The
-// testhooks build's twin holds those two hooks.
+// clientSeams is empty: the production build runs none of afterInstall, watchWentOn,
+// afterPublishTransport and beforeSubjectsKept. The testhooks build's twin holds those four hooks.
 type clientSeams struct{}
 
 // afterInstallForTest does nothing: the production build runs no hook after an install. The
@@ -23,3 +23,13 @@ func (*Client) afterInstallForTest(*nats.Conn) {}
 // watchWentOnForTest does nothing: the production build runs no hook on a watch that goes on. The
 // testhooks build's twin runs the client's watchWentOn hook, which only a test sets.
 func (*Client) watchWentOnForTest() {}
+
+// afterPublishTransportForTest does nothing: the production build tells no hook of a publish's
+// transport. The testhooks build's twin runs the client's afterPublishTransport hook, which only a
+// test sets (WithAfterPublishTransport).
+func (*Client) afterPublishTransportForTest(string, bool) {}
+
+// beforeSubjectsKeptForTest does nothing: the production build runs no hook before it keeps a read
+// of the deployed stream's subjects. The testhooks build's twin runs the client's
+// beforeSubjectsKept hook, which only a test sets.
+func (*Client) beforeSubjectsKeptForTest() {}
