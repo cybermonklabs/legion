@@ -130,24 +130,33 @@ type azureSignIn struct {
 // the embedder's resolution, the answerer's and the refusal of the group with neither place on
 // Azure must all read the same rows in the same order, and a second table could drift from the
 // first.
-func readAzureSignIn(env settingValues) azureSignIn {
+func readAzureSignIn(env settingValues) (azureSignIn, error) {
 	var signIn azureSignIn
 	for _, row := range []struct {
 		name  string
 		value *string
+		path  bool
 	}{
-		{"DISPATCH_AZURE_TENANT_ID", &signIn.TenantID},
-		{"DISPATCH_AZURE_CLIENT_ID", &signIn.ClientID},
-		{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE", &signIn.TokenFile},
+		{"DISPATCH_AZURE_TENANT_ID", &signIn.TenantID, false},
+		{"DISPATCH_AZURE_CLIENT_ID", &signIn.ClientID, false},
+		{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE", &signIn.TokenFile, true},
 	} {
-		*row.value = strings.TrimSpace(env.get(row.name))
+		if row.path {
+			value, _, err := filePathSetting(env, row.name)
+			if err != nil {
+				return azureSignIn{}, err
+			}
+			*row.value = value
+		} else {
+			*row.value = strings.TrimSpace(env.get(row.name))
+		}
 		if *row.value != "" {
 			signIn.set = append(signIn.set, row.name)
 		} else {
 			signIn.missing = append(signIn.missing, row.name)
 		}
 	}
-	return signIn
+	return signIn, nil
 }
 
 // refusePartial is the one refusal of a sign-in set in part, which the embedder and the answerer
@@ -182,11 +191,14 @@ func resolveAzureEmbedder(env settingValues) (embedderConfig, error) {
 		return embedderConfig{}, fmt.Errorf("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
 	}
 
-	cfg.AzureKey, err = fileSetting(env, "DISPATCH_AZURE_EMBED_KEY")
+	cfg.AzureKey, _, _, err = fileSetting(env, "DISPATCH_AZURE_EMBED_KEY")
 	if err != nil {
 		return embedderConfig{}, err
 	}
-	signIn := readAzureSignIn(env)
+	signIn, err := readAzureSignIn(env)
+	if err != nil {
+		return embedderConfig{}, err
+	}
 	cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureTokenFile = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {
 	case cfg.AzureKey != "" && len(signIn.set) > 0:

@@ -149,16 +149,29 @@ func withLastRefusal(err, refusal error) error {
 // the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
 	option, err := credential(environment)
+	file, fileSet := environment(ServiceTokenFileEnvVar)
+	audience, audienceSet := environment(ServiceGoogleAudienceEnvVar)
+	return credentialName(option, err, file, fileSet, audience, audienceSet)
+}
+
+// Name names the NATS user a handed Credential connects as, under the same format as
+// CredentialName, without reading the process environment.
+func (c Credential) Name() string {
+	option, err := credentialFromHanded(c)
+	return credentialName(option, err, c.ServiceTokenFile, c.ServiceTokenFileSet, c.ServiceGoogleAudience, c.ServiceGoogleAudienceSet)
+}
+
+func credentialName(option nats.Option, err error, serviceFile string, serviceFileSet bool, audience string, audienceSet bool) string {
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"
 	case option == nil:
 		return "no credential"
 	}
-	if file, set := environment(ServiceTokenFileEnvVar); set {
-		return "the service token " + ServiceTokenFileEnvVar + " names (" + file + ")"
+	if serviceFileSet {
+		return "the service token " + ServiceTokenFileEnvVar + " names (" + strings.TrimSpace(serviceFile) + ")"
 	}
-	if audience, set := environment(ServiceGoogleAudienceEnvVar); set {
+	if audienceSet {
 		return "the Google identity token for the audience " + strings.TrimSpace(audience)
 	}
 	var options nats.Options

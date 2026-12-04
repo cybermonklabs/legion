@@ -55,7 +55,9 @@ Each item below names a variable, then its purpose.
 - `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`
 
   The NATS nkey user Dispatch connects as: a file holding the seed (trimmed; wins), or the seed.
-  A set but unusable value refuses startup naming the variable and path; neither set connects without a credential.
+  Dispatch reads them once at start and hands the seed to the publisher, the agent conversation relay, each intake and `redeliver-webhooks`, so a seed file rewritten or consumed after start (a named pipe written once) changes nothing for the running process.
+  A set but unusable value refuses startup naming the variable and never the path (`NATS_NKEY_SEED_FILE names a file that cannot be read (<reason>), and NATS_NKEY_SEED is not read in its place`); neither set connects without a credential.
+  Every file setting follows one rule: any of `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE`, `ENVOY_ACCOUNT_TOKEN_FILE`, `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `DISPATCH_AZURE_EMBED_KEY_FILE`, `DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` and `DISPATCH_CHAT_TOKEN_FILE` that is set to nothing but whitespace refuses startup (`<NAME> is set but empty`), whether or not the mode in use reads it, so leave a setting out of the environment to leave it unset.
   A NATS that does not answer at boot, or refuses the credential, refuses nothing:
   the server starts and serves, each of its NATS clients connects in the background and retries forever, and a refused credential is logged at ERROR at most once a minute (Running more than one process, below).
 

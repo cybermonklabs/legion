@@ -466,11 +466,16 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// natsConnect connects to url with the environment values holds, read through the settings table
-// alone (bus.WithEnvironment), and closes the client when the connect succeeds: a case reads only
-// its error.
+// natsConnect connects to url through Dispatch's own boot resolution and handed credential
+// (resolveBootConfig + bus.WithCredential) with the environment values holds, and closes the
+// client when the connect succeeds: a case reads only its error.
 func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	env := bootEnvironment(values)
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		return err
+	}
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential))
 	if err == nil {
 		client.Close()
 	}
@@ -1031,8 +1036,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("NATS_NKEY_SEED: err = %v, want the seed refused", err)
 			}
 			file := writeFile(t, "seed", "  not a seed either\n")
-			if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE ("+file+")") {
-				t.Errorf("both set: err = %v, want the file to win", err)
+			if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE does not hold a valid nkey seed") || strings.Contains(err.Error(), file) {
+				t.Errorf("both set: err = %v, want the file to win naming the variable alone and not the path", err)
 			}
 			if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": ""}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE is set but empty") {
 				t.Errorf("NATS_NKEY_SEED_FILE set but empty: err = %v, want it refused", err)
@@ -1679,7 +1684,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": file})); boot.Embedder.AzureKey != "file-key" {
 				t.Errorf("both: AzureKey = %q, want the file's", boot.Embedder.AzureKey)
 			}
-			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": "", "DISPATCH_AZURE_EMBED_KEY_FILE": file})); boot.Embedder.AzureKey != "file-key" {
+			if boot := resolveWith(t, azureEmbedWithoutKey(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": file})); boot.Embedder.AzureKey != "file-key" {
 				t.Errorf("file alone: AzureKey = %q, want the file's", boot.Embedder.AzureKey)
 			}
 			// An unreadable or blank file refuses, naming both variables and why, never the path,
@@ -1704,7 +1709,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_AZURE_TENANT_ID": func(t *testing.T) {
-			if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))); boot.Embedder.AzureTenantID != "tenant" {
+			if boot := resolveWith(t, azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "})); boot.Embedder.AzureTenantID != "tenant" {
 				t.Errorf("AzureTenantID = %q", boot.Embedder.AzureTenantID)
 			}
 			// The sign-in is shared: a Bedrock embedder beside an Azure answerer resolves, and the
@@ -1714,33 +1719,33 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("bedrock embedder beside an azure answerer: Embedder.Place = %q, Embedder.AzureTenantID = %q, Answerer.TenantID = %q",
 					boot.Embedder.Place, boot.Embedder.AzureTenantID, boot.Answerer.TenantID)
 			}
-			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": ""})), "DISPATCH_AZURE_TENANT_ID missing")
+			refusedWith(t, azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")
 			refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": ""}), "DISPATCH_AZURE_TENANT_ID missing")
 			refusedWith(t, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant"}, "DISPATCH_AZURE_TENANT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure")
-			if embedder := azureEmbedderFor(t, azureKeyless); embedder.Identity() != "azure:embed.example/embed-v-4-0" {
-				t.Errorf("keyless: Identity() = %q", embedder.Identity())
+			if embedder, err := newEmbedder(context.Background(), resolveWith(t, azureKeylessEnvironment(nil)).Embedder); err != nil || embedder.Identity() != "azure:embed.example/embed-v-4-0" {
+				t.Errorf("keyless: newEmbedder = %v, %v", embedder, err)
 			}
 		},
 		"DISPATCH_AZURE_CLIENT_ID": func(t *testing.T) {
-			if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "}))); boot.Embedder.AzureClientID != "client" {
+			if boot := resolveWith(t, azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "})); boot.Embedder.AzureClientID != "client" {
 				t.Errorf("AzureClientID = %q", boot.Embedder.AzureClientID)
 			}
 			if boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": " client "})); boot.Answerer.ClientID != "client" {
 				t.Errorf("the answerer's ClientID = %q", boot.Answerer.ClientID)
 			}
-			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""})), "DISPATCH_AZURE_CLIENT_ID missing")
+			refusedWith(t, azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": ""}), "DISPATCH_AZURE_CLIENT_ID missing")
 			refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": func(t *testing.T) {
 			// A path, read at each exchange, not at boot: a file that is not there yet boots.
 			missing := filepath.Join(t.TempDir(), "token")
-			if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "}))); boot.Embedder.AzureTokenFile != missing {
+			if boot := resolveWith(t, azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "})); boot.Embedder.AzureTokenFile != missing {
 				t.Errorf("AzureTokenFile = %q, want %q", boot.Embedder.AzureTokenFile, missing)
 			}
 			if boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "})); boot.Answerer.FederatedToken != missing {
 				t.Errorf("the answerer's FederatedToken = %q, want %q", boot.Answerer.FederatedToken, missing)
 			}
-			refusedWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing")
+			refusedWith(t, mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing")
 			refusedWith(t, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": missing}, "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_ANSWERER": func(t *testing.T) {
@@ -1813,7 +1818,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": " " + missing + " "})); boot.Answerer.TokenFile != missing {
 				t.Errorf("TokenFile = %q, want %q", boot.Answerer.TokenFile, missing)
 			}
-			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": ""}), "DISPATCH_CHAT_TOKEN_FILE is required")
+			refusedWith(t, mapWithout(endpointChatEnvironment(nil), "DISPATCH_CHAT_TOKEN_FILE"), "DISPATCH_CHAT_TOKEN_FILE is required")
 			refusedWith(t, map[string]string{"DISPATCH_CHAT_TOKEN_FILE": missing}, "DISPATCH_CHAT_TOKEN_FILE set, but DISPATCH_ANSWERER is unset")
 		},
 		"DISPATCH_CHAT_MODEL": func(t *testing.T) {

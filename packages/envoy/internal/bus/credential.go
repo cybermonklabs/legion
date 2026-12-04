@@ -20,11 +20,83 @@ import (
 // is minted for. NkeySeedEnvVar and the two service variables are exported for what writes a
 // process's environment.
 const (
-	nkeySeedFileVariable        = "NATS_NKEY_SEED_FILE"
+	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
+	nkeySeedFileVariable        = NkeySeedFileEnvVar
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
 	ServiceTokenFileEnvVar      = "NATS_SERVICE_TOKEN_FILE"
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
+
+// Credential is what a caller read from its NATS credential settings and hands to the bus through
+// WithCredential, so the bus reads none of the four credential environment variables
+// (NATS_NKEY_SEED_FILE, NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE, NATS_SERVICE_GOOGLE_AUDIENCE)
+// itself. The zero value names no credential.
+type Credential struct {
+	// Seed is the nkey seed the caller read, SeedVariable is the variable it came from
+	// (NkeySeedFileEnvVar or NkeySeedEnvVar), and SeedSet reports whether a seed variable was set.
+	Seed         string
+	SeedVariable string
+	SeedSet      bool
+
+	// ServiceTokenFile is the path from NATS_SERVICE_TOKEN_FILE, and ServiceTokenFileSet reports
+	// whether that variable was set.
+	ServiceTokenFile    string
+	ServiceTokenFileSet bool
+
+	// ServiceGoogleAudience is the value from NATS_SERVICE_GOOGLE_AUDIENCE, and
+	// ServiceGoogleAudienceSet reports whether that variable was set.
+	ServiceGoogleAudience    string
+	ServiceGoogleAudienceSet bool
+}
+
+// credentialFromHanded turns a caller-supplied Credential into the nats.Option every connection of
+// a client or Dial applies; nil is no credential. It keeps every rule credential applies to the
+// environment, naming a seed's variable alone (never a file path) when the seed is unusable.
+func credentialFromHanded(c Credential) (nats.Option, error) {
+	var services []string
+	if c.ServiceTokenFileSet {
+		services = append(services, ServiceTokenFileEnvVar)
+	}
+	if c.ServiceGoogleAudienceSet {
+		services = append(services, ServiceGoogleAudienceEnvVar)
+	}
+	seedVar := c.SeedVariable
+	if seedVar == "" {
+		seedVar = NkeySeedEnvVar
+	}
+	switch {
+	case len(services) == 2:
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
+	case len(services) == 1 && c.SeedSet:
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seedVar)
+	}
+	if c.ServiceTokenFileSet {
+		file := strings.TrimSpace(c.ServiceTokenFile)
+		if file == "" {
+			return nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
+		}
+		reader := natscred.ServiceFile(file, ServiceTokenFileEnvVar)
+		if _, err := reader.Read(); err != nil {
+			return nil, err
+		}
+		return keptService(reader), nil
+	}
+	if c.ServiceGoogleAudienceSet {
+		audience := strings.TrimSpace(c.ServiceGoogleAudience)
+		if audience == "" {
+			return nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
+		}
+		return keptService(natscred.ServiceGoogle(audience, ServiceGoogleAudienceEnvVar)), nil
+	}
+	if c.SeedSet {
+		seed := strings.TrimSpace(c.Seed)
+		if seed == "" {
+			return nil, fmt.Errorf("%s is set but empty", seedVar)
+		}
+		return nkeyOption(seed, seedVar)
+	}
+	return nil, nil
+}
 
 // credential is the NATS credential this process connects as, from its environment, as the option
 // every connection of a bus client applies; nil is no credential. A service token
@@ -133,6 +205,12 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	} else {
 		return nil, nil
 	}
+	return nkeyOption(seed, source)
+}
+
+// nkeyOption parses seed as a user nkey seed and returns its nats.Option, naming source and never
+// the seed when it is invalid or not a user's.
+func nkeyOption(seed, source string) (nats.Option, error) {
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		return nil, fmt.Errorf("%s does not hold a valid nkey seed: %w", source, err)

@@ -15,7 +15,8 @@ services:
     # settings: a Dispatch with none would refuse every message and mention for a role: route. It is
     # a check of the container's own environment rather than a compose interpolation, so every
     # Docker Compose version reads the file alike and only the container's start is refused, not
-    # `pull`, `ps`, `logs` or `down`.
+    # `pull`, `ps`, `logs` or `down`. In audience mode Compose passes ENVOY_ACCOUNT_TOKEN_FILE="",
+    # so the entrypoint unsets it when empty before exec so envoy-dispatch sees no blank file setting.
     entrypoint:
       - /bin/sh
       - -c
@@ -23,6 +24,9 @@ services:
         if [ -z "$${ENVOY_ACCOUNT_GOOGLE_AUDIENCE}$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
           echo "dispatch: role routes need Dispatch's identity at the Envoy listener; set ENVOY_ACCOUNT_GOOGLE_AUDIENCE (on Google Cloud) or ENVOY_ACCOUNT_TOKEN_FILE (a token file's host path) in compose/.env, see deploy/README.md, \"Dispatch's identity at the Envoy listener\"" >&2
           exit 78
+        fi
+        if [ -z "$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
+          unset ENVOY_ACCOUNT_TOKEN_FILE
         fi
         exec /usr/local/bin/envoy-dispatch "$$@"
       - envoy-dispatch

@@ -26,11 +26,12 @@ import (
 // only the DialOptions among them.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
-// environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
-// are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
+// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock and
+// WithReconnectWait. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -51,6 +52,8 @@ type connectOpts struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
+	handedCredential            bool
+	credential                  Credential
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	beforeRequestFlush          func()
@@ -118,6 +121,16 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		return credential
 	}
 	return allOf(settings...)
+}
+
+// resolveCredential resolves the connection's NATS credential: from the caller's handed
+// Credential when WithCredential was given (reading none of the credential environment variables),
+// or from environment otherwise.
+func (o connectOpts) resolveCredential(environment func(string) (string, bool)) (nats.Option, error) {
+	if o.handedCredential {
+		return credentialFromHanded(o.credential)
+	}
+	return credential(environment)
 }
 
 // parseConnectOptions applies options over the defaults every connect starts from.
@@ -247,12 +260,22 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 }
 
 // WithEnvironment names where a connect reads ENVOY_ALLOW_REMOTE_NATS (AllowRemoteEnvVar),
-// ENVOY_NATS_SOCKS5_PROXY (SOCKS5ProxyEnvVar), NATS_NKEY_SEED_FILE and NATS_NKEY_SEED, in place of
-// the process environment (os.LookupEnv): envoy-dispatch hands it the lookup over its settings
-// table, which lists all four. Dial takes the same lookup as its environment parameter, and not
-// this option.
+// ENVOY_NATS_SOCKS5_PROXY (SOCKS5ProxyEnvVar), and, unless WithCredential is also given, the
+// NATS credential variables, in place of the process environment (os.LookupEnv): envoy-dispatch
+// hands it the lookup over its settings table. Dial takes the same lookup as its environment
+// parameter, and not this option.
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
+}
+
+// WithCredential hands the bus the NATS credential the caller already read from its settings,
+// so Connect, ConnectOwningStream and Dial read none of NATS_NKEY_SEED_FILE, NATS_NKEY_SEED,
+// NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE from the environment.
+func WithCredential(c Credential) DialOption {
+	return func(o *connectOpts) {
+		o.handedCredential = true
+		o.credential = c
+	}
 }
 
 // WithName names the client, in place of "envoy": the name, with this binary's build after it or
@@ -880,7 +903,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err := refuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(environment)
+	cred, err := opts.resolveCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -888,7 +911,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	settings := opts.connectionSettings(credential)
+	settings := opts.connectionSettings(cred)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
@@ -968,7 +991,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	cred, err := opts.resolveCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -976,7 +999,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	settings := opts.connectionSettings(credential)
+	settings := opts.connectionSettings(cred)
 	if opts.background {
 		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
 		return client, err

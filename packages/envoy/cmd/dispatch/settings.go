@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -46,6 +47,19 @@ type setting struct {
 // its children's, the GitHub App, cookies, service-account tokens, the secrets broker and the
 // Legion status scope it grants, meaning search's model service, the model the server generates
 // text with, the dashboard, the end of /api/v1, and local and test runs.
+//
+// One blank rule holds for every file setting — every File: true row (both its _FILE pointer and
+// its bare variable: NATS_NKEY_SEED and DISPATCH_AZURE_EMBED_KEY) and every *_FILE path row
+// (NATS_SERVICE_TOKEN_FILE, ENVOY_ACCOUNT_TOKEN_FILE, DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE,
+// DISPATCH_AZURE_FEDERATED_TOKEN_FILE, DISPATCH_CHAT_TOKEN_FILE): any of them set in the
+// environment to nothing but whitespace stops startup with "<NAME> is set but empty", checked
+// once at start (resolveBootConfig and redeliverWebhooks) before any mode branch and without
+// opening any file. A deployment that writes NAME="" meant to supply a credential or path and
+// broke it, rather than turning the setting off; silently treating blank as unset would hide a
+// broken secret template or fall back to an unintended mode or bare value. The five *_FILE path
+// rows still read their file on each use so rotated tokens need no restart; the two File: true
+// rows read their file once when their mode is active, ahead of the bare variable, refusing an
+// unreadable or empty file naming both variables and fileerr.Class, never the path or content.
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `stored-order`, `delivery-audit` and `project-owner` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
@@ -313,6 +327,28 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+// refuseBlankFileSettings enforces the one blank rule across every File: true row (both its _FILE
+// pointer and its bare variable) and every *_FILE path row in settings: any of them set in env to
+// nothing but whitespace stops startup with "<NAME> is set but empty". It opens no file, so a
+// mode that does not read a file setting never fails on a missing path.
+func refuseBlankFileSettings(env settingValues) error {
+	for _, row := range settings {
+		switch {
+		case row.File:
+			for _, name := range []string{row.fileVariable(), row.Name} {
+				if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+					return fmt.Errorf("%s is set but empty", name)
+				}
+			}
+		case strings.HasSuffix(row.Name, "_FILE"):
+			if value, set := env.lookup(row.Name); set && strings.TrimSpace(value) == "" {
+				return fmt.Errorf("%s is set but empty", row.Name)
+			}
+		}
+	}
+	return nil
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
@@ -369,24 +405,81 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-// fileSetting resolves a File row's value: the trimmed contents of the file name+"_FILE" names,
-// ahead of name's own trimmed value. A set but unreadable or blank file is an error naming both
-// variables and why (fileerr.Class), never the path, which can be a credential pasted where it
-// goes, and never a silent fallback to the bare variable.
-func fileSetting(env settingValues, name string) (string, error) {
+// fileSetting resolves a File: true row's value: the trimmed contents of the file name+"_FILE"
+// names, ahead of name's own trimmed value. It returns the resolved value, the variable it came
+// from (name+"_FILE" or name), whether either was set, and any error. A set-but-blank variable
+// stops with "<VAR> is set but empty"; a set pointer naming an unreadable or blank file stops
+// naming both variables and why (fileerr.Class), never the path, which can be a credential pasted
+// where it goes, and never falling back to the bare variable.
+func fileSetting(env settingValues, name string) (value, variable string, set bool, err error) {
 	fileVariable := name + "_FILE"
-	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
+	if raw, ok := env.lookup(fileVariable); ok {
+		path := strings.TrimSpace(raw)
+		if path == "" {
+			return "", "", false, fmt.Errorf("%s is set but empty", fileVariable)
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			return "", "", false, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
 		}
-		value := strings.TrimSpace(string(data))
-		if value == "" {
-			return "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+		trimmed := strings.TrimSpace(string(data))
+		if trimmed == "" {
+			return "", "", false, fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
 		}
-		return value, nil
+		return trimmed, fileVariable, true, nil
 	}
-	return strings.TrimSpace(env.get(name)), nil
+	if raw, ok := env.lookup(name); ok {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return "", "", false, fmt.Errorf("%s is set but empty", name)
+		}
+		return trimmed, name, true, nil
+	}
+	return "", "", false, nil
+}
+
+// filePathSetting reads one of the *_FILE path settings whose file is read on each use (for
+// token rotation): unset answers ("", false, nil); set to nothing but whitespace stops with
+// "<name> is set but empty"; otherwise it answers the trimmed path and true.
+func filePathSetting(env settingValues, name string) (string, bool, error) {
+	raw, set := env.lookup(name)
+	if !set {
+		return "", false, nil
+	}
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		return "", false, fmt.Errorf("%s is set but empty", name)
+	}
+	return path, true, nil
+}
+
+// resolveNATSCredential reads Dispatch's NATS credential settings once through the settings table
+// and returns the value handed to internal/bus via bus.WithCredential. When a service credential
+// variable is set beside a seed variable, the seed variable's name is recorded without opening a
+// seed file so internal/bus refuses naming both variables.
+func resolveNATSCredential(env settingValues) (bus.Credential, error) {
+	var cred bus.Credential
+	var err error
+	cred.ServiceTokenFile, cred.ServiceTokenFileSet, err = filePathSetting(env, bus.ServiceTokenFileEnvVar)
+	if err != nil {
+		return bus.Credential{}, err
+	}
+	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(bus.ServiceGoogleAudienceEnvVar)
+	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
+		if _, set := env.lookup(bus.NkeySeedFileEnvVar); set {
+			cred.SeedSet = true
+			cred.SeedVariable = bus.NkeySeedFileEnvVar
+		} else if _, set := env.lookup(bus.NkeySeedEnvVar); set {
+			cred.SeedSet = true
+			cred.SeedVariable = bus.NkeySeedEnvVar
+		}
+		return cred, nil
+	}
+	cred.Seed, cred.SeedVariable, cred.SeedSet, err = fileSetting(env, bus.NkeySeedEnvVar)
+	if err != nil {
+		return bus.Credential{}, err
+	}
+	return cred, nil
 }
 
 // settingEntry is a row as `envoy-dispatch settings` prints it. Default and File are null when the

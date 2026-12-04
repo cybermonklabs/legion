@@ -192,6 +192,10 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
+	// NATSCredential is what Dispatch read once at start from its NATS credential settings
+	// (resolveNATSCredential), handed to internal/bus through bus.WithCredential on the publisher,
+	// agent relay and intakes so the bus reads none of the four credential env vars itself.
+	NATSCredential bus.Credential
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
 	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
 	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
@@ -549,7 +553,7 @@ func main() {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, dispatchRelayOptions(boot)...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
@@ -1602,8 +1606,7 @@ func main() {
 		// takes that deadline, since the publisher and the agent stream relay publish payloads a
 		// slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, dispatchIntakeOptions(boot, env, name)...)
 		}
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
 		if err != nil {
@@ -1982,11 +1985,30 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithEnvironment(env.lookup),
+		bus.WithCredential(boot.NATSCredential),
 		bus.WithName("dispatch"),
 		bus.WithReplicas(boot.NATSReplicas),
 		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
 		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
 	}
+}
+
+// dispatchRelayOptions are the options the agent conversation relay's bus.Dial connects with:
+// serverBus's background/cut-detection options plus the NATS credential resolved once at start.
+func dispatchRelayOptions(boot bootConfig) []bus.DialOption {
+	return append(serverBus(), bus.WithCredential(boot.NATSCredential))
+}
+
+// dispatchIntakeOptions are the options each delivery and Legion state intake connects with:
+// the settings table's lookup (for remote-reach and SOCKS5), the NATS credential resolved once
+// at start, its name, the intake write deadline, and serverBus's options.
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) []bus.ConnectOption {
+	return serverClient(
+		bus.WithEnvironment(env.lookup),
+		bus.WithCredential(boot.NATSCredential),
+		bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline),
+	)
 }
 
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
@@ -2064,27 +2086,33 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
+	if err := refuseBlankFileSettings(env); err != nil {
+		return bootConfig{}, err
+	}
 	boot := bootConfig{
-		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
-		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
-		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
-		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
-		SpecRoots:             specRootsSetting(env),
-		GitHubAPIBase:         strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
-		SignInIssuer:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
-		SignInClientID:        strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
-		SignInClientSecret:    strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
-		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
-		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
-		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
-		WebDist:               env.get("DISPATCH_WEB_DIST"),
-		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
-		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
-		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
-		EnvoyToken:            env.get("ENVOY_TOKEN"),
-		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
-		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		DatabaseURL:          strings.TrimSpace(env.get("DATABASE_URL")),
+		ProjectOwnerFallback: strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
+		NewIssueLabel:        strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
+		NewIssueSession:      strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
+		SpecRoots:            specRootsSetting(env),
+		GitHubAPIBase:        strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
+		SignInIssuer:         strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
+		SignInClientID:       strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
+		SignInClientSecret:   strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
+		SignInGroup:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
+		SignInDomain:         strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
+		NATSDisabled:         env.get("DISPATCH_NATS_DISABLED") == "1",
+		TestHooksEnabled:     env.get("DISPATCH_TEST_HOOKS") == "1",
+		WebDist:              env.get("DISPATCH_WEB_DIST"),
+		FileStoreBucket:      strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
+		DevSignInSharedKey:   env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
+		InsecureCookie:       env.get("DISPATCH_INSECURE_COOKIE") != "",
+		EnvoyToken:           env.get("ENVOY_TOKEN"),
+		EnvoyGoogleAudience:  strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+	}
+	var err error
+	if boot.EnvoyAccountTokenFile, _, err = filePathSetting(env, "ENVOY_ACCOUNT_TOKEN_FILE"); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
@@ -2135,6 +2163,11 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
 		return bootConfig{}, err
+	}
+	if !boot.NATSDisabled {
+		if boot.NATSCredential, err = resolveNATSCredential(env); err != nil {
+			return bootConfig{}, err
+		}
 	}
 	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
 		return bootConfig{}, err
@@ -2330,7 +2363,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			return bootConfig{}, err
 		}
 		boot.AgentSecretsURL = agentSecretsURL
-		boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
+		if boot.AgentSecretsTokenFile, _, err = filePathSetting(env, dispatchcipher.TokenFileSetting); err != nil {
+			return bootConfig{}, err
+		}
 		if boot.AgentSecretsTokenFile == "" {
 			return bootConfig{}, errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
 		}

@@ -67,8 +67,12 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 			return answererConfig{}, fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen)
 		}
 		if embedderPlace != embed.PlaceAzure {
-			if set := readAzureSignIn(env).set; len(set) > 0 {
-				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure", strings.Join(set, ", "))
+			signIn, err := readAzureSignIn(env)
+			if err != nil {
+				return answererConfig{}, err
+			}
+			if len(signIn.set) > 0 {
+				return answererConfig{}, fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure", strings.Join(signIn.set, ", "))
 			}
 		}
 	}
@@ -127,7 +131,10 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	if err != nil || cfg.TokensPerMinute <= 0 {
 		return answererConfig{}, fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
 	}
-	signIn := readAzureSignIn(env)
+	signIn, err := readAzureSignIn(env)
+	if err != nil {
+		return answererConfig{}, err
+	}
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {
 	case len(signIn.set) == 0:
@@ -147,7 +154,11 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 		return answererConfig{}, err
 	}
 	cfg.Endpoint = endpoint
-	cfg.TokenFile = strings.TrimSpace(env.get("DISPATCH_CHAT_TOKEN_FILE"))
+	tokenFile, _, err := filePathSetting(env, "DISPATCH_CHAT_TOKEN_FILE")
+	if err != nil {
+		return answererConfig{}, err
+	}
+	cfg.TokenFile = tokenFile
 	if cfg.TokenFile == "" {
 		return answererConfig{}, errors.New("DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint: the file holding the bearer token every call presents")
 	}

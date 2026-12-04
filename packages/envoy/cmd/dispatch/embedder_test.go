@@ -17,8 +17,8 @@ import (
 const testAzureKey = "azure-key-value"
 
 // azureEmbedEnvironment is a boot environment (signInEnvironment's) whose meaning search embeds
-// through Azure with the key form of credential, with overrides applied; an override of "" leaves
-// the variable empty, which is unset.
+// through Azure with the key form of credential, with overrides applied. To unset a file setting,
+// drop the key (mapWithout) rather than setting "".
 func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
@@ -40,8 +40,11 @@ var azureFederated = map[string]string{
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "/var/run/secrets/azure-federation/token",
 }
 
-// azureKeyless is the keyless form of Azure credential, in place of azureEmbedEnvironment's key.
-var azureKeyless = withOverrides(azureFederated, map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""})
+// azureKeylessEnvironment is a boot environment whose meaning search embeds through Azure with
+// the keyless federated sign-in and no DISPATCH_AZURE_EMBED_KEY set.
+func azureKeylessEnvironment(overrides map[string]string) map[string]string {
+	return withOverrides(withOverrides(mapWithout(azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_KEY"), azureFederated), overrides)
+}
 
 // withOverrides is base with overrides applied over it, base itself unchanged.
 func withOverrides(base, overrides map[string]string) map[string]string {
@@ -123,17 +126,17 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a negative quota", quota("-300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="-300000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
-		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
+		{"both credential forms", azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey}),
 			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set"}},
 		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
 			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_CLIENT_ID set"}},
-		{"neither credential form", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
+		{"neither credential form", azureEmbedWithoutKey(nil),
 			[]string{"DISPATCH_EMBEDDER=azure needs a credential: the key (DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY), or the keyless sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE)"}},
-		{"a tenant alone", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
+		{"a tenant alone", mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"the keyless Azure sign-in needs DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE: DISPATCH_AZURE_TENANT_ID set, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
-		{"the keyless sign-in without its token file", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
+		{"the keyless sign-in without its token file", mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID set, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
-		{"an unreadable key file", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": "", "DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
+		{"an unreadable key file", azureEmbedWithoutKey(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that cannot be read (it does not exist), and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
 		{"a blank key file beside a bare key", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": blank}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that is empty, and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
@@ -155,7 +158,11 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	// embedder beside an Azure answerer reads all three. The three are the reader's own rows,
 	// in table order, which an empty environment leaves wholly missing, so no list here can
 	// drift from the one the resolvers walk.
-	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
+	emptySignIn, err := readAzureSignIn(envGetter(nil))
+	if err != nil {
+		t.Fatalf("readAzureSignIn(empty): %v", err)
+	}
+	for _, variable := range emptySignIn.missing {
 		cases = append(cases,
 			refusal{variable + " with neither place azure", signInEnvironment(map[string]string{variable: "x"}),
 				[]string{variable + " set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure: the shared Azure sign-in is read by whichever of them is azure"}},
@@ -229,7 +236,7 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	for credential, env := range map[string]map[string]string{
 		"key":     azureEmbedEnvironment(nil),
-		"keyless": azureEmbedEnvironment(azureKeyless),
+		"keyless": azureKeylessEnvironment(nil),
 	} {
 		t.Run(credential, func(t *testing.T) {
 			logged := capturedLog(t)
