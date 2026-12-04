@@ -69,6 +69,14 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly holds?: (variables: TVariables) => ReadHold;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
+  /** Claims the store row of this hook's own newest press when that press ended with
+   *  `SendStoppedError` (`Writes.claim`), while this surface is mounted, so Pending changes does
+   *  not show it a second time while the write stays kept in the store across navigation and
+   *  reload. Hands it back (`Writes.unclaim`) on unmount, reset, or when a newer press starts,
+   *  and settles the old refused row (`Writes.settle`) before retrying the press under its own
+   *  key. A predicate decides per press variables. Left out or `false`, the hook leaves its own
+   *  stopped row as today. */
+  readonly claimsStopped?: boolean | ((variables: TVariables) => boolean);
   /** Names the surface subject each press belongs to (`WriteSpec.subject`), such as
    *  `answer:<ask id>`, kept with the write across a reload so a surface drawn for that subject
    *  takes it up again (`drawnFor`, `kept`). */
@@ -390,6 +398,7 @@ function pressCallbacks<TData, TVariables, TContext>(
  * write settles.
  */
 export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = null, K = D>({
+  claimsStopped,
   detail,
   drawnFor,
   endsWithSession,
@@ -559,6 +568,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       held.current.find((press) => wanted(press.variables)),
     []
   );
+  const ownStoppedRowRef = useRef<{ readonly id: number; readonly key: string } | undefined>(
+    undefined
+  );
   const again = useCallback(
     (press: KeyedPress<TVariables>) => {
       const made = held.current.find((each) => each === press);
@@ -566,11 +578,18 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         return false;
       }
       held.current = held.current.filter((each) => each !== made);
+      // When this hook claimed the stopped store row of `made`, settle it before re-running the
+      // press under the same key so the old refused row does not remain in Pending changes once
+      // the retry starts or lands.
+      const claimedOwn = ownStoppedRowRef.current;
+      if (claimedOwn !== undefined && claimedOwn.key === made.key) {
+        writes.settle(claimedOwn.id);
+      }
       newestMade.current = made;
       makePress(made);
       return true;
     },
-    [makePress]
+    [makePress, writes]
   );
   const newest = mutation.variables;
   // Built only once the newest press ended stopped, when its request went out: a press whose
@@ -615,6 +634,51 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const stop = useCallback(() => {
     if (lateIdRef.current !== undefined) writes.stop(lateIdRef.current);
   }, [writes]);
+
+  // When `claimsStopped` opts in for the newest press and it ended with `SendStoppedError`, claim
+  // its store row while this surface is mounted so Pending changes does not show it twice, while
+  // keeping the write in the store and in sessionStorage across navigation and reload.
+  const wantsClaimStopped =
+    newest !== undefined &&
+    mutation.error instanceof SendStoppedError &&
+    (typeof claimsStopped === "function"
+      ? claimsStopped(newest.variables)
+      : claimsStopped === true);
+  const ownStoppedKey = wantsClaimStopped ? newest.key : undefined;
+  const [claimedOwnId, setClaimedOwnId] = useState<number | undefined>(undefined);
+  const ownStoppedRow = useWriteSelection(
+    `own-stopped:${ownStoppedKey ?? ""}:${claimedOwnId ?? ""}`,
+    (rows) => {
+      if (ownStoppedKey === undefined) return undefined;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const row = rows[i];
+        if (
+          row !== undefined &&
+          row.status === "refused" &&
+          row.pressedKey === ownStoppedKey &&
+          row.refusal instanceof SendStoppedError &&
+          (!row.claimed || row.id === claimedOwnId)
+        ) {
+          return row;
+        }
+      }
+      return undefined;
+    }
+  );
+  const ownStoppedId = ownStoppedRow?.id;
+  ownStoppedRowRef.current =
+    ownStoppedRow !== undefined && ownStoppedRow.id === claimedOwnId
+      ? { id: ownStoppedRow.id, key: ownStoppedRow.pressedKey }
+      : undefined;
+  useEffect(() => {
+    if (ownStoppedId === undefined) return;
+    if (!writes.claim(ownStoppedId)) return;
+    setClaimedOwnId(ownStoppedId);
+    return () => {
+      writes.unclaim(ownStoppedId);
+      setClaimedOwnId((current) => (current === ownStoppedId ? undefined : current));
+    };
+  }, [ownStoppedId, writes]);
 
   // Claim the newest refused write of `drawnFor` that this instance did not press and that ended
   // without Dispatch's verdict (`SendStoppedError`). Claiming happens in an effect (never during

@@ -3,6 +3,7 @@ import { type Mock, mock, spyOn } from "bun:test";
 import {
   ApiError,
   api,
+  type CreateArtifactReviewInput,
   type DeclineAskInput,
   type WriteBounds,
   type WriteMethod,
@@ -10,6 +11,7 @@ import {
 } from "../api/client";
 import type {
   AnswerAskInput,
+  ArtifactReview,
   Ask,
   AskSnooze,
   CreateAgentMessageInput,
@@ -222,6 +224,12 @@ export const answerAskDeclines = () =>
     "POST",
     "/api/v1/asks/*/decline"
   );
+
+/** `POST /api/v1/artifacts/{id}/reviews` (`createArtifactReviewRequest`). */
+export const answerArtifactReviews = () =>
+  answerRoute<
+    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/reviews");
 
 /** `PUT /api/v1/me/asks/{id}/snooze` (`askSnoozeRequest`). */
 export const answerAskSnoozes = () =>

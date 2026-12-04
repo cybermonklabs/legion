@@ -30,7 +30,7 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { keyedAttempt } from "./keyed-attempt";
 import { architectureTree, issueCollaborators } from "./search-fixture";
-import { answerAskAnswers } from "./send-answers";
+import { answerArtifactReviews, answerAskAnswers } from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
 
@@ -1490,9 +1490,7 @@ test("a card of the request that the person did not press shows Dispatch's form 
 for (const pressed of ["header", "card"] as const) {
   test(`a form refusal of Approve in the ${pressed} shows in the other place of the same request, and the focus stays in the ${pressed}`, async () => {
     const user = userEvent.setup();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-      specFormRefusal()
-    );
+    const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
     const input = ask({
       approval: {
         artifact_id: "artifact-1",
@@ -1698,9 +1696,7 @@ test("a card of another request of the same document and version shows no form r
 // version, shows no refusal and keeps no reason in its draft.
 test("a form refusal of the header's Approve with no request open does not reach the card of a request answered before", async () => {
   const user = userEvent.setup();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    specFormRefusal()
-  );
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(specFormRefusal());
   const input = answered(
     ask({
       approval: {

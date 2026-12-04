@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -729,7 +729,7 @@ function entryOf(view: RenderResult, step: string): HTMLElement {
 
 /** Records the reader's every review as Dispatch answers an approval of `artifactId`. */
 function answerReviews(artifactId: string) {
-  return spyOn(api, "createArtifactReview").mockResolvedValue({
+  return answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,

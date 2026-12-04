@@ -959,3 +959,118 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
     realClock();
   }
 });
+
+// `claimsStopped` claims the store row of the hook's own newest stopped press while mounted so
+// Pending changes does not show it twice while the write stays kept in sessionStorage, unclaims
+// it on unmount or when a newer press starts, and settles it when retried under its own key.
+test("claimsStopped claims the hook's own stopped press, unclaims on unmount or newer press, and settles on retry", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(client);
+  const first = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers().mockImplementation(() => first.promise);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+
+  const hook = renderHook(
+    () =>
+      useKeyedWrite({
+        claimsStopped: true,
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        request: (choice: string) =>
+          answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    { wrapper }
+  );
+
+  try {
+    // Press 1: goes late, reader stops it -> claimed while mounted, still kept in sessionStorage.
+    act(() => hook.result.current.mutate("Ship"));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+    await tick(SEND_DEADLINE_MS);
+    act(() => hook.result.current.stop());
+    await act(async () => {
+      first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
+    });
+    await tick(0);
+
+    await waitFor(() =>
+      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
+    );
+    expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+
+    // Retry under the same key settles the old refused row so landing leaves no duplicate behind.
+    const retried = Promise.withResolvers<never>();
+    answerAsk.mockImplementationOnce(() => retried.promise);
+    act(() => hook.result.current.retry());
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[2].key).toBe(firstKey);
+    expect(writes.rows()).toHaveLength(1);
+
+    // Stop the retry too, then start a newer press: the stopped row is unclaimed (handed back).
+    await tick(SEND_DEADLINE_MS);
+    act(() => hook.result.current.stop());
+    await act(async () => {
+      retried.reject(
+        new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+      );
+    });
+    await tick(0);
+    await waitFor(() =>
+      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
+    );
+
+    const second = Promise.withResolvers<never>();
+    answerAsk.mockImplementationOnce(() => second.promise);
+    act(() => hook.result.current.mutate("Hold"));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
+    const secondKey = answerAsk.mock.calls[2]?.[2].key ?? "";
+    expect(secondKey).not.toBe(firstKey);
+    await waitFor(() =>
+      expect(writes.rows().find((row) => row.key === firstKey)).toMatchObject({
+        claimed: false,
+        status: "refused",
+      })
+    );
+
+    // Stop press 2 -> claimed while mounted, unclaimed on unmount.
+    await tick(SEND_DEADLINE_MS);
+    act(() => hook.result.current.stop());
+    await act(async () => {
+      second.reject(
+        new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+      );
+    });
+    await tick(0);
+    await waitFor(() =>
+      expect(writes.rows().find((row) => row.key === secondKey)).toMatchObject({
+        claimed: true,
+        status: "refused",
+      })
+    );
+
+    hook.unmount();
+    await waitFor(() =>
+      expect(writes.rows().find((row) => row.key === secondKey)).toMatchObject({
+        claimed: false,
+        status: "refused",
+      })
+    );
+    expect(window.sessionStorage.getItem(`dispatch.write:${secondKey}`)).not.toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    tab.close();
+    realClock();
+  }
+});

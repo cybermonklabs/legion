@@ -733,6 +733,11 @@ export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answ
 export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
+/** `POST /api/v1/artifacts/{id}/reviews`: record the person's approval or change request on a
+ *  document (`createArtifactReview`). */
+export function createArtifactReviewRequest(id: string, input: CreateArtifactReviewInput) {
+  return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
+}
 
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
@@ -2000,7 +2005,7 @@ export class DispatchApiClient {
   }
 
   createArtifactReview(id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) {
-    return this.post("/api/v1/artifacts/{id}/reviews", { id }, input, bounds);
+    return this.send(createArtifactReviewRequest(id, input), bounds);
   }
 
   listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {

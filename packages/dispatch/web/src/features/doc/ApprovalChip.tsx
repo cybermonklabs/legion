@@ -4,12 +4,15 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   api,
+  apiErrorMessage,
   type CreateArtifactReviewInput,
+  createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -52,7 +55,9 @@ import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { StopTrying } from "../writes/StopTrying";
+import { type LateWrite, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
@@ -64,6 +69,16 @@ import {
   useRefusalSurface,
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
+
+/** What a late, stopped or kept review says (`stillSendingText`, `stoppedWriteNote`). */
+const REVIEW_WORDS = Object.freeze({
+  discard: "Discard",
+  failed: "Could not record your review.",
+  late: stillSendingText("review", "made"),
+  made: "made",
+  request_changes_anew: "Request changes sends a new review.",
+  what: "your review",
+} as const);
 
 /**
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
@@ -236,7 +251,9 @@ function RequestChangesDialog({
   error,
   initialReason = "",
   issueKey,
+  late,
   onClose,
+  onStop,
   onSubmit,
   project,
   saving,
@@ -250,7 +267,10 @@ function RequestChangesDialog({
   /** The issue the document under review belongs to, where it has one: the picker offers that
    *  issue's people. */
   issueKey?: string;
+  /** Set while the submitted change request is past `SEND_DEADLINE_MS` and still being tried. */
+  late?: LateWrite;
   onClose: () => void;
+  onStop?: () => void;
   onSubmit: (reason: string) => void;
   /** The document's project, whose components the picker offers. */
   project: string;
@@ -318,6 +338,17 @@ function RequestChangesDialog({
             readOnly={page !== null && saving}
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
+          {late === undefined || onStop === undefined ? null : (
+            <div className="flex flex-wrap items-center gap-3">
+              <p
+                className={`text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+                role="status"
+              >
+                {REVIEW_WORDS.late}
+              </p>
+              <StopTrying onStop={onStop} stopping={late.stopping} />
+            </div>
+          )}
           {error === null ? null : (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
               {/* A reason Dispatch refused for its length says so in its own words, which name
@@ -326,8 +357,9 @@ function RequestChangesDialog({
               {isCapExceeded(error)
                 ? error.message
                 : error instanceof SendStoppedError
-                  ? stoppedWriteNote("your review", "made", {
-                      anew: "Request changes sends a new review.",
+                  ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
+                      anew: REVIEW_WORDS.request_changes_anew,
+                      stopped: error,
                     })
                   : "Could not request changes. Try again."}
             </p>
@@ -454,6 +486,12 @@ export function ApprovalChip({
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly artifactId: string;
+    readonly error: Error;
+  } | null>(null);
+  const drawsActions =
+    approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
   // Dispatch's refusal of the reader's last Approve for the form of The Spec: its words show under
   // the actions, and the reason it wrote for the author is what Request changes opens with. While
   // the document's request awaits an answer it is kept for that request (`form-refusals.ts`, by
@@ -472,20 +510,26 @@ export function ApprovalChip({
   const page = usePageWords();
 
   const review = useKeyedWrite({
+    claimsStopped: ({ artifact: reviewed, input }) =>
+      input.state === "approved" && reviewed.id === artifact.id,
+    drawnFor: drawsActions ? `review:${artifact.id}` : undefined,
     // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
     // again until its text changes, so the shell's corner offers no Retry for it. Every other
-    // refusal is the corner's, with Retry and Discard.
+    // refusal stays in the store for the corner (a stopped Approve is claimed while this chip is
+    // mounted via `claimsStopped`, so it is kept across navigation and reload without showing in
+    // both places at once).
     inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
     // The press carries the document it reviews: the indicator names it, the route takes its id,
     // and the reads made again are its own, from the press rather than from the render the write
     // runs under. A refusal of its form is kept for that document's request too.
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
-    made: "made",
+    made: REVIEW_WORDS.made,
     onSettled: () => submitGuard.release(),
-    method: "POST",
-    write: ({ artifact: reviewed, input }, bounds) =>
-      api.createArtifactReview(reviewed.id, input, bounds),
+    request: ({ artifact: reviewed, input }: DocumentReview) =>
+      createArtifactReviewRequest(reviewed.id, input),
+    subject: ({ artifact: reviewed }: DocumentReview) => `review:${reviewed.id}`,
+    target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
       if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
         setFormRefusal(refusalKey, {
@@ -494,9 +538,27 @@ export function ApprovalChip({
         });
       }
     },
+    onKeptError: (error) => {
+      if (isSpecFormRefusal(error)) {
+        setFormRefusal(formRefusalKey, {
+          error,
+          press: pressOn(refusalSurface, formRefusalVersions),
+        });
+        return;
+      }
+      setKeptRefusal({ artifactId: artifact.id, error });
+    },
+    onKeptSuccess: () => {
+      setKeptRefusal(null);
+      setFormRefusal(formRefusalKey, undefined);
+      onReviewed?.();
+      for (const queryKey of reviewReadKeys(artifact)) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    },
     onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
+      setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
-      // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
       // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
       // TanStack Query awaits before the write stops pending: Approve, Request changes and the
       // dialog's submit stay refused, and keep the focus, until the new approval is read, and
@@ -616,6 +678,7 @@ export function ApprovalChip({
                 }
                 submitGuard.guard(() => {
                   // Each press is answered on its own: the refusal of the last one goes with it.
+                  setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) setSentReview("approved");
                   review.mutate({
@@ -660,13 +723,61 @@ export function ApprovalChip({
         </ActionsGroup>
       ) : null}
       {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
-      {variant === "header" && showActions && formRefusal !== undefined ? (
-        <p
-          className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-          role="alert"
-        >
-          {formRefusal.message}
-        </p>
+      {drawsActions && !requestChangesOpen && review.late !== undefined ? (
+        <div className="basis-full flex flex-wrap items-center gap-3">
+          <p
+            className={`text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+            role="status"
+          >
+            {REVIEW_WORDS.late}
+          </p>
+          <StopTrying onStop={review.stop} stopping={review.late.stopping} />
+        </div>
+      ) : null}
+      {drawsActions ? (
+        formRefusal !== undefined ? (
+          <p
+            className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+            role="alert"
+          >
+            {formRefusal.message}
+          </p>
+        ) : review.isError &&
+          review.error instanceof SendStoppedError &&
+          review.variables?.input.state === "approved" ? (
+          <div className="basis-full min-w-0">
+            <QueryError
+              message={stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
+                method: review.method ?? "POST",
+                stopped: review.error,
+              })}
+              onRetry={() => submitGuard.retryLast(review)}
+              retrying={review.isPending}
+            />
+          </div>
+        ) : review.kept !== undefined ? (
+          <div className="basis-full min-w-0 flex flex-wrap items-center gap-3">
+            <QueryError
+              message={stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
+                method: review.kept.method,
+                stopped: review.kept.refusal,
+              })}
+              onRetry={review.kept.retry}
+            />
+            <RefusableButton look="secondary-compact" onPress={review.kept.discard} refusal={null}>
+              {REVIEW_WORDS.discard}
+            </RefusableButton>
+          </div>
+        ) : keptRefusal !== null && keptRefusal.artifactId === artifact.id ? (
+          <p
+            className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+            role="alert"
+          >
+            {isCapExceeded(keptRefusal.error)
+              ? keptRefusal.error.message
+              : apiErrorMessage(keptRefusal.error, REVIEW_WORDS.failed)}
+          </p>
+        ) : null
       ) : null}
       {reviewsOpen ? (
         <ReviewsDialog
@@ -686,6 +797,7 @@ export function ApprovalChip({
           }
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
+          late={review.late}
           onClose={() => {
             // Escape and the backdrop close the dialog at any time, and so does its Close inside
             // `NoTooltips`, which stands in Cancel's place while the write is out; outside, Cancel
@@ -700,8 +812,10 @@ export function ApprovalChip({
             if (page === null || !review.isPending) review.reset();
             setRequestChangesOpen(false);
           }}
+          onStop={review.stop}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
+              setKeptRefusal(null);
               if (page !== null) setSentReview("changes_requested");
               review.mutate({
                 artifact,

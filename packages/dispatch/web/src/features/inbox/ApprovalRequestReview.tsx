@@ -1,9 +1,11 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -24,6 +26,8 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { StopTrying } from "../writes/StopTrying";
+import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
@@ -41,11 +45,16 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   /** After one document's name and version in the phone item, read out and in its title:
    *  "Verification v2 awaits you". */
   awaits_you: "awaits you",
+  discard: "Discard",
   documents: "Documents of this request",
   /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   failed: "Could not send your approval.",
+  /** Past `SEND_DEADLINE_MS` while still being tried under its key (`stillSendingText`). */
+  late: stillSendingText("approval", "recorded"),
+  made: "recorded",
+  what: "your approval",
 } as const);
 
 /** One requested document and its approval state at the named version. */
@@ -143,10 +152,11 @@ interface ApprovePress extends AskPress {
   readonly names: string;
 }
 
-function approvalFailureMessage(error: Error): string {
+function approvalFailureMessage(error: Error, method?: WriteMethod): string {
   if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("your approval", "recorded", {
-      anew: "Pressing Approve again sends a new approval.",
+    return stoppedWriteNote(APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made, {
+      method: method ?? "POST",
+      stopped: error,
     });
   }
   if (error instanceof ApiError) {
@@ -195,6 +205,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
  * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
  * column while the answer is out or refused, so the column shows the refusal.
+ *
+ * Past `SEND_DEADLINE_MS` the column says Dispatch has not confirmed the approval yet with Stop
+ * trying; once stopped, or after a reload that interrupted a kept approval, it offers Retry under
+ * the write's own key (and Discard for a kept one).
  */
 export function ApprovalRequestReview({
   artifact,
@@ -214,12 +228,18 @@ export function ApprovalRequestReview({
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly askId: string;
+    readonly error: Error;
+  } | null>(null);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
+    drawnFor: `approval:${ask.id}`,
     label: (press) => `Approval of ${press.names}`,
-    made: "recorded",
+    made: APPROVAL_REQUEST_WORDS.made,
     request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
+    subject: (press) => `approval:${press.ask.id}`,
     onError: (error, press) => {
       if (isSpecFormRefusal(error)) {
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
@@ -232,19 +252,39 @@ export function ApprovalRequestReview({
         }
       }
     },
+    onKeptError: (error) => {
+      if (isSpecFormRefusal(error)) {
+        setFormRefusal(formRefusalKey, { error, press: pressOn(refusalSurface, versions) });
+        return;
+      }
+      if (error instanceof ApiError && error.code === "ASK_EDITED") {
+        for (const { artifact_id } of approvalDocuments(ask.approval)) {
+          void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+        }
+      }
+      setKeptRefusal({ askId: ask.id, error });
+    },
+    onKeptSuccess: () => {
+      setKeptRefusal(null);
+      setFormRefusal(formRefusalKey, undefined);
+      onAnswered(ask.id);
+      invalidateRequestReviewReads(queryClient, ask, artifact);
+    },
     onSettled: () => submitGuard.release(),
     onSuccess: (_answered, press) => {
+      setKeptRefusal(null);
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       onAnswered(press.ask.id);
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
   });
-  const refusal =
-    approve.isError && !isSpecFormRefusal(approve.error)
+  const ownRefusal =
+    approve.isError && approve.variables?.ask.id === ask.id && !isSpecFormRefusal(approve.error)
       ? approve.error
-      : chipShowsFormRefusal
-        ? undefined
-        : formRefusal;
+      : undefined;
+  const keptError =
+    keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
+  const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal) ?? keptError;
   return (
     <>
       <ul
@@ -273,6 +313,7 @@ export function ApprovalRequestReview({
           onClick={() => {
             if (approve.isPending) return;
             submitGuard.guard(() => {
+              setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
               approve.mutate({
                 ask,
@@ -286,10 +327,41 @@ export function ApprovalRequestReview({
           {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
-      {refusal === undefined ? null : (
-        <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
-          {approvalFailureMessage(refusal)}
-        </p>
+      {approve.late === undefined ? null : (
+        <div className="basis-full flex flex-wrap items-center gap-3">
+          <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
+            {APPROVAL_REQUEST_WORDS.late}
+          </p>
+          <StopTrying onStop={approve.stop} stopping={approve.late.stopping} />
+        </div>
+      )}
+      {refusal !== undefined ? (
+        refusal instanceof SendStoppedError ? (
+          <div className="basis-full min-w-0">
+            <QueryError
+              message={approvalFailureMessage(refusal, approve.method)}
+              onRetry={() => submitGuard.retryLast(approve)}
+              retrying={approve.isPending}
+            />
+          </div>
+        ) : (
+          <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
+            {approvalFailureMessage(refusal)}
+          </p>
+        )
+      ) : approve.kept === undefined ? null : (
+        <div className="basis-full min-w-0 flex flex-wrap items-center gap-3">
+          <QueryError
+            message={stoppedWriteNote(APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made, {
+              method: approve.kept.method,
+              stopped: approve.kept.refusal,
+            })}
+            onRetry={approve.kept.retry}
+          />
+          <RefusableButton look="secondary-compact" onPress={approve.kept.discard} refusal={null}>
+            {APPROVAL_REQUEST_WORDS.discard}
+          </RefusableButton>
+        </div>
       )}
     </>
   );

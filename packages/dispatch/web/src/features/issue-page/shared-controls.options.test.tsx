@@ -18,7 +18,11 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { answerAskAnswers, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
@@ -2956,7 +2960,7 @@ test("the default shapes keep their recorded class strings", async () => {
     if (id === "artifact-unread") return Promise.reject(new Error("the reviews read failed"));
     return Promise.resolve(id === "artifact-unreviewed" ? [] : [review]);
   });
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
     new Error("the connection dropped")
   );
   const approvedV3 = { latest_version: 3, state: "approved", version: 3 } as const;
@@ -4502,9 +4506,7 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4560,9 +4562,7 @@ test("inside NoTooltips Approve keeps the focus when its write fails and takes t
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -4601,9 +4601,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4662,9 +4660,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     // The registry's dialog binding is what Escape reaches the dialog by.
     const view = draw(
       <KeymapProvider>
@@ -4806,9 +4802,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4895,9 +4889,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -4998,7 +4990,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(() => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
       const written = Promise.withResolvers<ArtifactReview>();
       refuse.push(written.reject);
       return written.promise;
@@ -5059,9 +5051,7 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadApprovalChip id={SPEC_ID} />
@@ -5120,9 +5110,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(<ReadApprovalChip id={SPEC_ID} />, surface);
     try {
       const scope = within(view.container);
@@ -5197,7 +5185,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
   for (const surface of ["inside", "outside"] as const) {
     let read = awaitingSpec();
     stubs.getArtifact.mockImplementation(async () => read);
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
       read = changesRequested;
       return specReview("changes_requested", "The plan names no owner");
     });
@@ -5242,9 +5230,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
     const unemulate = emulateChromiumFocusFixup();
     stubs.getArtifact.mockResolvedValue(awaitingSpec());
     const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-      () => written.promise
-    );
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
     const view = draw(
       <KeymapProvider>
         <ReadWaitingApprovalChip id={SPEC_ID} />

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { myRepliesKey } from "../../api/queries";
@@ -340,7 +340,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
     (artifact) => artifact.approval?.state === "stale"
   );
   if (stale === undefined) throw new Error("the issue fixture holds no stale approval");
-  spies.push(spyOn(api, "createArtifactReview").mockImplementation(async () => ({}) as never));
+  spies.push(answerArtifactReviews().mockImplementation(async () => ({}) as never));
   const { client, view } = draw(store);
   try {
     await expectCount(1);
