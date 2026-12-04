@@ -5048,11 +5048,10 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
   }
 });
 
-// A change request refused after the reader closed its dialog leaves nothing refused. Inside
-// `NoTooltips` the refusal moves no focus: it stays on the header's Request changes, where the
-// dialog gave it back, and Request changes opens the dialog again, which shows the refusal, as
-// `main`'s dialog shows any refusal of a review left over. Outside `NoTooltips` Escape let go of
-// the write, and the dialog opens again with no error, as on `main`.
+// A change request refused after the reader closed its dialog leaves neither action disabled.
+// Inside `NoTooltips`, focus stays on Request changes. The reopened dialog shows the refusal as
+// plain text because Pending changes owns the alert. Outside `NoTooltips`, Escape let go of the
+// write, so the dialog opens without an error.
 test("inside NoTooltips a change request refused after its dialog closed lets the dialog open again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -5092,9 +5091,10 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
       const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
       await settleReads();
       expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue("");
-      expect(dialog.queryByRole("alert")?.textContent).toBe(
-        surface === "inside" ? "Could not request changes. Try again." : undefined
-      );
+      expect(dialog.queryByRole("alert")).toBeNull();
+      const previousRefusal = dialog.queryByText("Could not request changes. Try again.");
+      if (surface === "inside") expect(previousRefusal).toBeInTheDocument();
+      else expect(previousRefusal).toBeNull();
       await user.keyboard("{Escape}");
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
       await settleReads();

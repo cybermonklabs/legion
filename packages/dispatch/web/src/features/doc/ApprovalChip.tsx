@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import {
@@ -249,6 +249,7 @@ function RequestChangesDialog({
   offline,
   onClose,
   onSubmit,
+  ownsRefusal,
   project,
   saving,
 }: {
@@ -265,6 +266,8 @@ function RequestChangesDialog({
   offline: boolean;
   onClose: () => void;
   onSubmit: (reason: string) => void;
+  /** An earlier dialog's refusal remains readable here, but Pending changes announces it. */
+  ownsRefusal: boolean;
   /** The document's project, whose components the picker offers. */
   project: string;
   saving: boolean;
@@ -280,6 +283,16 @@ function RequestChangesDialog({
   // An empty reason refuses the submit; the save already out is its `busy`, and nothing else
   // holds it.
   const refusal = trimmed === "" ? "Say what needs to change." : null;
+  const errorClass = `text-sm ${page === null ? dangerText : ON_PAGE.failure}`;
+  // A length refusal says which bound was exceeded. A stopped review may have been made.
+  const errorText =
+    error === null
+      ? null
+      : isCapExceeded(error)
+        ? error.message
+        : error instanceof SendStoppedError
+          ? REQUEST_CHANGES_STOPPED
+          : REQUEST_CHANGES_FAILED;
 
   return (
     <>
@@ -332,21 +345,12 @@ function RequestChangesDialog({
             readOnly={page !== null && saving}
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
-          {error === null ? null : (
-            <p
-              className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}
-              data-sr="sr-spec-review-refused"
-              role="alert"
-            >
-              {/* A reason Dispatch refused for its length says so in its own words, which name
-                  the block and the bound; a review the reader stopped may have been made, and
-                  Request changes is a press of its own; any other failure is worth another try. */}
-              {isCapExceeded(error)
-                ? error.message
-                : error instanceof SendStoppedError
-                  ? REQUEST_CHANGES_STOPPED
-                  : REQUEST_CHANGES_FAILED}
+          {errorText === null ? null : ownsRefusal ? (
+            <p className={errorClass} data-sr="sr-spec-review-refused" role="alert">
+              {errorText}
             </p>
+          ) : (
+            <p className={errorClass}>{errorText}</p>
           )}
           {refusal === null ? null : (
             <p
@@ -448,6 +452,7 @@ interface DocumentReview {
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;
+  readonly changesDialog?: symbol;
   readonly pressedOffline: boolean;
 }
 
@@ -472,7 +477,15 @@ export function ApprovalChip({
 }: ApprovalChipProps): ReactNode {
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
-  const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const [changesDialog, setChangesDialog] = useState<symbol>();
+  // Only the dialog that sent the write can own its refusal. Reopening creates a new one.
+  const mountedChangesDialog = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    mountedChangesDialog.current = changesDialog;
+    return () => {
+      mountedChangesDialog.current = undefined;
+    };
+  }, [changesDialog]);
   // Dispatch's refusal of the reader's last Approve for the form of The Spec: its words show under
   // the actions, and the reason it wrote for the author is what Request changes opens with. While
   // the document's request awaits an answer it is kept for that request (`form-refusals.ts`, by
@@ -493,10 +506,12 @@ export function ApprovalChip({
   const writes = useWrites();
 
   const review = useKeyedWrite({
-    // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
-    // again until its text changes, so the shell's corner offers no Retry for it. Every other
-    // refusal is the corner's, with Retry and Discard.
-    inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
+    // Only a visible dialog owns its request's refusal. Approve owns a form refusal because
+    // Dispatch refuses the same document again until its text changes.
+    inline: ({ changesDialog, input }, refusal) =>
+      input.state === "approved"
+        ? isSpecFormRefusal(refusal)
+        : changesDialog !== undefined && mountedChangesDialog.current === changesDialog,
     // The press carries the document it reviews: the indicator names it, the route takes its id,
     // and the reads made again are its own, from the press rather than from the render the write
     // runs under. A refusal of its form is kept for that document's request too.
@@ -523,13 +538,13 @@ export function ApprovalChip({
       // only then does a dialog the reader has not closed (`onClose`) close and give the focus
       // back to the button that opened it. The reads are the reviewed document's, from the
       // press.
-      if (page === null) setRequestChangesOpen(false);
+      if (page === null) setChangesDialog(undefined);
       onReviewed?.();
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
         queryClient.invalidateQueries({ queryKey })
       );
       if (page === null) return;
-      return Promise.all(rereads).then(() => setRequestChangesOpen(false));
+      return Promise.all(rereads).then(() => setChangesDialog(undefined));
     },
   });
   const ownsPress = review.variables?.artifact.id === artifact.id;
@@ -571,12 +586,9 @@ export function ApprovalChip({
   // Request changes for a change request, a focus that fell with it to the document
   // (`focusOnDocument`) goes to the chip; a focus anywhere else is left where it is. A change
   // request refused while its dialog is open keeps the dialog open with its error, and the focus
-  // in it. One refused after the reader closed its dialog moves no focus: its refusal is in the
-  // shell's write indicator, and the dialog opened next shows its error, as it shows any refusal
-  // of a review left over, until a submit or a close clears it. The review is forgotten whenever
-  // the write stops pending, landed or not. It is state, not a ref, so the render the press makes
-  // reads the write pending, and a write that ends before its own pending render is drawn still
-  // ends it.
+  // in it. If the reader closes the dialog before the refusal, Pending changes owns it. When
+  // the write stops pending, the render forgets which action was sent, even if it finished
+  // before its own pending render.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
@@ -584,10 +596,10 @@ export function ApprovalChip({
   useEffect(() => {
     if (sentReview === null || review.isPending) return;
     setSentReview(null);
-    if (requestChangesOpen) return;
+    if (changesDialog !== undefined) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
     if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, review.isPending, requestChangesOpen]);
+  }, [sentReview, review.isPending, changesDialog]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`
   // below), and a header that its host drew again while the press was out takes the focus it
@@ -698,7 +710,7 @@ export function ApprovalChip({
               if (review.isPending) {
                 return;
               }
-              setRequestChangesOpen(true);
+              setChangesDialog(Symbol());
             }}
             ref={requestChangesButton}
             type="button"
@@ -708,7 +720,7 @@ export function ApprovalChip({
         </ActionsGroup>
       ) : null}
       {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
-      {requestChangesOpen ? null : reviewNotice}
+      {changesDialog === undefined ? reviewNotice : null}
       {variant === "header" && showActions && formRefusal !== undefined ? (
         <p
           className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
@@ -725,7 +737,7 @@ export function ApprovalChip({
           onClose={() => setReviewsOpen(false)}
         />
       ) : null}
-      {requestChangesOpen ? (
+      {changesDialog === undefined ? null : (
         <RequestChangesDialog
           // Only a failed request for changes is the dialog's to report: a refused Approve, the
           // other press this write makes, is reported under the actions or by the shell.
@@ -745,28 +757,28 @@ export function ApprovalChip({
             // the write (`reset`), as on `main`. Inside, a write that is out goes on, and Approve
             // and Request changes stay refused until it lands and its read is drawn, or until it
             // ends without landing: `reset` would let them be pressed again before it lands. A
-            // refusal that comes later is shown by the shell's write indicator, as every write's
-            // is. A write that keeps trying never holds the reader in the dialog, whose focus trap
-            // would keep the indicator's Stop trying out of reach. With nothing out, closing
-            // clears the refusal the dialog showed, on both sides.
+            // refusal that comes later belongs to the shell's write indicator. With nothing out,
+            // closing clears the refusal the dialog showed, on both sides.
             if (page === null || !review.isPending) review.reset();
-            setRequestChangesOpen(false);
+            setChangesDialog(undefined);
           }}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               if (page !== null) setSentReview("changes_requested");
               review.mutate({
                 artifact,
+                changesDialog,
                 input: { reason, state: "changes_requested" },
                 pressedOffline: !isBrowserOnline(),
                 refusalKey: formRefusalKey,
               });
             })
           }
+          ownsRefusal={review.variables?.changesDialog === changesDialog}
           project={artifact.project}
           saving={review.isPending}
         />
-      ) : null}
+      )}
     </div>
   );
 }

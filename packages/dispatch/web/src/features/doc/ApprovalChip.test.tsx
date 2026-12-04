@@ -19,7 +19,7 @@ import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
-import { REVIEW_LATE, REVIEW_OFFLINE } from "./doc-words";
+import { REQUEST_CHANGES_FAILED, REVIEW_LATE, REVIEW_OFFLINE } from "./doc-words";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -750,13 +750,14 @@ test("a second approval takes the earlier form refusal away", async () => {
 
 /** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
  *  page draws them. */
-function renderChipInShell(target: Artifact) {
+function renderChipInShell(target: Artifact, outline = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant="header" />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} variant="header" />
+      {outline ? <NoTooltips>{chip}</NoTooltips> : chip}
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
@@ -792,6 +793,58 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+test("an open Request changes dialog is the only alert for its refused write", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" })
+  );
+  const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }));
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), "Add a rollback step.");
+    await user.click(dialog.getByRole("button", { name: "Request changes" }));
+    const alert = await dialog.findByRole("alert");
+    expect(alert.textContent).toBe(REQUEST_CHANGES_FAILED);
+    expect(screen.getAllByRole("alert")).toEqual([alert]);
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createArtifactReview.mockRestore();
+  }
+});
+
+test("Pending changes owns a refusal answered after Request changes closes", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }), true);
+  try {
+    const open = screen.getByRole("button", { name: "Request changes" });
+    await user.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), "Add a rollback step.");
+    await user.click(dialog.getByRole("button", { name: "Request changes" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
+    await act(async () => {
+      answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
+    });
+    const corner = within(await screen.findByTestId("pending-writes"));
+    const alert = await corner.findByRole("alert");
+    expect(alert.textContent).toBe("Not saved: Change request on Design notes — not a reviewer");
+    await user.click(open);
+    const reopened = within(screen.getByRole("dialog", { name: "Request changes" }));
+    expect(reopened.getByText(REQUEST_CHANGES_FAILED)).toBeInTheDocument();
+    expect(reopened.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("alert")).toEqual([alert]);
+  } finally {
+    view.unmount();
+    createArtifactReview.mockRestore();
   }
 });
 
