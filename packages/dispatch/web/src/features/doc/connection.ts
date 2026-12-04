@@ -16,7 +16,8 @@ function savedEdits(count: number): string {
 
 export function pendingNotice(
   connection: ConnectionState,
-  pending: PendingState | undefined
+  pending: PendingState | undefined,
+  acknowledgementLate = false
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
@@ -24,16 +25,21 @@ export function pendingNotice(
   if (pending.rebuiltAt !== undefined) {
     return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
   }
-  if (pending.readOnly && pending.count > 0) {
-    return `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`;
+  if (pending.readOnly) {
+    return pending.count > 0
+      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+      : undefined;
   }
-  if (connection === "offline" || connection === "connecting") {
-    if (!pending.stored) {
-      return "Edits typed now will not survive a reload.";
-    }
-    if (pending.count > 0) {
-      return `${savedEdits(pending.count)} saved in this browser, not sent yet.`;
-    }
+  if (!pending.stored) {
+    return "Edits typed now will not survive a reload.";
+  }
+  if (
+    pending.count > 0 &&
+    (connection === "offline" ||
+      connection === "connecting" ||
+      (connection === "connected" && acknowledgementLate))
+  ) {
+    return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }
   return undefined;
 }

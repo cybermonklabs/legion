@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
@@ -9,6 +9,7 @@ import {
   pageWaitingBg,
 } from "../../theme/classes";
 import { pageQuietText, pageSegmentDoneBg, textMutedOnSurface } from "../../theme/shell-classes";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { type ConnectionState, connectionLabel, pendingNotice } from "./connection";
 import type { PendingState } from "./pending-sync";
 
@@ -40,12 +41,29 @@ export function ConnectionDot({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const notice = pendingNotice(connection, pending);
+  const [acknowledgementLate, setAcknowledgementLate] = useState(false);
+  const waitingForAcknowledgement =
+    connection === "connected" &&
+    pending?.stored === true &&
+    pending.count > 0 &&
+    !pending.readOnly &&
+    pending.rebuiltAt === undefined;
+  // Give the room time to acknowledge a keystroke before the status region announces it.
+  // More edits do not restart the wait while the count stays above zero.
+  useEffect(() => {
+    if (!waitingForAcknowledgement) {
+      setAcknowledgementLate(false);
+      return;
+    }
+    const deadline = setTimeout(() => setAcknowledgementLate(true), SEND_DEADLINE_MS);
+    return () => clearTimeout(deadline);
+  }, [waitingForAcknowledgement]);
+  const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
-  // say which state it is in. The socket's state and the count of unsent edits are a reading of
-  // the document, not a word of the page.
+  // say which state it is in. The socket's state and the count of unacknowledged edits are
+  // readings of the document, not words of the page.
   return (
     <span
       aria-label={tooltips ? undefined : label}
