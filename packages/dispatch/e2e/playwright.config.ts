@@ -758,14 +758,19 @@ const visualProjects = [
     name: "visual",
     testMatch: visualSpecs,
     grepInvert: phoneRowTagged,
-    // A baseline is an input a person reads in a review, not an output of a row, so these files
-    // live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` and are
+    // A baseline is an input a person reads in a review, not an output of a row, so each section's
+    // baseline lives beside the feature that owns it at
+    // `web/src/features/<owner>/__screenshots__/<project>/<route>-<section>-<scheme>.png` (and the
+    // two shell layouts at
+    // `web/src/features/shell/__screenshots__/<project>/layout-<route>-<scheme>.png`) and is
     // committed - the one place in this suite a spec's file is not under `testInfo.outputPath()`.
-    // The template carries no `{platform}` segment, which the
-    // default template adds: every shot is taken in the one pinned Linux image, so the segment
-    // would say the same thing on every file and in the name of each the route and the scheme
+    // Playwright takes an array snapshot name as path segments unsanitised
+    // (`e2e/visual-sections.ts` builds `[owner, "__screenshots__", project, file]`), and
+    // `{testDir}/..` is `packages/dispatch`. The template carries no `{platform}` segment, which
+    // the default template adds: every shot is taken in the one pinned Linux image, so the segment
+    // would say the same thing on every file and in the name of each the route, section and scheme
     // are what a reader is looking for.
-    snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
+    snapshotPathTemplate: "{testDir}/../web/src/features/{arg}{ext}",
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
@@ -778,7 +783,7 @@ const visualProjects = [
     name: "visual-phone",
     testMatch: visualSpecs,
     grep: phoneRowTagged,
-    snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
+    snapshotPathTemplate: "{testDir}/../web/src/features/{arg}{ext}",
     use: {
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
