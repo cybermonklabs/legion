@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -838,6 +839,9 @@ type server struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
+	// currentTextDisplayForTest lets a test substitute a display reading with an unpairable
+	// block. Normal reads use the display tree and sources stored for the markdown.
+	currentTextDisplayForTest func(string, json.RawMessage, pmdoc.DisplaySources) (json.RawMessage, pmdoc.DisplaySources)
 	// slowWrites is the slow-write test hook's delay for each keyed method and path it was armed
 	// for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD path"; it
 	// holds nothing on a server without TestHooksEnabled, which mounts no hook.
