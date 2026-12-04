@@ -160,7 +160,7 @@ func searchCallers() []searchCaller {
 			alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 			// The origin of an answer run that the request asking for it names (searchorigin.ForAnswerRun).
 			asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
-			hits, err := corpus.served.goingSearch(searchorigin.ForAnswerRun(asking), callersProject, alice)(t.Context(), callersQuery)
+			hits, err := corpus.served.goingSearch(searchorigin.ForAnswerRun(asking), callersProject, alice, everyProject)(t.Context(), callersQuery)
 			if err != nil {
 				t.Fatalf("the answerer's search: %v", err)
 			}

@@ -354,11 +354,13 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 // searchSplitBound is what a statement of a word and form binds: its literals as split.sql writes
 // them into an EXECUTE, and its values as the production form writes them in (searchSplitValues).
 // The meaning statement binds the query vector, the floor and the model beside the keyword
-// statement's arguments.
+// statement's arguments. The head's statements bind the reader's projects last, here every
+// project's (everyProject), so they answer the rows main's do; main's take every literal but that
+// last one (searchSplitRuns).
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement string) (literals, values []string) {
 	t.Helper()
-	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
+	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit, viewer: everyProject})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
@@ -386,6 +388,11 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 				literals, values := searchSplitBound(t, subjects, word, form, statement.name)
 				for run := 1; run <= runs; run++ {
 					for _, side := range searchSplitSides {
+						// Main's statements bind no reader's projects, the head's last literal.
+						sideLiterals, sideValues := literals, values
+						if side == searchSplitMain {
+							sideLiterals, sideValues = literals[:len(literals)-1], values[:len(values)-1]
+						}
 						for _, rankFree := range []bool{false, true} {
 							sql, fileSuffix := statements[side][statement.shape].ranked, ""
 							if rankFree {
@@ -397,7 +404,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 								word: word, side: side, run: run, form: form.name, statement: statement.name,
 								shape: statement.shape, rankFree: rankFree,
 								name: searchSplitPrepared(side, statement.shape, rankFree), sql: sql,
-								settings: settings, literals: literals, values: values})
+								settings: settings, literals: sideLiterals, values: sideValues})
 						}
 					}
 				}
@@ -643,6 +650,9 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 			return "null"
 		}
 		return store.QuoteLiteral(v.Format(time.RFC3339Nano))
+	case []byte:
+		// The reader's projects, a visibility argument's jsonb (access.VisibilityArgument).
+		return store.QuoteLiteral(string(v))
 	}
 	t.Fatalf("split.sql has no literal for a %T (%v)", value, value)
 	return ""

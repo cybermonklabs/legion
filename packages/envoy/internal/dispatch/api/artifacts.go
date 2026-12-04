@@ -2085,9 +2085,21 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
+	// Their checks answer from the projects the edit's caller may read (callerViewer), read only
+	// for an edit that added a block, since an editor sends many edits that add none. The edit has
+	// committed by now, so a read that fails refuses nothing: it leaves the zero viewer, which
+	// reads no project, and the checks offer nothing rather than anything the caller may not read.
+	viewer := model.Viewer{}
+	if len(edit.AddedAskBlocks) > 0 {
+		if resolved, err := s.callerViewer(r); err != nil {
+			slog.Warn("dispatch: the decision-block checks of an edit read no project of its caller", "error", err)
+		} else {
+			viewer = resolved
+		}
+	}
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, wantsDisplayTrees(r)),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, viewer, wantsDisplayTrees(r)),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{

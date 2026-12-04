@@ -311,14 +311,14 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth}, searchStatementBound)
+	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProject}, searchStatementBound)
 	return response.Results, err
 }
 
 // recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words,
 // weighed as the check weighs them (relatedCheckTerms).
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
-	return srv.relatedCheckTerms(ctx, srv.deps.Store.Pool, project, relatedInput{text: text, title: title},
+	return srv.relatedCheckTerms(ctx, srv.deps.Store.Pool, project, relatedInput{text: text, title: title, viewer: everyProject},
 		relatedExclusion{issueKey: exclude})
 }
 
@@ -334,7 +334,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if exclude != "" {
 		excluded = []string{"issue:" + exclude}
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, excluded)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, excluded, everyProject)
 	return response.Results, err
 }
 

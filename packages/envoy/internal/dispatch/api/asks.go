@@ -208,6 +208,14 @@ func (s *server) openAsk(
 	if !ok {
 		return model.Ask{}, nil, nil, false
 	}
+	// The projects the related-item check answers from once the ask is written: the caller's
+	// (callerViewer), read before the write, so a read that fails refuses the ask rather than
+	// leaving it written with no check.
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
 	kind, err := normalizeAskKind(input.Kind)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -461,7 +469,7 @@ func (s *server) openAsk(
 	// (newShapedAsk). It is resolved before the response is written.
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
-		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+		text: ask.Question, title: ask.Question, source: source, viewer: viewer, question: true, record: true,
 		trees: trees,
 	})
 	trees.resolve()

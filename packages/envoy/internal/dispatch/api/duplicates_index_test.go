@@ -352,7 +352,7 @@ func TestTheNearCopyGatesLiveReadCoversNIssuesWithinItsBound(t *testing.T) {
 		for at := range reads {
 			ctx, cancel := context.WithTimeout(t.Context(), duplicateGateTimeout)
 			started := time.Now()
-			candidates, err := served.readDuplicateCandidates(ctx, model.Actor{Kind: "user", ID: "alice"}, project,
+			candidates, err := served.readDuplicateCandidates(ctx, model.Actor{Kind: "user", ID: "alice"}, everyProject, project,
 				nearCopyIndexTitle, nearCopyLiveReadSpec, nil, duplicateGateTimeout, duplicateNudgeScore)
 			reads[at] = time.Since(started)
 			cancel()

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -62,7 +63,8 @@ import (
 //     hold, so no time says which of the two read the post first. A stored success that holds
 //     a related-item check's result - a create's advice, a document edit's decision-block
 //     checks, the related routes' own answer - is answered less each item the check offered that
-//     a reader may not read now, and otherwise as the key kept it, byte for byte
+//     the caller may not read now, by the node rule the check applied and by the caller's
+//     projects, and otherwise as the key kept it, byte for byte
 //     (answerLessUnreadableOffers): the check offered the item to whoever could read it then,
 //     and a replay answers its caller as a read does now. A repeat that arrives while its
 //     first request still runs is never spooled (requestKeyInFlight): its body is read off the
@@ -1349,7 +1351,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 		return
 	}
 	if !ended {
-		answer, changed, err := s.answerLessUnreadableOffers(r.Context(), held)
+		answer, changed, err := s.answerLessUnreadableOffers(r, held)
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)
 			return
@@ -1551,18 +1553,22 @@ func versionNumber(version any) (int64, bool) {
 
 // offersReadableQuery answers which of the items a kept answer's related-item checks offered a
 // reader may read now. $1 and $2 are each offer's kind and id, pairwise, as the check answered
-// them (model.WriteSuggestion), and $3 the acting credential (refs.VisibilityArg). It answers the
-// place in those lists, from 1, of each offer that passes the test the check's own statements
-// bind over the rows they rank (searchKindsCTE): the registry's predicate over the item's node
-// (refs.VisibleEnd), a search row's kind being the reader's word for it, and `document` the node
-// kind `artifact`. Each offer reads graph_nodes by its primary key.
+// them (model.WriteSuggestion), $3 the acting credential (refs.VisibilityArg) and $4 the caller's
+// projects (access.VisibilityArgument). It answers the place in those lists, from 1, of each offer
+// that passes the two tests the check's own statements bind over the rows they rank
+// (searchKindsCTE): the registry's predicate over the item's node (refs.VisibleEnd), a search
+// row's kind being the reader's word for it, and `document` the node kind `artifact`; and the
+// rule of project access over the item's own row (searchItemAccess, which an offer that carries
+// its kind and its id alone reads by its primary key). Each offer reads graph_nodes and its own
+// row by their primary keys.
 var offersReadableQuery = `
 	select offered.place
 	  from unnest($1::text[], $2::text[]) with ordinality as offered (kind, id, place)
-	 where ` + refs.VisibleEnd(`case offered.kind when 'document' then 'artifact' else offered.kind end`, `offered.id`, false, "$3")
+	 where ` + refs.VisibleEnd(`case offered.kind when 'document' then 'artifact' else offered.kind end`, `offered.id`, false, "$3") + `
+	   and ` + searchItemAccess("offered.kind", "offered.id", "null::text", "null::text", "$4")
 
 // answerLessUnreadableOffers is the answer held's key kept, less each item a related-item check
-// offered in it that a reader may not read now, and whether it left any out.
+// offered in it that r's caller may not read now, and whether it left any out.
 //
 // A check's result (model.Suggestions) rides in the kept answer of every keyed write that ran
 // one: in the advice of an issue create and of an ask create, on /api/v1 and /api/v2
@@ -1575,18 +1581,22 @@ var offersReadableQuery = `
 // no entry of its own here.
 //
 // The check offered each item to whoever could read it when the first request ran. A replay
-// answers its caller as a read does now, so it holds an offer to the rule the check applied when
-// it offered it: the item's node is one a reader who proves no author may see
-// (offersReadableQuery; relatedSearch says why the check reads as nobody). An item reserved for
-// its author since is therefore offered to no caller of the replay, exactly as a check run now
-// offers it to none. The check binds no project access of its caller's, and neither does this.
+// answers its caller as a read does now, so it holds an offer to the rules the check applied when
+// it offered it (offersReadableQuery): the item's node is one a reader who proves no author may
+// see (relatedSearch says why the check reads as nobody), and the item is in a project the
+// caller may read now, by the caller's projects as the request resolves them (callerViewer),
+// since the check answers from its caller's projects (relatedInput.viewer). An item reserved for
+// its author since, and one whose project the caller may no longer read - made private with the
+// caller off its list, or the caller taken off it - is therefore left out of the replay, as a
+// check run now would not offer it.
 //
 // Nothing else of the answer changes. The result's outcome, its search_query and the write's own
 // members stand as the first answer gave them, a list every offer of which is left out stays an
 // empty list, and every byte outside the lists it shortens is the kept one (answerWithoutOffers):
 // the answer keeps its shape, and a caller that compares a replay with its first answer finds
 // the offers gone and nothing else moved.
-func (s *server) answerLessUnreadableOffers(ctx context.Context, held heldRequestKey) (answer []byte, changed bool, err error) {
+func (s *server) answerLessUnreadableOffers(r *http.Request, held heldRequestKey) (answer []byte, changed bool, err error) {
+	ctx := r.Context()
 	lists := keptOffersOf(held.storedSuccess())
 	if len(lists) == 0 {
 		return held.response, false, nil
@@ -1597,7 +1607,11 @@ func (s *server) answerLessUnreadableOffers(ctx context.Context, held heldReques
 			kinds, ids = append(kinds, offer.kind), append(ids, offer.id)
 		}
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, offersReadableQuery, kinds, ids, refs.VisibilityArg(model.Actor{}))
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, offersReadableQuery, kinds, ids, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, false, fmt.Errorf("read which offers of a kept answer may be read now: %w", err)
 	}

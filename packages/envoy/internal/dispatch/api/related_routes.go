@@ -99,7 +99,8 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 // answerRelated runs the check both forms share against the path's project, recording nothing:
 // it has no source to record, and a reader trying words out must not count as a write's check.
 // question says the form asks a person a question, which the two forms do not do alike
-// (postRelated and getRelated say why).
+// (postRelated and getRelated say why). The check answers from the projects the caller may read
+// (callerViewer), its own project's items and the other projects' answered questions alike.
 func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request relatedRequest, question bool) {
 	project := r.PathValue("key")
 	if !projectKeyPattern.MatchString(project) {
@@ -127,12 +128,18 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The answered asks this check offers carry the display tree of their answer for a caller
 	// that asked for the trees, as the same answer does in a search hit: the dashboard's related
 	// panel reads that tree rather than parsing the markdown itself. The reader is resolved
 	// before the response is written, which is where every tree field is filled.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
+		viewer:        viewer,
 		project:       project,
 		text:          request.checkText(),
 		title:         request.Title,

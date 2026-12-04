@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -181,6 +182,12 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // issue's candidacy. No production write reserves an issue for its author, so no create's answer
 // changes by it today.
 //
+// Each candidate is bound to the creator's projects too (the access package's rule: an issue by
+// its project, access.ProjectClause, and its primary document as access.DocumentClause reads it,
+// over the creator's projects the statement binds last, access.VisibilityArgument), and so are
+// the term statistics the gate weighs the words by (searchItemsTermStats): an issue of a project
+// the creator may not read is no near copy it may be told of, and its words weigh nothing.
+//
 // The live read costs a vector of each issue changed since the reach, which a worker that keeps up
 // holds to the writes of the last second or so. A worker that has stopped leaves more and more of
 // the project to read live, until the read meets the gate's bound and the create goes in with no
@@ -190,12 +197,18 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 
 // The predicates that bind the creator's visibility into the gate's statements: an issue's node by
 // its key and a document's by its artifact's ref_key, as graph_nodes keys them, each over the
-// creator's credential at the placeholder the statement binds it at (refs.VisibilityArg).
+// creator's credential at the placeholder the statement binds it at (refs.VisibilityArg); and the
+// predicates that bind the creator's projects, over the issue's own project and the document's
+// own row, at the placeholder after it (access.VisibilityArgument).
 var (
-	duplicateScoreVisibleIssue    = refs.VisibleKind(graphstore.KindIssue, "i.key", "$8")
-	duplicateScoreVisibleDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$8")
-	duplicateEqualVisibleIssue    = refs.VisibleKind(graphstore.KindIssue, "i.key", "$6")
-	duplicateEqualVisibleDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$6")
+	duplicateScoreVisibleIssue     = refs.VisibleKind(graphstore.KindIssue, "i.key", "$8")
+	duplicateScoreVisibleDocument  = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$8")
+	duplicateEqualVisibleIssue     = refs.VisibleKind(graphstore.KindIssue, "i.key", "$6")
+	duplicateEqualVisibleDocument  = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$6")
+	duplicateScoreReadableIssue    = access.ProjectClause("i.project_key", "$9")
+	duplicateScoreReadableDocument = access.DocumentClause("a", "$9")
+	duplicateEqualReadableIssue    = access.ProjectClause("i.project_key", "$7")
+	duplicateEqualReadableDocument = access.DocumentClause("a", "$7")
 )
 
 // nearCopyTermsSQL is the gate's term statement (pickRelatedTerms with priceUnknownTerms), in
@@ -218,13 +231,13 @@ var (
 // It excludes no owner's items, since the new issue owns none yet, and reads no surface, since the
 // gate names no search words.
 //
-// Parameters: $1 project, $2 text.
+// Parameters: $1 project, $2 text, $3 the creator's projects (access.VisibilityArgument).
 var nearCopyTermsSQL = `
 with text_lexemes as (
   select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
     from unnest(search_vector('', search_document_text($2::text))) u
 ),
-` + searchItemsTermStats("") + `
+` + searchItemsTermStats("", "$3") + `
 select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
   from text_lexemes l
   join term_stats s on s.lexeme = l.lexeme`
@@ -260,7 +273,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
 //
 // Parameters: $1 project, $2 the picked lexemes, $3 their idf, $4 the new issue's ancestors,
 // $5 the lowest score to return, $6 the headline options, $7 the new title, $8 the creator's
-// credential (refs.VisibilityArg).
+// credential (refs.VisibilityArg), $9 the creator's projects (access.VisibilityArgument).
 var duplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
@@ -280,12 +293,12 @@ live as materialized (
         from artifacts a
         join artifact_versions v on v.artifact_id = a.id and v.markdown is not null
        where a.issue_key = i.key and a.kind = 'doc' and a.is_primary
-         and ` + duplicateScoreVisibleDocument + `
+         and ` + duplicateScoreVisibleDocument + ` and ` + duplicateScoreReadableDocument + `
        order by v.number desc
        limit 1) spec on true
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
      and (r.at is null or i.updated_at > r.at)
-     and ` + duplicateScoreVisibleIssue + `
+     and ` + duplicateScoreVisibleIssue + ` and ` + duplicateScoreReadableIssue + `
 ),
 hits as (
   select i.key, w.lexeme, w.idf
@@ -295,7 +308,7 @@ hits as (
    where s.kind = 'issue' and s.project_key = $1
      and i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
      and i.updated_at <= (select at from reach)
-     and ` + duplicateScoreVisibleIssue + `
+     and ` + duplicateScoreVisibleIssue + ` and ` + duplicateScoreReadableIssue + `
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
@@ -305,8 +318,8 @@ hits as (
    where s.kind = 'document' and s.project_key = $1 and a.kind = 'doc' and a.is_primary
      and i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
      and i.updated_at <= (select at from reach)
-     and ` + duplicateScoreVisibleIssue + `
-     and ` + duplicateScoreVisibleDocument + `
+     and ` + duplicateScoreVisibleIssue + ` and ` + duplicateScoreReadableIssue + `
+     and ` + duplicateScoreVisibleDocument + ` and ` + duplicateScoreReadableDocument + `
   union
   select l.key, w.lexeme, w.idf
     from live l
@@ -364,7 +377,8 @@ select s.key, i.title, i.status, s.shared, s.score,
 // name different keys hold the same lexemes only when each also writes the other's key.
 //
 // Parameters: $1 project, $2 the new title, $3 the new spec as it would be stored, $4 the new
-// issue's ancestors, $5 the headline options, $6 the creator's credential (refs.VisibilityArg).
+// issue's ancestors, $5 the headline options, $6 the creator's credential (refs.VisibilityArg),
+// $7 the creator's projects (access.VisibilityArgument).
 var duplicateEqualLexemesQuery = `
 with new_text as (
   select title_lexemes($2) as title_lex,
@@ -378,7 +392,7 @@ candidates as (
     from issues i
     cross join reach r
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
-     and ` + duplicateEqualVisibleIssue + `
+     and ` + duplicateEqualVisibleIssue + ` and ` + duplicateEqualReadableIssue + `
 ),
 titled as (
   select c.key, c.title, c.status, c.updated_at, c.indexed,
@@ -397,7 +411,7 @@ select t.key, t.title, t.status, cardinality(n.title_lex)::int as shared, 1::flo
   from new_text n
   join titled t on t.title_lex = n.title_lex
   left join artifacts a on a.issue_key = t.key and a.kind = 'doc' and a.is_primary
-   and ` + duplicateEqualVisibleDocument + `
+   and ` + duplicateEqualVisibleDocument + ` and ` + duplicateEqualReadableDocument + `
   left join search_items d on t.indexed and d.kind = 'document' and d.id = a.id::text
  where cardinality(n.title_lex) > 0
    and coalesce(case when t.indexed then tsvector_to_array(d.search)
@@ -536,8 +550,9 @@ func duplicateGateText(title, spec string) string {
 }
 
 // duplicateGate scores the project's open issues, other than the new issue's ancestors, that who,
-// the creator, may see against its title and spec. Both paths of a create run it, so the record of
-// what a forced create went past is the refusal an unforced one would have met.
+// the creator, may see in a project it may read (viewer, the creator's projects, access.Resolve),
+// against its title and spec. Both paths of a create run it, so the record of what a forced
+// create went past is the refusal an unforced one would have met.
 //
 // It runs in a read transaction of its own, bounded by duplicateGateBound on the context and by
 // statement_timeout inside it, because the create waits on it. One bound for both paths: with
@@ -549,7 +564,7 @@ func duplicateGateText(title, spec string) string {
 // failure of the read itself are told apart there and in the log, because the second is the
 // server's own fault - before this gate it was a visible 500 - and happens whatever the bound is.
 func (s *server) duplicateGate(
-	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	// The clock starts before the bound does, so a read the bound ends records at least the bound.
@@ -557,7 +572,7 @@ func (s *server) duplicateGate(
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, err := s.readDuplicateCandidates(gateCtx, who, viewer, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	switch {
 	case err == nil:
@@ -599,11 +614,12 @@ func nearCopyReadStage(err error) string {
 }
 
 // readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
-// that who may see against them, in one read transaction, answering those at or above floor,
-// best score first. The gate's floor is duplicateNudgeScore, the lowest score it ever names; the
-// replay that sets the two bars reads from zero, so the whole distribution is visible to it.
+// that who may see, of a project viewer may read, against them, in one read transaction,
+// answering those at or above floor, best score first. The gate's floor is duplicateNudgeScore,
+// the lowest score it ever names; the replay that sets the two bars reads from zero, so the whole
+// distribution is visible to it.
 func (s *server) readDuplicateCandidates(
-	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
+	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
 	// Every error names the step the read was in (nearCopyReadError), set before each step starts.
 	stage := nearCopyStageConnect
@@ -639,7 +655,7 @@ func (s *server) readDuplicateCandidates(
 	}
 	// The new issue does not exist yet, so nothing of it is left out of the word statistics.
 	stage = nearCopyStageTerms
-	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, priceUnknownTerms)
+	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, viewer, priceUnknownTerms)
 	if err != nil {
 		return nil, err
 	}
@@ -653,7 +669,7 @@ func (s *server) readDuplicateCandidates(
 	if ancestors == nil {
 		ancestors = []string{}
 	}
-	seen := refs.VisibilityArg(who)
+	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
 	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
 		// Too little to score a share of, so the only near copy is one holding the same words:
 		// duplicateEqualLexemesQuery. Either the pick came out short, or the text itself holds
@@ -663,14 +679,14 @@ func (s *server) readDuplicateCandidates(
 		// whose spec mentions a stopped one. Its answer is an equality rather than a score, so
 		// floor does not apply to it - a match is 1 and nothing else is answered.
 		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
-			project, title, storedMarkdown(spec), ancestors, duplicateHeadlineOptions, seen)
+			project, title, storedMarkdown(spec), ancestors, duplicateHeadlineOptions, seen, sees)
 		if err != nil {
 			return nil, err
 		}
 		return scanDuplicateCandidates(rows)
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, floor, duplicateHeadlineOptions, title, seen)
+		project, lexemes, weights, ancestors, floor, duplicateHeadlineOptions, title, seen, sees)
 	if err != nil {
 		return nil, err
 	}

@@ -93,13 +93,21 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential every statement of this build binds last
-// (refs.VisibilityArg): these reads act for a credential that proves no author, which is what a
-// read of a corpus holding no author-private node answers for anyone. Search's own two
-// statements take it from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen is the acting credential every statement of this build binds after its own
+// parameters (refs.VisibilityArg): these reads act for a credential that proves no author, which
+// is what a read of a corpus holding no author-private node answers for anyone. Search's own two
+// statements take it from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them. Main's statements bind it last of all.
 func documentSearchSeen() []any {
 	return []any{refs.VisibilityArg(model.Actor{})}
+}
+
+// documentSearchReader is what this build's statements bind last: the acting credential
+// (documentSearchSeen) and the reader's projects after it (searchSees), here every project's
+// (everyProject), since these reads are about no project access. Main's statements bind no
+// reader's projects, so their oracles take documentSearchSeen alone.
+func documentSearchReader() []any {
+	return append(documentSearchSeen(), everyProjectArgument)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -218,7 +226,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit}
+	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProject}
 	searchArguments := searchQueryArguments(subject)
 	searchMeaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
@@ -245,32 +253,36 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			// statement does, so it takes the statement's own arguments rather than main's eight.
 			oracle:    mainAt4975SearchQueryMeaningScoped,
 			arguments: searchMeaningArguments,
-			sorted:    true,
-			unscored:  true,
-			holds:     documents,
+			// main's binds no reader's projects, the last of the statement's own.
+			oracleArguments: searchMeaningArguments[:len(searchMeaningArguments)-1],
+			sorted:          true,
+			unscored:        true,
+			holds:           documents,
 		},
 		{
 			name:            "the related-item check's keyword stage",
 			statement:       relatedKeywordQuery,
 			oracle:          mainRelatedKeywordQuery,
-			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
+			arguments:       slices.Concat(relatedKeyword, documentSearchReader()),
 			oracleArguments: relatedKeyword,
 			holds:           documents,
 			index:           searchItemsSearchIndex,
 		},
 		{
-			name:      "the related-item check's meaning stage",
-			statement: relatedMeaningScopedQuery,
-			oracle:    mainAt4975RelatedMeaningScopedQuery,
-			arguments: slices.Concat(relatedMeaning, documentSearchSeen()),
-			holds:     documents,
-			index:     searchItemsSearchIndex,
+			name:            "the related-item check's meaning stage",
+			statement:       relatedMeaningScopedQuery,
+			oracle:          mainAt4975RelatedMeaningScopedQuery,
+			arguments:       slices.Concat(relatedMeaning, documentSearchReader()),
+			oracleArguments: slices.Concat(relatedMeaning, documentSearchSeen()),
+			holds:           documents,
+			index:           searchItemsSearchIndex,
 		},
 		{
-			name:      "the related-terms probe",
-			statement: relatedProbeSQL,
-			oracle:    mainRelatedProbeSQL,
-			arguments: []any{f.project, probeLexemes, "", (*string)(nil)},
+			name:            "the related-terms probe",
+			statement:       relatedProbeSQL,
+			oracle:          mainRelatedProbeSQL,
+			arguments:       []any{f.project, probeLexemes, "", (*string)(nil), everyProjectArgument},
+			oracleArguments: []any{f.project, probeLexemes, "", (*string)(nil)},
 			// The probe declares no order, so its answer is a set.
 			sorted: true,
 			// Only documents hold documentSearchDocumentWord, so answering it is the document
@@ -323,7 +335,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 		{
 			name:      "the related-item check's keyword stage, excluding its own issue",
 			statement: relatedKeywordExcludingQuery,
-			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
+			arguments: slices.Concat(keyword, owners, documentSearchReader()),
 			index:     searchItemsSearchIndex,
 		},
 		{
@@ -331,7 +343,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 			// project (relatedMeaningStatementFor).
 			name:      "the related-item check's meaning stage, excluding its own issue",
 			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			arguments: slices.Concat(meaning, owners, documentSearchReader()),
 			index:     searchItemsSearchIndex,
 		},
 	}

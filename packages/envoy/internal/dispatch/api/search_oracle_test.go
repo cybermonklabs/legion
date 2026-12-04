@@ -3081,7 +3081,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							scope = project
 						}
 						t.Run(fmt.Sprintf("%s, %s, %s", statement.name, scope, filter.name), func(t *testing.T) {
-							parameters := searchParameters{text: kind.word, project: project, limit: searchFusedRowsMost}
+							parameters := searchParameters{text: kind.word, project: project, limit: searchFusedRowsMost, viewer: everyProject}
 							if filter.narrow != nil {
 								filter.narrow(&parameters)
 							}
@@ -3100,7 +3100,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							}
 							live := statement.selectText(parameters.kinds.statements())
 							main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-							want := readStatementAnswer(t, ctx, fixture.database, main, arguments(parameters), settings)
+							want := readStatementAnswer(t, ctx, fixture.database, main, mainSearchArguments(arguments(parameters)), settings)
 							got := readStatementAnswer(t, ctx, fixture.database, live, arguments(parameters), settings)
 							if int64(len(got.items)) != got.reachable {
 								t.Fatalf("the page holds %d items of the %d the statement reaches, so the rows compared are not every reachable row",
@@ -3237,7 +3237,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 			for _, page := range pages {
 				t.Run(fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset), func(t *testing.T) {
-					parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+					parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProject}
 					if filter.narrow != nil {
 						filter.narrow(&parameters)
 					}
@@ -3249,7 +3249,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
-					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)
+					want := readStatementAnswer(t, ctx, w.database, main, mainSearchArguments(arguments), settings)
 					got := readStatementAnswer(t, ctx, w.database, live, arguments, settings)
 					if !slices.Equal(got.rows, want.rows) {
 						t.Fatalf("this build's statement at the cut answered\n%s\nwant main's\n%s",

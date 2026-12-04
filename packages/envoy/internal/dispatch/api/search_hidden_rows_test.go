@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -513,27 +514,7 @@ func (w *hiddenStepsWorld) writeVisibility(t *testing.T, nodeKind, nodeID, visib
 // makePrivate gives project to alice and makes it private, its access list naming listed alone.
 func (w *hiddenStepsWorld) makePrivate(t *testing.T, project string, listed ...string) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes of %s: %v", project, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, w.deps.Events, project, "alice", by); err != nil {
-		t.Fatalf("give %s to alice: %v", project, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, w.deps.Events, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	for _, person := range listed {
-		if _, _, err := access.AddPrincipal(ctx, tx, w.deps.Events, project, access.PrincipalPerson, person, by); err != nil {
-			t.Fatalf("name %s on %s's access list: %v", person, project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes of %s: %v", project, err)
-	}
+	makeProjectPrivate(t, w.database, w.deps, project, listed...)
 }
 
 // embed brings the windows and the embeddings up to date with every write so far, and runs no
@@ -896,11 +877,44 @@ func (w *hiddenStepsWorld) revoke(t *testing.T) {
 	}
 }
 
-// hiddenRowsProjectAccessRule names the rule of project access the head runs search under:
-// cybermonklabs/legion#6138's row-level security where the migrated catalog turns it on for
-// public.issues; this issue's binding of the viewer's projects where a statement of search binds
-// a clause of package access (access.Marker opens each one); and none otherwise.
-func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) string {
+// hiddenRowsBoundStatements is every statement of search, the related-item check, the related
+// terms, the near-copy gate and the keyed replay of a check's offers that this issue binds the
+// reader's projects on (searchSees, access.VisibilityArgument), each as the package builds it:
+// present search's statements in each shape (searchKinds.statements), search at a past time in
+// both of its readings of the posts, broadening, the check's statements and its cross-project
+// leg, the term statistics and the probe, the gate's two statements, and the replay's read.
+func hiddenRowsBoundStatements() []struct{ name, sql string } {
+	every := searchKinds(0).statements()
+	cut := store.TextVersions{Cut: time.Now()}
+	return []struct{ name, sql string }{
+		{"searchQuery", every.keyword}, {"searchQuerySeveral", every.keywordSeveral},
+		{"searchQueryUntil", every.keywordUntil}, {"searchQuerySeveralUntil", every.keywordSeveralUntil},
+		{"searchQueryMeaning", every.meaningEvery}, {"searchQueryMeaningScoped", every.meaningScoped},
+		{"searchQueryMeaningJoined", every.meaningJoined}, {"searchQueryMeaningSeveral", every.meaningSeveral},
+		{"searchQueryMeaningSeveralJoined", every.meaningSeveralJoined},
+		{"searchQueryMeaningJoinedUntil", every.meaningJoinedUntil}, {"searchQueryMeaningSeveralJoinedUntil", every.meaningSeveralJoinedUntil},
+		{"searchAsOfQuery, ranked first", searchAsOfQuery(cut, true, 0)}, {"searchAsOfQuery, read whole", searchAsOfQuery(cut, false, 0)},
+		{"searchAsOfMeaningQuery, ranked first", searchAsOfMeaningQuery(cut, true, 0)},
+		{"searchAsOfMeaningQuery, read whole", searchAsOfMeaningQuery(cut, false, 0)},
+		{"searchRarestWordsSQL", searchRarestWordsSQL}, {"searchRarestWordsSeveralSQL", searchRarestWordsSeveralSQL},
+		{"relatedKeywordQuery", relatedKeywordQuery}, {"relatedKeywordExcludingQuery", relatedKeywordExcludingQuery},
+		{"relatedMeaningQuery", relatedMeaningQuery}, {"relatedMeaningScopedQuery", relatedMeaningScopedQuery},
+		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery}, {"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery},
+		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery},
+		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery},
+		{"relatedOtherProjectsSQL", relatedOtherProjectsSQL}, {"relatedTermsSQL", relatedTermsSQL},
+		{"relatedProbeSQL", relatedProbeSQL}, {"nearCopyTermsSQL", nearCopyTermsSQL},
+		{"duplicateScoreQuery", duplicateScoreQuery}, {"duplicateEqualLexemesQuery", duplicateEqualLexemesQuery},
+		{"offersReadableQuery", offersReadableQuery},
+	}
+}
+
+// hiddenRowsProjectAccessRule names the rule of project access the head runs search under, and
+// whether it has one: cybermonklabs/legion#6138's row-level security where the migrated catalog
+// turns it on for public.issues; else this issue's binding of the viewer's projects, where a
+// statement of hiddenRowsBoundStatements binds a clause of package access (access.Marker opens
+// each one), naming any that binds none; and none otherwise.
+func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) (string, bool) {
 	t.Helper()
 	var rowSecurity bool
 	if err := database.Pool.QueryRow(t.Context(),
@@ -908,22 +922,25 @@ func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) string {
 		t.Fatalf("read whether row-level security is on for public.issues: %v", err)
 	}
 	if rowSecurity {
-		return "the row-level security of cybermonklabs/legion#6138 (relrowsecurity is on for public.issues)"
+		return "the row-level security of cybermonklabs/legion#6138 (relrowsecurity is on for public.issues)", true
 	}
-	var bound []string
-	for _, statement := range []struct{ name, sql string }{
-		{"searchKeywordLegsSQL", searchKeywordLegsSQL}, {"searchKeywordLegsSeveralSQL", searchKeywordLegsSeveralSQL},
-		{"searchRarestWordsSQL", searchRarestWordsSQL}, {"searchRarestWordsSeveralSQL", searchRarestWordsSeveralSQL},
-		{"relatedOtherProjectsSQL", relatedOtherProjectsSQL},
-	} {
+	var bound, unbound []string
+	for _, statement := range hiddenRowsBoundStatements() {
 		if strings.Contains(statement.sql, access.Marker) {
 			bound = append(bound, statement.name)
+		} else {
+			unbound = append(unbound, statement.name)
 		}
 	}
-	if len(bound) > 0 {
-		return "this issue's binding of the viewer's projects on each search statement (" + strings.Join(bound, ", ") + " bind access clauses)"
+	switch {
+	case len(bound) == 0:
+		return "none at this head: public.issues has no row-level security and no search statement binds a clause of package access", false
+	case len(unbound) > 0:
+		return fmt.Sprintf("this issue's binding of the viewer's projects on %d search statements (%s bind access clauses; %s bind none)",
+			len(bound), strings.Join(bound, ", "), strings.Join(unbound, ", ")), true
 	}
-	return "none at this head: public.issues has no row-level security and no search statement binds a clause of package access"
+	return fmt.Sprintf("this issue's binding of the viewer's projects on each search statement (all %d bind access clauses: %s)",
+		len(bound), strings.Join(bound, ", ")), true
 }
 
 // runHiddenRowSteps runs cb-hidden-rows' steps for one class of hidden rows, on a world that holds
@@ -951,7 +968,8 @@ func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) string {
 func runHiddenRowSteps(t *testing.T, class hiddenStepsClass) {
 	world := newHiddenStepsWorld(t, class, true)
 	twin := newHiddenStepsWorld(t, class, false)
-	t.Logf("project access rule: %s", hiddenRowsProjectAccessRule(t, world.database))
+	rule, _ := hiddenRowsProjectAccessRule(t, world.database)
+	t.Logf("project access rule: %s", rule)
 
 	expected := world.answers(t)
 	expectedAtCut := world.searchAtCut(t)
@@ -1225,20 +1243,18 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsResults(t *testing.T) {
 		}
 		settleHiddenRowsRig(t, database, deps, embedder)
 
-		// Whether the row runs is read from the migrated catalog, never from search's answer: a
-		// head that carries cybermonklabs/legion#6138 turns on row-level security for
-		// public.issues (its migration 20261128165630_row_security_issue_rows), and nothing on a
-		// base without it does. A probe of search's answer would skip the row exactly where a
-		// keyword list leaks private rows, which is where it must fail.
-		var rowSecurity bool
-		if err := database.Pool.QueryRow(t.Context(),
-			`select relrowsecurity from pg_class where oid = 'public.issues'::regclass`).Scan(&rowSecurity); err != nil {
-			t.Fatalf("read whether row-level security is on for public.issues: %v", err)
-		}
-		if !rowSecurity {
-			t.Log("the private-project row did not run because this base turns on no row-level security for public.issues, so its search applies no project access (cybermonklabs/legion#6138, dispatch://INFRA-6168)")
+		// Whether the row runs is read from the head, never from search's answer: a head that
+		// carries cybermonklabs/legion#6138 turns on row-level security for public.issues (its
+		// migration 20261128165630_row_security_issue_rows), and a head that carries this issue's
+		// binding of the viewer's projects binds a clause of package access on each search
+		// statement (hiddenRowsProjectAccessRule). A probe of search's answer would skip the row
+		// exactly where a keyword list leaks private rows, which is where it must fail.
+		rule, ruled := hiddenRowsProjectAccessRule(t, database)
+		if !ruled {
+			t.Logf("the private-project row did not run: project access rule: %s (cybermonklabs/legion#6138, dispatch://INFRA-6168)", rule)
 			return
 		}
+		t.Logf("project access rule: %s", rule)
 
 		query := url.Values{"q": {"astrolabe"}}
 		before := captureBothTiers(t, handler, "bob", query)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -53,10 +54,16 @@ import (
 // (searchParameters.countAnswer), which the bar's keystroke request asks for; false, the zero
 // value, is ?count=capped, which a request that names no count reads.
 //
-// who is the credential the search acts for, which every statement binds last
-// (searchQueryArguments) so that no read answers a node that credential may not see
+// who is the credential the search acts for, which every statement binds after its own
+// parameters (searchQueryArguments) so that no read answers a node that credential may not see
 // (refs.VisibilityArg). The zero actor proves no author, which is what the answerer's own
 // search and the package's tests read as.
+//
+// viewer is what the search's caller may see (access.Resolve, callerViewer), which every
+// statement binds last, after who (searchSees), so that no read answers a row of a project the
+// caller may not read: the projects of package access, the rule every other read of Dispatch
+// keeps. The zero viewer sees no project, so a search built without one answers nothing; the
+// package's tests that read every project bind the server's own (model.ServerViewer).
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of
@@ -96,6 +103,7 @@ type searchParameters struct {
 	reading        *searchReading
 	versions       *store.TextVersions
 	who            model.Actor
+	viewer         model.Viewer
 	logKey         string
 }
 
@@ -487,23 +495,23 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 
 // searchQueryArguments binds searchQuery's parameters, in the order its own comment names them:
 // the base eight, then searchQOpener's own from $9, then the acting credential at
-// searchSeenParam. searchQueryMeaning takes the same values with the meaning leg's three between
-// them (searchMeaningQueryArguments), so this pair is the one place that knows what a search
-// binds.
+// searchSeenParam and the reader's projects after it (searchSees). searchQueryMeaning takes the
+// same values with the meaning leg's three between them (searchMeaningQueryArguments), so this
+// pair is the one place that knows what a search binds.
 func searchQueryArguments(parameters searchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 }
 
 // searchMeaningQueryArguments binds searchQueryMeaning's: the base eight, the meaning leg's
 // three at $9-$11, the opener's own from $12, then the acting credential at
-// searchMeaningSeenParam, each appended to the one before it as relatedSearch appends the
-// check's own, so that a parameter added to the base moves the opener's own along with them
-// rather than being bound in their place.
+// searchMeaningSeenParam and the reader's projects after it, each appended to the one before it
+// as relatedSearch appends the check's own, so that a parameter added to the base moves the
+// opener's own along with them rather than being bound in their place.
 func searchMeaningQueryArguments(parameters searchParameters, vector []float32, identity string) []any {
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 }
 
 // searchRarestWordsSQL is the fallback's choice of words: the distinct lexemes of $1 ordered
@@ -517,6 +525,10 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 //     (searchRarestWordsSeveralSQL), matching the keyword list's searchProjectScope;
 //   - visibility: refs.VisibleEnd over (si.node_kind, si.node_id) bound to the acting credential
 //     ($4, refs.VisibilityArg), matching the keyword arms' visibility predicate for every kind;
+//   - project access: the rule of package access over the row's own project_key, or over the
+//     item's own row where it holds none (searchItemAccess), bound to the reader's projects ($5,
+//     access.VisibilityArgument), the rule the keyword arms' kinds CTE binds, so a word a row of a
+//     project the reader may not read holds counts nothing;
 //   - lexeme match: si.search @@ <quoted lexeme>::tsquery, served by the GIN index
 //     search_items_search (migration 20261202203343).
 //
@@ -561,6 +573,7 @@ select w.word
         where si.search @@ ('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || '''')::tsquery
           and ` + projects.of("si.project_key") + `
           and ` + refs.VisibleEnd("si.node_kind", "si.node_id", true, "$4") + `
+          and ` + searchItemAccess("si.kind", "si.id", "null::text", "si.project_key", "$5") + `
         limit ` + strconv.Itoa(searchBroadenCountCap) + `
      ) hits
    ) end, 0) nulls last,
@@ -598,7 +611,8 @@ func (s *server) searchRarestWords(ctx context.Context, parameters searchParamet
 	if parameters.projectScope() == searchSeveralProjects {
 		statement = searchRarestWordsSeveralSQL
 	}
-	rows, err := tx.Query(ctx, statement, words, parameters.projectArgument(), limit, refs.VisibilityArg(parameters.who))
+	rows, err := tx.Query(ctx, statement, words, parameters.projectArgument(), limit, refs.VisibilityArg(parameters.who),
+		access.VisibilityArgument(parameters.viewer))
 	if err != nil {
 		return nil, searchEndedAt(err, bound)
 	}

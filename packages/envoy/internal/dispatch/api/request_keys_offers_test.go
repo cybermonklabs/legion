@@ -81,6 +81,13 @@ func keptRelatedOf(t *testing.T, result json.RawMessage) (items []string, raw []
 // The caller is bob, who wrote neither issue. The check reads as a reader that proves no author,
 // so the same replay is what the reserved issue's own author would be answered.
 //
+// The last row is the class of project access: a question's check through POST
+// /api/v1/projects/{key}/related offers the answered questions of two other projects
+// (other_projects), and one of those projects is then made private with bob off its list
+// (makeProjectPrivate). The replay offers the other project's question and not that one, and its
+// bytes are the first answer's with that one offer and the comma beside it cut out: the replay
+// binds the caller's projects as the check binds them (relatedInput.viewer, offersReadableQuery).
+//
 // Negative control, run once and not kept: with replayAnswer's call of answerLessUnreadableOffers
 // taken out, so that a replay answers the stored body byte for byte, every row fails at its
 // second repeat: "the replay offers [issue KEPT-2 issue KEPT-1], want [issue KEPT-1]".
@@ -211,4 +218,79 @@ func TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers
 			}
 		})
 	}
+
+	t.Run("an offer of a project the caller loses: POST /api/v1/projects/{key}/related offering two other projects' answered questions", func(t *testing.T) {
+		t.Parallel()
+		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+			embedder: hiddenRowsEmbedder{hiddenMarker: hiddenStepsMarker}, relatedBound: meaningVerdictBound(t),
+		})
+		seedExec(t, database, "alice and bob, full members", `update people set member_kind = 'full' where email in ('alice', 'bob')`)
+		createInteractionIssue(t, handler, project, "Quarterly planning", "")
+		answered := func(other string) string {
+			host := createInteractionIssue(t, handler, other, "Host of "+other, "")
+			id := createSearchAsk(t, handler, host.Key, "Concealed weir sluice question of "+other+"?", "Yes", "No")
+			answerSearchAsk(t, handler, id, map[string]any{"text": "Concealed answer: open the weir sluice at dawn."})
+			return id
+		}
+		stays, goes := answered("OTHA"), answered("OTHB")
+		awaitBackgroundWrites(t, served)
+		settleHiddenRowsRig(t, database, deps, hiddenRowsEmbedder{hiddenMarker: hiddenStepsMarker})
+
+		const key = "kept-offers-replay-project"
+		body := map[string]any{"title": "Weir sluice timing", "text": "When is the weir sluice opened?"}
+		send := func(what string) *httptest.ResponseRecorder {
+			t.Helper()
+			response := keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/related", body, "bob", key)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+			}
+			return response
+		}
+		otherProjectsOf := func(answer []byte) (items []string, raw []json.RawMessage) {
+			t.Helper()
+			if err := json.Unmarshal(keptResultOf(t, answer, "other_projects"), &raw); err != nil {
+				t.Fatalf("decode other_projects of %s: %v", answer, err)
+			}
+			for _, offer := range raw {
+				var item struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				}
+				if err := json.Unmarshal(offer, &item); err != nil {
+					t.Fatalf("decode the offer %s: %v", offer, err)
+				}
+				items = append(items, item.Kind+" "+item.ID)
+			}
+			return items, raw
+		}
+		first := send("the first request")
+		kept := first.Body.Bytes()
+		offered, offers := otherProjectsOf(kept)
+		if want := []string{"ask " + stays, "ask " + goes}; !slices.Equal(slices.Sorted(slices.Values(offered)), slices.Sorted(slices.Values(want))) {
+			t.Fatalf("the first answer offers %v of the other projects, want the two answered questions %v: a replay that leaves one out proves nothing without both", offered, want)
+		}
+		at := slices.Index(offered, "ask "+goes)
+		cut := append([]byte(","), offers[at]...)
+		if at == 0 {
+			cut = append(slices.Clone([]byte(offers[at])), ',')
+		}
+		if bytes.Count(kept, cut) != 1 {
+			t.Fatalf("the first answer holds the offer of %s %d times, want once: %s", goes, bytes.Count(kept, cut), kept)
+		}
+		less := bytes.Replace(kept, cut, nil, 1)
+
+		makeProjectPrivate(t, database, deps, "OTHB")
+		replay := send("the repeat once OTHB is private and bob is off its list")
+		if !replayed(replay) {
+			t.Fatalf("the repeat once OTHB is private ran the check again: %s", replay.Body.String())
+		}
+		if got, _ := otherProjectsOf(replay.Body.Bytes()); !slices.Equal(got, []string{"ask " + stays}) {
+			t.Fatalf("the replay offers %v of the other projects, want %v: the first answer's offers %v less %s, whose project bob may no longer read",
+				got, []string{"ask " + stays}, offered, goes)
+		}
+		if !bytes.Equal(replay.Body.Bytes(), less) {
+			t.Fatalf("the replay answers\n  %s\nwant the first answer with the offer of %s cut out and nothing else moved\n  %s",
+				replay.Body.String(), goes, less)
+		}
+	})
 }

@@ -631,6 +631,12 @@ type meaningDocumentArmStatement struct {
 	arguments []any
 }
 
+// mainArgs is what main's statement of s takes: this build's arguments less the reader's projects,
+// the last of them (searchSees), which main's statements do not bind.
+func (s meaningDocumentArmStatement) mainArgs() []any {
+	return s.arguments[:len(s.arguments)-1]
+}
+
 // statements is search's three meaning statements, each for every project form its caller
 // binds it with and each with no updated_since and with the fixture's, and the related-item
 // check's six, whose q narrows by no updated_since (relatedQOpener): the unscoped ones for a
@@ -646,7 +652,7 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 		if excluding {
 			arguments = append(arguments, []string{"issue:" + f.issueKey})
 		}
-		return append(arguments, documentSearchSeen()...)
+		return append(arguments, documentSearchReader()...)
 	}
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
@@ -671,7 +677,7 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: search.live, main: search.main, mainArm: search.mainArm, unscored: true, project: project, since: since,
 					arguments: searchMeaningQueryArguments(
-						searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since},
+						searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProject},
 						queryVector(), f.embedder.Identity()),
 				})
 			}
@@ -840,7 +846,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 					t.Fatalf("the arm cut from main's statement is not main's frozen arm:\n%s\nwant\n%s", arm, statement.mainArm)
 				}
 			}
-			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.arguments)
+			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.mainArgs())
 			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
@@ -848,7 +854,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
 			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.arguments, settings)
+			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArgs(), settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			gotRows, wantRows := gotAnswer.rows, wantAnswer.rows
 			if statement.unscored {

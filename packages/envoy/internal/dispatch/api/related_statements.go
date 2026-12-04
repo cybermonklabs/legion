@@ -23,39 +23,46 @@ import (
 // its own fused CTE (relatedFusedSQL). None of them is search's, so the keyword list search ranks
 // its own page by can change and leave the check's score as it is. What the statements still
 // share with search is the bodies around those legs (searchQueryBody, searchQueryMeaningBody):
-// the kinds CTE that binds the reader's visibility and the check's exclusion, the meaning arms,
-// the totals and the page.
+// the kinds CTE that binds the reader's visibility, the caller's projects and the check's
+// exclusion, the meaning arms, the totals and the page.
+//
+// The check reads as nobody for the visibility of a node (relatedSearch says why), and from the
+// projects its caller may read (relatedInput.viewer): every statement binds them last, after the
+// acting credential (searchSees), over the search table's rows it matches
+// (relatedKeywordMatches) and over every row the bodies rank, as search binds its own reader's.
 
 var (
 	// relatedKeywordQuery is the check's stage 1: the keyword body (searchQueryBody) over the
 	// chosen lexemes, with relatedKeywordLegs and relatedFusedSQL. Parameters: searchQueryBody's
-	// $1-$8, then $9 the lexemes, $10 their idf and $11 the acting credential
-	// (refs.VisibilityArg).
-	relatedKeywordQuery = relatedOpener(9) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", 11)
+	// $1-$8, then $9 the lexemes, $10 their idf, $11 the acting credential
+	// (refs.VisibilityArg) and $12 the caller's projects (searchSees).
+	relatedKeywordQuery = relatedOpener(9, 11) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", 11)
 	// relatedKeywordExcludingQuery is relatedKeywordQuery with the exclusion filter over one more
 	// parameter, $11 the owners the check leaves out (relatedExcludedOwners), which moves the
-	// acting credential to $12.
-	relatedKeywordExcludingQuery = relatedOpener(9) +
+	// acting credential to $12 and the caller's projects to $13.
+	relatedKeywordExcludingQuery = relatedOpener(9, 12) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), 12)
 	// relatedMeaningQuery is the check's stage 2: the meaning body (searchQueryMeaningBody), which
 	// fuses the same keyword legs with search's meaning arms, over the same lexemes and the
 	// text's embedding. Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13
-	// their idf and $14 the acting credential. It is composed three times, as search's own is:
-	// scoped on the candidate row's own `e.project_key = $2`, scoped on the owner each meaning arm
-	// joins, and unscoped, with no project predicate in any meaning arm (meaningProjectScope).
-	relatedMeaningQuery = relatedOpener(12) +
+	// their idf, $14 the acting credential and $15 the caller's projects. It is composed three
+	// times, as search's own is: scoped on the candidate row's own `e.project_key = $2`, scoped on
+	// the owner each meaning arm joins, and unscoped, with no project predicate in any meaning arm
+	// (meaningProjectScope).
+	relatedMeaningQuery = relatedOpener(12, 14) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedOpener(12) +
+	relatedMeaningScopedQuery = relatedOpener(12, 14) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedOpener(12) +
+	relatedMeaningJoinedQuery = relatedOpener(12, 14) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProjectJoined)
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedOpener(12) +
+	// which moves the acting credential to $15 and the caller's projects to $16, and its two
+	// scoped counterparts.
+	relatedMeaningExcludingQuery = relatedOpener(12, 15) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedOpener(12) +
+	relatedMeaningScopedExcludingQuery = relatedOpener(12, 15) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedOpener(12) +
+	relatedMeaningJoinedExcludingQuery = relatedOpener(12, 15) +
 		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProjectJoined)
 	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
 	// that names a project runs relatedMeaningScopedStatement in place of the second once the
@@ -69,20 +76,22 @@ var (
 
 // relatedOpener is what each of the check's statements opens with: its q (relatedQOpener), the
 // chosen lexemes' weights at $lexemes and $lexemes+1 (relatedTermWeights), and the rows of the
-// search table those lexemes match (relatedKeywordMatches).
-func relatedOpener(lexemes int) string {
-	return relatedQOpener + relatedTermWeights(lexemes) + relatedKeywordMatches
+// search table those lexemes match (relatedKeywordMatches) for a statement that binds the acting
+// credential at seen and the caller's projects after it (searchSees).
+func relatedOpener(lexemes, seen int) string {
+	return relatedQOpener + relatedTermWeights(lexemes) + relatedKeywordMatches(searchSees(seen))
 }
 
 // relatedKeywordMatches is the keyword_matches CTE the check's keyword legs read
 // (relatedKeywordLegs): every row of the search table (search_items, 20261201082431) whose vector
-// holds a chosen lexeme, of the project $2 names or of every project where $2 is empty, with the
-// check's rank of it (relatedCoordinationRank). It is the statement's one read of a keyword
-// index. q.tsq is the chosen lexemes ORed (relatedTerms.TSQuery), so the match is one scan of the
-// table's GIN index (search_items_search, 20261202203343) for all five kinds, where a leg of each
-// kind matching its own rows would scan that one index five times. It is materialized, so a
-// row's rank is computed once, over the vector the scan has in hand, and the legs read from it the
-// kind, the id, the written time and the rank and never a vector.
+// holds a chosen lexeme, of the project $2 names or of every project where $2 is empty, and of a
+// project the caller may read (searchItemAccess over the row's own project_key, bound at sees),
+// with the check's rank of it (relatedCoordinationRank). It is the statement's one read of a
+// keyword index. q.tsq is the chosen lexemes ORed (relatedTerms.TSQuery), so the match is one scan
+// of the table's GIN index (search_items_search, 20261202203343) for all five kinds, where a leg
+// of each kind matching its own rows would scan that one index five times. It is materialized, so
+// a row's rank is computed once, over the vector the scan has in hand, and the legs read from it
+// the kind, the id, the written time and the rank and never a vector.
 //
 // The row gives the match, the project and the rank, which change only with the item's text. The
 // worker writes the row after the write's commit (store's SearchItemsIndex), so a write the
@@ -90,12 +99,15 @@ func relatedOpener(lexemes int) string {
 // reads no item live in the row's place, where the near-copy gate, which must miss no copy, does
 // (duplicateScoreQuery). It reads no table's own `search` column, no document_search and no term
 // statistics: the weights are bound (relatedTermWeights).
-var relatedKeywordMatches = `keyword_matches as materialized (
+func relatedKeywordMatches(sees string) string {
+	return `keyword_matches as materialized (
   select s.kind, s.id, s.written_at, ` + relatedCoordinationRank("s.search") + ` as r
     from search_items s, q
    where s.search @@ q.tsq and ($2 = '' or s.project_key = $2)
+     and ` + searchItemAccess("s.kind", "s.id", "null::text", "s.project_key", sees) + `
 ),
 `
+}
 
 // relatedMatchItem is the uuid a row of keyword_matches names, for the four kinds whose id is one
 // (a document's artifact, a comment, an ask, a message), so each leg joins its item by primary
@@ -118,8 +130,9 @@ var relatedMatchItem = store.CanonicalUUID(`s.id`)
 //
 // The arms carry none of q's three filters and no arm for an issue the text names by key: no
 // check narrows by status, author or date or names an issue (relatedQOpener binds them empty),
-// so own is false in every arm. The reader's visibility and the check's exclusion are bound over
-// these arms' kind and id by the kinds CTE (searchKindsCTE), as they are over search's.
+// so own is false in every arm. The reader's visibility, the caller's projects and the check's
+// exclusion are bound over these arms' rows by the kinds CTE (searchKindsCTE), as they are over
+// search's.
 var relatedKeywordLegs = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,

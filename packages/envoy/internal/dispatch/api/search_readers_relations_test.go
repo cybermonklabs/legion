@@ -488,7 +488,7 @@ func TestEveryKeywordReaderAnswersFromTheSearchTable(t *testing.T) {
 	world := newKeywordReadersWorld(t)
 	world.blankTriggerKeptStructures(t)
 	nobody := refs.VisibilityArg(model.Actor{})
-	subject := searchParameters{text: readersWord, project: readersProject, limit: searchMaxLimit}
+	subject := searchParameters{text: readersWord, project: readersProject, limit: searchMaxLimit, viewer: everyProject}
 
 	t.Run("present search, keyword statement", func(t *testing.T) {
 		hits := world.searchHits(t, searchKinds(0).statements().keyword, searchQueryArguments(subject))
@@ -504,34 +504,34 @@ func TestEveryKeywordReaderAnswersFromTheSearchTable(t *testing.T) {
 		}
 	})
 	t.Run("broadening, one project", func(t *testing.T) {
-		if words := world.strings(t, searchRarestWordsSQL, []string{"xqzvbnmw", readersWord}, readersProject, 1, nobody); !slices.Equal(words, []string{readersWord}) {
+		if words := world.strings(t, searchRarestWordsSQL, []string{"xqzvbnmw", readersWord}, readersProject, 1, nobody, everyProjectArgument); !slices.Equal(words, []string{readersWord}) {
 			t.Errorf("broadening chose %v, want %q, the one word an item holds", words, readersWord)
 		}
 	})
 	t.Run("broadening, several projects", func(t *testing.T) {
 		if words := world.strings(t, searchRarestWordsSeveralSQL, []string{"xqzvbnmw", readersWord},
-			[]string{readersProject, readersOtherProject}, 1, nobody); !slices.Equal(words, []string{readersWord}) {
+			[]string{readersProject, readersOtherProject}, 1, nobody, everyProjectArgument); !slices.Equal(words, []string{readersWord}) {
 			t.Errorf("broadening chose %v, want %q, the one word an item holds", words, readersWord)
 		}
 	})
 	t.Run("the related terms, relatedTermsSQL", func(t *testing.T) {
-		if df := world.termDF(t, relatedTermsSQL, readersWord, readersProject, readersWord, "", nil, readersWord); df <= 0 {
+		if df := world.termDF(t, relatedTermsSQL, readersWord, readersProject, readersWord, "", nil, readersWord, everyProjectArgument); df <= 0 {
 			t.Errorf("the picker's statement answered df %d for %q, want the items that hold it", df, readersWord)
 		}
 	})
 	t.Run("the related terms, relatedProbeSQL", func(t *testing.T) {
-		if probed := world.strings(t, relatedProbeSQL, readersProject, []string{readersWord}, "", nil); !slices.Equal(probed, []string{readersWord}) {
+		if probed := world.strings(t, relatedProbeSQL, readersProject, []string{readersWord}, "", nil, everyProjectArgument); !slices.Equal(probed, []string{readersWord}) {
 			t.Errorf("the probe answered %v, want %q", probed, readersWord)
 		}
 	})
 	t.Run("the term weights, nearCopyTermsSQL", func(t *testing.T) {
-		if df := world.termDF(t, nearCopyTermsSQL, readersWord, readersProject, readersWord); df <= 0 {
+		if df := world.termDF(t, nearCopyTermsSQL, readersWord, readersProject, readersWord, everyProjectArgument); df <= 0 {
 			t.Errorf("the term weights answered df %d for %q, want the items that hold it", df, readersWord)
 		}
 	})
 	t.Run("the related-item check, keyword statement", func(t *testing.T) {
 		suggestions := awaitRelatedCheck(t, directServer(world.deps), relatedInput{
-			project: readersProject, text: readersTitle, title: readersTitle, keywordsOnly: true,
+			project: readersProject, text: readersTitle, title: readersTitle, keywordsOnly: true, viewer: everyProject,
 		})
 		if !slices.Contains(relatedOwnerKeys(suggestions.Related), world.issue) {
 			t.Errorf("the check by keywords offered %+v, want issue %s", suggestions.Related, world.issue)
@@ -539,7 +539,7 @@ func TestEveryKeywordReaderAnswersFromTheSearchTable(t *testing.T) {
 	})
 	t.Run("the related-item check, meaning and cross-project statements", func(t *testing.T) {
 		suggestions := awaitRelatedCheck(t, meaningVerdictServer(t, world.deps), relatedInput{
-			project: readersProject, text: readersQuestion, title: readersQuestion, question: true,
+			project: readersProject, text: readersQuestion, title: readersQuestion, question: true, viewer: everyProject,
 		})
 		if suggestions.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(suggestions.Related), world.meaning) {
 			t.Errorf("the question's check answered %+v, want it searched by meaning and keywords and offered issue %s, which only its meaning finds",

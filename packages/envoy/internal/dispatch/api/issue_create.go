@@ -297,6 +297,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
+	// viewer is what the create's caller may see: the projects the gate scores its candidates in
+	// and the related-item check answers from (callerViewer), read once for both.
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// nearCopyStep is the gate's step as the create's request line names it, an import's until the
 	// gate answers; relatedRefused is the related-item check's on every answer before the commit,
 	// which no check follows (accesslog.NoteCreateSteps).
@@ -316,7 +323,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if input.Spec != nil {
 			spec = *input.Spec
 		}
-		outcome = s.runNearCopyGate(r.Context(), actor, input.Project, input.Title, spec, ancestors, input.Force)
+		outcome = s.runNearCopyGate(r.Context(), actor, viewer, input.Project, input.Title, spec, ancestors, input.Force)
 		nearCopyStep = outcome.Step
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
@@ -720,6 +727,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,
 		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
+		viewer:  viewer,
 		record:  true,
 		trees:   trees,
 	})
@@ -815,17 +823,18 @@ type nearCopyOutcome struct {
 }
 
 // runNearCopyGate runs the gate for a create by who, the creator whose visibility the gate's read
-// binds, and settles every record of it at once. Only a create the gate covers reaches it:
-// createIssue leaves the zero outcome for an external create, whose gate never runs.
+// binds, from the projects viewer, the creator's, may read, and settles every record of it at
+// once. Only a create the gate covers reaches it: createIssue leaves the zero outcome for an
+// external create, whose gate never runs.
 //
 // The four states are the gate's own: it did not answer, it found nothing to say, it found a
 // refusal the create forced past, or it found one the create is refused with. Each sets what
 // that state records and leaves the rest zero, so no site downstream reads `force` or `external`
 // again and no record can disagree with another.
 func (s *server) runNearCopyGate(
-	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
+	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
+	gate := s.duplicateGate(ctx, who, viewer, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
 	step := gate.step()

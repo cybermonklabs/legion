@@ -174,7 +174,7 @@ func TestStatementTimings(t *testing.T) {
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
 	afterSearchArguments := searchQueryArguments(searchParameters{
-		text: word, project: subjects.Project, limit: searchDefaultLimit,
+		text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProject,
 	})
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
@@ -187,11 +187,12 @@ func TestStatementTimings(t *testing.T) {
 	// list of their own rather than nil: over a NULL array the filter is null of every row, and
 	// `where not` would then drop the lot and measure a statement that reads nothing.
 	excludedOwners := []any{[]string{"issue:" + subjects.Issue}}
-	// The acting credential is each of this release's related statements' last parameter, and
-	// the check binds one that proves no author (relatedSearch), which documentSearchSeen binds
-	// too. Main's two related texts, which the Before branch measures, bind none.
-	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
-	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
+	// The acting credential and the reader's projects are each of this release's related
+	// statements' last two parameters, and the check binds a credential that proves no author
+	// (relatedSearch), which documentSearchSeen binds too, and here every project's projects
+	// (documentSearchReader). Main's two related texts, which the Before branch measures, bind none.
+	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchReader())
+	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchReader())
 	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
 	// rarest words rather than the three the other statements are measured on. Twenty is the
 	// list a question of a paragraph or two hands the picker, and rare is what it hands it: of
@@ -251,13 +252,13 @@ func TestStatementTimings(t *testing.T) {
 	// five meaning arms read, so that text would measure a statement whose arms find nothing.
 	// The older main's own text still measures the pre-release schema, in the Before branch
 	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
-	// binds the same eighteen parameters as this release's, so both sides take the same
-	// arguments.
+	// binds the same eighteen parameters as this release's but the last, the reader's projects
+	// (mainSearchArguments).
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
 	runner.Pair(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: afterSearchMeaningArguments},
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainSearchArguments(afterSearchMeaningArguments)},
 		benchtime.Statement{SQL: searchQueryMeaningScoped, Args: afterSearchMeaningArguments})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
@@ -301,7 +302,7 @@ func TestStatementTimings(t *testing.T) {
 
 	runner.Pair(t, "relatedProbeSQL",
 		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},
-		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
+		benchtime.Statement{SQL: relatedProbeSQL, Args: append(slices.Clone(probeArguments), everyProjectArgument)})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
 	// priorities and their relations, read once here through a pool on the measurement database.
