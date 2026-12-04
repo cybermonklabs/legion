@@ -2868,11 +2868,12 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
-    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` run the checker over GUIDES"),
+    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` run the checker over GUIDES"),
+    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc keep the layout` runs the checker over the e2e index"),
+    ("scripts/e2e/docs/**/*.md", "`scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads every e2e Markdown document under `scripts/semantic-line-breaks.guides.test.ts#E2E_DOCS`, and the guide-layout test runs the checker over them"),
+    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e index and documents, and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` run the checker over GUIDES"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )
