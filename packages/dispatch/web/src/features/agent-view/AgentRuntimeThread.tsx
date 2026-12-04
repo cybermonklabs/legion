@@ -209,7 +209,11 @@ export function AgentRuntimeThread({
         metadata: dispatchMetadata({
           author: source === undefined ? undefined : otherAuthor(source, viewer),
           turn:
-            source === undefined ? ownId : borrowed === source.id ? undefined : dispatchId(source.id),
+            source === undefined
+              ? ownId
+              : borrowed === source.id
+                ? undefined
+                : dispatchId(source.id),
         }),
       };
     });
