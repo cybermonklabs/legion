@@ -1255,9 +1255,12 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 // version is still the document's state (storedText); otherwise it reads the document and
 // renders it.
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
-	markdown, token, served, err := s.storedText(ctx, artifactID)
-	if err != nil || served {
-		return markdown, token, err
+	stored, err := s.storedText(ctx, artifactID, false)
+	if err != nil {
+		return "", "", err
+	}
+	if stored != nil {
+		return stored.markdown, stored.token, nil
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1277,11 +1280,20 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 // else the rendering of the stored document (coldRead), or the stored document's tree where the
 // rendering does not take it. A document with no stored state has neither, and no error.
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
-	tree, held, err := s.heldTree(ctx, artifactID)
+	return s.readDocumentWithTimes(ctx, artifactID, nil)
+}
+
+// readDocumentWithTimes reads anchor times from the state that supplied the tree. A cached
+// read already owns those times beside its source segments.
+func (s *Service) readDocumentWithTimes(ctx context.Context, artifactID string, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
+	if s.hooks.unloadDocumentRead(artifactID) {
+		return nil, nil, ErrDocumentUnloadable
+	}
+	tree, held, err := s.heldTree(ctx, artifactID, times)
 	if err != nil || held {
 		return nil, tree, err
 	}
-	return s.coldRead(ctx, artifactID)
+	return s.coldRead(ctx, artifactID, times)
 }
 
 // heldTree is the tree of the document where this server holds it, once a failed room's recovery
@@ -1294,7 +1306,7 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 // is what keeps such a read from going backwards: the stored document at that head is missing the
 // room's own update whose append is still in flight, and no read takes back text the room has
 // already sent its browsers.
-func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.Node, held bool, err error) {
+func (s *Service) heldTree(ctx context.Context, artifactID string, times *anchorTimes) (*pmdoc.Node, bool, error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, false, err
 	}
@@ -1304,6 +1316,9 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 	}
 	if fork != nil {
 		tree, err := s.readForkTree(fork)
+		if times != nil && err == nil {
+			*times = readAnchorTimes(fork, tree.Node())
+		}
 		return tree.Node(), true, err
 	}
 	live := s.srv.GetDoc(artifactID)
@@ -1319,11 +1334,33 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 		if err != nil {
 			return nil, false, err
 		}
-		tree, err := s.storedWithUpdates(ctx, artifactID, unstored)
+		doc, err := s.loadWithUpdates(ctx, artifactID, unstored)
+		if err != nil {
+			return nil, true, err
+		}
+		tree, err := readTreeAndTimes(doc, times)
 		return tree, true, err
 	}
-	tree, err = s.liveTree(artifactID, live)
-	return tree, true, err
+	if times == nil {
+		tree, err := s.liveTree(artifactID, live)
+		return tree, true, err
+	}
+	var tree *pmdoc.Node
+	var treeErr error
+	if err := s.readLive(artifactID, live, func(doc *crdt.Doc) {
+		tree, treeErr = readTreeAndTimes(doc, times)
+	}); err != nil {
+		return nil, true, err
+	}
+	return tree, true, treeErr
+}
+
+func readTreeAndTimes(doc *crdt.Doc, times *anchorTimes) (*pmdoc.Node, error) {
+	tree, err := treeOf(doc)
+	if err == nil && times != nil {
+		*times = readAnchorTimes(doc, tree)
+	}
+	return tree, err
 }
 
 // loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
@@ -1331,7 +1368,7 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 // holds the document. A durable history that does not decode is ErrDocumentUnloadable and fails
 // the room, as ygo's own load of it would.
 func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *persistence.LoadResult, error) {
-	tree, held, err := s.heldTree(ctx, artifactID)
+	tree, held, err := s.heldTree(ctx, artifactID, nil)
 	if err != nil || held {
 		return tree, nil, err
 	}
@@ -1465,6 +1502,10 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 // thereafter without validating it again: its markdown, its blocks and its document token come
 // from that one reading.
 func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
+	return renderDocumentTreeWithSources(tree, false)
+}
+
+func renderDocumentTreeWithSources(tree *pmdoc.Node, withSources bool) (renderedDocument, error) {
 	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -1473,7 +1514,7 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return renderedBlocks(valid, rows)
+	return renderedBlocksWithSources(valid, rows, withSources)
 }
 
 // renderedDocument is a tree rendered (renderedBlocks): its canonical markdown, its blocks, and
@@ -1485,6 +1526,7 @@ type renderedDocument struct {
 	blocks   []model.ArtifactBlock
 	token    string
 	tokenErr error
+	sources  TextSources
 }
 
 // renderedBlocks is documentBlocks with each table's rows already listed (pmdoc.TableRows), and the
@@ -1495,6 +1537,10 @@ type renderedDocument struct {
 // that id changes. Its error is a block token's or the rendering's, never the document token's,
 // which is tokenErr.
 func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) (renderedDocument, error) {
+	return renderedBlocksWithSources(tree, rows, false)
+}
+
+func renderedBlocksWithSources(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, withSources bool) (renderedDocument, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -1503,8 +1549,15 @@ func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) 
 	if tokens.blocksErr != nil {
 		return renderedDocument{}, documentSchemaError(tokens.blocksErr)
 	}
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
+	var markdown string
+	var offsets []pmdoc.BlockOffset
+	var sources TextSources
+	if withSources {
+		markdown, offsets, sources, err = renderTextSources(tree.Node())
+	} else {
+		markdown, offsets, err = tree.RenderWithBlockOffsets()
+		countDocumentRender(markdown)
+	}
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
@@ -1530,7 +1583,7 @@ func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) 
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr, sources: sources}, nil
 }
 
 // blockTable is a table's rows as the API carries them.
@@ -2654,6 +2707,14 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 // the document's, while here the room is sound and only behind, and its catch-up brings it to the
 // head (roomCatchUps). The caller answers ErrServiceUnavailable instead, and its caller retries.
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
+	doc, err := s.loadWithUpdates(ctx, artifactID, unstored)
+	if err != nil {
+		return nil, err
+	}
+	return treeOf(doc)
+}
+
+func (s *Service) loadWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*crdt.Doc, error) {
 	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
 	if err != nil {
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -2670,7 +2731,7 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 			return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
 		}
 	}
-	return treeOf(doc)
+	return doc, nil
 }
 
 // latestVersionRow is a document's latest version as a write reads it to decide whether to write
@@ -2806,14 +2867,10 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, markdown, tree))
 	if err != nil {
 		return versionWriteResult{}, err
 	}
-	// The markdown this row holds is a stored text, so its display tree is stored once the
-	// transaction commits (collectVersionText): every version write passes here, and the routes
-	// above hold the version's number rather than its text.
-	collectVersionText(ctx, artifactID, markdown)
 	// The version's tree is the one the issue's task counts are read from, so they are written
 	// with it (LEGION-542).
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
@@ -2897,6 +2954,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer})
+		ledger.collectVersionText(artifactID, version.Number, markdown, stamp.sources)
 	}
 	return version, nil
 }

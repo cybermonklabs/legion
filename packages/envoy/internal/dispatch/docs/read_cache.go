@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -217,6 +218,14 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
+	weight += int64(cap(read.sources.TopLevel))*int64(unsafe.Sizeof(pmdoc.BlockOffset{})) +
+		int64(cap(read.sources.Anchors))*int64(unsafe.Sizeof(TextAnchorSegment{}))
+	for _, segment := range read.sources.Anchors {
+		weight += int64(len(segment.Mark.Type)) + attrsWeight(segment.Mark.Attrs)
+		if segment.CreatedAt != nil {
+			weight += treeStringBoxed + int64(len(*segment.CreatedAt))
+		}
+	}
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
@@ -355,18 +364,26 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 // through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
 // after the rendering's.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
+	return buildDocumentReadOf(artifactID, stamp, tree, nil)
+}
+
+func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, doc *crdt.Doc) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocks(tree, rows)
+	rendered, err := renderedBlocksWithSources(tree, rows, true)
 	if err != nil {
 		return nil, err
 	}
 	if rendered.tokenErr != nil {
 		return nil, rendered.tokenErr
 	}
-	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
+	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token,
+		blocks: rendered.blocks, paths: paths, sources: rendered.sources}
+	if doc != nil {
+		read.sources.takeMarginTimes(doc)
+	}
 	if pmdoc.HoldsAskBlock(tree.Node()) {
 		read.tree = tree.Node()
 	}
@@ -381,6 +398,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 type coldFold struct {
 	read    *documentRead
 	tree    *pmdoc.Node
+	times   anchorTimes
 	treeErr error
 }
 
@@ -395,7 +413,7 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
-func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
+func (s *Service) coldRead(ctx context.Context, artifactID string, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -429,6 +447,9 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 		}
 		fold := result.Val.(coldFold)
+		if times != nil {
+			*times = fold.times
+		}
 		return fold.read, fold.tree, fold.treeErr
 	}
 }
@@ -479,9 +500,9 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentReadOf(artifactID, loaded.Stamp, valid, loaded.Doc)
 	if err != nil {
-		return coldFold{tree: valid.Node()}, err
+		return coldFold{tree: valid.Node(), times: readAnchorTimes(loaded.Doc, valid.Node())}, err
 	}
 	return coldFold{read: read, tree: valid.Node()}, nil
 }

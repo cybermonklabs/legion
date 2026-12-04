@@ -163,8 +163,10 @@ type testHooks struct {
 	// catch-up they asked for carries the change to the next room.
 	forLoads map[string]keptForLoad
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds  map[string]time.Time
-	pauses map[livePauseKey]*livePause
+	holds         map[string]time.Time
+	pauses        map[livePauseKey]*livePause
+	unloadable    string
+	fallbackReads int
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -296,10 +298,38 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 // UnloadDocumentReadsForTest makes reads of one artifact fail to load and reports how many
 // times they entered the stored-markdown fallback.
 func (s *Service) UnloadDocumentReadsForTest(artifactID string) (fallbacks func() int, err error) {
-	if s.hooks == nil {
+	h := s.hooks
+	if h == nil {
 		return nil, ErrTestHooksOff
 	}
-	return func() int { return 0 }, nil
+	h.mu.Lock()
+	h.unloadable, h.fallbackReads = artifactID, 0
+	h.mu.Unlock()
+	return func() int {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.fallbackReads
+	}, nil
+}
+
+func (h *testHooks) unloadDocumentRead(artifactID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.unloadable != "" && h.unloadable == artifactID
+}
+
+func (h *testHooks) countStoredAskedText(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unloadable == artifactID {
+		h.fallbackReads++
+	}
 }
 
 // ArmLiveWritePause makes the next live write of artifactID to reach point park there until

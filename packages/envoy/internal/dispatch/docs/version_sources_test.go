@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -202,5 +203,106 @@ func TestAVersionStoresOnlyTheRecordOfItsOwnMarkdown(t *testing.T) {
 		if err != nil || record != row.want {
 			t.Errorf("version with markdown %q has live record %t (error %v), want %t", row.markdown, record, err, row.want)
 		}
+	}
+}
+
+func TestASettledSourceReadBackfillsItsRecordBeforeAnswering(t *testing.T) {
+	// Not parallel: the document render recorder is process-wide.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	longID := strings.Repeat("aZ9-", 50)
+	markdown := ":::plan_task{#" + longID + " steps=\"implementer\"}\nCheck the shore.\n:::\n\nA regular paragraph.\n"
+	seedSettledDocument(t, service, artifactID, markdown)
+	version := latestVersionNumber(t, service, artifactID)
+	ctx := WithTextSources(t.Context())
+	if _, err := service.store.Pool.Exec(ctx, `delete from artifact_version_sources where artifact_id = $1`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	renders := countRenders(t)
+	first, err := service.KeptText(ctx, artifactID, false)
+	if err != nil || first.Markdown != markdown || len(first.Sources.TopLevel) != 2 || first.Sources.TopLevel[0].ID != longID {
+		t.Fatalf("first read markdown=%q sources=%#v error=%v, want the written typed ID and both ranges", first.Markdown, first.Sources, err)
+	}
+	var number int
+	if err := service.store.Pool.QueryRow(ctx, `select number from artifact_version_sources where artifact_id = $1`, artifactID).Scan(&number); err != nil || number != version {
+		t.Fatalf("after the first response, live record version=%d error=%v, want %d", number, err, version)
+	}
+	if got := len(renders()); got != 1 {
+		t.Errorf("first read used %d renders, want 1", got)
+	}
+	second, err := service.KeptText(ctx, artifactID, false)
+	if err != nil || second.Markdown != first.Markdown || second.Token != first.Token || !reflect.DeepEqual(second.Sources, first.Sources) {
+		t.Fatalf("second read = %#v (%v), want %#v", second, err, first)
+	}
+	if got := len(renders()); got != 1 {
+		t.Errorf("both reads used %d renders, want 1", got)
+	}
+}
+
+func TestAnUnloadableAskedTextUsesOnlyProvedSources(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "fallback sources")
+	logs, logger := testLogger(slog.LevelWarn)
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.TestHooks = time.Hour, logger, true
+	service := New(deps)
+	service.SetFormGate(formKept)
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	const seeded = "Commented words.\n\n:::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"
+	seedSettledDocument(t, service, artifactID, seeded)
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	const markID = "fallback-comment"
+	anchor, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: actor}, "Commented words", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[1].Attrs["state"] = "answered"
+		return tree
+	})
+	waitForLandedAppends(t, service, artifactID)
+	commitNamedVersion(t, service, artifactID, actor)
+	stored := latestVersionMarkdown(t, service, artifactID)
+	if !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the fixture's version did not write the answered state: %q", stored)
+	}
+	fallbacks, err := service.UnloadDocumentReadsForTest(artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithTextSources(t.Context())
+	kept, err := service.KeptText(ctx, artifactID, false)
+	if err != nil || kept.Markdown != stored || kept.Sources.WrittenIDsOnly ||
+		len(kept.Sources.TopLevel) != 2 || kept.Sources.TopLevel[0].ID != anchor.BlockID ||
+		kept.Sources.TopLevel[1].ID != "ship" || len(kept.Sources.Anchors) != 1 ||
+		kept.Sources.Anchors[0].Mark.Attrs["id"] != markID {
+		t.Fatalf("byte-identical fallback = %#v, error %v, want its version's real blocks and mark", kept, err)
+	}
+	checkUnproved := func(label string, read func() (AskedText, error), markdown string) {
+		t.Helper()
+		before := len(logs.String())
+		text, err := read()
+		if err != nil || text.Markdown != markdown || !text.Sources.WrittenIDsOnly ||
+			len(text.Sources.TopLevel) != 0 || len(text.Sources.Anchors) != 0 {
+			t.Errorf("%s fallback = %#v, error %v, want only IDs its Markdown writes", label, text, err)
+		}
+		warnings := 0
+		for line := range strings.Lines(logs.String()[before:]) {
+			if strings.Contains(line, "level=WARN") && strings.Contains(line, artifactID) {
+				warnings++
+			}
+		}
+		if warnings != 1 {
+			t.Errorf("%s fallback logged %d warnings naming the artifact, want 1", label, warnings)
+		}
+	}
+	checkUnproved("stripped", func() (AskedText, error) { return service.TextWithAsks(ctx, artifactID, false) }, seeded)
+	if _, err := database.Pool.Exec(ctx, `delete from artifact_version_sources where artifact_id = $1`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	checkUnproved("missing record", func() (AskedText, error) { return service.KeptText(ctx, artifactID, false) }, stored)
+	if got := fallbacks(); got != 3 {
+		t.Errorf("fallbacks = %d, want 3", got)
 	}
 }
