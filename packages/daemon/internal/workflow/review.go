@@ -1074,6 +1074,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			}
 			return intake.Result{}, nil
 		}
+		// A deciding review no newer than the newest the pull request has already processed
+		// (record.PullRequest.ReviewSeen) changes nothing and writes no refusal either: a review of
+		// an earlier round whose head no longer stands, or one the wait dropped and recorded above,
+		// must not write a Refused onto a later round before seeReview drops it. This read writes
+		// nothing, so a newer review refused by RefusesRound below still does not advance ReviewSeen.
+		if !reviewFresh(*pr, fact) {
+			return intake.Result{}, nil
+		}
 	}
 	// refused is why a review the round's rules otherwise count was refused the round at the head
 	// the record holds now (RefusedAtThisHead). It is kept on the reviewer's row below, since nothing
@@ -1264,6 +1272,13 @@ func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byA
 	return "", false
 }
 
+// reviewFresh says whether review is newer than the newest deciding review pr has had
+// (record.PullRequest.ReviewSeen): always true for a review with no id, which has no order to
+// compare.
+func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
+	return review.ID == 0 || review.Order().After(pr.ReviewSeen)
+}
+
 // seeReview records review as the newest deciding review pr has had (record.PullRequest.ReviewSeen)
 // and says whether it was newer than the one pr held: not, with nothing written, for a review
 // submitted before one already processed, which records nothing. A review with no id has no order
@@ -1272,11 +1287,10 @@ func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullReques
 	if review.ID == 0 {
 		return true, nil
 	}
-	order := review.Order()
-	if !order.After(pr.ReviewSeen) {
+	if !reviewFresh(*pr, review) {
 		return false, nil
 	}
-	pr.ReviewSeen = order
+	pr.ReviewSeen = review.Order()
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return false, err
 	}
