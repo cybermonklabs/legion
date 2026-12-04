@@ -49,22 +49,21 @@
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
-#      `pgvector`) whose `command:` is not the line `.github/scripts/postgres-service-settings.sh
-#      --command` prints, the words compared as written, or whose job has no step whose `run:`
-#      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
-#      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
-#      first argument on the same line: the id in a comment or another command reads nothing. The
-#      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
-#      Postgres by its key or its image is not its business. A composite action of
-#      .github/actions (every action.yml or action.yaml under it) that starts a Postgres container
-#      is held the same way, as a job starts its Postgres with one in place of a service
-#      (.github/actions/ci-postgres): a `docker run` in a step's `run:` whose words hold `postgres`
-#      or `pgvector` must end on that command line, as the server's command after the image, and
-#      name the container (`--name`), and a step of the same action must run
+#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
+#      whose job has no step running that script with the service's container id
+#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
+#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
+#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
+#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
+#      the revision is in the step's `env:`. A composite action of .github/actions (every
+#      action.yml or action.yaml under it) that starts a Postgres container is held the same
+#      way, as a job starts its Postgres with one in place of a service
+#      (.github/actions/ci-postgres): a `docker run` in a step's `run:` whose words hold
+#      `postgres` or `pgvector` must end on that command line, as the server's command after the
+#      image, and name the container (`--name`), and a step of the same action must run
 #      .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE counts, with that
-#      name as its first argument.
+#      name as its first argument. That step names no revision: a local action is read from the
+#      job's checkout, so its server and the script's list are one revision.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -150,12 +149,13 @@
 set -euo pipefail
 
 # The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this script's own file: a
-# test fixture links only this script in, and the link leads back to the module CI runs. Rule 7's
-# command line is read the same way, from the postgres-service-settings.sh beside this file, and
-# rule 10 is bun_test_steps.py, imported from there the same way. Resolved before the cd, which
-# would leave a relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a
-# __pycache__ in the tree.
+# check reads the changes job's filters and the workflows with runs, imported from beside this
+# script's own file: a test fixture links only this script in, and the link leads back to the
+# module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
+# imported from there the same way, and rule 7 reads its command line from the
+# postgres-service-settings.sh beside this file. Resolved before the cd, which would leave a
+# relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__
+# in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
@@ -164,13 +164,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts" WORKFLOW_CHECK_SCRIPTS="$scripts
 import copy
 import os
 import re
-import shlex
-import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
+from postgres_service_steps import SETTINGS, check_postgres_actions, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
 
@@ -702,198 +701,6 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-SETTINGS = "postgres-service-settings.sh"
-POSTGRES_WORDS = ("postgres", "pgvector")
-
-
-def service_command() -> str | None:
-    """The command line every Postgres service starts with, as SETTINGS --command prints it from
-    beside this file, its words joined by one space. None, with a problem saying why, when it
-    cannot be read: rule 7 then holds each job to its read-back step alone."""
-    script = Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]) / SETTINGS
-    try:
-        done = subprocess.run(["bash", str(script), "--command"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        why = one_line(error)
-    else:
-        line = " ".join(done.stdout.split())
-        if done.returncode == 0 and line:
-            return line
-        why = f"it exited {done.returncode} and printed '{one_line(done.stdout + done.stderr)}'"
-    problem(
-        Path(".github/scripts") / SETTINGS,
-        f"`.github/scripts/{SETTINGS} --command` gives no command line ({why}), so no Postgres "
-        f"service's command: line can be held to it.",
-    )
-    return None
-
-
-def reads_back(run: str, first: str) -> bool:
-    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with an
-    argument `first` matches (a pattern) as the script's first argument. That argument elsewhere in
-    the step (a comment, an echo, another command) is no read-back, and neither is the `--command`
-    form."""
-    argument = re.compile(re.escape(SETTINGS) + r"[\"']?\s+[\"']?" + first + r"[\"']?(?=\s|$)")
-    return any(runs_any(line, {SETTINGS}) and argument.search(line) for line in run.splitlines())
-
-
-def check_postgres_services(path: Path, root: object, command: str | None) -> None:
-    """Rule 7 of the header: each Postgres service starts on `command`, and its job reads the
-    settings back with SETTINGS and the service's container id."""
-    jobs = mapping_get(root, "jobs")
-    if not isinstance(jobs, yaml.MappingNode):
-        return
-    for job_name, job in jobs.value:
-        services = mapping_get(job, "services")
-        if not isinstance(services, yaml.MappingNode):
-            continue
-        postgres = [
-            (name, service) for name, service in services.value
-            if any(word in (scalar(name) or "").lower() or word in (scalar(mapping_get(service, "image")) or "").lower()
-                   for word in POSTGRES_WORDS)
-        ]
-        if not postgres:
-            continue
-        steps = mapping_get(job, "steps")
-        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value] if isinstance(steps, yaml.SequenceNode) else []
-        for name, service in postgres:
-            service_id = scalar(name)
-            line = name.start_mark.line + 1
-            where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
-            given = mapping_get(service, "command")
-            words = None if given is None else " ".join((scalar(given) or "").split())
-            if command is not None and words != command:
-                problem(
-                    path,
-                    f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")
-                    + f", not the one `.github/scripts/{SETTINGS} --command` prints, so its server starts "
-                    f"without the settings the tests here are written for (crash safety off, the "
-                    f"connections and the prepared transactions they open; that script's header says "
-                    f"what each buys). Write `command: {command}`.",
-                    line=line,
-                )
-            container = f"job.services.{service_id}.id"
-            if not any(reads_back(run, r"\$\{\{\s*" + re.escape(container) + r"\s*\}\}") for run in runs):
-                problem(
-                    path,
-                    f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
-                    f"container id, so nothing reads its settings back from the running server, and a "
-                    f"command: line the runner did not pass would leave the tests on the image's "
-                    f"defaults with nothing that names the cause. Add the step every such job has, "
-                    f"before its tests: `run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`.",
-                    line=line,
-                )
-
-
-def logical_lines(text: str) -> list[str]:
-    """A step's shell text as the shell reads its commands: backslash continuations joined, and a
-    comment, from a `#` that starts a word outside quotes, dropped."""
-    lines, pending = [], ""
-    for raw in text.splitlines():
-        if raw.endswith("\\") and not raw.endswith("\\\\"):
-            pending += raw[:-1] + " "
-            continue
-        lines.append(pending + raw)
-        pending = ""
-    if pending:
-        lines.append(pending)
-    uncommented = []
-    for line in lines:
-        quote = ""
-        for index, character in enumerate(line):
-            if quote:
-                quote = "" if character == quote else quote
-            elif character in "\"'":
-                quote = character
-            elif character == "#" and (index == 0 or line[index - 1].isspace()):
-                line = line[:index]
-                break
-        uncommented.append(line)
-    return uncommented
-
-
-def docker_runs(text: str) -> list[list[str]]:
-    """The words after `run` of each `docker run` in a step's shell text, as far as the shell's
-    next operator (`;`, `&&`, `|`, a `)` that closes a `$(`), split as the shell splits them (on
-    blanks where a line does not split so, an unclosed quote among them). `docker` may be a path;
-    its subcommand is the first word after it that is not an option, as
-    .github/scripts/check-ci-images.sh reads one."""
-    found = []
-    for line in logical_lines(text):
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        try:
-            words = list(lexer)
-        except ValueError:
-            words = line.split()
-        for index, word in enumerate(words):
-            if word != "docker" and not word.endswith("/docker"):
-                continue
-            rest = []
-            for after in words[index + 1:]:
-                if not after.strip(lexer.punctuation_chars):
-                    break
-                rest.append(after)
-            verb = next((at for at, after in enumerate(rest) if not after.startswith("-")), None)
-            if verb is not None and rest[verb] == "run":
-                found.append(rest[verb + 1:])
-    return found
-
-
-def container_name(words: list[str]) -> str | None:
-    """The `--name` of a `docker run`'s words, or None."""
-    for index, word in enumerate(words):
-        if word == "--name" and index + 1 < len(words):
-            return words[index + 1]
-        if word.startswith("--name="):
-            return word.split("=", 1)[1]
-    return None
-
-
-def check_postgres_actions(command: str | None) -> None:
-    """Rule 7 of the header for the composite actions: each Postgres container a step's `docker run`
-    starts ends on `command` and has a name, and a step of the same action reads its settings back
-    with SETTINGS and that name. An action that does not parse is actionlint's to refuse."""
-    for action in sorted(ACTIONS.glob("**/action.y*ml")):
-        root, _ = composed(action)
-        steps = mapping_get(mapping_get(root, "runs"), "steps")
-        if not isinstance(steps, yaml.SequenceNode):
-            continue
-        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value]
-        for step, run in zip(steps.value, runs):
-            for words in docker_runs(run):
-                if not any(word in part.lower() for part in words for word in POSTGRES_WORDS):
-                    continue
-                line = step.start_mark.line + 1
-                name = container_name(words)
-                where = f"{action}:{line}: a step of this action starts " + (
-                    f"the Postgres container '{name}'" if name else "a Postgres container with no --name"
-                )
-                if command is not None and words[-len(command.split()):] != command.split():
-                    problem(
-                        action,
-                        f"{where} with a docker run whose words do not end on the line "
-                        f"`.github/scripts/{SETTINGS} --command` prints, so its server starts without the "
-                        f"settings the tests here are written for (crash safety off, the connections and "
-                        f"the prepared transactions they open; that script's header says what each buys). "
-                        f"End the docker run with `{command}`, after the image.",
-                        line=line,
-                    )
-                if name is None or not any(reads_back(other, re.escape(name)) for other in runs):
-                    problem(
-                        action,
-                        f"{where} and no step of this action runs .github/scripts/{SETTINGS} with "
-                        + ("the container's name" if name is None else "that name")
-                        + f" as its first argument, so nothing reads its settings back from the running "
-                        f"server, and a command line docker did not pass would leave the tests on the "
-                        f"image's defaults with nothing that names the cause. Name the container and add "
-                        f"the step after it, as .github/actions/ci-postgres does: "
-                        f"`run: .github/scripts/{SETTINGS} postgres postgres` for `--name postgres`.",
-                        line=line,
-                    )
-
-
 # Rule 11 of the header. The names the runner reads an action's metadata from, under ACTIONS,
 # and the start of an expression.
 ACTION_NAMES = {"action.yml", "action.yaml"}
@@ -970,7 +777,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
-COMMAND = service_command()
+COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
 ROUTER = WORKFLOWS / "ci.yaml"
@@ -1018,7 +825,7 @@ for path in targets:
 
     check_folded_keys(path, node)
     check_timeout_variables(path, node, REACHERS)
-    check_postgres_services(path, node, COMMAND)
+    check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
 
@@ -1042,7 +849,7 @@ for path in targets:
             check_check_posters(path, jobs)
 
 # Rule 7 for the composite actions, once: a job of any workflow may run one.
-check_postgres_actions(COMMAND)
+check_postgres_actions(ACTIONS, COMMAND, problem, runs_any)
 
 for path in actions:
     check_action(path)

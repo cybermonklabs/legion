@@ -23,8 +23,9 @@ GATE = gate("ci_filters", "ci-filters", runs=[
      at("ci-filters", "Check every workflow file GitHub can read and its size")),
     (".github/scripts/check-workflow-secrets.py",
      at("ci-filters", "Check no job a pull request can change names a stored secret")),
-    (".github/scripts/postgres-service-settings.sh", "check-workflow-files.sh runs its --command for rule 7, "
+    (".github/scripts/postgres-service-settings.sh", "postgres_service_steps.py runs its --command for rule 7, "
                                                      "the command line every Postgres service must carry"),
+    (".github/scripts/postgres_service_steps.py", "check-workflow-files.sh imports its rule 7 from it"),
     (".github/scripts/bun_test_steps.py", "check-workflow-files.sh imports its rule 10 from it"),
     (".github/scripts/bun_test_record.py", "bun_test_steps.py imports the record's names from it, and ci_job_reads.py "
                                            "imports the wrapper's path and the action"),
