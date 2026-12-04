@@ -155,3 +155,65 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderWithSourcesKeepsSegmentOrigins(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("- # H\n\n| head |\n| --- |\n| cell |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The list item has an empty first paragraph the renderer skips, and the
+	// table span adds cells the live tree does not hold. Neither changes the
+	// source positions requested here.
+	doc.Children[1].Children[0].Children[0].Attrs["colspan"] = 2
+	shared := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "same"}}}
+	doc.Children = append(doc.Children, shared, &Node{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: "x"},
+		{Type: "text", Text: "\x00😀z\n", Marks: []Mark{writtenCommentMark("c1")}},
+	}}, shared)
+
+	wants := []RenderSourceSegment{
+		{Textblock: 6, From: 1, To: 3}, // second use of shared
+		{Textblock: 5, From: 2, To: 6}, // start at an astral rune, end at an undrawn LF
+		{Textblock: 5, From: 0, To: 4}, // overlaps the previous request
+		{Textblock: 4, From: 1, To: 3}, // first use of shared
+		{Textblock: 5, From: 5, To: 6}, // the undrawn LF alone
+		{Textblock: 0, From: 0, To: 1}, // the omitted paragraph has no characters
+		{Textblock: 1, From: 0, To: 1},
+		{Textblock: 2, From: 0, To: 4},
+		{Textblock: 3, From: 0, To: 4},
+	}
+	markdown, offsets, got, err := RenderWithSources(doc, wants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, baseOffsets, none, err := RenderWithSources(doc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != markdown || !reflect.DeepEqual(baseOffsets, offsets) || none != nil {
+		t.Fatalf("RenderWithSources without requests = (%q, %+v, %+v), want (%q, %+v, nil)", base, baseOffsets, none, markdown, offsets)
+	}
+
+	wantRange := func(from int, text string) RenderSourceRange {
+		t.Helper()
+		if from < 0 {
+			t.Fatalf("fixture Markdown %q does not contain %q", markdown, text)
+		}
+		return RenderSourceRange{From: from, To: from + len(text), OK: true}
+	}
+	want := []RenderSourceRange{
+		wantRange(strings.LastIndex(markdown, "am"), "am"),
+		wantRange(strings.Index(markdown, "😀z"), "😀z"),
+		wantRange(strings.Index(markdown, "x�😀"), "x�😀"),
+		wantRange(strings.Index(markdown, "am"), "am"),
+		{},
+		{},
+		wantRange(strings.Index(markdown, "H"), "H"),
+		wantRange(strings.Index(markdown, "head"), "head"),
+		wantRange(strings.Index(markdown, "cell"), "cell"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("source ranges in %q = %+v, want %+v", markdown, got, want)
+	}
+}
