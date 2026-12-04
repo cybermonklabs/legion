@@ -37,11 +37,10 @@ import (
 // here: one left out lets the daemon release the issue's pod out from under the row that was just
 // written for one of its roles, and that role never reads it. An update ask holds the pod only
 // while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. A hook prompt's, a cap prompt's or a phase-ended message's row waits up to an hour for a
-// session to hold its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and
-// holds the pod for that wait only while its claim is one this pod answers (idleWaitingRow). A
-// start that waits for its pod is excepted from the supervise rows (pods.StartWaitsForPodSQL, in
-// idleWaitingRow).
+// holder. A kept role message's row waits up to an hour for a session to hold its role (the
+// daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait
+// only while its claim is one this pod answers (idleWaitingRow). A start that waits for its pod is
+// excepted from the supervise rows (pods.StartWaitsForPodSQL, in idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
@@ -73,19 +72,18 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
-// A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
-// claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
+// A kept role message, a row that waits for a session to hold its role, whose claim — the claim
+// that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
 // have, or whose claim failed, was retired or was suspended for any cause but an idle
 // release (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
 // resume, the operator's or the controller's, and either brings a pod of its own, so a release
 // under the row loses it nothing: the row waits on and ends undelivered once its hour has passed,
-// a hook prompt with a message on the issue and a phase-ended message with a log line (the daemon's
-// keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
-// this pod or coming to it, and so does a claim an idle release suspended, since the row's own
-// first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
-// about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
-// line, a refusal exception and a role wake report. A pod held for such a row would stand idle
-// for all that time.
+// as its executor ends it (the daemon's keptRoleMessageEnded). A claim that runs or is starting
+// holds the pod, since its session is in this pod or coming to it, and so does a claim an idle
+// release suspended, since the row's own first attempt wakes it (the daemon's wakeForDelivery).
+// The row's attempts go on either way, about one a minute on its backoff, and the Envoy listener
+// answers each `404` with a WARN request line, a refusal exception and a role wake report. A pod
+// held for such a row would stand idle for all that time.
 //
 // All three reads take this one rule, so the rule that holds a pod and the rules that cancel its
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
@@ -106,16 +104,16 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
-// `outbox`, of a hook prompt, a cap prompt or a phase-ended message with no claim on the issue that
-// runs, is starting, or was suspended by an idle release, of the one claim the row is for: the claim
-// record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
-// row runs a step of the plan (step_task set), else the role's own claim, whose token names the
-// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
-// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
-// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
-// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue,
-// role and step, so a role can hold several rows; the subquery takes the role's row now, the
-// first in record's phaseRowNowOrder, and tests that one row's step and claim, as
+// `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
+// suspended by an idle release, of the one claim the row is for: the claim record.WorkerClaim gives
+// the row's role, which is the claim of the role's phases row while that row runs a step of the
+// plan (step_task set), else the role's own claim, whose token names the role's own agent
+// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
+// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not
+// be the claim the row reaches: a row whose role's own claim has failed holds no pod, though a
+// keyed agent's claim on that role runs. The phases table keys a row by issue, role and step, so
+// a role can hold several rows; the subquery takes the role's row now, the first in record's
+// phaseRowNowOrder, and tests that one row's step and claim, as
 // record.WorkerClaim reads it. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,

@@ -246,9 +246,9 @@ func (w *workflowRuntime) stuckResumeStep(ctx context.Context, resume store.PodR
 
 // podResume stamps what a supervisor's durable transition says about a woken role's open resume: a
 // ready claim is the replacement pod up, the first observation the daemon has of it, and a working
-// claim is the woken role's first turn, which ends the resume R5 measures. A wake for a notice, a
-// phase-ended message or a hook prompt gives the role no delivery to confirm, so the turn itself —
-// not a confirmation — is what says the pod came back and took its work.
+// claim is the woken role's first turn, which ends the resume R5 measures. A wake for a delivery
+// the daemon publishes to the role (wakeForDelivery) gives the role no delivery to confirm, so the
+// turn itself — not a confirmation — is what says the pod came back and took its work.
 //
 // A ready claim also ends a pause's hold of its pod (decision 13 of dispatch://INFRA-3759): a role
 // of the pod runs again, so the pod is in the state a released pod's wake leaves it in
@@ -317,14 +317,14 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is, the message that
-// tells a released merger its pull request left the merge queue (mergeQueueRemoval), and a message
-// of a merge forward whose role is released (mergeForwardMessage). Every other delivery is an
-// outbox `start` or a task, for which the supervise machine already resumes a suspended agent
-// (deliverResuming); these five publish to a live session instead, so the row's own retry is what
-// waits for the pod, and this is what makes the pod come back for it to find. The phase-ended
-// message and the hook prompt reach its body, deliveryWake, through publishKeptToRole, on the
-// claim's one read of their attempt (claimWakeOf).
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
+// review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
+// merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
+// forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
+// or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
+// these publish to a live session instead, so the row's own retry is what waits for the pod, and
+// this is what makes the pod come back for it to find. The kept role messages reach its body,
+// deliveryWake, through publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
 //
 // It answers whether the row must wait for a launch of the claim, and when that launch runs where
 // the wake pacing holds it. The row waits for a released claim, which it resumes here, and for a

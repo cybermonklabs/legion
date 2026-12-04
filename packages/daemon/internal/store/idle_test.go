@@ -889,7 +889,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	}
 }
 
-// keptRoleMessageRows are the two kinds of row the daemon publishes with keep to a role and no
+// keptRoleMessageRows are two of the kinds of row the daemon publishes with keep to a role and no
 // source session, each to a role of rootIssue: a hook prompt to the implementer and a phase-ended
 // message to the tester.
 var keptRoleMessageRows = []struct {

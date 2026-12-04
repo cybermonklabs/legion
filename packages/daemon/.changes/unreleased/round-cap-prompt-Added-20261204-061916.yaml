@@ -11,11 +11,14 @@ body: |-
   the `pr-blocked` notice carries, names the agents it prompted, also where the round sends the
   issue to `awaiting_children`.
   Each prompt is a row of the new outbox kind `cap_prompt`, published to its agent's role topic as a
-  hook prompt is: with keep, waking a role whose pod an idle release took, and waiting up to an hour
-  for a session of the role to hold its topic; a prompt no session took in that hour ends with the
-  log line `outbox cap prompt finished undelivered: no live session holds the role`. Migration
-  `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`; no earlier release decodes a
-  `cap_prompt` row, so a rollback runs its way back first, which deletes the queued rows of the kind
+  hook prompt is: with keep, waking a role whose pod an idle release took and waiting for the woken
+  session; a prompt no session took once an hour has passed since the round or its role's last
+  ready, whichever is later, ends with the log line
+  `outbox cap prompt finished undelivered: no live session holds the role`. Migration
+  `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`. An earlier release runs no
+  `cap_prompt` row: none of its lanes lists the kind (`record.LaneKinds`), and its sweep starts no
+  lane for it (`UnfinishedLanes`), so a later roll forward would send those prompts late. A rollback
+  therefore runs its way back first, which deletes the queued rows of the kind
   (`docs/rollbacks/20261204085751_cap_prompt.md`).
 time: 2026-12-04T06:19:16Z
 custom:
