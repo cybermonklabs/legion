@@ -131,11 +131,13 @@
 --   - embedding_set_enqueue_issue(key, title, spec), an issue's text into every live set of the
 --     new store, each at the text of its own version. Its caller reads the spec, which it needs
 --     for the embeddings store's text too, so the markdown is read and detoasted once a write.
---   - embeddings_enqueue_issue and embeddings_enqueue_issue_spec, 0140's trigger functions: each
---     still calls embeddings_enqueue exactly as 0140 does, then sends the issue to every live set
---     of the new store. A build before this one runs the same triggers, so its issue writes reach
---     every set while a release rolls. embeddings_enqueue_issue, which 0073's trigger runs on an
---     update of the title too, then marks a changed title's owners (embedding_windows_owe_issue).
+--   - embeddings_enqueue_issue and embeddings_enqueue_issue_spec, the issue trigger functions of
+--     0140 (and of 20261128062654, which made the second enqueue once for a statement of many
+--     versions): each still calls embeddings_enqueue exactly as its last body does, then sends the
+--     issue to every live set of the new store. A build before this one runs the same triggers, so
+--     its issue writes reach every set while a release rolls. embeddings_enqueue_issue, which
+--     0073's trigger runs on an update of the title too, then marks a changed title's owners
+--     (embedding_windows_owe_issue).
 --   - embeddings_enqueue and embeddings_enqueue_window, 20261109120000's two writers of embeddings,
 --     each its body word for word behind one probe of the catalog: once the embeddings store's set
 --     is dropped (vectorsets.Drop), neither writes a row, so neither the issue triggers, whichever
@@ -174,8 +176,9 @@
 -- Every name the new bodies hold is written with its schema, and every function they call with
 -- pg_catalog, as 20261124011834 writes its own: these functions run under the caller's
 -- search_path. The two replaced trigger bodies keep 0140's own line, unqualified, for the
--- embeddings store, with the spec it reads held in a variable the send to the new store takes
--- too, and the two replaced enqueue bodies keep 20261109120000's statements as they are.
+-- embeddings store, and embeddings_enqueue_issue_spec 20261128062654's probe of the document's
+-- versions, unqualified too, with the spec it reads held in a variable the send to the new store
+-- takes too, and the two replaced enqueue bodies keep 20261109120000's statements as they are.
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
 -- commit, and the alter table takes ACCESS EXCLUSIVE on server_processes: a read of the four state
@@ -460,7 +463,11 @@ begin
 end;
 $$;
 
--- 0140's function, which then sends the issue to every live set of the new store.
+-- 20261128062654's function, which then sends the issue to every live set of the new store. It
+-- keeps 20261128062654's probe: a statement that inserts many versions of the primary document
+-- enqueues the issue, and sends it, at its highest version's firing alone, since every firing
+-- reads the same latest version (issue_embedding_spec). That migration sorts before this one, so
+-- this body replaces its body in every database, and without the probe this migration would undo it.
 create or replace function embeddings_enqueue_issue_spec() returns trigger language plpgsql as $$
 declare
   v_key text;
@@ -470,7 +477,10 @@ begin
   select i.key, i.title into v_key, v_title
   from artifacts a join issues i on i.key = a.issue_key
   where a.id = new.artifact_id and a.is_primary;
-  if found then
+  if found and not exists (
+    select 1 from artifact_versions v
+    where v.artifact_id = new.artifact_id and v.number > new.number
+  ) then
     v_spec := issue_embedding_spec(v_key);
     perform embeddings_enqueue('issue', v_key, issue_embedding_text(v_title, v_spec));
     perform public.embedding_set_enqueue_issue(v_key, v_title, v_spec);
