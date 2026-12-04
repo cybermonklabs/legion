@@ -36,7 +36,10 @@ export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks })
   return (
     <Link className="underline" to={route} {...marks?.pageChrome}>
       {authored(marks, approval.name)}
-      {`, ${ASK_APPROVAL_WORDS.version} `}
+      {/* `whitespace-pre`: below 80rem under a finger every link is an inline flex box
+          (`styles.css`), so each child of it is a flex item and the edge spaces of this text
+          collapse - "spec.md, version22" (the triage's item 24). */}
+      <span className="whitespace-pre">{`, ${ASK_APPROVAL_WORDS.version} `}</span>
       {authored(marks, approval.version)}
     </Link>
   );

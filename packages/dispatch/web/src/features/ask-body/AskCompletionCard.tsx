@@ -26,6 +26,7 @@ import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
+import { AskBlockLink } from "./AskBlockLink";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_CARD_WORDS, ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
@@ -269,6 +270,28 @@ export function OrphanedAnchorNotice({
   );
 }
 
+/** A settled block ask's "Open in document", under what the question was about: the record
+ *  says what was decided, and the document the question was written in is still where a reader
+ *  goes to read it (the design's Part 2, 9.2 row 6; the triage's item 16, "A settled decision
+ *  block ask ('◆ Decision') draws no 'Open in document'"). The block's own card draws none:
+ *  the reader is already in that document, at that block. */
+function SettledBlockLink({
+  ask,
+  frame,
+  tone,
+}: {
+  ask: AskWithTrees;
+  frame: AskFrame;
+  tone: string;
+}): ReactNode {
+  if (frame === "block") return null;
+  return (
+    <p className={`mt-1 text-sm empty:hidden ${tone}`} data-ask-block-link="">
+      <AskBlockLink ask={ask} />
+    </p>
+  );
+}
+
 function AnsweredAsk({
   agentNames,
   answers,
@@ -342,10 +365,14 @@ function AnsweredAsk({
           </p>
         ) : null}
         {/* What the question was about stands under the question, not over who asked it (the
-            design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). */}
+            design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). A settled block
+            ask keeps its "Open in document", as the open one does: the record says what was
+            decided, and the document the question was written in is still where it stands
+            (the design's 9.2 row 6; the triage's item 16). */}
         <div className="mt-2 empty:hidden">
           <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+          <SettledBlockLink ask={ask} frame={frame} tone={tones.link} />
         </div>
         {ask.kind === "approval" && documentLink ? (
           // The documents the request covers are links, drawn in the link colour as every
@@ -485,9 +512,11 @@ function ResolvedAsk({
             />
           </p>
         ) : null}
-        {/* What the question was about stands under the question (fix 3, as above). */}
+        {/* What the question was about stands under the question (fix 3, as above), with the
+            block ask's own "Open in document" (the triage's item 16). */}
         <div className="mt-2 empty:hidden">
           <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
+          <SettledBlockLink ask={ask} frame={frame} tone={tones.link} />
         </div>
         {ask.kind === "approval" && documentLink ? (
           <p className={`mt-1 text-sm ${tones.link}`}>

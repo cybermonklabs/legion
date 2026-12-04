@@ -347,7 +347,10 @@ export function WaitingList({
           {...pageChrome}
         >
           {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
+          {/* `whitespace-pre`: below 80rem under a finger every button is an inline flex box
+              (`styles.css`), so each child of it is a flex item and the edge spaces of this
+              one's text collapse - "Show the next five· 29 left" (the triage's item 24). */}
+          <span className={`whitespace-pre ${pageQuietText}`}>
             {" · "}
             <span {...authorText}>{left}</span>
             {` ${DASHBOARD_WORDS.left}`}

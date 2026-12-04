@@ -2857,6 +2857,38 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
   return { issueKey: issue.key };
 }
 
+/** A gated issue that is not a root of its project, as INFRA-481 is: it sits under another
+ *  issue of the same project and carries its own three gates, with the tree held on its
+ *  Verification. Its Review group named no gated document and never said "The tree waits on
+ *  its approval", because only a project's root drew any step at all (the triage's item 10;
+ *  `issue-481-today-1440x900.png`). */
+export async function seedGatedChild(): Promise<{ issueKey: string; parentKey: string }> {
+  const parent = await newIssue("The ledger's cutover, the root of its own tree");
+  const issue = await newIssue("Phase 0 of the cutover, held by its own design gate", {
+    parent: parent.key,
+  });
+  const verification = await createIssueArtifact(issue.key, {
+    content: "# Verification\n\nThe mirror answers within a minute of the cutover.\n",
+    name: "verification.md",
+  });
+  const decisions = await createIssueArtifact(issue.key, {
+    content: "# Decisions\n\nThe cutover runs after the drain.\n",
+    name: "decisions.md",
+  });
+  await putIssueDesignGates(issue.key, [
+    { artifact_id: issue.primary_artifact_id, holds: false, step: "spec" },
+    { artifact_id: verification.artifact.id, holds: true, step: "criteria" },
+    { artifact_id: decisions.artifact.id, holds: false, step: "decisions" },
+  ]);
+  const stored = await getIssue(issue.key);
+  expect(stored.parent, `${issue.key} sits under ${parent.key}, so it is no root`).toBe(parent.key);
+  expect(
+    (stored.design_gates ?? []).map((gate) => gate.step).sort(),
+    `${issue.key} records its three gates`
+  ).toEqual(["criteria", "decisions", "spec"]);
+  return { issueKey: issue.key, parentKey: parent.key };
+}
+
 /** `seedGatedTree`'s issue with its spec approved and nothing waiting on the reader: the state
  *  the second picture round found the Review group empty-handed in. `main`'s new page drew
  *  Approve and Request changes for the issue's primary document wherever no approval request
@@ -2969,6 +3001,7 @@ export async function seedKeyNamedAsks(): Promise<{
  *  comment that same session wrote, so the record draws that comment's reference and the
  *  reference's own title names its author. */
 export async function seedSettledBlockOfClosedIssue(): Promise<{
+  askId: string;
   blockId: string;
   documentSlug: string;
   issueKey: string;
@@ -2990,7 +3023,12 @@ export async function seedSettledBlockOfClosedIssue(): Promise<{
       message: `${seed.issueKey} is closed, so its document draws the ask row's record`,
     })
     .toBe(true);
-  return { blockId: seed.blockId, documentSlug: seed.documentSlug, issueKey: seed.issueKey };
+  return {
+    askId: seed.askId,
+    blockId: seed.blockId,
+    documentSlug: seed.documentSlug,
+    issueKey: seed.issueKey,
+  };
 }
 
 /** The words that follow the reference in `seedReferenceInProse`'s spec, which a title drawn

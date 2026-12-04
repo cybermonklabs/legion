@@ -182,9 +182,14 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
           rows: 2,
         })}
         {keySends === undefined || draft !== "" ? null : (
-          // The page's own word, never the asker's (R21).
+          // The page's own word, never the asker's (R21). It stands in the box's own corner
+          // from 768 px up, where the placeholder's one line leaves that corner empty, and
+          // under the box below it: at 390 px the placeholder takes both of the box's rows
+          // and "Ctrl/⌘+Enter sends" was drawn across its words
+          // (`conversation-1196-today-390x844-whole-2.png`; the triage's item 23; 21.2 rule
+          // 10).
           <span
-            className={`pointer-events-none absolute right-3 bottom-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            className={`pointer-events-none block text-end text-xs max-md:mt-1 md:absolute md:right-3 md:bottom-2 ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             data-send-hint=""
             {...(reasonMark ?? page?.pageChrome)}
           >

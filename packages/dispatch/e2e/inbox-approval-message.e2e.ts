@@ -499,10 +499,15 @@ test("a note typed in the approval pane and not sent is the ask's own draft, and
     // The drawer draws the request as its card, over another page: the card reads the draft
     // and says nothing of a reply that was not sent. The card is read by what answers an
     // approval, which is a button and no option row (dispatch://INFRA-6758; the design's Part
-    // 2, 9.2 row 10d, "An approval: 'Approve' (the one primary) and 'Request changes'").
+    // 2, 9.2 row 10d, "An approval: 'Approve' (the one primary) and 'Request changes'"). The
+    // drawer's rows are closed until one is pressed, and the open one is the card (the
+    // design's Part 2, 9.1; `e2e/header-ask-card.e2e.ts` row 58).
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
+    const row = drawer(page).locator(`[data-inbox-row="${seed.askId}"]`).first();
+    await expect(row, "the drawer's row for the request").toBeVisible();
+    await row.locator("time").first().click();
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(card.getByRole("button", { name: /^Approve/ })).toBeVisible();

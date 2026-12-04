@@ -32,7 +32,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { getAsk, getIssue } from "./api";
+import { getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -79,6 +79,7 @@ import {
   seedEightOptions,
   seedFiveItems,
   seedGatedApprovals,
+  seedGatedChild,
   seedGatedTree,
   seedHeaderState,
   seedHoverRefs,
@@ -4329,8 +4330,25 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       await soft(card, `${named}: "Awaiting approval"`).toContainText("Awaiting approval");
     },
   },
+  // The triage's item 17 (CIA 5, VIA 18, BLOCKING): an answered approval drew "Awaiting
+  // approval" with a live Approve and an outlined Request changes while its own head read
+  // "Answered" (`dashboard-6366-new-1440x900-whole-13.png`). A settled request's record stands
+  // in place of the controls (the design's Part 2, 9.2 row 12 and 9.6 rows 2 and 5; 21.2
+  // rule 8).
   "approval approved": {
-    words: ({ card, named }) => soft(card, named).toContainText(/Approved v1(?!\d)/),
+    words: async ({ card, named }) => {
+      await soft(card, named).toContainText(/Approved v1(?!\d)/);
+      await soft(
+        card,
+        `${named}: nothing says the request still awaits the reader`
+      ).not.toContainText("Awaiting approval");
+      for (const act of ["Approve", "Request changes"]) {
+        await soft(
+          card.getByRole("button", { exact: true, name: act }),
+          `${named}: the answered request draws no live ${act}`
+        ).toHaveCount(0);
+      }
+    },
   },
   "approval changes requested": {
     words: ({ card, named }) => soft(card, named).toContainText("Changes requested"),
@@ -10768,4 +10786,117 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   );
   expect(read.unit?.lines, `the issue stands on one line of the strip; ${drawn}`).toBe(1);
   expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
+});
+
+// The triage's item 10 (CIA 2, BLOCKING; the first round's fix 13, still open): "RevDash481
+// found the cause in the code: `gated-steps.ts:70` returns no steps for an issue that is not
+// its project's root", so INFRA-481's Review held one pill and no step rows at all
+// (`issue-481-today-1440x900.png`). The design's Part 2, 11.2, Review: "On a gated issue, each
+// other gated document by name … 'The tree waits on its approval'". An issue carrying gates of
+// its own is in a gate wherever it stands in the tree; the project's published steps stay the
+// root's (`issue/gated-steps.ts`).
+test("row 70: the Review group names each gated document of an issue that is not its project's root", async ({
+  page,
+}) => {
+  const { issueKey } = await seedGatedChild();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px on the child`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      // Where the width folds the groups to one line, the line is opened first (the design's
+      // 11.2), as rows 34 and 44 do.
+      const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+        await fold.click();
+      }
+      const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+      await expect(
+        review.locator("[data-approval-loading]"),
+        `${named}: the Review group has landed`
+      ).toHaveCount(0);
+      expect(
+        await review
+          .locator("[data-approval-step]")
+          .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
+        `${named}: the gated documents the group names, the spec's step first`
+      ).toEqual(["spec", "decisions", "criteria"]);
+      await expect(
+        review.locator('[data-approval-step="criteria"]'),
+        `${named}: the Verification step names its document`
+      ).toContainText("Verification");
+      // The tree is held on `criteria` alone, and that document is not approved, so the
+      // sentence stands under it and under no other step.
+      await expect(
+        review.locator('[data-approval-step-waits="criteria"]'),
+        `${named}: what the tree waits on`
+      ).toHaveText(STATE_LINES.tree_waits);
+    }
+  }
+});
+
+// The triage's item 15 (CTA 1, BLOCKING; CTA 4): "An open card on today's Conversation has no
+// Snooze in its head", and no priority beside it either
+// (`conversation-1196-today-1440x900.png`: "? Question Low ⋯" with nothing between them). The
+// design's Part 2, 9.2 rows 1 and 2, and 9.1, which leaves out only the issue's own line on
+// the issue's page.
+test("row 71: an open card on today's Conversation draws Snooze and the issue's priority in its head @phone", async ({
+  page,
+}) => {
+  const open = await seedOpenAsk({ replies: 1 });
+  await patchIssue(open.issueKey, { priority: 1 });
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `today's Conversation at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${open.issueKey}/conversation`);
+    const card = page.locator(`[data-ask-card="${open.askId}"]`).first();
+    await expect(card, `${named}: the question's card`).toBeVisible({ timeout: INBOX_READ_WAIT });
+    const head = card.locator("[data-ask-card-head]").first();
+    await expect(head, `${named}: the card's head`).toBeVisible();
+    await expect(head.locator("[data-inbox-snooze]"), `${named}: Snooze`).toHaveCount(1);
+    await expect(head.locator("[data-ask-priority]"), `${named}: the issue's priority`).toHaveCount(
+      1
+    );
+    // The issue stands in the page's own header, so the card's head draws no issue line of
+    // its own (the design's 9.1).
+    await expect(
+      head.locator("[data-issue-unit]"),
+      `${named}: the head draws no issue line on the issue's own page`
+    ).toHaveCount(0);
+  }
+});
+
+// The triage's item 16 (CTA 3, BLOCKING): "A settled decision block ask ('◆ Decision') draws
+// no 'Open in document'" (`ask-withdrawn-6251-1440x900.png`: the record and its reason, with
+// no link to the document the question was written in). The design's Part 2, 9.2 row 6: what
+// the question is about stands under it, "'Open in document' for a block ask", settled as
+// well as open.
+test("row 72: a settled block ask draws Open in document @phone", async ({ page }) => {
+  const seed = await seedSettledBlockOfClosedIssue();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `the settled block ask at ${width} px`;
+    await at(page, width);
+    // The question's own Threads record, away from the document the block stands in, which is
+    // where the link is of use: inside the block the reader is already at it, so the block's
+    // own card draws none.
+    await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+    const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+    await expect(card, `${named}: the settled question's card`).toBeVisible({
+      timeout: INBOX_READ_WAIT,
+    });
+    const link = card.getByRole("link", { name: ASK_LINK_WORDS.open_in_document }).first();
+    await expect(link, `${named}: Open in document`).toBeVisible();
+    await expect(link, `${named}: where Open in document goes`).toHaveAttribute(
+      "href",
+      new RegExp(`/issues/${seed.issueKey}/artifacts/${seed.documentSlug}`)
+    );
+  }
 });

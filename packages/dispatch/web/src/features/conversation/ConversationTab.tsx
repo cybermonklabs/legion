@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Agent,
@@ -1057,6 +1057,12 @@ export function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  // The issue the conversation is of, for the priority its cards' heads draw (the design's
+  // Part 2, 9.2 rows 1 and 2): today's Conversation drew a head with neither Snooze nor the
+  // priority (`conversation-1196-today-1440x900.png`, "? Question Low ⋯" with nothing between;
+  // the triage's item 15). The page this tab stands on has already read the issue, so this
+  // reads the cache rather than the server.
+  const issue = useQuery(issueQuery(issueKey));
   // The four reads the list is built from, each the issue's whole set: a conversation is listed
   // however old it is, which no window of the event log could promise.
   // The comments are the read the margin already holds for this issue, under the key it owns
@@ -1647,6 +1653,17 @@ export function ConversationTab({
                   <AskCard
                     ask={item.ask}
                     currentReplyId={currentReplyId}
+                    // The card's head draws the kind, the urgency, the issue's priority,
+                    // Snooze and the "⋯" (the design's Part 2, 9.2 rows 1 and 2). The issue
+                    // stands in the page's own header, so the head leaves its line out, and
+                    // nothing of this tab is held live while a snooze is out, so its
+                    // registration has nothing to keep (the triage's item 15).
+                    head={{
+                      issueLine: false,
+                      onSnoozeLive: () => undefined,
+                      priority: issue.data,
+                      viewer: viewer.data?.login,
+                    }}
                     initialThread={{ ask: item.ask, ...item.ask.thread }}
                     initialThreadUpdatedAt={asks.dataUpdatedAt}
                     markRead
