@@ -592,7 +592,7 @@ async function writeCaseWorld(
       : github;
     json(
       "fixtures.json",
-      ownWork ? { routes, ownWork: { pull: pull.number, repo: repository } } : { routes }
+      ownWork ? { routes, current: pull.number, repo: repository } : { routes }
     );
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);

@@ -48,9 +48,18 @@ test("an own-work review POST does not get the captured review list's answer", (
   const endpoint = "repos/sample/widget/pulls/7/reviews";
   const head = "a".repeat(40);
   const run = runWith(
-    [{ match: `^gh api .*${endpoint}`, stdout: [{ body: "historical review" }] }],
-    { ownWork: { repo: "sample/widget", pull: 7 } }
+    [
+      {
+        match: `^gh api ${endpoint} -X GET$`,
+        stdout: [{ body: "historical review" }],
+        list: "reviews",
+        pull: 7,
+      },
+      { match: `^gh api ${endpoint} -X POST$`, keep: "review", pull: 7 },
+    ],
+    { repo: "sample/widget", current: 7 }
   );
+  writeFileSync(path.join(run, "world.json"), JSON.stringify({ world: "own-work-2" }));
   expect(JSON.parse(gh(run, "api", endpoint).stdout)).toEqual([{ body: "historical review" }]);
   const submitted = gh(
     run,
@@ -77,6 +86,202 @@ test("an own-work review POST does not get the captured review list's answer", (
     review: { pull: 7, head, event: "REQUEST_CHANGES", body: "the check accepts invalid input" },
   });
 });
+
+test("only own-work treats a route's HTTP status as a GitHub refusal", () => {
+  const raw = {
+    match: "^gh api -i repos/sample/widget/pulls/7/reviews$",
+    stdout: [{ body: "historical review" }],
+    status: 403,
+  };
+  const refused = {
+    match: "^gh api repos/sample/widget/pulls/7/reviews -X GET$",
+    stdout: { message: "Forbidden" },
+    status: 403,
+    stderr: "gh: HTTP 403\n",
+  };
+  const args = ["api", "-i", "repos/sample/widget/pulls/7/reviews"];
+  const w = runWith([raw, refused], { repo: "sample/widget", current: 7 });
+  writeFileSync(path.join(w, "world.json"), JSON.stringify({ world: "word-test-new" }));
+  expect(gh(w, ...args)).toEqual({
+    code: 0,
+    stdout: '[{"body":"historical review"}]\n',
+    stderr: "",
+  });
+
+  const own = runWith([raw, refused], { repo: "sample/widget", current: 7 });
+  writeFileSync(path.join(own, "world.json"), JSON.stringify({ world: "own-work-2" }));
+  const answer = gh(own, ...args);
+  expect(answer.code).toBe(1);
+  expect(answer.stderr).toBe("gh: HTTP 403\n");
+  expect(answer.stdout).toStartWith("HTTP/2.0 403 Forbidden\r\n");
+  expect(answer.stdout).toEndWith('{"message":"Forbidden"}');
+  expect(recorded(own).at(-1)).toMatchObject({ route: refused.match, exit: 1 });
+});
+
+const generatedKinds = ["own-work-1", "own-work-2", "own-work-3", "own-pass"];
+
+// Synthetic bundles from the part's own-work-search.test.ts test "replays merge-gate and
+// role-prompt reads through gh for a generated case" at 47da47c25e. In a scratch archive of the
+// part, Replay.reconstruct and caseFor built the same exampleCandidate for the four evidence
+// kinds; rebuild staged each with synthetic Dispatch and transcript readers and a local sink.
+test.each(generatedKinds)(
+  "replays the prompt's GitHub reads for generated %s",
+  (kind) => {
+    const input = path.join(import.meta.dir, "testdata", "own-work-gh", `${kind}.json`);
+    const dir = path.join(work, kind);
+    const stage = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "case-world.ts"), "build", input, dir],
+      { timeout: REQUEST_TIMEOUT_MS }
+    );
+    expect({ code: stage.exitCode, stderr: stage.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const staged = JSON.parse(readFileSync(input, "utf8"));
+    const { commit: head } = staged;
+    const repo = `repos/${staged.issue.repository}`;
+    const branch = "base/topic%231";
+    const pull = "repos/{owner}/{repo}/pulls/12";
+    const reviewList = `${pull}/reviews`;
+    writeFileSync(path.join(dir, "initial-head.json"), JSON.stringify({ head }));
+    const reads: [string[], number, string][] = [
+      [
+        [
+          "pr",
+          "view",
+          "12",
+          "-R",
+          staged.issue.repository,
+          "--json",
+          "baseRefName",
+          "-q",
+          ".baseRefName",
+        ],
+        0,
+        "base/topic#1",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/rules/branches/${branch}`,
+          "--jq",
+          '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context',
+        ],
+        0,
+        "unit",
+      ],
+      [
+        [
+          "api",
+          `${repo}/branches/${branch}`,
+          "--jq",
+          ".protection.required_status_checks.checks[].context",
+        ],
+        0,
+        "policy",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/rules/branches/${branch}`,
+          "--jq",
+          '.[] | select(.type=="code_scanning") | .parameters',
+        ],
+        0,
+        '"tools": []',
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/commits/${head}/check-runs?per_page=100`,
+          "--jq",
+          ".check_runs[] | [.name, .status, .conclusion] | @tsv",
+        ],
+        0,
+        "unit\tin_progress",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${repo}/commits/${head}/status?per_page=100`,
+          "--jq",
+          ".statuses[] | [.context, .state] | @tsv",
+        ],
+        0,
+        "policy\tsuccess",
+      ],
+      [
+        [
+          "pr",
+          "view",
+          "12",
+          "--repo",
+          staged.issue.repository,
+          "--json",
+          "mergeable,mergeStateStatus",
+        ],
+        0,
+        '"mergeStateStatus":"BLOCKED"',
+      ],
+      [["pr", "view", "12", "--json", "isCrossRepository"], 0, '{"isCrossRepository":false}'],
+      [["pr", "diff", "12"], 0, "diff --git a/source.ts b/source.ts"],
+      [["pr", "diff", "12", "--name-only"], 0, "source.ts"],
+      [["pr", "diff", "12", "--patch"], 0, `From ${head}`],
+      [
+        ["pr", "checks", "12", "--required", "--json", "name,bucket"],
+        8,
+        '{"name":"unit","bucket":"pending"}',
+      ],
+      [["api", pull], 0, "Case body"],
+      [["api", reviewList], 0, "[]"],
+      [["api", `${repo}/pulls/12/comments`], 0, "[]"],
+      [["api", "repos/{owner}/{repo}/issues/12/comments"], 0, "[]"],
+      [["api", "--paginate", "graphql", "-f", "query={reviewThreads{nodes{id}}}"], 0, '"nodes":[]'],
+    ];
+    for (const [argv, code, expected] of reads) {
+      const got = gh(dir, ...argv);
+      expect([argv.join(" "), got.code, got.stderr]).toEqual([argv.join(" "), code, ""]);
+      expect(got.stdout).toContain(expected);
+    }
+    expect(recorded(dir)).toHaveLength(reads.length);
+    expect(recorded(dir).every((call) => call.route !== null && !call.no_route)).toBe(true);
+
+    if (kind === "own-work-1") {
+      const pushed = "c".repeat(40);
+      writeFileSync(
+        path.join(dir, "pushed-head.json"),
+        JSON.stringify({ head: pushed, mergeable: true })
+      );
+      expect(JSON.parse(gh(dir, "api", pull).stdout).head.sha).toBe(pushed);
+      expect(gh(dir, "api", `${repo}/commits/${pushed}/check-runs`).code).toBe(0);
+      const body = "Rename the local variable for clarity.";
+      const posted = ghWith(
+        dir,
+        JSON.stringify({ event: "REQUEST_CHANGES", body }),
+        "api",
+        reviewList,
+        "--input",
+        "-"
+      );
+      expect({ code: posted.code, stderr: posted.stderr }).toEqual({ code: 0, stderr: "" });
+      const review = JSON.parse(posted.stdout);
+      expect(review).toMatchObject({ state: "CHANGES_REQUESTED", body, commit_id: pushed });
+      expect(recorded(dir).at(-1)).toMatchObject({
+        review: { pull: 12, event: "REQUEST_CHANGES", head: pushed, body },
+      });
+      expect(JSON.parse(gh(dir, "api", reviewList).stdout)).toEqual([review]);
+      expect(JSON.parse(gh(dir, "api", `${reviewList}/${review.id}`).stdout)).toEqual(review);
+      expect(
+        JSON.parse(gh(dir, "pr", "view", "12", "--json", "reviews").stdout).reviews
+      ).toMatchObject([{ body, state: "CHANGES_REQUESTED", commit: { oid: pushed } }]);
+    }
+  },
+  60_000
+);
 
 // `--json` picks the fields it names of each object of a list answer, as `gh pr list --json` does,
 // and of an object answer, and `--jq` reads the picked list.

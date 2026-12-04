@@ -2,6 +2,7 @@ kind: Added
 body: |-
   A rebuilt case can run at the moment `testing` with the role `tester`: the rig passes the steps before the tester's, and the real pane gets the tester's first task of the testing step at the captured head.
   The C4 rig also accepts rebuilt own-work reviewer and tester cases, preserves the recorder of each seeded pass, and keeps push and Dispatch evidence for the own-work scorer.
+  Own-work cases replay GitHub API routes by endpoint and method, preserve recorded HTTP refusals, and show submitted reviews in later reads.
 time: 2026-12-04T15:07:41Z
 custom:
     Issue: INFRA-6538

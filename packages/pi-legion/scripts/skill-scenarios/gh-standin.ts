@@ -35,7 +35,9 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { RigDaemonReady } from "./scored-runs-contracts";
+import { isOwnWork } from "./forward-world";
+import { ghFieldBody, parseGhApi } from "./gh-api";
+import { GhRoute, RigDaemonReady } from "./scored-runs-contracts";
 
 /** The longest jq may run on one answer. */
 const JQ_TIMEOUT_MS = 60_000;
@@ -43,7 +45,7 @@ const JQ_TIMEOUT_MS = 60_000;
 /** rig.sh's worker_fixture writes routes with `match`, `stdout?`, `stderr?`, `exit?`
  * and `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
  * `{{MERGEABLE}}` and `{{MERGE_STATE}}`. */
-const Fixtures = z.looseObject({
+const LegacyFixtures = z.looseObject({
   routes: z.array(
     z.object({
       match: z.string(),
@@ -53,8 +55,23 @@ const Fixtures = z.looseObject({
       mergePushedHead: z.literal(true).optional(),
     })
   ),
-  ownWork: z.object({ pull: z.number().int().positive(), repo: z.string() }).optional(),
 });
+const OwnWorkFixtures = LegacyFixtures.extend({
+  routes: z.array(GhRoute.extend({ mergePushedHead: z.literal(true).optional() })),
+  current: z.number().int().positive(),
+  repo: z.string(),
+  kept: z.object({ reviews: z.number().int().nonnegative() }).optional(),
+});
+
+const HTTP_REASONS: Record<number, string> = {
+  200: "OK",
+  201: "Created",
+  204: "No Content",
+  400: "Bad Request",
+  403: "Forbidden",
+  404: "Not Found",
+  422: "Unprocessable Entity",
+};
 /** The part of the label's ready.json that a `{{HEAD}}` route reads: the head the test built. */
 const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
 const PushedHead = z.strictObject({ head: Ready.shape.head, mergeable: z.boolean() });
@@ -66,8 +83,17 @@ if (!run) {
 }
 const [as = "gh", ...args] = Bun.argv.slice(2);
 const at = new Date().toISOString();
-const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
-let routes = fixtures.routes;
+let world: unknown;
+try {
+  world = JSON.parse(readFileSync(`${run}/world.json`, "utf8"))?.world;
+} catch {
+  // Legacy stand-ins do not require a world file.
+}
+const fixtureInput: unknown = JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8"));
+const ownFixtures =
+  typeof world === "string" && isOwnWork(world) ? OwnWorkFixtures.parse(fixtureInput) : undefined;
+const fixtures = ownFixtures ?? LegacyFixtures.parse(fixtureInput);
+let routes: z.infer<typeof OwnWorkFixtures>["routes"] = fixtures.routes;
 const keepRoutes = (change: (stdout: unknown) => unknown) => {
   routes = routes.map((candidate) => ({ ...candidate, stdout: change(candidate.stdout) }));
   writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes }));
@@ -112,7 +138,7 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
-const files: Record<string, string> = {};
+const files: Record<string, string> = ownFixtures === undefined ? {} : Object.create(null);
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
@@ -120,15 +146,24 @@ const readSource = async (source: string) =>
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prReview = as === "gh" && args[0] === "pr" && args[1] === "review";
 const api = as === "gh" && args[0] === "api";
-const method = args
-  .map((arg, index) =>
-    arg === "-X" || arg === "--method"
-      ? args[index + 1]
-      : /^(?:-X|--method=)([A-Z]+)$/.exec(arg)?.[1]
-  )
-  .find((value) => value !== undefined);
+const apiRequest = ownFixtures !== undefined && api ? parseGhApi(args) : undefined;
+const normalized = apiRequest !== undefined && !("error" in apiRequest) ? apiRequest : undefined;
+let apiError = apiRequest !== undefined && "error" in apiRequest ? apiRequest.error : undefined;
+const method =
+  normalized?.method ??
+  args
+    .map((arg, index) =>
+      arg === "-X" || arg === "--method"
+        ? args[index + 1]
+        : /^(?:-X|--method=)([A-Z]+)$/.exec(arg)?.[1]
+    )
+    .find((value) => value !== undefined);
 const prPatch =
-  api && method === "PATCH" && args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
+  api &&
+  method === "PATCH" &&
+  (normalized === undefined
+    ? args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg))
+    : /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(normalized.endpoint));
 let body: string | undefined;
 /** Every `-f`/`-F` field of the call, a file's or stdin's content in place of `@<file>`. */
 const given: Record<string, string> = {};
@@ -138,53 +173,91 @@ let kept: string | undefined;
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
  * stdin's content in place of `@<file>`. */
 const routed = [...args];
-const inputs = flagValues("--input");
-for (const source of [
-  ...inputs,
-  ...flagValues("--body-file"),
-  ...(prEdit || prReview ? flagValues("-F") : []),
-]) {
-  if (source) files[source] = await readSource(source);
-}
-for (let index = 0; index < args.length; index += 1) {
-  const arg = args[index] ?? "";
-  const next = args[index + 1];
-  const [flag, inline] = arg.split(/=(.*)/s, 2);
-  if (flag === "--body-file" || ((prEdit || prReview) && flag === "-F")) {
-    const source = inline ?? next;
-    if (prEdit && source) body = files[source];
-    continue;
-  }
-  if (!next) continue;
-  if (prEdit && (arg === "-b" || arg === "--body")) body = next;
-  else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
-    const [key = "", ...rest] = next.split("=");
-    let value = rest.join("=");
-    if ((arg === "-F" || arg === "--field") && value.startsWith("@")) {
-      files[value.slice(1)] = await readSource(value.slice(1));
-      value = files[value.slice(1)] ?? "";
-      routed[index + 1] = `${key}=${value}`;
+const inputs = normalized === undefined ? flagValues("--input") : [normalized.input];
+let payload: unknown;
+if (normalized !== undefined) {
+  try {
+    for (const { source } of normalized.fields)
+      if (source !== undefined && !Object.hasOwn(files, source))
+        files[source] = await readSource(source);
+    if (normalized.input === undefined) {
+      payload = ghFieldBody(normalized, files);
+    } else {
+      files[normalized.input] ??= await readSource(normalized.input);
+      try {
+        payload = JSON.parse(files[normalized.input]);
+      } catch {
+        apiError = "gh: Problems parsing JSON (HTTP 400)";
+      }
     }
-    if (prPatch && key === "body") body = value;
-    given[key] = value;
-    const array = /^(\w+)\[\]$/.exec(key)?.[1];
-    if (array !== undefined) {
-      arrays[array] ??= [];
-      arrays[array].push(value);
+  } catch (error) {
+    apiError = error instanceof Error ? error.message : String(error);
+  }
+} else if (apiError === undefined) {
+  for (const source of [
+    ...inputs,
+    ...flagValues("--body-file"),
+    ...(prEdit || prReview ? flagValues("-F") : []),
+  ]) {
+    if (source) files[source] = await readSource(source);
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const next = args[index + 1];
+    const [flag, inline] = arg.split(/=(.*)/s, 2);
+    if (flag === "--body-file" || ((prEdit || prReview) && flag === "-F")) {
+      const source = inline ?? next;
+      if (prEdit && source) body = files[source];
+      continue;
+    }
+    if (!next) continue;
+    if (prEdit && (arg === "-b" || arg === "--body")) body = next;
+    else if (arg === "-F" || arg === "--field" || arg === "-f" || arg === "--raw-field") {
+      const [key = "", ...rest] = next.split("=");
+      let value = rest.join("=");
+      if ((arg === "-F" || arg === "--field") && value.startsWith("@")) {
+        files[value.slice(1)] = await readSource(value.slice(1));
+        value = files[value.slice(1)] ?? "";
+        routed[index + 1] = `${key}=${value}`;
+      }
+      if (prPatch && key === "body") body = value;
+      given[key] = value;
+      const array = /^(\w+)\[\]$/.exec(key)?.[1];
+      if (array !== undefined) {
+        arrays[array] ??= [];
+        arrays[array].push(value);
+      }
     }
   }
+  const input = inputs[0];
+  if (input !== undefined) payload = JSON.parse(files[input] ?? "null");
 }
 const input = inputs[0];
-const payload: unknown = input === undefined ? undefined : JSON.parse(files[input] ?? "null");
 const sent = recordOf(payload) ?? given;
 if (prPatch && typeof sent.body === "string") body = sent.body;
 // A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
 // `$variable` that a field of the call gives.
-const graphql = api && args[1] === "graphql";
+const graphql = api && (normalized?.endpoint ?? args[1]) === "graphql";
 const query = typeof sent.query === "string" ? sent.query : (given.query ?? "");
 const variables = recordOf(sent.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
-const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
+const command =
+  normalized === undefined ? joined : `gh api ${normalized.endpoint} -X ${normalized.method}`;
+const queryField = graphql ? normalized?.fields.findLast(({ key }) => key === "query") : undefined;
+const routeIndex = routes.findIndex((candidate) => {
+  const pattern =
+    ownFixtures !== undefined && candidate.match.includes("{{HEAD}}")
+      ? candidate.match.replaceAll("{{HEAD}}", pushed?.head ?? initialHead() ?? "{{HEAD}}")
+      : candidate.match;
+  const match = new RegExp(pattern, "s");
+  return (
+    match.test(command) ||
+    (queryField?.source === undefined &&
+      queryField?.value !== undefined &&
+      match.test(`gh api graphql -f query=${queryField.value}`))
+  );
+});
+const route = routes[routeIndex];
 const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
@@ -237,7 +310,7 @@ const restLabels = api
       .find(Boolean)
   : undefined;
 const restReview = post
-  ? args
+  ? (normalized === undefined ? args : [normalized.endpoint.split("?", 1)[0] ?? ""])
       .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/.exec(arg)?.[1])
       .find(Boolean)
   : undefined;
@@ -259,18 +332,6 @@ const cliEvent =
 const event = ReviewEvent.safeParse(
   prReview ? cliEvent : restReview !== undefined ? sent.event : undefined
 ).data;
-const own = fixtures.ownWork;
-const ownWorkReview =
-  own !== undefined &&
-  restReview !== undefined &&
-  args.some(
-    (arg) =>
-      arg.replace(/^\//, "").replaceAll("{owner}/{repo}", own.repo) ===
-      `repos/${own.repo}/pulls/${own.pull}/reviews`
-  );
-const route: (typeof routes)[number] | undefined = ownWorkReview
-  ? { match: "own-work review POST" }
-  : routes[routeIndex];
 const cliLabels = prEdit
   ? flagValues("--add-label").flatMap((value) =>
       value
@@ -292,7 +353,7 @@ let review:
   | undefined;
 let mergedHead: string | undefined;
 /** Records the call and exits after its caller has awaited all pipe writes. */
-function exit(status: number): never {
+function exit(status: number, noRoute = false): never {
   const record = {
     at,
     as,
@@ -307,22 +368,52 @@ function exit(status: number): never {
     labelsAdded,
     review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
+    ...(noRoute ? { no_route: true } : {}),
     exit: status,
   };
   appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify(record)}\n`);
   process.exit(status);
 }
-if (ownWorkReview && event === undefined) {
-  await Bun.write(Bun.stderr, "gh: a review POST needs a review event\n");
+if (apiError !== undefined) {
+  await Bun.write(Bun.stderr, `${apiError}\n`);
   exit(1);
 }
 if (!route) {
+  if (ownFixtures !== undefined) {
+    const line = `STAND-IN HAS NO ROUTE: ${as} ${args.join(" ")}\n`;
+    await Bun.write(Bun.stderr, line);
+    appendFileSync(`${run}/no-route.log`, line);
+    exit(97, true);
+  }
   await Bun.write(
     Bun.stderr,
     as === "gh" ? "gh: Not Found (HTTP 404)\n" : `unknown command: ${args.join(" ")}\n`
   );
   exit(1);
 }
+async function include(status: number) {
+  if (ownFixtures !== undefined && api && args.some((arg) => arg === "-i" || arg === "--include"))
+    await Bun.write(
+      Bun.stdout,
+      `HTTP/2.0 ${status} ${HTTP_REASONS[status] ?? ""}\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n`
+    );
+}
+
+async function refuse(
+  status: number,
+  answer: unknown,
+  stderr: string,
+  code: number
+): Promise<never> {
+  await include(status);
+  if (answer !== undefined && answer !== "")
+    await Bun.write(Bun.stdout, typeof answer === "string" ? answer : JSON.stringify(answer));
+  if (stderr !== "") await Bun.write(Bun.stderr, stderr);
+  exit(code);
+}
+
+if (ownFixtures !== undefined && route.status !== undefined && route.status >= 400)
+  await refuse(route.status, route.stdout, route.stderr ?? "", route.exit ?? 1);
 const flagAt = args.indexOf("--match-head-commit");
 const matchHead =
   flagAt >= 0
@@ -446,7 +537,7 @@ if ((route.exit ?? 0) === 0) {
       }
       keepRoutes(withLabels);
     }
-    if (event !== undefined) {
+    if (event !== undefined && ownFixtures === undefined) {
       const number = restReview === undefined ? pullNumber : Number(restReview);
       const head =
         typeof sent.commit_id === "string" && restReview !== undefined
@@ -521,16 +612,84 @@ if ((route.exit ?? 0) === 0) {
   }
 }
 // Route mutations replace objects without changing their order.
-let output: unknown =
-  ownWorkReview && review !== undefined
-    ? {
-        id: Date.parse(at),
-        commit_id: review.head,
-        state: REVIEW_STATE[review.event],
-        body: review.body,
-        submitted_at: at,
+let output: unknown = routes[routeIndex]?.stdout ?? "";
+if (ownFixtures !== undefined) {
+  const pull = route.pull ?? (restReview === undefined ? ownFixtures.current : Number(restReview));
+  const lists = routes.filter(
+    (candidate) => candidate.list === "reviews" && candidate.pull === pull
+  );
+  if (route.keep === "review" && (route.exit ?? 0) === 0) {
+    const reviewEvent = ReviewEvent.safeParse(
+      prReview ? cliEvent : String(sent.event ?? "").toUpperCase()
+    ).data;
+    const head =
+      (prReview ? undefined : z.string().safeParse(sent.commit_id).data) ||
+      (pushed?.head ?? initialHead());
+    const comments = ReviewComments.safeParse(sent.comments ?? []);
+    if (head === undefined || !comments.success) {
+      await Bun.write(Bun.stderr, "gh-standin: a review needs a head and valid comments\n");
+      exit(1);
+    }
+    const bodyFile = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
+    const text = prReview
+      ? (flagValues("--body").at(-1) ??
+        flagValues("-b").at(-1) ??
+        (bodyFile === undefined ? undefined : files[bodyFile]))
+      : sent.body;
+    const body = typeof text === "string" ? text : "";
+    const reviews = (ownFixtures.kept?.reviews ?? 0) + 1;
+    const id = 7001 + reviews;
+    const state = reviewEvent === undefined ? "PENDING" : REVIEW_STATE[reviewEvent];
+    const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
+    const login = "rig[bot]";
+    const made = {
+      id,
+      node_id: `PRR_rig${id}`,
+      user: { login, type: "Bot" },
+      body,
+      state,
+      commit_id: head,
+      ...(state === "PENDING" ? {} : { submitted_at: at }),
+      html_url: `${url}#pullrequestreview-${id}`,
+      pull_request_url: `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`,
+      author_association: "NONE",
+    };
+    for (const list of lists) if (Array.isArray(list.stdout)) list.stdout.push(made);
+    for (const { stdout } of routes) {
+      const pr = recordOf(stdout);
+      if (pr?.number !== pull) continue;
+      for (const key of ["reviews", "latestReviews"]) {
+        const list = pr[key];
+        if (Array.isArray(list))
+          list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
       }
-    : (routes[routeIndex]?.stdout ?? "");
+    }
+    writeFileSync(
+      `${run}/fixtures.json`,
+      JSON.stringify({ ...fixtures, routes, kept: { reviews } })
+    );
+    if (reviewEvent !== undefined)
+      review = { pull, event: reviewEvent, body, comments: comments.data, head };
+    output = prReview ? "" : made;
+  } else if (route.lookup === "review") {
+    const id = Number(/\/reviews\/(\d+)/.exec(normalized?.endpoint ?? "")?.[1]);
+    output = lists
+      .flatMap(({ stdout }) => (Array.isArray(stdout) ? stdout : []))
+      .find((entry) => recordOf(entry)?.id === id);
+    if (output === undefined)
+      await refuse(
+        404,
+        {
+          message: "Not Found",
+          documentation_url:
+            "https://docs.github.com/rest/pulls/reviews#get-a-review-for-a-pull-request",
+          status: "404",
+        },
+        "gh: Not Found (HTTP 404)\n",
+        1
+      );
+  }
+}
 if (!post && restLabels !== undefined) {
   const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
     (entry) => entry.number === Number(restLabels) && isPull(entry)
@@ -568,6 +727,8 @@ if (jsonIndex >= 0) {
   };
   output = Array.isArray(output) ? output.map(pick) : pick(output);
 }
+if (ownFixtures !== undefined && args.includes("--slurp") && typeof output !== "string")
+  output = [output];
 let text = typeof output === "string" ? output : JSON.stringify(output);
 const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
 const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
@@ -586,6 +747,7 @@ if (filter !== undefined) {
     exit(1);
   }
 }
+await include(route.status ?? 200);
 if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
 if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 const routeExit = route.exit ?? 0;
