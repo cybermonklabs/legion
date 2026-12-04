@@ -132,11 +132,13 @@ func (r *refresh) yieldToWrite() {
 
 // flipAttempts is the loop's count of the first transactions of a rebuild's flip (seeding.flips),
 // which their lines log: the rebuild they are of, how many began, how many a person's write rolled
-// back, how many times a pass held one back for a write that waited, and when the first began.
+// back, how many times a pass held one back for a write that waited, how many rolled back for a
+// definition change queued since the pass verified the rebuild (redefined, definitionsQueued), and
+// when the first began.
 type flipAttempts struct {
-	rebuild                int64
-	began, cancelled, held int
-	first                  time.Time
+	rebuild                           int64
+	began, cancelled, held, redefined int
+	first                             time.Time
 }
 
 // of is the count of the rebuild rb, begun anew where it counted another.

@@ -93,12 +93,19 @@ const EvalDaysWrittenByRebuild = "rebuild"
 // reads, one more whose Ref is DefaultsJudgingRef and Repo the deploy repository (JudgingMoved).
 // The commit makes the new defaults, these changes and the marks of every cut of the stored eval
 // figures the move moves rows into or out of, the project's own cut (repo "") as much as a
-// repository's, visible together, and writes no stored figure of the move. Once that commit and
-// its drain have published them, the page folds the first paint of each marked cut whose mark
-// names only computed evals under the new defaults, each cut in a transaction of its own
-// (evals.foldMarkedFirstPaints); until a cut's fold commits, a read of it folds the day rows of
-// the evals its mark names.
+// repository's, visible together, with the first paint of each marked cut whose mark names only
+// computed evals, folded under the new defaults and staged before the commit, which a read of the
+// cut lays over its stored figures from the commit on; it writes no stored figure of the move. Once
+// that commit and its drain have published them, the page writes those first paints into the
+// stored figures (evals.mergeStagedPaints), which moves no read.
 const EvalDaysWrittenByDefaults = "defaults"
+
+// EvalDaysWrittenByFirstPaint is the RunKind of the eval_days change of no eval and no span that
+// the transaction committing a stale cut's first-paint fold logs (evals.foldPaintOf): Repo the
+// project, Ref the cut's repository ("" for its own rows). A first paint of the cut answers its
+// last committed figures until then, so the project's evals views are recomputed at once
+// (EvalDaysImmediate).
+const EvalDaysWrittenByFirstPaint = "first_paint"
 
 // DefaultsJudgingRef is the Ref of the change that says the project whose published default is
 // the deploy repository moved (EvalDaysWrittenByDefaults).
@@ -133,13 +140,20 @@ func JudgingMoved(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByDefaults && change.Ref == DefaultsJudgingRef
 }
 
-// EvalDaysImmediate reports whether change is an eval_days change whose day rows arrived together
-// in one transaction of the refresher's, its rewrite of a settings change, its rebuild of a span or
-// its publishing of the default repositories, with no burst left to gather. No code of this build
-// calls it.
+// EvalDaysImmediate reports whether change is an eval_days change whose day rows or figures arrived
+// together in one transaction of the refresher's, its rewrite of a settings change, its rebuild of
+// a span, its publishing of the default repositories or its fold of a stale cut's first paint,
+// with no burst left to gather. No code of this build calls it.
 func EvalDaysImmediate(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && (change.RunKind == EvalDaysWrittenBySettingsRewrite ||
-		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults)
+		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults ||
+		change.RunKind == EvalDaysWrittenByFirstPaint)
+}
+
+// FirstPaintFolded reports whether change is the word that a stale cut's first-paint fold
+// committed (EvalDaysWrittenByFirstPaint). Only tests call it in this build.
+func FirstPaintFolded(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByFirstPaint && change.TOld == nil && change.TNew == nil
 }
 
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.

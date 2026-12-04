@@ -1297,7 +1297,7 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	committed := make(chan error, 1)
 	go func() {
 		committed <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := publishDefaults(ctx, tx, work.defaults)
+			_, err := publishDefaults(ctx, tx, work.defaults, &commitPaints{pool: pool, build: r.build, paintOf: firstPaintOf})
 			return err
 		})
 	}()
@@ -1462,7 +1462,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	}
 	seq := r.latestSeq(t)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := publishDefaults(ctx, tx, work.defaults)
+		_, err := publishDefaults(ctx, tx, work.defaults, &commitPaints{pool: pool, build: r.build, paintOf: firstPaintOf})
 		return err
 	}); err != nil {
 		t.Fatalf("commit the move: %v", err)

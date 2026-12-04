@@ -877,12 +877,22 @@ func spansOf(spans []map[string]daySpan, evalID string, last time.Time) []daySpa
 
 // figureWrites is what one fold writes of a project's stored figures: the range and day rows to
 // upsert where they moved, and the ranges and days that hold no row any more, whose stored rows
-// it deletes.
+// it deletes. A fold that stages them (stageWrites) asks too for each stored row it read of those
+// keys, as it stood (was, made before the fold: foldFigureEnds fills it), which the staging records
+// as what it was staged against.
 type figureWrites struct {
 	ranges     []rangeFigureRow
 	goneRanges []rangeFigureKey
 	days       []dayFigureRow
 	goneDays   []dayFigureKey
+	was        *storedWas
+}
+
+// storedWas is each stored range and day row a fold read, by its key, as it stood: the rows a
+// staged figure is staged against (figureWrites.was).
+type storedWas struct {
+	ranges map[rangeFigureKey]rangeFigureRow
+	days   map[dayFigureKey]dayFigureRow
 }
 
 // rangeFigureKey is one range row's key within its project; rangeFigureRow the row.
@@ -1766,22 +1776,26 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 	return writeFigures(ctx, tx, scope, writes)
 }
 
-// foldFigureEnds folds, in tx, what ends names of project's stored figures (figureEnds): every
+// foldFigureEnds folds, in q, what ends names of project's stored figures (figureEnds): every
 // range that ends on one of its end days and the day row of each of its days, of each eval of
 // entries in each cut the project's rows of the days those ranges and days span hold
 // (readFigureCuts), or in the one cut of repo where repo is not nil (a stale cut's refold,
-// refoldCut, its first-paint batch, foldFirstPaint, and each first paint of a readings write past
-// its bound, foldWrittenPaints), and adds to writes what a write of them writes where they moved
-// (writeFigures): one read of the rows of each cut over those days. It writes nothing and takes no
-// lock. Every stored row of those end days and days, of the cuts it folds, that no row holds any
-// more is among the rows to delete: one an earlier build folded, of an eval, a cut or a deploy
-// repository that holds none now, or one a move of a default repository left in a cut that no
-// longer holds its rows. Where every is set, entries being every eval of the project, every stored
-// range row of those end days is read for it, whatever eval it is of; where it is not (the refold
-// of the evals a stale mark names), only those of entries' evals are, so no stored row of another
-// eval is written or deleted. It is a batch of the figures walk, the whole of a new end day's
-// ranges once the walk stands at today, a batch of a stale cut's refold, a stale cut's first-paint
-// batch and a readings write's first paint of a cut.
+// refoldCut, its first-paint batch, foldFirstPaint, each first paint of a readings write past its
+// bound, foldWrittenPaints, and each first paint a publishing transaction stages, planPaint), and
+// adds to writes what a write of them writes where they moved (writeFigures): one read of the rows
+// of each cut over those days. It writes nothing and takes no lock, so its caller writes the rows
+// under the project's figures lock (writeFigures) or stages them (stageWrites), and q may be a
+// transaction or a connection of a fold beside the transaction that publishes them (precommit.go).
+// Where writes holds was it records there too, by key, each stored row it reads of the rows to
+// upsert or delete, as it stands. Every stored row of those end days and days, of the cuts it folds, that no row
+// holds any more is among the rows to delete: one an earlier build folded, of an eval, a cut or a
+// deploy repository that holds none now, or one a move of a default repository left in a cut that
+// no longer holds its rows. Where every is set, entries being every eval of the project, every
+// stored range row of those end days is read for it, whatever eval it is of; where it is not (the
+// refold of the evals a stale mark names), only those of entries' evals are, so no stored row of
+// another eval is written or deleted. It is a batch of the figures walk, the whole of a new end
+// day's ranges once the walk stands at today, a batch of a stale cut's refold, a stale cut's
+// first-paint batch and a write's first paint of a cut.
 //
 // The stored day rows are read through eval_day_figures_eval_day, one range of the days for each
 // eval, the project's evals in statements of at most statementBytes: no route bounds how many
@@ -1793,7 +1807,7 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 // Each cut's ranges and days are folded once its rows are read, on up to foldWorkersIn(ctx)
 // goroutines at once (foldInChunks of figurePlan.fold, whose folds of one group share it as a
 // write's do), each into a target of its own, and gathered on the calling goroutine, which sends
-// every statement of tx, one at a time: so the rows its write upserts and deletes, and the order
+// every statement of q, one at a time: so the rows its write upserts and deletes, and the order
 // each statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold
 // is most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
 // of up to 500 ms in which no statement took over 10 ms. Its write comes once every cut is folded:
@@ -1802,9 +1816,9 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 // they could begin only once a repository's last cut is folded, and a plan of every cut would hold
 // all their rows at once, where it holds one cut's; and it deletes the stored rows no fold built,
 // which it reads once every cut is folded.
-func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds, writes *figureWrites) error {
+func foldFigureEnds(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds, writes *figureWrites) error {
 	read := ends.rows()
-	cuts, err := readFigureCuts(ctx, tx, scope.project, read, repo)
+	cuts, err := readFigureCuts(ctx, q, scope.project, read, repo)
 	if err != nil {
 		return err
 	}
@@ -1814,7 +1828,7 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 	built := map[rangeFigureKey]bool{}
 	builtDays := map[dayFigureKey]bool{}
 	for _, cut := range cuts {
-		groups, err := readFigureGroups(ctx, tx, scope, entries, evalIDs, cut, read)
+		groups, err := readFigureGroups(ctx, q, scope, entries, evalIDs, cut, read)
 		if err != nil {
 			return err
 		}
@@ -1851,19 +1865,37 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 		ofEnds, rangeArgs = fmt.Sprintf(` and end_day = any($%d::date[])`, len(rangeArgs)+1), append(rangeArgs, ends.picked)
 		rangeBase += 4 + arrayHeaderBytes + (4+8)*len(ends.picked)
 	}
+	rangeColumns, dayColumns := "repo, days, end_day, eval_id, deploy_repo", "repo, day, eval_id, deploy_repo"
+	if writes.was != nil {
+		rangeColumns, dayColumns = rangeColumns+", fold_key, figures, oldest_updated_at", dayColumns+", fold_key, figures, rows_stamp"
+	}
 	readRanges := func(ofEvals string, args []any) error {
-		rows, err := tx.Query(ctx, `
-			select repo, days, end_day, eval_id, deploy_repo from eval_range_figures where project_key = $1 and end_day >= $2 and end_day <= $3`+ofCut+ofEnds+ofEvals,
+		rows, err := q.Query(ctx, `
+			select `+rangeColumns+` from eval_range_figures where project_key = $1 and end_day >= $2 and end_day <= $3`+ofCut+ofEnds+ofEvals,
 			args...)
 		if err != nil {
 			return fmt.Errorf("read %s's stored range figures ending %s to %s: %w", scope.project, ends.first.Format(time.DateOnly), ends.last.Format(time.DateOnly), err)
 		}
-		var stored rangeFigureKey
+		var stood rangeFigureRow
 		var n int32
-		if _, err := pgx.ForEachRow(rows, []any{&stored.repo, &n, &stored.end, &stored.eval, &stored.deployRepo}, func() error {
-			stored.days, stored.end = int(n), stored.end.UTC()
-			if !built[stored] && ends.holds(stored.end) {
+		scans := []any{&stood.repo, &n, &stood.end, &stood.eval, &stood.deployRepo}
+		if writes.was != nil {
+			scans = append(scans, &stood.key, &stood.figures, &stood.oldest)
+		}
+		if _, err := pgx.ForEachRow(rows, scans, func() error {
+			stood.days, stood.end, stood.oldest = int(n), stood.end.UTC(), stood.oldest.UTC()
+			stored := stood.rangeFigureKey
+			switch {
+			case built[stored]:
+			case ends.holds(stored.end):
 				writes.goneRanges = append(writes.goneRanges, stored)
+			default:
+				return nil
+			}
+			if writes.was != nil {
+				was := stood
+				was.figures = slices.Clone(stood.figures)
+				writes.was.ranges[stored] = was
 			}
 			return nil
 		}); err != nil {
@@ -1889,17 +1921,26 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 		if repo != nil {
 			ofDayCut, dayArgs = ` and repo = $5`, append(dayArgs, *repo)
 		}
-		rows, err := tx.Query(ctx, `
-			select repo, day, eval_id, deploy_repo from eval_day_figures where project_key = $1 and eval_id = any($4) and day >= $2 and day < $3`+ofDayCut,
+		rows, err := q.Query(ctx, `
+			select `+dayColumns+` from eval_day_figures where project_key = $1 and eval_id = any($4) and day >= $2 and day < $3`+ofDayCut,
 			dayArgs...)
 		if err != nil {
 			return fmt.Errorf("read %s's stored day figures: %w", scope.project, err)
 		}
-		var storedDay dayFigureKey
-		if _, err := pgx.ForEachRow(rows, []any{&storedDay.repo, &storedDay.day, &storedDay.eval, &storedDay.deployRepo}, func() error {
-			storedDay.day = storedDay.day.UTC()
-			if !builtDays[storedDay] {
-				writes.goneDays = append(writes.goneDays, storedDay)
+		var stood dayFigureRow
+		scans := []any{&stood.repo, &stood.day, &stood.eval, &stood.deployRepo}
+		if writes.was != nil {
+			scans = append(scans, &stood.key, &stood.figures, &stood.stamp)
+		}
+		if _, err := pgx.ForEachRow(rows, scans, func() error {
+			stood.day = stood.day.UTC()
+			if !builtDays[stood.dayFigureKey] {
+				writes.goneDays = append(writes.goneDays, stood.dayFigureKey)
+			}
+			if writes.was != nil {
+				was := stood
+				was.figures = slices.Clone(stood.figures)
+				writes.was.days[stood.dayFigureKey] = was
 			}
 			return nil
 		}); err != nil {

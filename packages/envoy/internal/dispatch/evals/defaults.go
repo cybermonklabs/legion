@@ -22,22 +22,22 @@ import (
 // (PUT /api/v1/projects/{key}/default-repository, projects.default_repo) moves no read until the
 // refresher's page that reads it publishes it, and that page's commit makes visible, with the new
 // defaults, the marks of the stored cuts it moves, the project's own rows ("") among them, each
-// naming the evals whose rows it moved there. Once that commit and its drain have published the
-// move, the page folds under the new defaults the first paint of each marked cut whose mark names
-// no logged eval, each cut in a transaction of its own (figures_refresher.go,
-// foldMarkedFirstPaints). So a read in one snapshot answers the old defaults whole, their figures
-// among them, or the new ones whole: a read of a first paint of a cut the move marked from the
-// stored figures of its first paint once that is folded, after the commit or in the first batch of
-// the pass's refold, and from the day rows of the evals the mark names before; a read of an older
-// range from those day rows until the stored rows it reads of them are folded again
-// (refoldStaleCuts); and every other eval of the cut from its stored figures, whose rows the move
-// did not move. A default moves more than its own project's reads: a pull request whose issue is
-// held through a project's default repository (a condition of its attribution list,
-// delivery_days.go) counts for that project while its default is the pull request's repository and
-// for the repository's other readers otherwise, so the move moves what each of them reads. The move
-// rewrites no day row and no member: every owner key's rows are written whatever the defaults are,
-// its zero rows from its own first input day on, and the published defaults decide who reads them
-// (eval_project_owners).
+// naming the evals whose rows it moved there, and the first paint of each marked cut whose mark
+// names no logged eval, folded under the new defaults before the commit and staged, each mark
+// pointing at the staging (precommit.go). Once that commit and its drain have published the move,
+// the page writes the staged first paints into the stored figures (mergeStagedPaints). So a read in
+// one snapshot answers the old defaults whole, their figures among them, or the new ones whole: a
+// first paint of a cut the move marked from the stored figures as they stood before the commit,
+// and from its commit on from them with the staged first paint laid over them; a read of an
+// older range from the day rows of the evals the mark names until the stored rows it reads of them
+// are folded again (refoldStaleCuts); and every other eval of the cut from its stored figures,
+// whose rows the move did not move. A default moves more than its own project's reads: a pull
+// request whose issue is held through a project's default repository (a condition of its
+// attribution list, delivery_days.go) counts for that project while its default is the pull
+// request's repository and for the repository's other readers otherwise, so the move moves what
+// each of them reads. The move rewrites no day row and no member: every owner key's rows are
+// written whatever the defaults are, its zero rows from its own first input day on, and the
+// published defaults decide who reads them (eval_project_owners).
 
 // The eval tables' lock order. A transaction that takes locks of more than one of these steps
 // takes them in this order, and those of one step in the order the step gives, so two writers wait
@@ -46,9 +46,10 @@ import (
 //  1. The eval locks (lockEvals), one for each key in the order of the keys, before any row lock:
 //     the readings and register writes, the seed, the zero fill, and each fold of a logged eval's
 //     stored figures in a transaction of its own (lockLogged). The commit of a refresher's page,
-//     the transaction of a settings rewrite and the fold of the first paints after them
-//     (foldMarkedFirstPaints) take none: the day rows and stored figures they write are of
-//     computed evals, whose rows are the refresher's alone. A rebuild's flip takes none either, and
+//     the transaction of a settings rewrite, the folds of the first paints they stage on
+//     connections of their own and the merge of those first paints after them
+//     (mergeStagedPaints) take none: the day rows and stored figures they write are of computed
+//     evals, whose rows are the refresher's alone. A rebuild's flip takes none either, and
 //     neither does a batch of its staged figures, which writes the stored figures of logged evals
 //     too, under the lock of step 5, and reads no day row; the fold from the rows that follows a
 //     batch that met a moved day takes them, in a transaction of its own, as a refold batch does.
@@ -88,19 +89,23 @@ import (
 // lock, its day rows and its eval's stored figures, and, past inlineFoldDaySeries, the marks of the
 // cuts its rows reach after those figures (1, 2, 5, 7: foldWrittenPaints); a register write its
 // eval's lock, the day rows it relists and, where it moves a logged eval's fold key, the marks of
-// the eval's cuts (1, 2, 7); the zero fill its evals' locks, their rows and their stored figures
-// (1, 2, 5); the commit of a page the rows, owner rows and members of its spans, then their stored
-// figures, then the defaults and the marks of the move it publishes (2 to 7); the transaction of a
-// settings rewrite its rows, owner rows and members and then its marks, and no stored figure (2
-// to 4, 7); the fold of the first paints after a commit, a stale cut's first-paint batch
-// (FoldFirstPaint) and each other batch of its refold the locks of the logged evals they fold, the
-// stored figures of the cut and then its mark (1, 5, 7); a batch of a figures walk the locks of
-// the project's logged evals and then its stored figures (1, 5); the first transaction of a
-// rebuild's flip its day rows, owner rows and members and then the marks of the cuts whose figures
-// it staged, and no stored figure (2 to 4, 7), and each batch of the staged figures after it the
-// project's figures lock, the stored figures of the cut and then its mark (5, 7), or, falling back
-// to the rows, what a refold batch takes (1, 5, 7); and the rename pass steps 2, 6, 7, 3 and 4, as
-// steps 6 and 7 say.
+// the eval's cuts, the first paints it stages taking no lock, and no stored figure (1, 2, 7:
+// markMovedKey), and the merge of those first paints after its commit what every merge takes (5,
+// 7); the zero fill its evals' locks, their rows and their stored
+// figures (1, 2, 5); the commit of a page the rows, owner rows and members of its spans, then their
+// stored figures, then the defaults and the marks of the move it publishes (2 to 7); the
+// transaction of a settings rewrite its rows, owner rows and members and then its marks, and no
+// stored figure (2 to 4, 7), the first paints either stages taking no lock (precommit.go); the
+// merge of the first paints a commit staged the figures locks of their projects, in the byte order
+// of their keys, their stored figures and then their marks (5, 7: mergeStagedPaint); a stale cut's
+// first-paint batch (FoldFirstPaint) and each other batch of its refold the locks of the logged
+// evals they fold, the stored figures of the cut and then its mark (1, 5, 7); a batch of a figures
+// walk the locks of the project's logged evals and then its stored figures (1, 5); the first
+// transaction of a rebuild's flip its day rows, owner rows and members and then the marks of the
+// cuts whose figures it staged, and no stored figure (2 to 4, 7), and each batch of the staged
+// figures after it the project's figures lock, the stored figures of the cut and then its mark (5,
+// 7), or, falling back to the rows, what a refold batch takes (1, 5, 7); and the rename pass steps
+// 2, 6, 7, 3 and 4, as steps 6 and 7 say.
 //
 // So no two of them wait for each other in a cycle. At step 5 the figures lock lets one open
 // transaction at a time hold a project's stored rows or queued end days, and one that waits for it
@@ -205,38 +210,38 @@ func judgingProject(defaults map[string]string, deployRepo string) string {
 // publishDefaults publishes, in tx, the page's commit, the default repositories move holds: every
 // project's published default replaced by the one it stands at, every published row locked first
 // in the byte order of its key (readPublishedDefaults); then, for each project the move moves, one
-// eval_days change of no eval under that project (delivery.EvalDaysWrittenByDefaults); each cut
-// the move moves rows into or out of marked stale, naming the evals whose rows it moved
-// (staleMarksOf, markStaleCuts); and, where the judging project moved (judgingProject), one more
-// change under the deploy repository (delivery.JudgingMoved). It takes the defaults' locks and
-// then the marks', and no eval lock, in the eval tables' lock order, and folds no first paint:
-// the page folds those of the cuts it marks once the commit and its drain have published the
-// move, each cut in a transaction of its own (page, foldMarkedFirstPaints). The
-// projects it moves are those whose own default it moves, and every project whose owner keys
-// (eval_project_owners, with whether it reads each through the repository) the new defaults move,
-// read in tx before and after the write: a default move moves the readers of every key a list of
-// which holds a condition of the moved project, whatever their own defaults. The cuts it moves of
-// a project are those of its old and its new published default, whose cut holds its own rows
-// stored under legionfacts.DefaultRepo (cutOf), where its own default moves, and, for each owner
-// key it gains, loses or reads otherwise through the repository, that of the key's repository and
-// the project's own rows (""), each of which folds the key's rows (noteMovedCuts). It folds the
-// history of none of them: on the farm at ten times INFRA's rate, Postgres just restarted, a fold
-// of the project's own rows over every day of its delivery evals in the commit took 3.45 s of the
-// 3.9 s from the PUT to the commit, past the 2 s a move has to reach every open page, and at
-// INFRA's size the two defaults' cuts hold about 290,000 range rows. Of those cuts the marks name
-// the evals that hold its rows under legionfacts.DefaultRepo, 6 of INFRA's 40, and those of the
-// owner keys it gains or loses, and every other eval's stored figures of them stand, read as they
-// are meanwhile. Every write of the commit lands together, so a read answers the old defaults and
-// figures or the new ones, and a first paint of a cut the move marked from the day rows of the
-// evals its mark names until the fold after the commit or the pass's refold has folded it. The
+// eval_days change of no eval under that project (delivery.EvalDaysWrittenByDefaults); the first
+// paint of each cut the move moves rows into or out of folded under the new defaults and staged
+// (paints, commitPaints.fold), and each of those cuts marked stale, naming the evals whose rows it
+// moved (staleMarksOf, markStaleCuts), each mark pointing at the staging of its first paint
+// (commitPaints.record); and, where the judging project moved (judgingProject), one more change
+// under the deploy repository (delivery.JudgingMoved). It takes the defaults' locks and then the
+// marks', and no eval lock and no figures lock, in the eval tables' lock order: the page writes the
+// staged first paints into the stored figures once the commit and its drain have published the
+// move (page, mergeStagedPaints). The projects it moves are those whose own default it moves, and
+// every project whose owner keys (eval_project_owners, with whether it reads each through the
+// repository) the new defaults move, read in tx before and after the write: a default move moves
+// the readers of every key a list of which holds a condition of the moved project, whatever their
+// own defaults. The cuts it moves of a project are those of its old and its new published default,
+// whose cut holds its own rows stored under legionfacts.DefaultRepo (cutOf), where its own default
+// moves, and, for each owner key it gains, loses or reads otherwise through the repository, that
+// of the key's repository and the project's own rows (""), each of which folds the key's rows
+// (noteMovedCuts). It folds the history of none of them: on the farm at ten times INFRA's rate,
+// Postgres just restarted, a fold of the project's own rows over every day of its delivery evals
+// in the commit took 3.45 s of the 3.9 s from the PUT to the commit, past the 2 s a move has to
+// reach every open page, and at INFRA's size the two defaults' cuts hold about 290,000 range rows.
+// Of those cuts the marks name the evals that hold its rows under legionfacts.DefaultRepo, 6 of
+// INFRA's 40, and those of the owner keys it gains or loses, and every other eval's stored figures
+// of them stand, read as they are meanwhile. Every write of the commit lands together, so a read
+// answers the old defaults and figures or the new ones, and a first paint of a cut the move marked
+// reads the stored figures before the commit, and the staged first paint over them from it. The
 // refresher's pass whose page commits the move folds each marked cut again once the work of the
 // pass before its refold is done, its pages, and, in a pass that builds the gap's batch of the
-// walks, that batch and the figures walk's too (refresh): first each first paint still owed, and
-// then the rest of the marked evals, newest end day first, batch after batch, each in a short
-// transaction of its own (refoldStaleCuts). It answers what the commit published, which the page
-// logs once it commits (movePublished.log), and the marks it wrote, whose cuts' first paints the
-// page folds after its drain.
-func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePublished, error) {
+// walks, that batch and the figures walk's too (refresh): first each first paint still owed, a
+// mark's that names a logged eval, and then the rest of the marked evals, newest end day first,
+// batch after batch, each in a short transaction of its own (refoldStaleCuts). It answers what the
+// commit published, which the page logs once it commits (movePublished.log).
+func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove, paints *commitPaints) (movePublished, error) {
 	projects := slices.AppendSeq(make([]string, 0, len(move.live)), maps.Keys(move.live))
 	slices.Sort(projects)
 	repos := make([]string, len(projects))
@@ -295,13 +300,25 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePu
 	if err != nil {
 		return movePublished{}, err
 	}
+	if err := paints.fold(ctx, tx, figureScopeReader(ctx, tx, paints.build), marks); err != nil {
+		return movePublished{}, err
+	}
 	written, err := markStaleCuts(ctx, tx, marks)
 	if err != nil {
 		return movePublished{}, err
 	}
-	published := movePublished{projects: len(moved), cuts: len(marks), marked: written}
+	painted, err := paints.record(ctx, tx, written)
+	if err != nil {
+		return movePublished{}, err
+	}
+	published := movePublished{projects: len(moved), cuts: len(marks), marked: slices.SortedFunc(maps.Keys(written), compareStaleCuts), painted: painted}
 	for _, evals := range marks {
 		published.evals += len(evals)
+	}
+	// A rebuild that is building folds the figures of every project whose cut the move marked
+	// again under the new defaults before it flips (recordMovedRefolds, queueRefolds).
+	if err := recordMovedRefolds(ctx, tx, projectsOf(published.marked)); err != nil {
+		return movePublished{}, err
 	}
 	if move.judgingWas != move.judge {
 		if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, $3, $4, null, null)`,
@@ -314,19 +331,20 @@ func publishDefaults(ctx context.Context, tx pgx.Tx, move *defaultsMove) (movePu
 
 // movePublished is what the commit of a move of the default repositories did (publishDefaults):
 // how many projects it moved, how many cuts it marked stale and how many evals the marks name in
-// all, and the marks it wrote (markStaleCuts), whose cuts' first paints the page folds after the
-// commit and its drain (foldMarkedFirstPaints).
+// all, the cuts it marked (markStaleCuts), and those whose marks it pointed at the staging of
+// their first paints (commitPaints.record), in key order, which the page writes into the stored
+// figures after the commit and its drain (mergeStagedPaints).
 type movePublished struct {
 	projects, cuts, evals int
-	marked                map[staleCut]cutMark
+	marked, painted       []staleCut
 }
 
 // log logs the commit of a move, whose transaction began at began and committed at committed:
-// beside the counts, how long the transaction took. The fold of the first paints after it logs
-// each first paint it folds (logFirstPaint).
+// beside the counts, how many cuts' first paints it staged and how long the transaction took. Its
+// fold of the first paints logs a line of its own (commitPaints.log).
 func (p movePublished) log(began, committed time.Time) {
 	slog.Info("dispatch: the eval day-row refresher published a move of the default repositories", "projects", p.projects, "cuts_marked", p.cuts,
-		"evals", p.evals, "transaction_ms", committed.Sub(began).Milliseconds())
+		"evals", p.evals, "first_paints", len(p.painted), "transaction_ms", committed.Sub(began).Milliseconds())
 }
 
 // movedCut is what a move of the default repositories moves of one cut of a project's stored

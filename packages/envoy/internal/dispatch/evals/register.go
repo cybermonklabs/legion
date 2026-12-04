@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"net/url"
@@ -53,6 +54,9 @@ type Registration struct {
 	Project string
 	Slug    string
 	Caller  model.Actor
+	// BuiltBy is the running build, which the stored figures of the first paints a write that moves
+	// a logged eval's fold key folds record (markMovedKey), as a readings write's do (Batch.BuiltBy).
+	BuiltBy string
 
 	ComputationChange
 	DocBlock        Field[string]
@@ -286,8 +290,10 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 	}
 	evalID := EvalID(change.Project, change.Slug)
 	var answer Registered
+	var paints *commitPaints
+	began := time.Now()
 	err := s.inWrite(ctx, change.Project, func(ctx context.Context, w *writeTx) error {
-		answer = Registered{}
+		answer, paints = Registered{}, nil
 		if err := lockEval(ctx, w.Tx, evalID); err != nil {
 			return err
 		}
@@ -453,14 +459,41 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 		}
 		answer.Series = sortedSeries(series)
 		if found && !answer.Definition.Computed() && foldKeyOf(Entry{Definition: answer.Definition, Series: answer.Series}) != key {
-			return markMovedKey(ctx, w.Tx, answer.Definition, relisted)
+			if paints, err = markMovedKey(ctx, w.Tx, change.BuiltBy, answer.Definition, relisted); err != nil {
+				return err
+			}
+			// A rebuild that is building folds the eval again under this definition before it flips.
+			return recordDefinitionRefold(ctx, w.Tx, answer.Definition)
 		}
 		return nil
 	})
 	if err != nil {
 		return Registered{}, err
 	}
+	if paints != nil {
+		// The write has committed and drained (inWrite): the first paints it staged are written into
+		// the stored figures, in a transaction of their own (precommit.go).
+		committed := time.Now()
+		if len(paints.painted) > 0 {
+			if err := mergeStagedPaint(ctx, s.database.Pool, paints.staging); err != nil {
+				return Registered{}, err
+			}
+		}
+		logRegisterPaints(evalID, paints, began, committed, time.Now())
+	}
 	return answer, nil
+}
+
+// logRegisterPaints logs a register write that moved a logged eval's fold key (markMovedKey): how
+// many cuts it marked, how many first paints it staged and recorded and how many rows they hold,
+// how long the write took over them in its transaction (fold_ms), the write's whole time from its
+// begin to its commit and drain (write_ms), and the merge of its staging after it (merge_ms). At a
+// deployment's size, the line of a write that relists a series of the eval with the most cuts is
+// the register write's time.
+func logRegisterPaints(evalID string, paints *commitPaints, began, committed, merged time.Time) {
+	slog.Info("dispatch: a register write folded the first paints of the cuts it marked", "eval", evalID, "marked", paints.marked,
+		"first_paints", len(paints.painted), "left_owed", paints.left, "staging", paints.staging, "staged_rows", paints.staged,
+		"fold_ms", paints.wrote.Milliseconds(), "write_ms", committed.Sub(began).Milliseconds(), "merge_ms", merged.Sub(committed).Milliseconds())
 }
 
 // seriesWrite is one version of a series a register write stores, and whether it lists or unlists

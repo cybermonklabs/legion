@@ -529,24 +529,29 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     and no row that stands sent, by a writer that runs beside the build of the next chunk; the
 //     members of families of those repositories whose day, repository or shipping run moved, or
 //     that are new, upserted, and those of the days written that the days no longer hold deleted,
-//     and no other member sent, once the last chunk is built; the cuts the changed and deleted
-//     rows reach marked stale, naming the evals those rows moved (markMovedCuts); and the
-//     settings recorded as the ones the rows stand built under, the repositories they stand built
-//     for left as they are (syncKept's). It folds no first paint and writes no stored figure.
-//     Its eval_days changes are one per eval, as every transaction's are (migration
-//     20261117100014), each under the project that reads the eval (an owner key's under each
-//     project that reads the key), and each carries the rewrite's mark (MarkSettingsRewrite).
+//     and no other member sent, once the last chunk is built; the first paint of each cut the
+//     changed and deleted rows reach (movedCutMarks) whose mark names only computed evals, folded
+//     from the rows the transaction wrote, on as many goroutines as it builds days on, and staged
+//     (commitPaints.fold, paintReached, precommit.go); those cuts marked stale, naming the evals
+//     those rows moved (markStaleCuts), each mark pointing at the staging of its first paint
+//     (commitPaints.record); and the settings recorded as the ones the rows stand built under, the
+//     repositories they stand built for left as they are (syncKept's). It writes no stored figure
+//     and takes no figures lock. Its eval_days changes are one per eval, as every transaction's are
+//     (migration 20261117100014), each under the project that reads the eval (an owner key's under
+//     each project that reads the key), and each carries the rewrite's mark (MarkSettingsRewrite).
 //     Where the deploy repository moved too (repoMoved), the transaction says that the rows
 //     stand at the settings (markSettingsApplied), since a read of any project's evals takes that
 //     repository. With no day to build it writes no row, member or figure: the settings recorded,
 //     its word that the rows stand at them where the deploy repository moved, and a building
 //     rebuild begun again (replaceRebuild) alone;
-//   - then, once that transaction has committed and its changes are drained, the first paints of
-//     the marked cuts whose marks name only computed evals, each cut in a transaction of its own
-//     (foldMarkedFirstPaints, paintReached), which stops for an owed wake after a fold. The same
-//     pass refolds the marked cuts after that, starting with any first paints still owed
-//     (refoldStaleCuts). Until then, a read folds a marked eval's day rows wherever the stored
-//     figures are not ready (builtCut.serves). The folds write no day rows and log no change.
+//   - then, once that transaction has committed and its changes are drained, the staged first
+//     paints written into the stored figures, in a transaction of their own (mergeStagedPaints).
+//     Every first paint of a marked cut reads the stored figures as they stood before the commit
+//     and, from it, the staged first paint laid over them, which the merge writes unchanged, so no
+//     first paint folds day rows and none reads a state the commit did not leave. The same pass
+//     refolds the marked cuts after that, starting with any first paints still owed, of a mark that
+//     names a logged eval (refoldStaleCuts); until then a read of an older range folds a marked
+//     eval's day rows wherever the stored figures are not ready (builtCut.serves).
 //
 // A day it does not build holds the rows it would build: its inputs, its rows' first days and the
 // settings its rows read are what they were built from. It leaves eval_days_owed as it is: it
@@ -554,9 +559,10 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 // families (writeOwed). It records each day it wrote in the pass's report, as the walk does, and
 // the first days it moved (noteBuilt), but no day as done (refresh.done): a change of the same
 // page that names a day writes that day whole after it. Once its commit and drain have published
-// it, it logs what each of its parts took and what it wrote, and once it has folded those first
-// paints, what the fold took (rewriteTimes). A fold that fails after the commit fails the pass: the
-// rewrite stands, logged, and the next pass's refold folds the first paints its marks owe first.
+// it, it logs what each of its parts took and what it wrote (rewriteTimes) and its fold of the
+// first paints (commitPaints.log), then merges them. A merge that fails after the commit fails the
+// pass: the rewrite stands, logged, its marks still lay the staged first paints over the stored
+// figures, and the next pass merges them before its pages.
 func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySettings, slugs, families []string, repoMoved bool) error {
 	var times rewriteTimes
 	times.start()
@@ -880,6 +886,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		moved[row.ProjectKey][evalRepo{eval: row.EvalID, repo: row.Repo}] = true
 	}
 
+	txBegan := time.Now()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the rewrite of a settings change: %w", err)
@@ -1053,11 +1060,29 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return err
 	}
 	times.memberWrites = times.lap()
-	marks, err := markMovedCuts(ctx, tx, figureScopeReader(ctx, tx, r.build), moved)
+	scopeOf := figureScopeReader(ctx, tx, r.build)
+	cutMarks, err := movedCutMarks(ctx, tx, scopeOf, moved)
 	if err != nil {
 		return err
 	}
-	times.cutsMarked, times.markCuts = len(marks), times.lap()
+	times.markCuts = times.lap()
+	// The first paint of each cut the rewrite marks is folded here, in its transaction, which alone
+	// holds the rows it wrote, on as many goroutines as the rewrite builds days on, and staged; its
+	// commit points each mark at the staging (precommit.go).
+	paints := &commitPaints{pool: pool, build: r.build, paintOf: paintReached, workers: rewriteWorkers}
+	if err := paints.fold(withFigureTimes(ctx, &times.figures), tx, scopeOf, cutMarks); err != nil {
+		return err
+	}
+	times.paints = times.lap()
+	marks, err := markStaleCuts(ctx, tx, cutMarks)
+	if err != nil {
+		return err
+	}
+	painted, err := paints.record(ctx, tx, marks)
+	if err != nil {
+		return err
+	}
+	times.cutsMarked, times.firstPaints, times.markCuts = len(marks), len(painted), times.markCuts+times.lap()
 	if err := recordBuiltUnder(ctx, tx, next); err != nil {
 		return err
 	}
@@ -1071,25 +1096,28 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return err
 	}
 	times.bookkeeping += times.lap()
+	marked := slices.SortedFunc(maps.Keys(marks), compareStaleCuts)
+	firstPaintsAt(marked, false)
+	commitBegan := time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the rewrite of a settings change: %w", err)
 	}
+	committed := time.Now()
 	times.commit = times.lap()
+	firstPaintsAt(marked, true)
 	r.store.drainChanges(ctx)
 	times.drain = times.lap()
-	// The rewrite's line is logged once its commit and drain have published it, before the fold of
-	// the first paints after them, as a move's is (commitPage), so a fold that fails leaves it
-	// logged. Then the first paints of the cuts it marked whose marks name only computed evals are
-	// folded, each cut in a transaction of its own (foldMarkedFirstPaints), on as many goroutines as
-	// the rewrite builds days on: until a cut's fold commits, a read of it folds the day rows of the
-	// evals its mark names.
+	// The rewrite's line is logged once its commit and drain have published it, before the merge of
+	// the first paints it staged after them, as a move's is (commitPage), so a merge that fails
+	// leaves it logged. Then those first paints are written into the stored figures
+	// (mergeStagedPaints).
 	times.log(after.minus(before), builtDays, builtRows, sent, repoMoved)
-	paintCtx := withFoldWorkers(withFigureTimes(ctx, &times.figures), rewriteWorkers)
-	if times.paints, err = r.foldMarkedFirstPaints(paintCtx, marks, paintReached); err != nil {
-		return err
+	paints.log("the settings rewrite", txBegan, commitBegan, committed)
+	if len(painted) > 0 {
+		if _, err := mergeStagedPaints(ctx, pool); err != nil {
+			return err
+		}
 	}
-	times.paints.took = times.lap()
-	times.logPaints()
 	return nil
 }
 
@@ -1098,12 +1126,12 @@ type evalRepo struct {
 	eval, repo string
 }
 
-// markMovedCuts marks stale the cuts that fold the rows a settings rewrite changed or deleted,
-// where those projects' figures are folded (scopeOf). An owner key has no figures of its own:
-// its rows reach each project that reads the key under the published defaults (readersOf), under
-// that project's eval id (asReader). Resolve repositories to cuts once per project (cutsOfRepos),
-// then write the marks together in the eval tables' lock order (markStaleCuts).
-func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figureScope, error), moved map[string]map[evalRepo]bool) (map[staleCut]cutMark, error) {
+// movedCutMarks is, read in q, the marks of the cuts that fold the rows a settings rewrite changed
+// or deleted, where those projects' figures are folded (scopeOf), each cut's eval ids in byte
+// order, not yet written (markStaleCuts). An owner key has no figures of its own: its rows reach
+// each project that reads the key under the published defaults (readersOf), under that project's
+// eval id (asReader). Resolve repositories to cuts once per project (cutsOfRepos).
+func movedCutMarks(ctx context.Context, q delivery.Querier, scopeOf func(string) (*figureScope, error), moved map[string]map[evalRepo]bool) (map[staleCut][]string, error) {
 	var owners []string
 	for key := range moved {
 		if isOwner(key) {
@@ -1111,7 +1139,7 @@ func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figure
 		}
 	}
 	slices.Sort(owners)
-	readers, err := readersOf(ctx, tx, owners)
+	readers, err := readersOf(ctx, q, owners)
 	if err != nil {
 		return nil, err
 	}
@@ -1142,7 +1170,7 @@ func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figure
 		for row := range moved[project] {
 			repos[row.repo] = true
 		}
-		cuts, err := cutsOfRepos(ctx, tx, project, slices.Sorted(maps.Keys(repos)))
+		cuts, err := cutsOfRepos(ctx, q, project, slices.Sorted(maps.Keys(repos)))
 		if err != nil {
 			return nil, err
 		}
@@ -1157,7 +1185,7 @@ func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figure
 		slices.Sort(ids)
 		marks[cut] = slices.Compact(ids)
 	}
-	return markStaleCuts(ctx, tx, marks)
+	return marks, nil
 }
 
 // markSettingsApplied logs, in tx, that the day rows stand at the delivery settings once tx
@@ -1204,11 +1232,11 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 //     writer's own time): the wall time of the whole, which ends with the last write;
 //   - memberWrites, the members written;
 //   - markCuts, the cuts the moved rows reach found and marked stale;
+//   - paints, between the two, the marked cuts' first paints folded and staged in the transaction
+//     (commitPaints.fold), with the reads of the day rows they folded (figures), and how many it
+//     recorded with their marks (firstPaints);
 //   - commit, and drain, the change log's outbox moved into the log once it has committed, which
-//     publish the rewrite;
-//   - paints, after them, the marked cuts' first paints folded, each in a transaction of its own,
-//     with the reads of the day rows they folded (figures), which a line of their own logs
-//     (logPaints).
+//     publish the rewrite.
 type rewriteTimes struct {
 	stopwatch
 	reads, containment, days, build            time.Duration
@@ -1217,10 +1245,9 @@ type rewriteTimes struct {
 	firstDaysRead, rowsRead, lost, pushMembers time.Duration
 	membersRead, buildDays, diff, dayRows      time.Duration
 	bookkeeping, memberWrites                  time.Duration
-	markCuts                                   time.Duration
-	cutsMarked                                 int
+	markCuts, paints                           time.Duration
+	cutsMarked, firstPaints                    int
 	commit, drain                              time.Duration
-	paints                                     markedPaints
 	figures                                    figureTimes
 }
 
@@ -1228,8 +1255,8 @@ type rewriteTimes struct {
 // within it, through the publication's commit and drain, then what its transaction wrote, how many
 // days it built, how many day rows it built and sent, and whether the deploy repository moved with
 // the rows: the line a measurement of a settings write's way to the open pages reads. The rewrite
-// logs it once the commit and the drain have published it, before the fold of the first paints
-// after them, which logs a line of its own (logPaints).
+// logs it once the commit and the drain have published it, before the merge of the first paints it
+// staged after them (mergeStagedPaints).
 func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved bool) {
 	slog.Info("dispatch: the eval day-row refresher rewrote what a delivery settings change moved",
 		"reads_ms", t.reads.Milliseconds(), "deploys_read_ms", t.deploysRead.Milliseconds(), "deploy_runs_read_ms", t.deployRunsRead.Milliseconds(),
@@ -1241,20 +1268,13 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int, repoMoved
 		"build_ms", t.build.Milliseconds(), "build_days_ms", t.buildDays.Milliseconds(), "diff_ms", t.diff.Milliseconds(),
 		"day_rows_ms", t.dayRows.Milliseconds(), "member_writes_ms", t.memberWrites.Milliseconds(),
 		"mark_cuts_ms", t.markCuts.Milliseconds(), "cuts_marked", t.cutsMarked,
+		"first_paint_ms", t.paints.Milliseconds(), "first_paints", t.firstPaints,
+		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows,
 		"bookkeeping_ms", t.bookkeeping.Milliseconds(),
 		"commit_ms", t.commit.Milliseconds(), "drain_ms", t.drain.Milliseconds(), "total_ms", t.total().Milliseconds(),
 		"days_built", days, "day_rows_built", built, "day_rows_sent", sent, "day_rows_written", wrote.dayRows,
 		"day_rows_deleted", wrote.dayRowsGone, "members_written", wrote.members, "evals_moved", wrote.evals,
 		"deploy_repo_moved", repoMoved)
-}
-
-// logPaints logs the fold of the first paints after the rewrite's commit and drain: how long it
-// took and how many first paints it folded (paints), and the reads of the day rows they folded and
-// the rows those reads returned (figures).
-func (t *rewriteTimes) logPaints() {
-	slog.Info("dispatch: the eval day-row refresher folded the first paints of the cuts a delivery settings rewrite marked",
-		"first_paint_ms", t.paints.took.Milliseconds(), "first_paints", t.paints.folded,
-		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows)
 }
 
 // rewriteCounts is what a rewrite's transaction has written so far (rewriteCountsStatement): the

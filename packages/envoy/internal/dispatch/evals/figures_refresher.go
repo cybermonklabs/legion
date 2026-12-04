@@ -507,9 +507,16 @@ func (r *refresh) foldWalked(ctx context.Context) error {
 // (readFigureScope), each cut its stored figures hold or its day rows fold into (readFoldedCuts),
 // naming the evals of the project's spans (markStaleCuts). Each mark owes the cut's first paint,
 // so every day of those evals in the cut is the refold's to fold again before a read takes a
-// stored row of it (cutMark.refoldsFirst), and the refold folds every end day of the cut. A
-// person's write waits for it: two short reads of each project, a few probes of an index each,
-// and the marks' statement.
+// stored row of it (cutMark.refoldsFirst), and the refold folds every end day of the cut. A first
+// paint of such a cut reads no day row: it reads the stored figures as they stood before the
+// walk, since the walk's rows of its days are written and the fold the write cancelled wrote none
+// of their figures, one committed state, until the refold's first-paint batch of the mark commits
+// (refoldStaleCuts, FoldFirstPaint), which logs a change of the cut so its open views read the
+// walk's days at that commit (foldPaintOf). It stages no first paint, as a publishing transaction
+// of the refresher does (precommit.go): it runs to get out of a person's write's way, and a fold
+// here would put back in that write's path the work the cancel took out of it. A person's write
+// waits for it: two short reads of each project, a few probes of an index each, and the marks'
+// statement.
 func (r *refresh) markWalked(ctx context.Context, projects []string, spans writtenSpans) error {
 	pool := r.store.database.Pool
 	marks := map[staleCut][]string{}
@@ -806,23 +813,41 @@ func (s *Store) figuresStart(ctx context.Context, project string) (*time.Time, e
 // builtCut is how far one project's stored figures are built (eval_figures_built); which of its
 // evals a stale mark of the cut a read reads names (eval_figure_cuts_stale): none where no mark
 // holds the cut, every one where the mark names every eval (every, its evals null), and else each
-// eval stale holds; and what the mark's generation has folded again of those evals since the move,
+// eval stale holds; what the mark's generation has folded again of those evals since the move,
 // or the new version of a fold key, that marked the cut: its first paint (paint, firstPaintOf the
 // mark's ready_through; nil until its first-paint batch commits) and the end days of its refold
-// after next (next_day; nil until the refold's first batch commits).
+// after next (next_day; nil until the refold's first batch commits); and the stagings the mark lays
+// over the stored rows (ReadStoredFiguresIn).
 type builtCut struct {
 	through time.Time
 	every   bool
 	stale   map[string]bool
 	paint   *figureEnds
 	next    *time.Time
+	// current is the first paint of through (firstPaintOf), the rows a first paint of the cut reads.
+	current *figureEnds
+	// staged is the staging whose rows hold the first paint the mark's publishing transaction
+	// folded, until the refresher writes them into the stored figures (the mark's painted,
+	// precommit.go), nil for none.
+	staged *int64
+	// flip is the batched flip's rebuild whose staged figures of the cut a read lays over the stored
+	// ones (the mark's staged_rebuild, where flipLaid holds: flipStaging), nil for none.
+	flip *int64
 }
 
 // serves reports whether the stored figures of the cut answer evalID, an eval of the project, over
-// window and compare (nil for none): no stale mark of the cut names it, or every stored row the read
-// reads of it is one the mark's generation has folded again from the rows that stand (refolded).
+// window and compare (nil for none): no stale mark of the cut names it, every stored row the read
+// reads of it is one the mark's generation has folded again from the rows that stand (refolded),
+// or the read is a first paint of the cut (firstPaintRead), which answers the cut's last committed
+// figures, with the stagings its mark lays over them, whatever a mark names.
 func (b builtCut) serves(evalID string, window Range, compare *Range) bool {
-	return !b.every && !b.stale[evalID] || b.refolded(window, compare)
+	return !b.every && !b.stale[evalID] || b.refolded(window, compare) || b.firstPaintRead(window, compare)
+}
+
+// firstPaintRead reports whether window and compare are a first paint of the cut: every stored row
+// the read reads is one of the first paint of the end day its figures are built through.
+func (b builtCut) firstPaintRead(window Range, compare *Range) bool {
+	return b.current != nil && builtCut{paint: b.current}.refolded(window, compare)
 }
 
 // refolded reports whether every stored row a read of window and compare reads of an eval the
@@ -851,25 +876,29 @@ func (b builtCut) refolded(window Range, compare *Range) bool {
 
 // figuresThrough reads in q, for each of projects whose stored figures are built, the last end day
 // they are built through (eval_figures_built), which of its evals a mark of its cut of repo ("" for
-// its own rows) names stale (eval_figure_cuts_stale), and what the mark's
-// generation has folded again of them (its ready_through and next_day, builtCut): a read of the
-// cut over a range of FigureLengths ending on or before that day may read the stored figures of
-// every eval no mark names (figures.go), whichever build serves the read and whichever folded
-// them, and of every eval a mark names where every stored row it reads is one the mark's
-// generation has folded again (builtCut.serves), and reads the day rows of every other. A project
-// is absent until the first whole walk of its figures by any build is done (the first release
-// that holds the stored figures, or a project made later), and stays once it is, through every
-// later release, roll and rollback. An eval a move of a default repository or a rewrite of a
-// settings change moved rows of in a cut, or a new version gave another fold key (markMovedKeys),
-// is named stale there from the commit of the mark until the commit of its refold's last batch
-// (refoldStaleCuts), and is read from the day rows until the commit of the first-paint batch of
-// the mark's generation, which the fold after a move's or a rewrite's commit makes
-// (foldMarkedFirstPaints), a boot makes before it serves and the refresher's pass makes before the
-// rest of its refold; every other eval of the cut is read from its stored figures throughout,
-// since no mark names it. One statement: a primary-key probe of each project's mark.
+// its own rows) names stale (eval_figure_cuts_stale), what the mark's generation has folded again
+// of them (its ready_through and next_day, builtCut), and the stagings the mark lays over the
+// stored rows: the first paint its publishing transaction staged (painted), and the batched flip's
+// staged figures where flipLaid holds (staged_rebuild). A read of the cut over a range of
+// FigureLengths ending on or before that day may read the stored figures of every eval no mark
+// names (figures.go), whichever build serves the read and whichever folded them, of every eval a
+// mark names where every stored row it reads is one the mark's generation has folded again, and of
+// every eval where the read is a first paint of the cut (builtCut.serves), and reads the day rows
+// of every other. A project is absent until the first whole walk of its figures by any build is
+// done (the first release that holds the stored figures, or a project made later), and stays once
+// it is, through every later release, roll and rollback. An eval a move of a default repository or
+// a rewrite of a settings change moved rows of in a cut, or a new version gave another fold key
+// (markMovedKeys), is named stale there from the commit of the mark until the commit of its
+// refold's last batch (refoldStaleCuts); a first paint of the cut reads the stored figures
+// throughout, with the stagings the mark lays over them, and an older range the day rows of the
+// evals the mark names until the refold has come down past it; every other eval of the cut is read
+// from its stored figures throughout, since no mark names it. One statement: a primary-key probe of
+// each project's mark.
 func figuresThrough(ctx context.Context, q delivery.Querier, projects []string, repo string) (map[string]builtCut, error) {
 	rows, err := q.Query(ctx, `
-		select b.project_key, b.through, s.project_key is not null, s.evals, s.ready_through, s.next_day from eval_figures_built b
+		select b.project_key, b.through, s.project_key is not null, s.evals, s.ready_through, s.next_day, s.painted,
+			case when `+flipLaid+` then s.staged_rebuild end
+		from eval_figures_built b
 		left join eval_figure_cuts_stale s on s.project_key = b.project_key and s.repo = $2
 		where b.project_key = any($1)
 	`, projects, repo)
@@ -882,8 +911,10 @@ func figuresThrough(ctx context.Context, q delivery.Querier, projects []string, 
 	var marked bool
 	var evals []string
 	var ready, next *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&project, &day, &marked, &evals, &ready, &next}, func() error {
+	var staged, flip *int64
+	if _, err := pgx.ForEachRow(rows, []any{&project, &day, &marked, &evals, &ready, &next, &staged, &flip}, func() error {
 		cut := builtCut{through: measures.Midnight(day), every: marked && evals == nil}
+		cut.current = new(firstPaintOf(cut.through))
 		if len(evals) > 0 {
 			cut.stale = make(map[string]bool, len(evals))
 			for _, evalID := range evals {
@@ -895,6 +926,12 @@ func figuresThrough(ctx context.Context, q delivery.Querier, projects []string, 
 		}
 		if next != nil {
 			cut.next = new(measures.Midnight(*next))
+		}
+		if staged != nil {
+			cut.staged = new(*staged)
+		}
+		if flip != nil {
+			cut.flip = new(*flip)
 		}
 		built[project] = cut
 		return nil
@@ -1018,52 +1055,39 @@ func evalCuts(ctx context.Context, q delivery.Querier, project string, repos []s
 	return slices.Compact(cuts), nil
 }
 
-// markEvalCuts marks stale, in tx, naming evalID (markStaleCuts), each cut of project's stored
-// figures that a day row of the eval of one of repos folds into (evalCuts). It answers the mark it
-// wrote of each cut, by cut.
-func markEvalCuts(ctx context.Context, tx pgx.Tx, project, evalID string, repos []string) (map[staleCut]cutMark, error) {
-	cuts, err := evalCuts(ctx, tx, project, repos)
-	if err != nil || len(cuts) == 0 {
-		return nil, err
-	}
-	marks := make(map[staleCut][]string, len(cuts))
-	for _, cut := range cuts {
-		marks[cut] = []string{evalID}
-	}
-	return markStaleCuts(ctx, tx, marks)
-}
-
 // foldWrittenPaints is the stored figures' part of a readings write of entry's eval, a logged one,
 // whose days pass what a write folds in its own transaction (inlineFoldDaySeries, WriteReadings),
 // in tx, under the eval's lock the write holds. It writes the stored figures before the marks, in
 // the eval tables' lock order (defaults.go). It reads, with no lock, the mark of each cut of
-// scope's project that the rows it wrote of repos fold into (evalCuts, readCutMark), and of each
-// cut no mark holds, or whose mark names the eval alone, folds the first paint (firstPaintOf) with
-// the day rows of every day its ranges hold, from its reach on (paintReach, foldFigureEnds). Once
-// every one of those first paints is folded, it writes them all at once (writeFigures), under the
-// project's figures lock, which it takes then, so a writer that waits for that lock, a readings
-// write of another eval of the project among them, waits for none of those folds. It then marks
-// every one of those cuts stale, naming the eval (markStaleCuts), and records the first paint it
-// folded of a cut with the cut's mark (recordFirstPaint) where the mark it wrote names the eval
-// alone at the generation its read foretold: one past the generation it read, or 1 where no mark
-// stood. So a first paint of such a cut reads its stored figures from the write's commit on, and
-// every other read of the eval in the cut folds its day rows (builtCut.serves) until the
-// refresher's refold, in budgeted batches, newest end day first, has folded it again
-// (refoldStaleCuts); the day rows of the reach leave no day the first paint's ranges hold moved for
-// the figures' read of the write's change, which leaves every earlier day to that refold
-// (leaveToRefolds). The refold writes no day row, so it logs no change: a view is sent the write's
-// one change and no other, and every read before the refold's end answers the fold of the rows
-// that stand, as every read after it does.
+// scope's project that the
+// rows it wrote of repos fold into (evalCuts, readCutMark), and of each cut no mark holds, or whose
+// mark names the eval alone, folds the first paint (firstPaintOf) with the day rows of every day
+// its ranges hold, from its reach on (paintReach, foldFigureEnds). Once every one of those first
+// paints is folded, it writes them all at once (writeFigures), under the project's figures lock,
+// which it takes then, so a writer that waits for that lock, a readings write of another eval of
+// the project among them, waits for none of those folds. It then marks every one of those cuts
+// stale, naming the eval (markStaleCuts), and records the first paint it folded of a cut with the
+// cut's mark (recordFirstPaint) where the mark it wrote names the eval alone at the generation its
+// read foretold: one past the generation it read, or 1 where no mark stood. So a first paint of
+// such a cut reads the stored figures the write folded from the write's commit on, and every other
+// read of the eval in the cut folds its day rows (builtCut.serves) until the refresher's refold,
+// in budgeted batches, newest end day first, has folded it again (refoldStaleCuts); the day rows of
+// the reach leave no day the first paint's ranges hold moved for the figures' read of the write's
+// change, which leaves every earlier day to that refold (leaveToRefolds). The refold writes no day
+// row, so it logs no change: a view is sent the write's one change and no other, and every read
+// before the refold's end answers the fold of the rows that stand, as every read after it does.
 //
 // A cut whose mark names another eval too keeps its first paint owed, and so does a cut whose mark
 // another writer moved between the read and the write's own mark, such as a move of a default
 // repository, which can move what the cut folds after the write folded it. The refresher's pass
 // folds such a first paint before the rest of its refold, under the locks of every eval the mark
-// names (FoldFirstPaint), locks the write cannot take after its row locks, and until then a read
-// of the eval in the cut folds its day rows. Every stored row the write folds is its own eval's,
-// folded from the eval's rows as its commit leaves them, since every other writer of those rows
-// takes the eval's lock the write holds; of a cut whose first paint stays owed, no read takes them
-// for the eval until a batch of the mark's generation has folded them again (builtCut.serves).
+// names (FoldFirstPaint), locks the write cannot take after its row locks, and until then a first
+// paint of the cut reads the stored figures as they stood before the write, one committed state,
+// and every other read of the eval in the cut folds its day rows. Every stored row the write folds
+// is its own eval's, folded from the eval's rows as its commit leaves them, since every other
+// writer of those rows takes the eval's lock the write holds; of a cut whose first paint stays
+// owed, no read but a first paint takes them for the eval until a batch of the mark's generation
+// has folded them again (builtCut.serves).
 func foldWrittenPaints(ctx context.Context, tx pgx.Tx, scope figureScope, entry Entry, repos []string) error {
 	evalID := entry.Definition.EvalID
 	cuts, err := evalCuts(ctx, tx, scope.project, repos)
@@ -1118,30 +1142,62 @@ func foldWrittenPaints(ctx context.Context, tx pgx.Tx, scope figureScope, entry 
 // whose fold key the write moved (foldKeyOf), each cut of its project that holds a stored day row
 // of it (eval_day_figures_eval_day) or a day row of repos, the repositories of the rows of each
 // series the write listed or unlisted (relistDays), where the project's figures are folded
-// (readFigureScope). Every stored figure of the eval then folds its rows under the key before, and
-// a range that held no listed row of it may hold rows of a series the write listed, which no
-// stored row folds and a read would answer as holding none. So every read of the eval in those
-// cuts, from the write's commit on, folds its day rows, which hold the listing the write left,
-// until the refresher's refold has folded them again, first paint first and then in budgeted
-// batches (refoldStaleCuts); and the figures' read of the change a relisting logs over the
-// series' whole history leaves its days to that refold (leaveToRefolds), where it would fold every
-// one of them in one transaction under the eval's lock. The read of the stored day rows reads one
-// of each day and cut the eval holds, as the figures' read of the new version does again
-// (markMovedKeys).
-func markMovedKey(ctx context.Context, tx pgx.Tx, definition Definition, repos []string) error {
-	if _, ok, err := readFigureScope(ctx, tx, "", definition.ProjectKey); err != nil || !ok {
-		return err
+// (readFigureScope), and folds the first paint of each of those cuts and stages it before it marks
+// them, as a refresher's publishing transaction does (commitPaints.fold, record, precommit.go):
+// with the day rows of every day its ranges hold, from its reach on (paintReached), under the
+// definition and the series tx holds, and under the eval's lock the write holds, the one lock its
+// fold needs (commitPaints.locked); it takes no figures lock. A cut whose mark names another
+// logged eval too keeps its first paint owed, and its first paint reads the stored figures as they
+// stood until the refold's first-paint batch commits. It answers the fold, whose staging the
+// register write merges into the stored figures once it has committed and drained
+// (Store.Register, mergeStagedPaint); nil where it marked no cut. Every stored figure of the eval
+// outside the first paints folds its rows under the key before, and a range that held no listed
+// row of it may hold rows of a series the write listed, which no stored row folds. So a first paint
+// of those cuts reads, from the write's commit on, the figures of the listing the write left, and
+// every other read of the eval in them folds its day rows, which hold that listing, until the
+// refresher's refold has folded them again in budgeted batches (refoldStaleCuts). The figures'
+// read of the change a relisting logs over the series' whole history leaves the days before the
+// first paint's reach to that refold (leaveToRefolds), where it would fold every one of them in one
+// transaction under the eval's lock. The read of the stored day rows reads one of each day and cut
+// the eval holds, as the figures' read of the new version does again (markMovedKeys). The staged
+// figures record build, the running build (Registration.BuiltBy), which such a write must name.
+func markMovedKey(ctx context.Context, tx pgx.Tx, build string, definition Definition, repos []string) (*commitPaints, error) {
+	scopeOf := figureScopeReader(ctx, tx, build)
+	scope, err := scopeOf(definition.ProjectKey)
+	if err != nil || scope == nil {
+		return nil, err
+	}
+	if build == "" {
+		return nil, fmt.Errorf("evals: a register write that moves the fold key of %s needs the running build, which the figures it folds record", definition.EvalID)
 	}
 	rows, err := tx.Query(ctx, `select distinct repo from eval_day_figures where project_key = $1 and eval_id = $2`, definition.ProjectKey, definition.EvalID)
 	if err != nil {
-		return fmt.Errorf("read the cuts of %s's stored day figures: %w", definition.EvalID, err)
+		return nil, fmt.Errorf("read the cuts of %s's stored day figures: %w", definition.EvalID, err)
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("read the cuts of %s's stored day figures: %w", definition.EvalID, err)
+		return nil, fmt.Errorf("read the cuts of %s's stored day figures: %w", definition.EvalID, err)
 	}
-	_, err = markEvalCuts(ctx, tx, definition.ProjectKey, definition.EvalID, slices.Concat(repos, stored))
-	return err
+	cuts, err := evalCuts(ctx, tx, definition.ProjectKey, slices.Concat(repos, stored))
+	if err != nil || len(cuts) == 0 {
+		return nil, err
+	}
+	marks := make(map[staleCut][]string, len(cuts))
+	for _, cut := range cuts {
+		marks[cut] = []string{definition.EvalID}
+	}
+	paints := &commitPaints{build: build, paintOf: paintReached, locked: definition.EvalID}
+	if err := paints.fold(ctx, tx, scopeOf, marks); err != nil {
+		return nil, err
+	}
+	written, err := markStaleCuts(ctx, tx, marks)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := paints.record(ctx, tx, written); err != nil {
+		return nil, err
+	}
+	return paints, nil
 }
 
 // refoldBatchBudget is about how long the server's schedule holds one batch of a stale cut's refold,
@@ -1235,12 +1291,17 @@ type stagedCut struct {
 	first   time.Time
 }
 
-// stagedOf is the staged figures a mark of generation applies, read as staged_rebuild and
-// staged_first: those a flip named on the mark it made of a cut no mark held, nil where it named
-// none, and nil on a mark made again since (a generation above 1), whose refold folds the rows
-// again as every other does, the staged figures unused.
-func stagedOf(generation int64, rebuild *int64, first *time.Time) *stagedCut {
-	if rebuild == nil || first == nil || generation != 1 {
+// stagedOf is the staged figures a mark of generation applies, read as staged_rebuild,
+// staged_first and staged_generation: those a flip named on the mark it wrote, whatever that mark's
+// generation (markStagedCuts), nil where it named none, and nil on a mark made again since (another
+// generation than the flip wrote), whose refold folds the rows again as every other does, the
+// staged figures unused. The flip's staging holds every write the mark it wrote owes a fold of:
+// those that moved day rows or stored figures since the rebuild's fold (eval_rebuild_moved, was_*,
+// which its apply leaves to a fold of the rows), and those that moved what the cut reads or an
+// eval's definition, which the rebuild folds again before it flips (a default move's queue,
+// publishDefaults, and a register write's `definitions` queue, verifyQueued).
+func stagedOf(generation int64, rebuild *int64, first *time.Time, stagedGeneration *int64) *stagedCut {
+	if rebuild == nil || first == nil || stagedGeneration == nil || *stagedGeneration != generation {
 		return nil
 	}
 	return &stagedCut{rebuild: *rebuild, first: measures.Midnight(*first)}
@@ -1249,18 +1310,19 @@ func stagedOf(generation int64, rebuild *int64, first *time.Time) *stagedCut {
 // readCutMark reads, in tx, the mark of cut, and false where no mark holds it.
 func readCutMark(ctx context.Context, tx pgx.Tx, cut staleCut) (cutMark, bool, error) {
 	var mark cutMark
-	var rebuild *int64
+	var rebuild, stagedGeneration *int64
 	var first *time.Time
 	err := tx.QueryRow(ctx, `
-		select generation, ready_through, next_day, evals, staged_rebuild, staged_first from eval_figure_cuts_stale where project_key = $1 and repo = $2
-	`, cut.project, cut.repo).Scan(&mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first)
+		select generation, ready_through, next_day, evals, staged_rebuild, staged_first, staged_generation from eval_figure_cuts_stale
+		where project_key = $1 and repo = $2
+	`, cut.project, cut.repo).Scan(&mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first, &stagedGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cutMark{}, false, nil
 	}
 	if err != nil {
 		return cutMark{}, false, fmt.Errorf("read the mark of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
-	mark.staged = stagedOf(mark.generation, rebuild, first)
+	mark.staged = stagedOf(mark.generation, rebuild, first, stagedGeneration)
 	return mark, true, nil
 }
 
@@ -1327,7 +1389,7 @@ func (m cutMark) refoldsFirst(day time.Time) bool {
 // (movedSinceRebuilds).
 func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, moved map[figureGroupKey]map[time.Time]bool) error {
 	rows, err := q.Query(ctx, `
-		select repo, generation, ready_through, next_day, evals, staged_rebuild, staged_first from eval_figure_cuts_stale where project_key = $1
+		select repo, generation, ready_through, next_day, evals, staged_rebuild, staged_first, staged_generation from eval_figure_cuts_stale where project_key = $1
 	`, project)
 	if err != nil {
 		return fmt.Errorf("read the stale cuts of %s: %w", project, err)
@@ -1336,10 +1398,10 @@ func leaveToRefolds(ctx context.Context, q delivery.Querier, project string, mov
 	var rebuilds []int64
 	var repo string
 	var mark cutMark
-	var rebuild *int64
+	var rebuild, stagedGeneration *int64
 	var first *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&repo, &mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first}, func() error {
-		if mark.staged = stagedOf(mark.generation, rebuild, first); mark.staged != nil && !slices.Contains(rebuilds, mark.staged.rebuild) {
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first, &stagedGeneration}, func() error {
+		if mark.staged = stagedOf(mark.generation, rebuild, first, stagedGeneration); mark.staged != nil && !slices.Contains(rebuilds, mark.staged.rebuild) {
 			rebuilds = append(rebuilds, mark.staged.rebuild)
 		}
 		marks[repo], mark = mark, cutMark{}
@@ -1451,41 +1513,41 @@ type FirstPaint struct {
 // stale cut of repo where the cut's mark owes one, under the locks of the logged evals it folds
 // (foldOwedFirstPaint), and answers what it folded: none where no mark holds the cut, its project's
 // figures are folded nowhere (readFigureScope) or its generation has folded the first paint of the
-// scope's last end day already. From its commit a first paint of the cut reads the stored figures
-// of every eval of it (builtCut.refolded). Its caller holds the refresher's lease (RefresherLease),
-// so no batch of the cut's refold runs beside it: a refresher pass, which folds every owed first
-// paint before the rest of each refold (refoldStaleCuts), the boot (FoldFirstPaintsAtBoot), and
-// any caller outside this package, which must hold it too. It logs the batch as the refold logs
-// each of its batches.
+// scope's last end day already. Until its commit a first paint of the cut reads the stored figures
+// as they stood, with the flip's staged figures where its mark lays them (ReadStoredFiguresIn), and
+// from it the first paint it folded, whose commit logs a change of the cut so its open views read it
+// (foldPaintOf). Its caller holds the refresher's lease (RefresherLease), so no batch of the cut's
+// refold runs beside it: a refresher pass, which folds every owed first paint before the rest of
+// each refold (refoldStaleCuts), the boot (FoldFirstPaintsAtBoot), and any caller outside this
+// package, which must hold it too. It logs the batch as the refold logs each of its batches.
 func FoldFirstPaint(ctx context.Context, pool *store.Pool, build, project, repo string) (FirstPaint, error) {
-	return foldOwedFirstPaint(ctx, pool, build, staleCut{project: project, repo: repo}, firstPaintOf, lockLoggedEvals)
+	return foldOwedFirstPaint(ctx, pool, build, staleCut{project: project, repo: repo})
 }
 
-// foldOwedFirstPaint is a first-paint batch of cut in a transaction of its own on pool, as build,
-// the one frame of FoldFirstPaint and of the fold after a commit (foldMarkedFirstPaints): it reads
-// the cut's mark and its project's scope, and folds nothing where no mark holds the cut, its
-// project's figures are folded nowhere (readFigureScope) or the mark owes no first paint
-// (cutMark.owesFirstPaint); otherwise it folds the first paint paintOf selects of the scope's last
-// end day, doing with the logged evals the mark names what logged says (foldFirstPaint), which
-// records the paint with the mark only where the mark's generation is still the one it read,
-// commits where it folded, and logs the fold (logFirstPaint). A batch that applies a flip's staged
-// figures and leaves one for a day moved since the rebuild began (FirstPaint.staged) commits what
-// it applied, records no first paint, and is followed at once by a batch that folds the first paint
-// from the rows (fellBack), as the refold's first-paint batch does: the skipped figure may be of a
-// cut whose rows no write moved, which no read of the change log folds again. It answers what it
-// folded.
-func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds, logged loggedEvals) (FirstPaint, error) {
-	paint, err := foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, false)
+// foldOwedFirstPaint is FoldFirstPaint's first-paint batch of cut in a transaction of its own on
+// pool, as build: it reads the cut's mark and its project's scope, and folds nothing where no mark
+// holds the cut, its project's figures are folded nowhere (readFigureScope) or the mark owes no
+// first paint (cutMark.owesFirstPaint); otherwise it folds the first paint of the scope's last end
+// day under the locks of the logged evals the mark names (foldFirstPaint), which records the paint
+// with the mark only where the mark's generation is still the one it read, commits where it folded,
+// moves the change log's outbox into the log, and logs the fold (logFirstPaint). A batch that
+// applies a flip's staged figures and leaves one for a day moved since the rebuild began
+// (FirstPaint.staged) commits what it applied, records no first paint, and is followed at once by a
+// batch that folds the first paint from the rows (fellBack), as the refold's first-paint batch does:
+// the skipped figure may be of a cut whose rows no write moved, which no read of the change log
+// folds again. It answers what it folded.
+func foldOwedFirstPaint(ctx context.Context, pool *store.Pool, build string, cut staleCut) (FirstPaint, error) {
+	paint, err := foldOwedFirstPaintIn(ctx, pool, build, cut, false)
 	if err != nil || !paint.staged.skipped {
 		return paint, err
 	}
-	return foldOwedFirstPaintIn(ctx, pool, build, cut, paintOf, logged, true)
+	return foldOwedFirstPaintIn(ctx, pool, build, cut, true)
 }
 
 // foldOwedFirstPaintIn is one transaction of foldOwedFirstPaint, folding the first paint from the
 // rows where fromRows is set, whatever the mark's staged figures, and counting the statements that
 // read them (figureTimes).
-func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, cut staleCut, paintOf func(time.Time) figureEnds, logged loggedEvals, fromRows bool) (FirstPaint, error) {
+func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, cut staleCut, fromRows bool) (FirstPaint, error) {
 	began := time.Now()
 	var times figureTimes
 	if fromRows {
@@ -1507,7 +1569,7 @@ func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, c
 	if fromRows {
 		mark.staged = nil
 	}
-	paint, locked, err := foldFirstPaint(ctx, tx, scope, cut, mark, paintOf, logged)
+	paint, locked, err := foldFirstPaint(ctx, tx, scope, cut, mark)
 	if err != nil || !paint.Folded && !paint.staged.skipped {
 		return FirstPaint{}, err
 	}
@@ -1515,71 +1577,61 @@ func foldOwedFirstPaintIn(ctx context.Context, pool *store.Pool, build string, c
 		return FirstPaint{}, fmt.Errorf("commit the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
 	paint.Transaction = time.Since(began)
+	delivery.DrainAfterCommit(ctx, pool, "dispatch: a first paint's fold could not move its change into the delivery change log; the next drain moves it")
 	paint.LocksHeld = heldUntil(locked, time.Now())
 	paint.fellBack, paint.reads, paint.rows = fromRows, times.reads, times.rows
 	logFirstPaint(cut, paint)
 	return paint, nil
 }
 
-// loggedEvals is what a first-paint batch does with the logged evals of the cut's mark
-// (foldFirstPaint).
-type loggedEvals int
-
-const (
-	// lockLoggedEvals takes their locks (lockLogged) and folds them with the rest: the refold's
-	// first-paint batch and the boot's (FoldFirstPaint, refoldStaleBatch).
-	lockLoggedEvals loggedEvals = iota
-	// skipLoggedEvals folds nothing of a cut whose mark names one, explicitly or by naming every
-	// eval, and leaves its first paint owed: the fold after a commit, which takes no eval lock
-	// (foldMarkedFirstPaints).
-	skipLoggedEvals
-)
-
 // foldFirstPaint is a first-paint batch of cut in tx, whose mark reads mark and whose project's
 // figures are folded through scope.through: it reads the evals the mark names, every eval of the
 // project where it names none, takes the locks of the logged evals among them, none where every one
-// is computed (lockLogged), and folds under them the first paint paintOf selects of scope.through
-// (foldPaintOf). Where logged is skipLoggedEvals and one of them is logged, it takes no lock and
-// folds nothing. A mark whose refold applies a flip's staged figures (cutMark.staged) has those of
-// the first paint applied instead, under the project's figures lock alone, whatever logged says
-// (applyStagedPaint): the apply reads no day row. It answers what it folded, and when it took the
-// locks, the zero time where it took none.
-func foldFirstPaint(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark, paintOf func(time.Time) figureEnds, logged loggedEvals) (FirstPaint, time.Time, error) {
+// is computed (lockLogged), and folds under them the first paint of scope.through (firstPaintOf,
+// foldPaintOf). A mark whose refold applies a flip's staged figures (cutMark.staged) has those of
+// the first paint applied instead, under the project's figures lock alone (applyStagedPaint): the
+// apply reads no day row, and writes the figures a first paint of the cut read from the flip's
+// first transaction on (flipStaging), so it logs no change. It answers what it folded, and when it
+// took the locks, the zero time where it took none.
+func foldFirstPaint(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark) (FirstPaint, time.Time, error) {
 	if mark.staged != nil {
-		return applyStagedPaint(ctx, tx, scope, cut, mark, paintOf(scope.through))
+		return applyStagedPaint(ctx, tx, scope, cut, mark, firstPaintOf(scope.through))
 	}
 	entries, err := readEntries(ctx, tx, scope.project, mark.evals)
 	if err != nil {
 		return FirstPaint{}, time.Time{}, err
 	}
-	if logged == skipLoggedEvals && slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Definition.Computed() }) {
-		return FirstPaint{}, time.Time{}, nil
-	}
 	locked, err := lockLogged(ctx, tx, entries)
 	if err != nil {
 		return FirstPaint{}, time.Time{}, err
 	}
-	paint, err := foldPaintOf(ctx, tx, scope, cut, mark, entries, paintOf(scope.through))
+	paint, err := foldPaintOf(ctx, tx, scope, cut, mark, entries)
 	return paint, locked, err
 }
 
-// foldPaintOf folds again, in tx, paint, the first paint of scope.through (firstPaintOf) or one
-// that folds the day rows of more days beside it (paintReached: the first paints of the cuts a
-// rewrite of a settings change marks, foldMarkedFirstPaints), of entries, the evals cut's mark
-// names (every eval of the project where it names none), with the folds and the deletes of the
-// rows that no row holds any more that every batch of the refold makes (buildFigureEnds of the one
-// cut), and records scope.through with the mark (ready_through) where its generation is the one
-// read: a move that marked the cut again since leaves its first paint owed (markStaleCuts). It
-// takes no lock: its caller holds the locks of the logged evals of entries (foldFirstPaint,
+// foldPaintOf folds again, in tx, the first paint of scope.through (firstPaintOf), of
+// entries, the evals cut's mark names (every eval of the project where it names none), with the
+// folds and the deletes of the rows that no row holds any more that every batch of the refold makes
+// (buildFigureEnds of the one cut), and records scope.through with the mark (ready_through) where
+// its generation is the one read: a move that marked the cut again since leaves its first paint
+// owed (markStaleCuts). It logs an eval_days change of no eval and no span, repo the project and
+// ref the cut (delivery.EvalDaysWrittenByFirstPaint): a first paint of the cut read the stored
+// figures as they stood until this commit, so the project's evals views are recomputed at once,
+// and the figures' read of the change log folds nothing for it (figureChanges reads a span alone).
+// It takes no lock: its caller holds the locks of the logged evals of entries (foldFirstPaint,
 // lockLogged). The first paint's figures stay true to their rows after it as every stored figure
 // does: each write of day rows folds the figures of the days it moved in every cut the rows reach,
 // a stale one among them (foldFiguresInTx, refoldProject, which no mark keeps from a cut).
-func foldPaintOf(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark, entries []Entry, paint figureEnds) (FirstPaint, error) {
-	if err := buildFigureEnds(ctx, tx, scope, entriesByID(entries), &cut.repo, mark.evals == nil, paint); err != nil {
+func foldPaintOf(ctx context.Context, tx pgx.Tx, scope figureScope, cut staleCut, mark cutMark, entries []Entry) (FirstPaint, error) {
+	if err := buildFigureEnds(ctx, tx, scope, entriesByID(entries), &cut.repo, mark.evals == nil, firstPaintOf(scope.through)); err != nil {
 		return FirstPaint{}, err
 	}
 	if err := recordFirstPaint(ctx, tx, cut, scope.through, mark.generation); err != nil {
 		return FirstPaint{}, err
+	}
+	if _, err := tx.Exec(ctx, `select delivery_change_log_pending($1, $2, $3, $4, null, null)`,
+		delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenByFirstPaint, cut.project, cut.repo); err != nil {
+		return FirstPaint{}, fmt.Errorf("log the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}
 	return FirstPaint{Folded: true, Through: scope.through, Evals: len(entries)}, nil
 }
@@ -1825,49 +1877,6 @@ func (r *refresh) refoldStaleCuts(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// markedPaints is how many first paints foldMarkedFirstPaints folded, and how long the fold took
-// as its caller timed it (rewriteTimes).
-type markedPaints struct {
-	folded int
-	took   time.Duration
-}
-
-// foldMarkedFirstPaints folds, as the pass's build (r.build), the first paints of the cuts of
-// marked, the marks a commit wrote (markStaleCuts), in the key order of the cuts
-// (compareStaleCuts), once that commit and its drain have published what it wrote (a page's, once
-// commitPage has published a move of the default repositories, and rewriteSettings): each cut in
-// a transaction of its own on the store's pool (foldOwedFirstPaint), which reads the cut's mark
-// again and folds its first paint where the mark owes one and names only computed evals
-// (skipLoggedEvals). paintOf selects the end days and day rows to fold: the settings rewrite also
-// folds the day rows back to the paint's reach (paintReached).
-//
-// It takes no eval lock: computed evals need none under the refresher's lease. A cut whose mark
-// names a logged eval, explicitly or by naming every eval, is left owed: the pass's refold folds it
-// under the logged evals' locks before any other batch (refoldStaleCuts, FoldFirstPaint), and a
-// read folds the marked evals' day rows until then. It stops after a fold where a wake is owed
-// (duty.WakeOwed), so a change saved meanwhile waits behind one cut's fold, not all of them, and
-// the pass's refold, which folds owed first paints first, folds the rest. Its folds are not the
-// walks' (refresh.walkBuilt): a page's own change, once drained, wakes the loop, and a fold counted
-// there would let that wake stop a pass's walks before their first write (refresh.yields). It
-// answers how many first paints it folded.
-func (r *refresh) foldMarkedFirstPaints(ctx context.Context, marked map[staleCut]cutMark, paintOf func(time.Time) figureEnds) (markedPaints, error) {
-	var paints markedPaints
-	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
-		paint, err := foldOwedFirstPaint(ctx, r.store.database.Pool, r.build, cut, paintOf, skipLoggedEvals)
-		if err != nil {
-			return markedPaints{}, err
-		}
-		if !paint.Folded {
-			continue
-		}
-		paints.folded++
-		if duty.WakeOwed(ctx) {
-			break
-		}
-	}
-	return paints, nil
-}
-
 // staleBatch is what one batch of a stale cut's refold did (refoldStaleBatch): whether the cut is
 // done, its mark cleared or held by no mark any more; whether the batch folded the cut's first
 // paint, which its mark owed again, in place of end days of the refold; whether an apply of a
@@ -1945,7 +1954,7 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 		}
 		if ok && mark.owesFirstPaint(scope) {
 			batch.done, batch.painted = false, true
-			paint, locked, err = foldFirstPaint(ctx, tx, scope, cut, mark, firstPaintOf, lockLoggedEvals)
+			paint, locked, err = foldFirstPaint(ctx, tx, scope, cut, mark)
 			batch.skipped = paint.staged.skipped
 			return err
 		}
@@ -1986,6 +1995,9 @@ func (r *refresh) refoldStaleOnce(ctx context.Context, cut staleCut, days int, f
 		return staleBatch{}, err
 	}
 	batch.took = time.Since(began)
+	if batch.painted {
+		r.store.drainChanges(ctx)
+	}
 	held := heldUntil(locked, time.Now())
 	if batch.painted {
 		paint.Transaction, paint.LocksHeld = batch.took, held
