@@ -599,7 +599,7 @@ type DispatchArgs struct {
 	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
 	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
-	// dispatch-listener's container alone, since Dispatch's server no longer owns the stream.
+	// dispatch-listener's container alone, since the listener owns the stream.
 	// The listener never lowers a deployed limit, so listeners with different limits leave the
 	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`

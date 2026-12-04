@@ -385,7 +385,7 @@ func (w *window) lifeEnded() <-chan struct{} {
 
 // expectNotificationStream is the Nats-Expected-Stream option every window send carries, and
 // noMsgIDSendOptions the whole option list of a send with no Nats-Msg-Id. Both are built once, so
-// such a send allocates no options, as before the header.
+// such a send allocates no options.
 var (
 	expectNotificationStream = nats.ExpectStream(Stream)
 	noMsgIDSendOptions       = []nats.PubOpt{expectNotificationStream}
