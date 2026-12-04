@@ -1,14 +1,15 @@
 # The text-check job: one `go test` of each module's text checks, in that module's own
 # directory, the Dispatch API's source guards by name, the supervise table's two pure
-# pins by name, and the tools module's unit tests. Three workspaces meet here - the root go.work
-# binds packages/daemon and packages/envoy, packages/envoy/infra's own binds itself and
-# packages/envoy, and tools/go.work binds tools alone - so each Run's workspace names the module
-# files it reads. No Bun and no database: nothing here starts either, and the tools module's tests
-# that need a real linter, QUALITY_TOOLS_TESTS, are left out by name: they need
-# QUALITY_REQUIRE_TOOLS=1, which the lint job's step of its own sets, and without it each fails on
-# GitHub Actions (.github/ci-gates/lint.quality_tools.py). So is the models runner's Apalache
-# server test, APALACHE_SERVER_TESTS, which needs MODELS_JAVA=1 and the pinned Quint and Apalache
-# that the lint job's step of its own installs (.github/ci-gates/lint.apalache_server.py).
+# pins by name, and the tools module's unit tests. Four workspaces meet here - the root go.work
+# binds packages/daemon and packages/envoy, packages/envoy's own binds itself alone,
+# packages/envoy/infra's own binds itself and packages/envoy, and tools/go.work binds tools alone -
+# so each Run's workspace names the module files it reads. No Bun and no database: nothing here
+# starts either, and the tools module's tests that need a real linter, QUALITY_TOOLS_TESTS, are left
+# out by name: they need QUALITY_REQUIRE_TOOLS=1, which the lint job's step of its own sets, and
+# without it each fails on GitHub Actions (.github/ci-gates/lint.quality_tools.py). So is the models
+# runner's Apalache server test, APALACHE_SERVER_TESTS, which needs MODELS_JAVA=1 and the pinned
+# Quint and Apalache that the lint job's step of its own installs
+# (.github/ci-gates/lint.apalache_server.py).
 GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT, module, [TEXT_CHECK_PKG])
       for module in TEXT_CHECK_MODULES],

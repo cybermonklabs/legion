@@ -291,10 +291,6 @@ from `VmHWM` in `/proc/<pid>/status`, which is the quantity `getrusage` reports 
 `ru_maxrss` for a process one can wait on — these two are `dev-airlock.sh`'s children,
 not the check's.
 
-It needs bash, curl, jq, python3, openssl and node; `k9` needs `git`, and `k47` builds
-two control brokers with `go`. Each bound host listens on one loopback address and
-port 443, so only one stack runs on a machine at a time.
-
 ## project-secrets-check.sh
 
 Shows on the local stack that a private Dispatch project's secret goes only to a
