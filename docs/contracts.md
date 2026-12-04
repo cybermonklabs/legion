@@ -59,7 +59,7 @@ A generated Go file is committed only where `go build` or `go test` reads it, on
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
 Never edit a generated file: change its source and run `bun run contracts`.
 `bun run contracts:check` fails on an output its entry marks `tracked` that git does not track (`scripts/contracts.ts#drift`).
-Until it also refuses a tracked output no entry marks and a split header, the rest is held by review: today the generated TypeScript stays at the `src/` paths its register entries name, `packages/contracts/src/block-schema.generated.ts` and `packages/contracts/schemas/dispatch-frame.schema.json` are still committed, four of the six committed Go outputs write that header over two or three lines, and `packages/envoy/internal/contracts/generated.go` has the nine sources `contracts/register/envelope.yaml` records.
+Until it also refuses a tracked output no entry marks and a split header, the rest is held by review: today the generated TypeScript stays at the `src/` paths its register entries name, `packages/contracts/src/block-schema.generated.ts` and `packages/contracts/schemas/dispatch-frame.schema.json` are still committed, four of the six committed Go outputs write that header over two or three lines, and `contracts/register/envelope.yaml` records the nine sources of `packages/envoy/internal/contracts/generated.go` and the two of `packages/envoy/listenerwire/envelope_generated.go`.
 
 ## The wire-package import rule
 
