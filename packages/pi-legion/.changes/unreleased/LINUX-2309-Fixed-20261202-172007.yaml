@@ -5,8 +5,9 @@ body: |-
     to its own model at the first run after the cooldown ends, whatever failed the turn and
     whichever model fell back to whichever. Where the plugin reads a failure Oh My Pi leaves where
     it is, a content filter that ends a settled turn such as a refusal after the model sent text,
-    it records that failure with Oh My Pi (`ctx.models.recordFailure`, of the model that served the
-    turn, with the provider's error text) and does nothing else: no `pi.setModel`, no walk of the
+    it records that failure with Oh My Pi (`ctx.models.recordFailure`, of the provider and model
+    the refused reply names, so a next run that already serves on another route is not charged,
+    with the provider's error text) and does nothing else: no `pi.setModel`, no walk of the
     chain, no deadline. Oh My Pi cools that model's route and its router chooses where the
     session's next run goes. Gone: the plugin's own step down the chain and its reading of
     `retry_fallback_applied`, its one-hour wait doubling to eight hours and the

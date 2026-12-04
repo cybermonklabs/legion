@@ -314,6 +314,12 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
+  /** The provider and the model id of the request an assistant reply answers
+   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1483-1484` at the pinned
+   * tag): the route that produced the reply, whichever route the session serves on by the time an
+   * `agent_end` handler reads it. */
+  readonly provider?: string;
+  readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;

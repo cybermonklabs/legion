@@ -1,5 +1,5 @@
 import { messageFor } from "@legion/envoy-client/errors";
-import type { AgentEndEvent, SessionContext } from "@legion/pi-shared/pi-types";
+import type { AgentEndEvent, HostModel, SessionContext } from "@legion/pi-shared/pi-types";
 import { classifyTurnEnd, lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
@@ -70,28 +70,41 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
 
   /**
    * A settled end: a content filter that ended it is recorded as a failure of the route that
-   * served the turn, the one `ctx.models.current()` names until the router chooses the next run's.
-   * The record counts from the first run whose route the router chooses after it.
+   * produced the refused reply, the provider and model that reply names, as the host resolves
+   * them: the router keys the route by that model's `provider/id` with its `@upstream` where the
+   * host's model names one. `ctx.models.current()` is not read: the host emits `agent_end` to
+   * extensions without awaiting them (`AgentSession.#settleAgentEnd`), so by the time this
+   * handler runs the next run may serve on another route. The record counts from the first run
+   * whose route the router chooses after it.
    */
   const settled = (event: AgentEndEvent, ctx: ModelFallbackContext): void => {
     const outcome = classifyTurnEnd(event);
     if (outcome.kind !== "content-filter") return;
+    const reply = lastAssistantMessage(event);
     const models = ctx.models;
-    const current = models?.current();
-    if (models === undefined || current === undefined) {
-      deps.log.warn("legion: a content filter refused this turn and this host names no model");
+    const provider = reply?.provider;
+    const id = reply?.model;
+    if (models === undefined || !provider || !id) {
+      deps.log.warn("legion: a content filter refused this turn and its reply names no model");
       return;
     }
     if (models.recordFailure === undefined) {
       deps.log.warn("legion: a content filter refused this turn and this host records no failure", {
-        model: `${current.provider}/${current.id}`,
+        model: `${provider}/${id}`,
       });
       return;
     }
+    // The host's own model of that provider and id carries its `@upstream`; a resolution to
+    // anything else (a fuzzy match) is not the refused route, which is then named by provider and id.
+    const resolved = models.resolve(`${provider}/${id}`);
+    const route: HostModel =
+      resolved !== undefined && resolved.provider === provider && resolved.id === id
+        ? resolved
+        : { provider, id };
     // A refusal whose reply carries no error text is recorded under the filter's category.
-    const text = lastAssistantMessage(event)?.errorMessage?.trim();
+    const text = reply?.errorMessage?.trim();
     const category = outcome.category === undefined ? "" : ` (${outcome.category})`;
-    models.recordFailure(current, {
+    models.recordFailure(route, {
       reason: text === undefined || text === "" ? `content filter${category}` : text,
     });
   };

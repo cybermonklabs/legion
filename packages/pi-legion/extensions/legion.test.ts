@@ -9119,17 +9119,23 @@ describe("the model fallback", () => {
   /** Anthropic's refusal text, as the provider ends a turn with it. */
   const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
   /** A settled turn a content filter ended after the model sent text, which Oh My Pi leaves where
-   * it is; a new reply object each time, as each run's own reply is. */
-  const refused = () => ({
-    messages: [
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "Looking at it." }],
-        stopReason: "error",
-        errorMessage: REFUSAL_TEXT,
-      },
-    ],
-  });
+   * it is; a new reply object each time, as each run's own reply is. The reply names the route
+   * that produced it (`provider` and `model`), as Oh My Pi's `AssistantMessage` does. */
+  const refused = (route = OPUS) => {
+    const served = hostModel(route);
+    return {
+      messages: [
+        {
+          role: "assistant",
+          provider: served.provider,
+          model: served.id,
+          content: [{ type: "text", text: "Looking at it." }],
+          stopReason: "error",
+          errorMessage: REFUSAL_TEXT,
+        },
+      ],
+    };
+  };
   /** The one failure the router is given for a refusal of `route`. */
   const failureOf = (route: string) => ({ model: route, failure: { reason: REFUSAL_TEXT } });
   const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
@@ -9160,7 +9166,7 @@ describe("the model fallback", () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
     pane.models.current = SONNET;
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await hook(pane.handlers, "agent_end")(refused(SONNET), pane.context);
     await hook(pane.handlers, "agent_end")(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       pane.context
@@ -9188,7 +9194,7 @@ describe("the model fallback", () => {
     await runHooks(pane, pane.context);
     expect(pane.models.set).toEqual([]);
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await hook(pane.handlers, "agent_end")(refused(SONNET), pane.context);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(pane)).toEqual([]);
   });
@@ -9224,7 +9230,7 @@ describe("the model fallback", () => {
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
     await runHooks(pane, landed);
-    await hook(pane.handlers, "agent_end")(refused(), landed);
+    await hook(pane.handlers, "agent_end")(refused(SONNET), landed);
 
     expect(pane.models.set).toEqual([]);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
@@ -9259,7 +9265,7 @@ describe("the model fallback", () => {
 
     expect(await runStartCommand(controller, session)).toEqual([]);
     await runHooks(controller, session);
-    await hook(controller.handlers, "agent_end")(refused(), session);
+    await hook(controller.handlers, "agent_end")(refused(SONNET), session);
 
     expect(controller.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(controller)).toEqual([]);

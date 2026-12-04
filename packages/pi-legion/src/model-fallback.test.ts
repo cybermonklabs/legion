@@ -4,13 +4,15 @@ import { createModelFallback, type ModelFallbackContext } from "./model-fallback
 
 /**
  * The model fallback runner against a fake session context: no Oh My Pi, no pane. The host is Oh
- * My Pi's router (LINUX-2309's member): `ctx.models.current()` names the route that served the
- * turn, and `ctx.models.recordFailure` records a failure the plugin classified, which the router
- * cools and chooses the next run's route around. The fixture logs every call the runner makes on
- * `ctx.models`, so a row reads both what the runner recorded and that it did nothing else: it
- * reads no cooldown, sets no model and names no deadline (R4 of dispatch://LINUX-2309/spec). A
- * route the router moves the session to is written into the fixture by the row, as the router's
- * own choice, never by the runner.
+ * My Pi's router (LINUX-2309's member): each refused reply names the provider and model of the
+ * route that produced it, as Oh My Pi's `AssistantMessage` does, and `ctx.models.recordFailure`
+ * records a failure the plugin classified, which the router cools and chooses the next run's route
+ * around. `ctx.models.current()` names the route serving the session when the runner reads it,
+ * which can be the next run's already: the runner must not read it. The fixture logs every call
+ * the runner makes on `ctx.models`, so a row reads both what the runner recorded and that it did
+ * nothing else: it reads no cooldown, sets no model and names no deadline (R4 of
+ * dispatch://LINUX-2309/spec). A route the router moves the session to is written into the fixture
+ * by the row, as the router's own choice, never by the runner.
  */
 
 const OPUS = "anthropic/claude-opus-5-5";
@@ -25,14 +27,21 @@ function model(selector: string): HostModel {
 
 /** Anthropic's own refusal text, as the provider ends a turn with it. */
 const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
-/** A turn the provider ended with that refusal. */
+/** The provider and model fields of a reply that `route` produced. */
+function routeOf(route: string): { readonly provider: string; readonly model: string } {
+  const served = model(route);
+  return { provider: served.provider, model: served.id };
+}
+/** A turn the provider ended with that refusal, on Opus 5.5. */
 const REFUSED = {
-  messages: [{ role: "assistant", stopReason: "error", errorMessage: REFUSAL_TEXT }],
+  messages: [
+    { role: "assistant", ...routeOf(OPUS), stopReason: "error", errorMessage: REFUSAL_TEXT },
+  ],
 } as const;
-/** The same refusal ending another run: a new message object, as each run's own reply is. A run
- * whose end carries the run before's reply object appended none (`createRunEnds`). */
-function refusedAgain(): AgentEndEvent {
-  return { messages: REFUSED.messages.map((message) => ({ ...message })) };
+/** The same refusal ending another run, by `route`: a new message object, as each run's own reply
+ * is. A run whose end carries the run before's reply object appended none (`createRunEnds`). */
+function refusedAgain(route = OPUS): AgentEndEvent {
+  return { messages: REFUSED.messages.map((message) => ({ ...message, ...routeOf(route) })) };
 }
 /** A clean end. */
 const CLEAN = { messages: [{ role: "assistant", stopReason: "stop" }] } as const;
@@ -107,7 +116,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
-    expect(pane.calls).toEqual(["current", "recordFailure"]);
+    expect(pane.calls).toEqual(["resolve", "recordFailure"]);
     expect(pane.warnings).toEqual([]);
   });
 
@@ -118,9 +127,33 @@ describe("a content filter Oh My Pi left where it is", () => {
     // The router chose Sonnet for the next run; Sonnet refuses after text too.
     pane.live.serving = SONNET;
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(refusedAgain(SONNET), pane.ctx);
 
     expect(pane.recorded.map((each) => each.model)).toEqual([OPUS, SONNET]);
+  });
+
+  // The host emits `agent_end` to extensions without awaiting them, so an earlier extension's
+  // handler can hold this one while the next run starts and its route hook installs another route
+  // (Sol's finding 2 on cybermonklabs/legion#6963 at 3482048d, dispatch://LINUX-2309/comment/ed6e9bbe-c658-44f8-81b9-ac2552bb1dc4).
+  test("a refusal whose end is handled after the next run installed STRONG is MIDDLE's failure, and STRONG's none", async () => {
+    const STRONG = OPUS;
+    const MIDDLE = SONNET;
+    // STRONG cooled earlier; the router serves this run on MIDDLE, past STRONG's cooldown.
+    const pane = fixture(MIDDLE);
+    pane.live.now += 10 * MINUTE;
+    const earlierHandler = Promise.withResolvers<void>();
+    // MIDDLE's run ends refused after text; an earlier `agent_end` handler holds this one.
+    const handled = earlierHandler.promise.then(() =>
+      pane.runner.turnSettled(refusedAgain(MIDDLE), pane.ctx)
+    );
+    // The host goes on meanwhile: the next run's route hook installs STRONG again.
+    pane.live.serving = STRONG;
+    earlierHandler.resolve();
+    await handled;
+
+    expect(pane.recorded).toEqual([{ model: MIDDLE, failure: { reason: REFUSAL_TEXT } }]);
+    expect(pane.recorded.filter((each) => each.model === STRONG)).toEqual([]);
+    expect(pane.calls).not.toContain("current");
   });
 
   test("a refusal whose reply names no error text is recorded with the filter's category", () => {
@@ -131,6 +164,7 @@ describe("a content filter Oh My Pi left where it is", () => {
         messages: [
           {
             role: "assistant",
+            ...routeOf(OPUS),
             stopReason: "error",
             stopDetails: { type: "refusal", category: "cyber" },
           },
@@ -140,7 +174,16 @@ describe("a content filter Oh My Pi left where it is", () => {
     );
     pane.runner.runStarted();
     pane.runner.turnSettled(
-      { messages: [{ role: "assistant", stopReason: "error", stopDetails: { type: "refusal" } }] },
+      {
+        messages: [
+          {
+            role: "assistant",
+            ...routeOf(OPUS),
+            stopReason: "error",
+            stopDetails: { type: "refusal" },
+          },
+        ],
+      },
       pane.ctx
     );
 
@@ -174,7 +217,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     // The retry is refused after text, on the route the router chose, and the turn settles.
     pane.live.serving = SONNET;
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(refusedAgain(SONNET), pane.ctx);
     expect(pane.recorded).toEqual([{ model: SONNET, failure: { reason: REFUSAL_TEXT } }]);
   });
 
@@ -237,7 +280,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     pane.runner.turnSettled({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }, pane.ctx);
     pane.live.serving = SONNET;
     pane.runner.runStarted();
-    const reply = { ...REFUSED.messages[0] };
+    const reply = { ...REFUSED.messages[0], ...routeOf(SONNET) };
     pane.runner.stopPassed(reply);
     pane.runner.turnSettled({ messages: [...REFUSED.messages, reply] }, pane.ctx);
 
@@ -310,15 +353,18 @@ describe("a content filter Oh My Pi left where it is", () => {
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("a host that names no serving route records nothing, with one warning", () => {
+  test("a refused reply that names no model records nothing, with one warning, and reads no live route", () => {
     const pane = fixture(OPUS);
-    pane.live.serving = undefined;
 
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(
+      { messages: [{ role: "assistant", stopReason: "error", errorMessage: REFUSAL_TEXT }] },
+      pane.ctx
+    );
 
     expect(pane.recorded).toEqual([]);
+    expect(pane.calls).toEqual([]);
     expect(pane.warnings).toEqual([
-      "legion: a content filter refused this turn and this host names no model",
+      "legion: a content filter refused this turn and its reply names no model",
     ]);
   });
 
@@ -329,7 +375,7 @@ describe("a content filter Oh My Pi left where it is", () => {
 
     pane.runner.turnSettled(REFUSED, pane.ctx);
 
-    expect(pane.calls).toEqual(["current"]);
+    expect(pane.calls).toEqual([]);
     expect(pane.warnings).toEqual([
       "legion: a content filter refused this turn and this host records no failure",
     ]);
@@ -351,6 +397,13 @@ const SOL = "openai/gpt-6.2-sol";
  * dispatch://LINUX-2309/artifact/refused-turns-md, part 2). */
 const CYBER_POLICY_REFUSAL =
   "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Otherwise, confirm that the access_programs.cyber parameter is set to the appropriate tier, and note that some cybersecurity requests are still limited, even when Daybreak is on.";
+/** OpenAI's refusal of a turn Sol served. */
+const solRefusal = () => ({
+  role: "assistant",
+  ...routeOf(SOL),
+  stopReason: "error",
+  errorMessage: CYBER_POLICY_REFUSAL,
+});
 
 describe("OpenAI's cyber_policy refusal", () => {
   test("a settled cyber_policy refusal is recorded with Oh My Pi as Sol's failure, with its own text", () => {
@@ -358,7 +411,7 @@ describe("OpenAI's cyber_policy refusal", () => {
 
     pane.runner.turnSettled(
       {
-        messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }],
+        messages: [solRefusal()],
       },
       pane.ctx
     );
@@ -372,7 +425,7 @@ describe("OpenAI's cyber_policy refusal", () => {
 
     pane.runner.turnSettled(
       {
-        messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }],
+        messages: [solRefusal()],
         willContinue: true,
       },
       pane.ctx
@@ -399,7 +452,7 @@ describe("the runner makes no switch and keeps no cooldown", () => {
 
     pane.runner.turnSettled(
       {
-        messages: [{ role: "assistant", stopReason: "error", errorMessage: CYBER_POLICY_REFUSAL }],
+        messages: [solRefusal()],
       },
       pane.ctx
     );
@@ -418,7 +471,7 @@ describe("the runner makes no switch and keeps no cooldown", () => {
       { model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } },
       { model: OPUS, failure: { reason: REFUSAL_TEXT } },
     ]);
-    expect(pane.calls).toEqual(["current", "recordFailure", "current", "recordFailure"]);
+    expect(pane.calls).toEqual(["resolve", "recordFailure", "resolve", "recordFailure"]);
   });
 
   test("it answers only a run's start, a stop pass and a settled turn: no timer, no return, no deadline", () => {
@@ -435,6 +488,6 @@ describe("the runner makes no switch and keeps no cooldown", () => {
     }
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
-    expect(pane.calls).toEqual(["current", "recordFailure"]);
+    expect(pane.calls).toEqual(["resolve", "recordFailure"]);
   });
 });

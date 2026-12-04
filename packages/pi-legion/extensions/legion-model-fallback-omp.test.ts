@@ -35,19 +35,6 @@ import { until } from "@legion/test-fixtures/wait";
 // ships it (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
-/**
- * The release `.omp-pin` names until the pin moves to a release of Oh My Pi's router. Its build
- * has no router and no `ctx.models.recordFailure`: the plugin records nothing there, and every
- * case here fails on it. The cases skip while `.omp-pin` names this release and run on any other
- * pin, so they cannot skip once the pin has moved; the commit that moves the pin deletes this
- * constant and the skip.
- */
-const PRE_ROUTER_PIN = "github:cybermonklabs/oh-my-pi@18.18.6-sami.20261201-121057";
-const pinnedBeforeRouter =
-  (await readFile(path.join(import.meta.dir, "..", "..", "..", ".omp-pin"), "utf8")).trim() ===
-  PRE_ROUTER_PIN;
-const skipCase = skip || pinnedBeforeRouter;
-
 /** The pane's own models: the one every model role names, the one its chain steps to, and the
  * one in between, for the case whose chain has two steps. */
 const STRONG = "standin/strong-model";
@@ -330,7 +317,7 @@ async function fallbackPane(options: {
   };
 }
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -356,8 +343,8 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
-  "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the router passes over that route at its next walk",
+test.skipIf(skip)(
+  "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await fallbackPane({
@@ -379,13 +366,12 @@ test.skipIf(skipCase)(
       ...refusedSends("strong-model"),
       "middle-model",
     ]);
-    // The second assignment starts on the session's own model again (a classifier refusal the
-    // host walked for cools nothing), which refuses before any output, and the walk passes over
-    // the middle model the plugin recorded: it goes to the weaker one.
+    // The second assignment: a classifier refusal the router walked for cools its route for a
+    // fixed 5 minutes (`ModelRouter.recordFailure`, cause `refusal`), so the stronger model is
+    // still cooling, and the middle one cools from the plugin's record. The router serves the run
+    // on the weaker one, the one route of the chain that is not cooling, and sends nothing else.
     const second = models.slice(REFUSED_SENDS + 1);
-    expect(second.length).toBeGreaterThan(1);
-    expect(second.slice(0, -1)).toEqual(Array<string>(second.length - 1).fill("strong-model"));
-    expect(second.at(-1)).toBe("weak-model");
+    expect(second).toEqual(["weak-model"]);
     expect(userText(pane.turns().at(-1) as Request)).toContain("Carry on.");
     expect(await pane.failures()).toEqual([MIDDLE]);
     expect(await pane.modelTimeline()).toEqual([STRONG]);
@@ -394,7 +380,7 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -418,7 +404,7 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
