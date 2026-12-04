@@ -153,6 +153,8 @@ Use the next record for later hash checks if the case format changed; a new hash
 ## Score rebuilt reviewer and tester runs
 
 The rebuilt cases replace the hand-written reviewer and tester worlds.
+Until cybermonklabs/legion#7137 is on `main`, a run of these cases takes the agent launcher from a checkout of #7137's head: its real pane, the moment `testing` with the role `tester`, and the files this scorer reads.
+Take the cases, this scorer and the role texts from this checkout, and name each checkout's commit in the result.
 Score a run after it ends, using the original case JSON and its own record directory:
 
 ```sh
