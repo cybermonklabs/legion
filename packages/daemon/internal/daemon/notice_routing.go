@@ -112,9 +112,10 @@ type noticeRoute struct {
 
 // treeSnapshot is one read of a notice's tree: its route, the fence, the tree's unfinished notices
 // written before the row, oldest first, and whether the tree holds its work (holdsWork: the
-// deployment's hold is `work` and the tree's standing design gate stands closed,
-// record.TreeGate.Standing). holdsWork is read only where the delivery asks it (asksTheGate), and
-// is false where it is not read. The owner walk, the fence, the linger check and the work hold's
+// deployment's hold is `work` and the tree's standing design gate stands closed on the record,
+// workflow.GateHoldsWork, the rule the workflow's wakes of a released owner read too).
+// holdsWork is read only under `work` and where the delivery asks it (asksTheGate), and is false
+// where it is not read. The owner walk, the fence, the linger check and the work hold's
 // wait of a notice of the owner's acceptance all see this one state, so a reparent or a move of
 // the issue committing meanwhile cannot show them half of itself.
 type treeSnapshot struct {
@@ -215,7 +216,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			if err != nil {
 				return err
 			}
-			_, tree.holdsWork = gate.Standing()
+			_, tree.holdsWork = workflow.GateHoldsWork(r.gateHold, gate)
 		}
 		if payload.CatchUp == nil {
 			return nil

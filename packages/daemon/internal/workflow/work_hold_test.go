@@ -1826,3 +1826,130 @@ func TestWorkHoldOpeningStartStandsByOneRule(t *testing.T) {
 		})
 	}
 }
+
+// openingSeqOf is the opening number of the told record of agent of issue's holders
+// (design_news_told.opening_seq), which each settlement of the opening on that record raises
+// (record.Store.SettleOpening, CloseOpenings).
+func openingSeqOf(t *testing.T, pool *pgxpool.Pool, issue string, agent claim.Agent) int {
+	t.Helper()
+	var seq int
+	if err := pool.QueryRow(t.Context(), `select opening_seq from design_news_told where issue = $1 and audience = 'holder' and agent = $2`,
+		issue, string(agent)).Scan(&seq); err != nil {
+		t.Fatalf("read the told record of %s's %s: %v", issue, agent, err)
+	}
+	return seq
+}
+
+// H17 and decision 15, for two agents of one role on one issue (claim.Token.Cut): agent A
+// (`implementer`), an idle claim whose step finished, and agent B (`implementer-2`), whose step is
+// the task's open one, each with a told record of its own that took the version the opening
+// approves. The close stops A, which the hold stops though it works no phase. At the opening A
+// works no open step (HeldStep answers false, since B's step names an agent of its own), so A is
+// started with a start that holds no phase and settles no record. B's record is settled once,
+// where B's claim is opened (the hold stopped it too), and not at all where B's claim is released
+// and not opened. The negative control is HeldStep falling back to the first open step of the
+// role whatever agent it names: A then settles B's record and is started with B's phase work, and
+// each case fails at the check of B's record.
+func TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep(t *testing.T) {
+	t.Parallel()
+	const second claim.Agent = "implementer-2"
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the hold stopped both agents' claims", stopped: true},
+		{name: "the second agent's claim is released and not opened"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Implementing)
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+				LatestVersion: 3, ApprovedVersion: new(3), ApprovedMark: record.EventMark{Seq: 3}, EverOpened: true})
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: holdNow})
+			first := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
+			other, err := claim.AgentToken("legion", root.Key, second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: holdNow}
+				task := record.PlanTask{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+				steps := []record.PlanStep{
+					{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: "implementer"},
+					{Issue: root.Key, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleImplementer), Type: "implementation", Agent: second},
+				}
+				if err := store.PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps); err != nil {
+					return err
+				}
+				if err := store.MoveTask(t.Context(), tx, root.Key, 1, "a", stepPlace(2), record.TaskRunning); err != nil {
+					return err
+				}
+				for _, agent := range []claim.Agent{"implementer", second} {
+					if _, err := tx.Exec(t.Context(), `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+						values ($1, 'holder', $2, '{"spec": 4}', false, $3)`, root.Key, string(agent), holdNow); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if step, ok := HeldStep(issueOf(t, pool, holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), nil), root.Key),
+				claim.RoleImplementer, other); !ok || step.Agent != second {
+				t.Fatalf("the open step of %s's claim is %+v (%t), want step 2, whose agent is %s", other, step, ok, second)
+			}
+			seedHoldClaim(t, pool, "legion", root.Key, root.Key, claim.RoleImplementer, supervise.StateIdle, "")
+			state, by := supervise.StateIdle, supervise.SuspendSource("")
+			if !tc.stopped {
+				state, by = supervise.StateSuspended, supervise.SuspendedByReleased
+			}
+			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+				values ($1, 'legion', $2, $2, 'implementer', 4, 'ses-second', '/sessions/ses-second.jsonl', $3, 0, 0, 0, 0, $4)`,
+				string(other), root.Key, string(state), string(by)); err != nil {
+				t.Fatalf("seed the claim of %s: %v", other, err)
+			}
+			engine := holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-208",
+				Kind: intake.DispatchArtifactVersion, Version: 4})
+			stopByTheHold(t, pool, string(first))
+			if tc.stopped {
+				stopByTheHold(t, pool, string(other))
+			}
+			firstSeq, secondSeq := openingSeqOf(t, pool, root.Key, "implementer"), openingSeqOf(t, pool, root.Key, second)
+			applyMirrored(t, pool, engine, "approved-4", stepApproval(root.Key, "artifact-208", 4, record.EventMark{Seq: 12}))
+
+			if got := openingSeqOf(t, pool, root.Key, "implementer"); got != firstSeq {
+				t.Fatalf("the opening settled the told record of %s's implementer %d times, want none: its claim works no open step", root.Key, got-firstSeq)
+			}
+			settled := 0
+			if tc.stopped {
+				settled = 1
+			}
+			if got := openingSeqOf(t, pool, root.Key, second); got != secondSeq+settled {
+				t.Fatalf("the opening settled the told record of %s's %s %d times, want %d: only the opening of its own claim settles it",
+					root.Key, second, got-secondSeq, settled)
+			}
+			var noPhase, phased []record.SuperviseRequest
+			for _, start := range holdStartsOf(t, pool, root.Key) {
+				if start.Phase == "" {
+					noPhase = append(noPhase, start)
+				} else {
+					phased = append(phased, start)
+				}
+			}
+			if want := otherOpening(root, claim.RoleImplementer, legionHold.opening(4, 4)); len(noPhase) != 1 || !reflect.DeepEqual(noPhase[0], want) {
+				t.Fatalf("the opening's starts of no phase are %s, want the implementer's one start of no phase %s", asJSON(noPhase), asJSON(want))
+			}
+			if want := 0; tc.stopped {
+				want = 1
+				if len(phased) != want || phased[0].Phase != phase.Implementing || !strings.HasPrefix(phased[0].Task, legionHold.opening(4, 4)+"\n\n") {
+					t.Fatalf("the opening's phase starts are %s, want one start of the phase step 2 of %s works, behind the opening's sentences", asJSON(phased), second)
+				}
+			} else if len(phased) != want {
+				t.Fatalf("the opening's phase starts are %s, want none: the claim of the open step's agent was not stopped", asJSON(phased))
+			}
+		})
+	}
+}

@@ -218,6 +218,42 @@ func holdReason(hold record.WorkHold) string {
 // holdIsWork is whether the deployment's hold is `work` (Config.Hold).
 func (e *Engine) holdIsWork() bool { return e.cfg.Hold == config.HoldWork }
 
+// GateHoldsWork is the one rule of every reader that holds work of a tree on the gate as the
+// record holds it under the work hold: the deployment's hold is `work` (config.HoldWork) and the
+// tree's standing design gate stands closed on the record (record.TreeGate.Standing), which a
+// version that owes Dispatch's digest closes too while the standing told stays open. It answers the
+// closed row, whose version and document a wait names. Its readers are the outbox's start fence
+// (internal/daemon's startWaitsForTheHold), the delivery of a notice, which holds every owner-step
+// on it (readNoticeTree, heldForTheOwner), and the wakes of a released owner (holdsOwnersStep).
+// A reader whose read of the gate serves this rule alone asks the hold first, so under `start` it
+// reads no gate. Every reader that tells the tree's standing, or closes, opens or reconciles the
+// hold by it, reads record.TreeGate.StandingTold instead (standingGateTold, workHoldBooted).
+func GateHoldsWork(hold config.Hold, gate record.TreeGate) (record.DesignGate, bool) {
+	if hold != config.HoldWork {
+		return record.DesignGate{}, false
+	}
+	return gate.Standing()
+}
+
+// holdsOwnersStep reads in tx whether the work hold holds the owner-step of issue, a member in its
+// owner's acceptance, and so every wake that would tell its released owner of that acceptance
+// (GateHoldsWork over the gates of issue's tree root): the backstop's (ownerBackstopFired) and a
+// CI settlement's (wakeOnSettlement). The outbox holds the owner-step itself by the same rule, so
+// such an owner is woken for its acceptance by nothing while the gate is closed, and by that
+// owner-step's delivery once it opens (internal/daemon's deliverNotice and wakeForDelivery). Under
+// any other hold it reads nothing.
+func (e *Engine) holdsOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if !e.holdIsWork() {
+		return false, nil
+	}
+	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	if err != nil {
+		return false, err
+	}
+	_, held := GateHoldsWork(e.cfg.Hold, record.TreeGate{Steps: e.cfg.Steps, Rows: gates})
+	return held, nil
+}
+
 // treeClaim is one role of an in-workflow member of a tree as the hold reads it: the member, the
 // role, the claim token and the role's queued rows and claim at the member's generation, whose
 // Claim is nil for a role the daemon holds no claim of.
@@ -244,17 +280,24 @@ func (c treeClaim) live() bool {
 
 // treeClaims reads the claims of every member of root's tree that is in the workflow
 // (record.InWorkflow), members by key: each role of claim.Roles, in that order, the architect
-// first, and then each other claim the store holds of the member whose role is one the hold holds
-// (claim.HeldByWorkHold), in token order (record.Store.StoredClaims), with the role's queued rows
-// and claim at the member's generation, in batches (RoleRuns). A role of claim.Roles is read
-// whether or not the store holds a claim of it, since a start under way or a holder owed news can
-// have none yet (workHoldClose, heldOpeningMessage). A stored claim is read by the token and role
-// the store holds it under, so the hold tells, stops and starts every worker claim of a member,
-// not the roles of one list alone: every role the hold holds, which is every role but the
-// architect's, the controller's and the merger's, idle claims of finished steps among them. A
-// merger of claim.Roles is read too, and told the close, which stops nothing of it. A member out
-// of the workflow is left out, a closed one whose production check a role looks at among them:
-// the hold holds no work of an issue that has left the workflow. A role of claim.Roles whose
+// first; then the role of each of the member's steps that take work (OpenStepsOf) whose role the
+// hold holds (claim.HeldByWorkHold) and claim.Roles does not name, a role the deployment defines,
+// in task id order, each once; and then each other claim the store holds of the member whose role
+// is one the hold holds, in token order (record.Store.StoredClaims), with the role's queued rows
+// and claim at the member's generation, in batches (RoleRuns). A role of claim.Roles or of an open
+// step is read by its own token (claim.NewToken), the claim a start of the role creates and a stop
+// of it acts on (internal/daemon's supervise reads a row's role alone), whether or not the store
+// holds a claim of it, since a start under way or a holder owed news can have none yet
+// (workHoldClose, heldOpeningMessage): a role the deployment defines usually works an issue once
+// per task, so most of its starts are first starts, whose claim the start creates only after its
+// fence read the gate open. So the close, the opening and the boot read one list, and each start
+// under way the close stops (startUnderWay) is one the opening starts again. A stored claim is
+// read by the token and role the store holds it under, so the hold tells, stops and starts every
+// worker claim of a member, not the roles of one list alone: every role the hold holds, which is
+// every role but the architect's, the controller's and the merger's, idle claims of finished
+// steps among them. A merger of claim.Roles is read too, and told the close, which stops nothing
+// of it. A member out of the workflow is left out, a closed one whose production check a role
+// looks at among them: the hold holds no work of an issue that has left the workflow. A role whose
 // token cannot be built is logged and left out, as tellGateMoved leaves such a holder untold.
 func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) ([]treeClaim, error) {
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
@@ -276,17 +319,28 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 	}
 	var claims []treeClaim
 	listed := make(map[claim.Token]bool, len(claim.Roles))
+	// list lists role of member by its own token, once.
+	list := func(member record.Issue, role claim.Role) {
+		token, err := claim.NewToken(project, member.Key, role)
+		if err != nil {
+			e.logOnCommit(ctx, "workflow: the work hold cannot name this role, so it neither tells nor stops it",
+				"tree", root.Tree, "issue", member.Key, "role", role, "error", err)
+			return
+		}
+		if !listed[token] {
+			claims = append(claims, treeClaim{issue: member, role: role, token: token})
+			listed[token] = true
+		}
+	}
 	for _, member := range members {
 		clear(listed)
 		for _, role := range claim.Roles {
-			token, err := claim.NewToken(project, member.Key, role)
-			if err != nil {
-				e.logOnCommit(ctx, "workflow: the work hold cannot name this role, so it neither tells nor stops it",
-					"tree", root.Tree, "issue", member.Key, "role", role, "error", err)
-				continue
+			list(member, role)
+		}
+		for _, step := range OpenStepsOf(member) {
+			if claim.HeldByWorkHold(step.Role) {
+				list(member, step.Role)
 			}
-			claims = append(claims, treeClaim{issue: member, role: role, token: token})
-			listed[token] = true
 		}
 		for _, held := range stored[member.Key] {
 			if claim.HeldByWorkHold(held.Role) && !listed[held.Token] {
@@ -681,11 +735,17 @@ func (e *Engine) heldOpeningMessage(ctx context.Context, tx pgx.Tx, opening *hel
 // HeldStep is the step of issue that the claim token of role works, as the workflow reads a
 // step's worker: a step of role among issue's steps that take work (OpenStepsOf), the one whose
 // agent names token's claim (claim.Token.Cut) where there is one, else the first in task id order
-// (openStepIn); ok is false for an architect, which works no step of its issue here (accepting is
-// its own), and for a role no such step names. The opening tells and starts a holder by it
-// (heldOpeningMessage, openHeldClaims), and a start that ends the hold of a claim settles the
-// opening on the record of its step's agent by it (internal/daemon's settleHeldOpening), whatever
-// role the plan gives the step, a role the deployment defines among them.
+// that names no agent of its own (record.RunningStep.Agent empty: a step record.NameAgents left
+// with no name, since another step of its role holds the role's name). ok is false for an
+// architect, which works no step of its issue here (accepting is its own), for a role no such step
+// names, and where each open step of the role that token's agent does not work names an agent of
+// its own: that step is its agent's, and so is the told record of that agent
+// (record.Store.SettleOpening), which only the opening of that agent's claim settles, never a
+// claim of another agent of the role. Such a claim, an idle one whose step finished among them,
+// holds no phase at the opening. The opening tells and starts a holder by it (heldOpeningMessage,
+// openHeldClaims), and a start that ends the hold of a claim settles the opening on the record of
+// its step's agent by it (internal/daemon's settleHeldOpening), whatever role the plan gives the
+// step, a role the deployment defines among them.
 func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.RunningStep, bool) {
 	if role == claim.RoleArchitect {
 		return record.RunningStep{}, false
@@ -695,7 +755,10 @@ func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.Ru
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role && step.Agent == agent }); at >= 0 {
 		return open[at], true
 	}
-	return openStepIn(open, role)
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role && step.Agent == "" }); at >= 0 {
+		return open[at], true
+	}
+	return record.RunningStep{}, false
 }
 
 // endWorkHold ends root's work hold at the engine's now: the tree's work_holds row goes, and the

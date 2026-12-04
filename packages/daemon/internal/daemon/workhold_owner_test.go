@@ -916,18 +916,25 @@ func (r *workHoldRig) readmitOwnersTree() {
 // still describe the tree and never ask for acceptance. The backstop may queue a notice, not a
 // wake: a later ordinary notice can wake the owner during the hold, as can the owner-step once
 // the gate opens. The backstop reads the gate as the outbox's fence of its owner-step reads it
-// (workflow's ownerBackstopFired, the standing on the record), so that holds of two backstops
-// that fire while no hold is recorded. One fires before the record holds the tree's hold
-// (switched): the daemon that closed the gate ran under `start`, which records no hold, and the
-// first wake tick of the daemon that boots under `work` fires the backstop it arms before the
-// boot's fact records the hold (workflow's workHoldBooted), the tree's standing gate closed as
-// told all the while. The other fires in Dispatch's fill window (fill): a new version of the spec
-// owes its digest, which closes the gate on the record and leaves it open as told, so no hold is
-// recorded; the owner-step waits until the digest approves the version, and its delivery then
-// wakes the owner once. The switched case's negative control is the backstop's read of the hold
-// record alone (ownerBackstopFired before fcc0a029d), and the fill case's is the backstop's read
-// of the told standing beside the hold record (ownerBackstopFired at 7d0712659cfe): the backstop
-// then wakes the owner, and each case fails at the check that it queued no start.
+// (workflow's ownerBackstopFired and holdsOwnersStep, the standing on the record), so that holds
+// of two backstops that fire while no hold is recorded. One fires before the record holds the
+// tree's hold (switched): the daemon that closed the gate ran under `start`, which records no
+// hold, and the first wake tick of the daemon that boots under `work` fires the backstop it arms
+// before the boot's fact records the hold (workflow's workHoldBooted), the tree's standing gate
+// closed as told all the while. The other fires in Dispatch's fill window (fill): a new version of
+// the spec owes its digest, which closes the gate on the record and leaves it open as told, so no
+// hold is recorded; the owner-step waits until the digest approves the version, and its delivery
+// then wakes the owner once. The switched case's negative control is the backstop reading the hold
+// record alone, and the fill case's is the backstop reading the told standing beside the hold
+// record: the backstop then wakes the owner, and each case fails at the check that it queued no
+// start.
+//
+// A CI settlement of the root's pull request wakes no released owner either (workflow's
+// wakeOnSettlement, by the same rule): its wake's task would ask the owner to sign_off or to move
+// the issue back. With the gate closed it queues no start of the owner and no task that names
+// sign_off, and the opening's owner-step wakes the owner once. Its negative control is the
+// settlement's wake with no read of the hold: the settlement then queues the owner's start, and
+// the case fails at the check that it queued none.
 func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 	t.Parallel()
 	// bootWakeTick is the daemon's first wake tick after its boot, which arms the backstop of a
@@ -1152,4 +1159,39 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 			r.wantOwnerStepOnce(issue, before, run, "after the opening")
 		})
 	}
+	t.Run("CI settlement of a released owner's pull request", func(t *testing.T) {
+		t.Parallel()
+		r := owedHoldRoot(t)
+		owner := r.tokenOf(r.tree.key, claim.RoleArchitect)
+		before := len(r.ownerStepsTo(owner))
+		r.releaseOwner()
+		launches := len(launchesOf(r.rt, owner))
+		r.close(4)
+		r.drain()
+		r.apply("settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head1", Generation: 1,
+			Snapshot: "head1-settled", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}})
+		if got := architectStarts(t, r.pool, r.tree.key); got != 0 {
+			t.Fatalf("the CI settlement queued %d starts of the released owner with the gate closed, want none", got)
+		}
+		for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
+			if strings.Contains(start.Task, "sign_off") {
+				t.Fatalf("the outbox holds a start of the %s whose task names sign_off with the gate closed, want none: %q", start.Role, start.Task)
+			}
+		}
+		r.drain()
+		if got := len(launchesOf(r.rt, owner)); got != launches {
+			t.Fatalf("the CI settlement launched the released owner %d times with the gate closed, want none", got-launches)
+		}
+		if got := len(r.ownerStepsTo(owner)); got != before {
+			t.Fatalf("the owner received %d owner-steps with the gate closed, want none", got-before)
+		}
+		r.approve(4, 12)
+		r.drain()
+		if got := len(launchesOf(r.rt, owner)); got != launches+1 {
+			t.Fatalf("the opening caused %d launches of the owner, want one from delivering the owner-step", got-launches)
+		}
+		readyClaimAs(t, r.sup, owner, claim.RoleArchitect, "ses-architect")
+		r.drain()
+		r.wantOwnerStepOnce(r.tree.key, before, acceptanceRun(nil), "after the opening")
+	})
 }

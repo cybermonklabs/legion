@@ -105,9 +105,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"}},
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
+	{file: "internal/workflow/work_hold.go", fn: "Engine.treeClaims"}: {calls: 1, tests: []string{
+		"TestWorkHoldStopsTheFirstStartOfADeploymentRoleUnderWayAtTheClose"}},
 	{file: "internal/workflow/work_hold.go", fn: "HeldStep"}: {calls: 1, tests: []string{
 		"TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTask", "TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNews",
-		"TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase"}},
+		"TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase", "TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

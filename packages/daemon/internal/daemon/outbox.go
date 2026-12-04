@@ -6558,9 +6558,16 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // production check's look and the retro Legion runs after a close (leftWorkflow: the start
 // carries record.SuperviseRequest.CheckLook or RetroRun, leftWorkflowStart, which no delivery's
 // wake carries) are not held: the issue of each has left the workflow, and such a start ends the
-// hold of a claim the hold stopped (startOfAHeldClaim). That wait is routine (routineWaiting): the
-// gate's opening ends it, and the state says why each held issue waits. Under `start` it holds
-// nothing for the gate: the first phase of an issue that has not started waits at admission
+// hold of a claim the hold stopped (startOfAHeldClaim). The gate it reads is the record's
+// (workflow.GateHoldsWork, the one rule of every reader that holds work on it). While the hold
+// stands, which the told standing closed (record.TreeGate.StandingTold), that wait is routine
+// (routineWaiting): the gate's opening ends it, and the state says why each held issue waits. In
+// a fill window (dispatch://INFRA-6065 R3) the record's gate is closed by a version that owes
+// Dispatch's digest while the standing told stays open, so no hold is recorded and no opening
+// will come: there the wait is a plain one that names the digest still owed, which the digest
+// ends, and which warns from its seventh attempt (waitWarnAttempts), as the first phase's wait at
+// designGateHoldsStart does, so a digest that never comes is seen. Under `start` it holds nothing
+// for the gate: the first phase of an issue that has not started waits at admission
 // (record.Waiting) and at the start's own fence of a first phase (designGateHoldsStart), which
 // reads the gate under either hold.
 //
@@ -6580,11 +6587,16 @@ func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, r
 	if err != nil {
 		return err
 	}
-	if closed, stands := gate.Standing(); stands {
-		return routineWaiting{err: wait.Errorf("the %s of %s waits for the work hold of its tree to end: version %d of the %s document (%s) of %s closed the design gate",
-			role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)}
+	closed, holds := workflow.GateHoldsWork(r.gateHold, gate)
+	if !holds {
+		return nil
 	}
-	return nil
+	if _, told := gate.StandingTold(); !told {
+		return wait.Errorf("the %s of %s waits for Dispatch's digest of version %d of the %s document (%s) of %s: the design gate reads closed until the digest shows the approval standing for that version",
+			role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)
+	}
+	return routineWaiting{err: wait.Errorf("the %s of %s waits for the work hold of its tree to end: version %d of the %s document (%s) of %s closed the design gate",
+		role, issue.Key, closed.LatestVersion, closed.Step.OrSpec(), closed.ArtifactID, issue.Tree)}
 }
 
 // leftWorkflowStart is whether payload, a start, is of work of an issue that has left the

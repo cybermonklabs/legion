@@ -10,9 +10,14 @@ body: |-
   architect goes. A catch-up lists the issue in `accepting` but does not ask for its acceptance,
   a catch-up composed before the gate closed included. The backstop of a released architect's
   pod queues the `owner-step` without waking the architect, and the log reads `wake: the
-  backstop of an owner's released pod wakes no one while the work hold stands`. When the gate
-  opens, the daemon sends the `phase-finished` notice for each issue in `accepting` that has no
-  notice of its acceptance waiting, also to an architect that got it before the gate closed,
+  backstop of an owner's released pod wakes no one while gates.hold is work and its tree's design
+  gate is closed; its owner-step waits, and its delivery once the gate opens wakes the owner`. A
+  CI settlement of the issue's pull request does not wake a released architect either, and the
+  log reads `wake: a CI settlement wakes no released owner while gates.hold is work and its
+  tree's design gate is closed; an owner-step of its acceptance wakes the owner once the gate
+  opens`. When the gate opens, the daemon sends the `phase-finished` notice for each issue in
+  `accepting` that has no notice of its acceptance waiting, also to an architect that got it
+  before the gate closed,
   delivers each waiting `owner-step`, and queues one `owner-step` for each open acceptance run
   that has none waiting; a delivery wakes the architect if it is still released. The daemon
   records an architect's sign-off or move back while the gate is closed, and the start that it

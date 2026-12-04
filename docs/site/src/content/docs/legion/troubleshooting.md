@@ -559,7 +559,9 @@ That includes the `awaiting-children` notice of an issue that comes back to `acc
 Every `owner-step` notice for an acceptance waits too.
 When the gate opens, the daemon sends the notice that the issue waits in `accepting` where none waits, and delivers the waiting `owner-step`, or queues one if the acceptance run is still open and none waits.
 A released architect's backstop queues the notice without waking the architect while the gate is closed, and while a new version owes its digest.
-The log reads `wake: the backstop of an owner's released pod wakes no one while the work hold stands`; delivery when the gate opens wakes the architect if it is still released.
+The log reads `wake: the backstop of an owner's released pod wakes no one while gates.hold is work and its tree's design gate is closed; its owner-step waits, and its delivery once the gate opens wakes the owner`.
+A CI settlement of the issue's pull request does not wake a released architect then either, and the log reads `wake: a CI settlement wakes no released owner while gates.hold is work and its tree's design gate is closed; an owner-step of its acceptance wakes the owner once the gate opens`.
+Delivery of the `owner-step` when the gate opens wakes the architect if it is still released.
 Every other notice to the architect goes, the `awaiting-children` notice of a move into the wait among them.
 The daemon records an architect's sign-off or move back, and the start that it makes waits for the opening.
 

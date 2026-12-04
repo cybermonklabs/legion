@@ -887,9 +887,7 @@ What each part is for:
   resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
   Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
   `gated_steps`.
-- **`gates.hold`**: what a new version of an approved document of a gated step holds until a person
-  approves that version, until Dispatch carries the approval after an exact undo, or until the step
-  opens on an ancestor's approval.
+- **`gates.hold`**: what a new version of an approved document of a gated step holds until the gate opens again: a person approves the version, Dispatch's digest shows the approval standing for it, Dispatch carries the approval after an exact undo, or the step opens on an ancestor's approval.
   Under both values the first phase of each issue that has not started and each merger that has not started wait.
   A merger at work goes on and merges.
   `start`, the default, holds nothing else; every running phase goes on.

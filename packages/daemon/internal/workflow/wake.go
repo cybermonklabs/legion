@@ -587,6 +587,18 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
+// Under the work hold the architect of an issue in accepting is not woken while the hold holds
+// the owner-step of that acceptance (holdsOwnersStep: `gates.hold: work`, and the tree's standing
+// gate closed on the record): its wake's task asks it to sign_off or to move the issue back, which
+// no architect is told while the gate holds its tree's work, and one line names the issue
+// (settlementHeldLine). The delivery of an owner-step of the acceptance once the gate opens wakes
+// the owner instead (the daemon's deliverNotice and wakeForDelivery), which then reads the
+// settlement as the evidence: the owner-step the work hold's opening queues where none waits
+// (tellAcceptancesAtTheOpening), or, in a fill window, which records no hold and so opens none,
+// the one the owner's backstop queues (ownerBackstopFired). The worker of a step is woken as ever:
+// the outbox's start fence holds the wake of every role the hold holds (the daemon's
+// startWaitsForTheHold).
+//
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
 // pull request's head now (dispatch://INFRA-1575 R1): one of a head the pull request has left, or
@@ -654,6 +666,15 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		// settlement did not wake is told as any live role is (tellChecks).
 		detail := settlementDetail(fact)
 		if role == claim.RoleArchitect {
+			held, err := e.holdsOwnersStep(ctx, tx, *issue)
+			if err != nil {
+				return nil, err
+			}
+			if held {
+				e.logOnCommit(ctx, settlementHeldLine, "issue", issue.Key, "tree", issue.Tree, "pull_request", pr.Number,
+					"head", fact.HeadSHA)
+				continue
+			}
 			detail = acceptanceSettled(fact, pr.Number, issue.Key)
 		}
 		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
@@ -680,6 +701,11 @@ func settlementWakeRoles(issue record.Issue) []claim.Role {
 // acceptanceHead distinguishes an architect's wake detail, which names the
 // pull request, from a worker's detail, which begins with the head.
 const acceptanceHead = "the head of pull request #"
+
+// settlementHeldLine is the line of a CI settlement that wakes no released owner of an issue in
+// accepting while the work hold holds its owner-step (wakeOnSettlement, holdsOwnersStep).
+const settlementHeldLine = "wake: a CI settlement wakes no released owner while gates.hold is work and its tree's design gate is closed; " +
+	"an owner-step of its acceptance wakes the owner once the gate opens"
 
 // settledOn is what WakeTask says a CI settlement wake's detail is on: the detail itself where it
 // names its pull request first (acceptanceHead), else the woken worker's own pull request's head,

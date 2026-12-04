@@ -1225,6 +1225,80 @@ func TestWorkHoldHoldsTheStartOfARoleNoListNames(t *testing.T) {
 	}
 }
 
+// H48 and decision 27, for a start under way at the close: the close lists the role of each open
+// step of a member that the hold holds, a role the deployment defines among them (workflow's
+// treeClaims), by its own token whether or not the store holds a claim of it, so it stops the
+// first start of such a role that read the gate open before the close and creates its claim only
+// after it, as it stops a start under way of Legion's own roles
+// (TestWorkHoldStopsAStartPastTheFenceAtItsReady). The root stands at step 2 of its task, the
+// step of the security-reviewer, a role the deployment defines, and the close commits while that
+// role's first start provisions its workspace, before its claim exists. The close writes the
+// hold's stop of the role, the stop holds the launch at its ready before any task, and the
+// opening starts the role once, with the close's sentences and the opening's in front of its
+// work. The negative control is treeClaims listing a role claim.Roles does not name only where the
+// store holds its claim: the close then writes no stop of the role, and the row fails at the check
+// that one is queued.
+func TestWorkHoldStopsTheFirstStartOfADeploymentRoleUnderWayAtTheClose(t *testing.T) {
+	t.Parallel()
+	const role claim.Role = "security-reviewer"
+	const task = "Review the widget for security, step 2 of task a of LEGION-208."
+	r := newWorkHoldRig(t, legionTree(phase.Step, config.HoldWork))
+	r.inTx(func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: r.tree.key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: r.token(claim.RoleArchitect), GivenAt: r.clock.Now()}
+		plan := record.PlanTask{Issue: r.tree.key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", Merges: true,
+			State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: "implementer"},
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 2, Role: string(role), Type: "review", Agent: claim.Agent(role)},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{plan}, steps); err != nil {
+			return err
+		}
+		if err := r.records.MoveTask(r.ctx, tx, r.tree.key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: role, Claim: r.token(role), Entry: 1, EntryTask: task})
+	})
+	if got := r.issue().WorkerAt(phase.Step); got != role {
+		t.Fatalf("the root's running role at step = %q, want the %s", got, role)
+	}
+	r.conn(role)
+	closed := r.closeWhileProvisioning(4)
+	r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: role, Generation: 1, Phase: phase.Step, Task: task, Entry: 1})
+	r.runOnce()
+	if !closed() {
+		t.Fatalf("the %s's start provisioned no workspace, so the close was never made", role)
+	}
+	if got := r.launches(role); got != 1 {
+		t.Fatalf("the start launched the %s %d times, want once: it read the gate open before the close", role, got)
+	}
+	if stops := r.holdStops(role); len(stops) != 1 || stops[0].HoldVersion != 4 {
+		t.Fatalf("the close left the stops %+v of the %s, want one naming version 4: its first start was under way", stops, role)
+	}
+	r.runOnce()
+	readyClaimAs(t, r.sup, r.token(role), role, "ses-"+string(role))
+	r.wantHeld(role, 1, "at its ready")
+	if prompts := r.conn(role).Prompts(); len(prompts) != 0 {
+		t.Fatalf("the %s was prompted %+v with the gate closed, want nothing: the hold stops it before any task", role, prompts)
+	}
+	r.drain()
+	r.wantHeld(role, 1, "after the drain")
+
+	r.approve(4, 12)
+	r.drain()
+	if got := r.launches(role); got != 2 {
+		t.Fatalf("the runtime started the %s %d times since the gate opened, want once", role, got-1)
+	}
+	c := r.machine(role).Claim()
+	if c.WorkHeld() || c.State == supervise.StateSuspended {
+		t.Fatalf("the started %s is %s by %q, want it running", role, c.State, c.SuspendedBy)
+	}
+	if c.Pending == nil || !strings.HasPrefix(c.Pending.Task, r.opening(4, 4)+"\n\n") || !strings.Contains(c.Pending.Task, task) {
+		t.Fatalf("the started %s holds the task %+v, want the opening's sentences and then its work, %q", role, c.Pending, task)
+	}
+}
+
 // mergingWithAReleasedMerger is a tree in merging under hold whose merger's pod was released
 // while its pull request sat in the merge queue, its architect at work.
 func mergingWithAReleasedMerger(t *testing.T, hold config.Hold) *workHoldRig {

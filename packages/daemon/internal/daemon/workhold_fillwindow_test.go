@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The work hold through Dispatch's fill window (dispatch://INFRA-6065 R3): a new version of the
@@ -144,6 +147,42 @@ func (r *workHoldRig) wantNoCloseTold(version int, when string) {
 	}
 }
 
+// wantTheImplementersWait fails t where the start fence of the root's implementer (the outbox's
+// startWaitsForTheHold) does not answer want, a wait that is routine (routineWait) exactly where
+// routine says.
+func (r *workHoldRig) wantTheImplementersWait(routine bool, want, when string) {
+	r.t.Helper()
+	err := r.runner.startWaitsForTheHold(r.ctx, r.issue(), claim.RoleImplementer, false)
+	if !errors.Is(err, wait.ErrWaiting) || routineWait(err) != routine || err.Error() != want {
+		r.t.Fatalf("%s the fence of the implementer's start = %v (routine %t), want a wait %q that is routine %t",
+			when, err, routineWait(err), want, routine)
+	}
+}
+
+// wantTheDigestWaitWarns fails t where the implementer's start, waiting in the fill window, waits
+// on anything but the plain wait that names the digest still owed: no hold is recorded and no
+// opening will end that wait, so it is no routine wait, and the outbox logs each run of its row as
+// a warning once the row has waited waitWarnAttempts times, as on the first phase's wait at
+// designGateHoldsStart, so a digest that never comes is seen. The row has waited through the
+// tester's move back (testerMovesBack drains the outbox), and waits once more in each pass of the
+// drain here.
+func (r *workHoldRig) wantTheDigestWaitWarns() {
+	r.t.Helper()
+	want := fmt.Sprintf("the implementer of %s waits for Dispatch's digest of version 4 of the spec document (%s) of %s: "+
+		"the design gate reads closed until the digest shows the approval standing for that version", r.tree.key, r.tree.document, r.tree.key)
+	r.wantTheImplementersWait(false, want, "in the fill window")
+	logs := &syncBuffer{}
+	r.runner.log = jsonLogger(logs)
+	r.drain()
+	r.runner.log = quietLogger()
+	if !slices.ContainsFunc(loggedMessages(r.t, logs.String(), "outbox row waits"), func(line map[string]any) bool {
+		text, _ := line["error"].(string)
+		return line["level"] == "WARN" && strings.Contains(text, want)
+	}) {
+		r.t.Fatalf("the outbox logged no warning of the implementer's start waiting in the fill window, want its wait %q at WARN:\n%s", want, logs.String())
+	}
+}
+
 // The fill window under `gates.hold: work` (dispatch://INFRA-4528's R2 over
 // dispatch://INFRA-6065's R3). The root stands in testing, its tester at work and its architect
 // live. Version 4 of the spec arrives owing its digest, and in that window the tester moves the
@@ -161,7 +200,10 @@ func (r *workHoldRig) wantNoCloseTold(version int, when string) {
 //
 // The negative control is the start fence reading the standing told (record.TreeGate.StandingTold
 // in startWaitsForTheHold): the held start then runs in the window, and each case fails at the
-// check that it waits (wantTheImplementerWaits).
+// check that it waits (wantTheImplementerWaits). The wait in the window is a plain one that names
+// the digest still owed and warns once its row has waited long, and the wait once the refused
+// digest closed the hold is the hold's routine one; the control of that is the fence answering
+// the hold's routine wait in the window too, which fails at wantTheDigestWaitWarns.
 func TestWorkHoldHoldsAStartThroughTheFillWindowAndStopsNoOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -181,6 +223,7 @@ func TestWorkHoldHoldsAStartThroughTheFillWindowAndStopsNoOne(t *testing.T) {
 			r.wantTheImplementerWaits(phase.Implementing, "the tester's move back in the fill window")
 			r.wantNoOneStopped("in the fill window")
 			r.wantNoCloseTold(4, "in the fill window")
+			r.wantTheDigestWaitWarns()
 
 			r.digest(4, 11, tc.current)
 			if tc.current {
@@ -203,6 +246,9 @@ func TestWorkHoldHoldsAStartThroughTheFillWindowAndStopsNoOne(t *testing.T) {
 			}
 			r.wantHeld(claim.RoleTester, 1, "once the digest refused version 4")
 			r.wantTheImplementerWaits(phase.Implementing, "the refused digest")
+			r.wantTheImplementersWait(true, fmt.Sprintf("the implementer of %s waits for the work hold of its tree to end: "+
+				"version 4 of the spec document (%s) of %s closed the design gate", r.tree.key, r.tree.document, r.tree.key),
+				"once the digest refused version 4")
 		})
 	}
 }

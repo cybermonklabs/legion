@@ -36,10 +36,11 @@ import (
 // The five states are read in one order, so no issue carries two answers: claim_stopped, then
 // held, then waiting, then blocked, then unlisted. claim_stopped is first because its fact is
 // about the issue's worker rather than its place in a queue, and an issue at work whose worker
-// stopped is the commonest question a reader brings. held comes next: the work hold stops the
-// phase worker, but the merger, of every member of the tree it holds (`gates.hold: work`), so that
-// is why such an issue does not work, whatever list places it (workHeld). An issue that matches
-// none of the five carries no answer at all: an issue of `admission.active` whose worker is
+// stopped is the commonest question a reader brings. held comes next: the work hold
+// (`gates.hold: work`) stops the worker of each member of the tree it holds at a phase worker's
+// phase but merging, whose merger at work goes on, and at step, a role the deployment defines, so
+// that is why such an issue does not work, whatever list places it (workHeld). An issue that
+// matches none of the five carries no answer at all: an issue of `admission.active` whose worker is
 // running, an issue at phase.Held whose hold came from a phase that keeps a slot and which holds
 // that slot, which stands in that same list, and an issue whose work is running in accepting,
 // retro or merging, which holds no slot since dispatch://INFRA-2560 and so stands in none of the

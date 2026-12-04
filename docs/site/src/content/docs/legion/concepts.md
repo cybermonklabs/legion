@@ -504,7 +504,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
 What the closed gate holds of a tree that has already started is the deployment's `gates.hold` setting (below).
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
-The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
+The news moves no issue and stops no turn, and an issue whose pull request has merged never moves back.
 The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf, and the approval Dispatch records at your answer is yours, in your name.
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `decisions` is the issue's decisions document, `criteria` its Verification document, and `spec` its primary document.

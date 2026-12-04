@@ -3,9 +3,10 @@ custom:
   Issue: pr4661
 body: |-
   `gates.hold` in `legion.yaml` says what a new version of an approved document of a gated step
-  holds until every gated step stands open again: a person approves that version, or the step
-  opens on an ancestor's approval. Under both `start` (the default) and `work`, the first phase
-  of each issue that has not started and each merger that has not started wait. A merger at
+  holds until every gated step stands open again: a person approves that version, Dispatch's
+  digest shows the approval standing for it, or the step opens on an ancestor's approval. Under
+  both `start` (the default) and `work`, the first phase of each issue that has not started and
+  each merger that has not started wait. A merger at
   work goes on and merges. The daemon does not stop it, wake it for the close message, or tell
   it to take its pull request out of the merge queue. A hook prompt to a released merger still
   waits until the daemon records the approved design news the merger is owed. The open message
