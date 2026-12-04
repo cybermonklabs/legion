@@ -2966,7 +2966,7 @@ def browser_gate(filter, job):
         # which check-ts-filters.sh writes, and ci_ts_programs.py's LISTED says why this suite
         # loads those and no other; each job's `Build contracts for dispatch e2e` step runs
         # `build:dispatch`, whose entries compile nothing outside dispatch_ui's.
-        ("packages/envoy-client/bin/dispatch.ts", "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs it through `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`"),
+        ("packages/envoy-client/bin/dispatch.ts", "`packages/dispatch/e2e/cli-bundle.ts#openCliBundle` bundles it at the run's start from `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`, and `packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs that bundle"),
         (f"{FIX}/priority-ids.json", "`packages/dispatch/e2e/priorities.e2e.ts#idFixture` reads the shared list of the priority "
                                      "id rule's cases by path"),
         (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`packages/dispatch/e2e/engine-reading.ts#blockSchema`"),
@@ -3060,7 +3060,7 @@ def browser_gate(filter, job):
          "the build that publishes that image: its labels, platforms and action pins decide the "
          "bytes of the image dispatch-browser.yaml's shard and alone jobs pin"),
         ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
-    ) + envoy_client_dep("imported by packages/envoy-client/bin/dispatch.ts, which "
+    ) + envoy_client_dep("imported by packages/envoy-client/bin/dispatch.ts, whose bundle "
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)

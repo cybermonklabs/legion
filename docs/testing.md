@@ -308,15 +308,15 @@ itself, whose tests import its sources by relative path.
   disk the HOME is on, and on a shared disk under load they made such a start take tens of seconds.
   With "0" the child transpiles as before and writes nothing (`NO_TRANSPILER_CACHE` in
   `packages/claude-envoy/tests/transpiler-cache.ts`). The `dispatch` command processes of one
-  Playwright run share one cache directory instead: `globalSetup` makes it under the temporary
-  directory and names it in `DISPATCH_E2E_CLI_TRANSPILER_CACHE`, `runDispatch` hands it to each
-  command as `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, and the run's end removes it
-  (`packages/dispatch/e2e/cli-transpiler-cache.ts`). The HOME of each row stays private to that
-  row: the command still reads its configuration and its state from there alone. The cache follows
-  the content of each file, since an entry is a module's compiled code found by its source, so it
-  holds no state, and a start after an edit compiles the edited file again and runs no stale code.
-  So a run compiles each module of the command once rather than once for each row, and writes
-  nothing into a row's HOME.
+  Playwright run need no such variable: `globalSetup` bundles the command once for the run with
+  `bun build --target=bun`, into a directory it makes under the temporary directory, and names the
+  bundle in `DISPATCH_E2E_CLI_BUNDLE`; `runDispatch` starts that bundle, and the run's end removes
+  the directory (`packages/dispatch/e2e/cli-bundle.ts`). Bun runs a bundle it built for itself
+  without compiling it again and writes no cache entry for it, so a start writes nothing into its
+  row's HOME, and the HOME of each row stays private to that row: the command still reads its
+  configuration and its state from there alone. So a run compiles the command once rather than
+  once for each row. The bundle holds the command's source as it stood when the run started, and
+  an edit reaches the next run.
 
 - Two caches stay where their tool puts them, under the user's cache directory, and this is the one
   rule here that holds only under a condition. Oh My Pi's native modules, about 125 MiB a pin, are

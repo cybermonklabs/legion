@@ -8,8 +8,8 @@
  *  `DATABASE_URL` as though the caller had named it, took the "a run of one stack against the
  *  database the caller named starts no Postgres" branch (`e2e/harness-pool.ts`), and handed the
  *  server a database that was gone. The hook writes the stack manifest, and
- *  `e2e/global-teardown.ts` takes it out again. Playwright also calls the cache cleanup
- *  function returned by setup.
+ *  `e2e/global-teardown.ts` takes it out again. Playwright also calls the function returned by
+ *  setup, which removes the run's bundle of the `dispatch` command and its variable.
  *
  *  WHY A CHILD AND NOT A CALL FROM THIS RUNNER. The hook can be driven from a test - it takes a
  *  config object and reads `process.argv` and `process.env` - but the thing to prove is what it
