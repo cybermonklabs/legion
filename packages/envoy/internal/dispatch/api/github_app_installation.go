@@ -3,9 +3,11 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -23,9 +25,9 @@ type appInstallationResponse struct {
 // names no repository GitHub allows is 400 INVALID_REPOSITORY before GitHub is asked anything
 // (githubRepoPath), since its halves go into the lookup's path as they are. Dispatch with no App
 // key answers 503 GITHUB_APP_UNCONFIGURED; any other failed lookup 502 GITHUB_UNREADABLE, naming
-// the repository and GitHub's error, worded and cut to its bound as every such 502 words it
-// (gitHubReason): an error GitHub answered with a page that is no JSON carries the page as
-// githubapp.ShownBody shows it, its first 512 characters and its size.
+// the repository and none of GitHub's words: an error GitHub answered with a page, or with a
+// message of its own, is for the log line of the refusal, which holds the error's class and
+// status (apirefusal.LogFields).
 func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -40,7 +42,9 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		writeError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case err != nil:
-		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read the GitHub App's installation on %s/%s: %s", owner, name, gitHubReason(err)))
+		slog.Warn("dispatch: GitHub could not be read for the App's installation on a repository",
+			append([]any{"repository", owner + "/" + name}, apirefusal.LogFields(err)...)...)
+		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}

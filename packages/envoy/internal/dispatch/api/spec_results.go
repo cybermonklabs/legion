@@ -14,11 +14,13 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -195,10 +197,14 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 // githubReadRefusal is the refusal of a result whose read of what, GitHub's, failed with err.
 // GitHub's 403 or 404 (githubapp.ErrRepositoryUnreadable) refuses Dispatch the read for good, so
 // a write again is answered the same: the final refusal notShown, saying why the result needs
-// what. Any other failure is GitHub not answering (githubUnanswered, with unreadable).
+// what. Any other failure is GitHub not answering (githubUnanswered, with unreadable). Neither
+// message holds a word of err, which is GitHub's or the token mint's: the log line of the
+// refusal holds its class and status instead (apirefusal.LogFields).
 func githubReadRefusal(err error, what, why string, notShown, unreadable apicode.Code) *apiError {
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same: %v", what, why, err)
+		slog.Warn("dispatch: GitHub refused Dispatch a read that a result needs",
+			append([]any{"read", what, "code", notShown.String()}, apirefusal.LogFields(err)...)...)
+		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same", what, why)
 	}
 	return githubUnanswered(what, unreadable, err)
 }
@@ -207,8 +213,11 @@ func githubReadRefusal(err error, what, why string, notShown, unreadable apicode
 // and was not answered: the result was not judged, so the 503 asks for the write again. Every 503
 // the route answers of a read of GitHub is this one; the 503s of the broker's token and of the
 // database (BROKER_UNAVAILABLE, DATABASE_UNAVAILABLE) are answered by the layers that read them.
+// The message holds no word of err: its log line holds its class and status instead.
 func githubUnanswered(what string, code apicode.Code, err error) *apiError {
-	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
+	slog.Warn("dispatch: GitHub did not answer a read that a result needs",
+		append([]any{"read", what, "code", code.String()}, apirefusal.LogFields(err)...)...)
+	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
 }
 
 // jobRefusal is the refusal of a result whose check run specresults.Reads.JobOfCheckRun did not

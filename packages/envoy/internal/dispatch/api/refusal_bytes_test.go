@@ -393,8 +393,8 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	}{
 		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
 		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
-		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}`, "bad-code", 409, 409, nil},
-		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "", 502, 502, nil},
+		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}`, "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
 		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
 		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
 	} {

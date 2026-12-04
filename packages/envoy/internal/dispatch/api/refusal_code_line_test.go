@@ -169,7 +169,7 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		refused := accesslog.HandlerFunc("/api/v1/issues/{key}", func(w http.ResponseWriter, r *http.Request) {
 			accesslog.NoteCut(r.Context(), accesslog.CutFromAsOf)
 			// The misnamed member is the refusal's cause, which a server logs and a test panics on.
-			answer := &pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: func(string, string) {}}
+			answer := &pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: func(string, error) {}}
 			answer.serve(r, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				w.Header().Set("Content-Type", "application/json")

@@ -212,7 +212,9 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+			slog.Warn("dispatch: the Envoy listener did not say whether a claim's holder is live", apirefusal.LogFields(err)...)
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener did not say whether %s is still working", claimHolder(holder.Actor, ""))
 		}
 		return holderLiveness{}, err
 	}

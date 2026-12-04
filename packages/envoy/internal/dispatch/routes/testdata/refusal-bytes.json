@@ -22,7 +22,7 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback access_denied: fixed issuer refusal\"}\n",
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n",
     "r2": true
   },
   "auth-params-missing-code": {
@@ -41,7 +41,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: oidc: exchange code: oauth2: \\\"invalid_grant\\\"\"}\n",
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n",
     "r2": true
   },
   "auth-signin-record-failed": {
@@ -187,7 +187,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token: POST http://github.example.test/app/installations/12/access_tokens: status 502: {\\\"message\\\":\\\"fixed mint refusal\\\"}\\n\"}\n",
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token could not be minted\"}\n",
     "r2": true
   },
   "github-upstream-too-large": {

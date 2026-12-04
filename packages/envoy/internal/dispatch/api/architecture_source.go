@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -224,25 +225,51 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+		return 0, sourceAccessError(err, owner+"/"+name, branch)
 	}
 	return check.InstallationID, nil
 }
 
 // sourceAccessError is err as checkSourceAccess answers it: 409 SOURCE_ACCESS for a failure the
-// caller must act on, and any other error as it is.
-func sourceAccessError(err error) error {
-	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return errorf(apicode.SourceAccess, "%s", err.Error())
+// caller must act on, and any other error as it is. The message is Dispatch's own words for the
+// sentinel the error is (githubAccessWords) and the repository and branch the request named,
+// and holds no word of err: an error wrapped beside a sentinel is GitHub's.
+func sourceAccessError(err error, repo, branch string) error {
+	if words := githubAccessWords(err); words != "" {
+		return errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
 	}
 	return err
+}
+
+// sourceAccessMessage is the sentence of 409 SOURCE_ACCESS: why Dispatch cannot read branch of repo.
+func sourceAccessMessage(words, repo, branch string) string {
+	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
+}
+
+// githubAccessWords is Dispatch's own words for the first of the four failures of GitHub access
+// that a person fixes (githubapp.ErrNoAppKey, ErrNoInstallation, ErrNoContentsRead and
+// ErrNoBranch) that err is, and "" where it is none of them. The words are constants, equal to
+// the sentinels' texts: a sentinel wrapped beside an upstream error (architecture.IsAccessFailure
+// reads the chain with errors.Is) puts none of that error's text in them.
+func githubAccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
 }
 
 // deleteArchitectureSource removes the source and, in the same transaction, the model it
@@ -336,7 +363,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		// the model or GitHub, is what broke.
 		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, r, apicode.SourceAccess, err.Error())
+		writeError(w, r, apicode.SourceAccess, sourceAccessMessage(githubAccessWords(err), repo, source.Branch))
 	default:
 		WriteJSON(w, http.StatusOK, source)
 	}

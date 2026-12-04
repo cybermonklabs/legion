@@ -254,7 +254,8 @@ func (f *testHookFanout) heard(payload string) {
 	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
 	var call testHookCall
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
-		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
+		slog.Warn("dispatch: a test-hook call could not be read", append([]any{"process", int(key)}, apirefusal.LogFields(err)...)...)
+		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call")
 	} else {
 		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
 		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
@@ -308,7 +309,8 @@ func (f *testHookFanout) acknowledged(payload string) {
 func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []byte) {
 	encoded, err := json.Marshal(call)
 	if err != nil {
-		return testHookFailure(apicode.TestHookFailed, "encode the call: "+err.Error())
+		slog.Warn("dispatch: a test-hook call could not be encoded", apirefusal.LogFields(err)...)
+		return testHookFailure(apicode.TestHookFailed, "the call could not be encoded")
 	}
 	id := rand.Text()
 	parts := splitTestHookCall(id, string(encoded))
@@ -451,7 +453,8 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 		return testHookFailure(apicode.TestHookTimeout,
 			fmt.Sprintf("%s within %v (lock key %d)", what, testHookTimeout, own))
 	}
-	return testHookFailure(apicode.TestHookUnavailable, what+": "+err.Error())
+	slog.Warn("dispatch: a test-hook call was not answered", append([]any{"what", what}, apirefusal.LogFields(err)...)...)
+	return testHookFailure(apicode.TestHookUnavailable, what)
 }
 
 // testHookOK is the body the test hooks that only report success answer: the live-socket

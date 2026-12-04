@@ -47,7 +47,7 @@
         "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"bad-code\",\"error\":\"a refusal with a nonconforming code\"}",
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "r2": true
   },
   "v1/broker-declared": {
@@ -58,7 +58,7 @@
         "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"decide on the broker's page\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}",
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
     "r2": true
   },
   "v1/broker-gateway-html": {
@@ -69,7 +69,7 @@
         "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "\u003chtml\u003eBad Gateway\u003c/html\u003e",
+    "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
     "r2": true
   },
   "v1/broker-undeclared": {
@@ -80,7 +80,7 @@
         "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}",
+    "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "r2": true
   },
   "v1/drain-replaces-refusal": {
@@ -283,14 +283,14 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"decide on the broker's page\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
     "r2": true
   },
   "v2/broker-undeclared": {
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING: a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}\n",
+    "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "r2": true
   },
   "v2/decode": {
@@ -375,7 +375,7 @@
     "status": 500,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"fixed document hook read failure\"}\n",
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
     "r2": true
   },
   "v2/test-hook-stream-unavailable": {
@@ -394,7 +394,7 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock: closed pool\"}",
+    "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}",
     "r2": true
   }
 }

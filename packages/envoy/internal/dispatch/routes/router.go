@@ -470,7 +470,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
-		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", "error", err)
+		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", apirefusal.LogFields(err)...)
 		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
@@ -514,6 +514,12 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	code, state, err := auth.ParseCallback(req)
 	if err != nil {
+		var issuer *auth.CallbackError
+		if errors.As(err, &issuer) {
+			// The issuer wrote the error and its description: its words are not Dispatch's to repeat.
+			apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, "sign-in callback was refused by the sign-in issuer")
+			return
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error())
 		return
 	}
@@ -530,13 +536,13 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", "error", err)
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", apirefusal.LogFields(err)...)
 		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in code exchange failed", "error", err)
-		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: "+err.Error())
+		slog.Warn("dispatch: sign-in code exchange failed", apirefusal.LogFields(err)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: the sign-in issuer's answer could not be used")
 		return
 	}
 	email, err := r.ctx.SignInRule.Person(session.Claims)
@@ -547,7 +553,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
 	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
-		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
+		slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 		return
 	}
@@ -575,7 +581,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", "email", email, "error", err)
+			slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
 			return false
 		}
@@ -587,7 +593,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
+			slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 			return false
 		}
@@ -603,7 +609,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
+			slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "revoke session")
 			return
 		}
@@ -650,7 +656,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		// A read the page's own leaving cut short says nothing of the database.
 		if req.Context().Err() == nil {
-			slog.Warn("dispatch: whoami could not read the event log's head", "error", err)
+			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
 		if errors.Is(err, api.ErrEventHeadUnproven) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
@@ -859,7 +865,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: retained asset store failed", "key", key, "error", err)
+		slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreUnavailable, "retained asset store unavailable")
 		return
 	}

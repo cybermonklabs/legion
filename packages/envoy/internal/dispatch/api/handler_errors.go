@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -163,6 +164,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	// The URL another issue holds is read here, where the patch's transaction, which the unique
+	// violation aborted, has ended (externalLinkTakenError).
+	var takenLink *externalLinkTakenError
+	if errors.As(err, &takenLink) {
+		writeError(w, r, apicode.ExternalLinkTaken,
+			fmt.Sprintf("%s is already linked from another issue", s.takenExternalLink(r.Context(), takenLink)))
+		return
+	}
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		if apiErr.retryAfter > 0 {
@@ -179,7 +188,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
 		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
-			slog.Error("dispatch: API handler failed", "code", name, "error", err)
+			slog.Error("dispatch: API handler failed", append([]any{"code", name}, apirefusal.LogFields(err)...)...)
 		}
 		return
 	}
@@ -207,7 +216,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		slog.Warn("dispatch: API document history cannot load", "error", err)
+		slog.Warn("dispatch: API document history cannot load", apirefusal.LogFields(err)...)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
@@ -320,7 +329,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		slog.Warn("dispatch: API refused a document too large to store", "error", err)
+		slog.Warn("dispatch: API refused a document too large to store", apirefusal.LogFields(err)...)
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
@@ -330,11 +339,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
 			writeError(w, r, apicode.DocSchema, outside.Error())
-			slog.Warn("dispatch: API document outside Proof schema", "error", err)
+			slog.Warn("dispatch: API document outside Proof schema", apirefusal.LogFields(err)...)
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		slog.Error("dispatch: API document outside Proof schema", "error", err)
+		slog.Error("dispatch: API document outside Proof schema", apirefusal.LogFields(err)...)
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
@@ -347,7 +356,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
 	if !closed {
-		slog.Error("dispatch: API handler failed", "error", err)
+		slog.Error("dispatch: API handler failed", apirefusal.LogFields(err)...)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -265,9 +266,10 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	case err != nil:
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: GitHub proxy could not mint an installation token", "repository", owner+"/"+repo, "error", err)
+			slog.Warn("dispatch: GitHub proxy could not mint an installation token",
+				append([]any{"repository", owner + "/" + repo}, apirefusal.LogFields(err)...)...)
 		}
-		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub installation token: "+err.Error())
+		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
 		return
 	}
 	target := "/" + path
@@ -307,14 +309,14 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: GitHub proxy read failed", "path", target, "error", err)
+			slog.Warn("dispatch: GitHub proxy read failed", append([]any{"path", target}, apirefusal.LogFields(err)...)...)
 		}
 		message := "GitHub read failed"
 		var tooLarge *githubapp.ResponseTooLargeError
 		var bad *undecodable
 		switch {
 		case errors.As(err, &tooLarge):
-			message = tooLarge.Error()
+			message = fmt.Sprintf("GitHub response body exceeds the %d-byte limit", tooLarge.Limit)
 		case errors.As(err, &bad):
 			message = bad.answer()
 		}

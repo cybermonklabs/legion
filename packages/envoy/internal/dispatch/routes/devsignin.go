@@ -100,7 +100,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		slog.Error("dispatch: dev sign-in could not record the person", "email", email, "error", err)
+		slog.Error("dispatch: dev sign-in could not record the person", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record person")
 		return
 	}

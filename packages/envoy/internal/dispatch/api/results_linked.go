@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,7 +81,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueK
 	unread := err != nil
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
-			"repo", *repo, "commit", sha, "error", err)
+			append([]any{"repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
@@ -90,7 +91,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueK
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
-				"issue", issueKey, "repo", other, "commit", sha, "error", err)
+				append([]any{"issue", issueKey, "repo", other, "commit", sha}, apirefusal.LogFields(err)...)...)
 			unread = true
 		case held:
 			return &other, nil
@@ -114,7 +115,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueK
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				"issue", issueKey, "repo", link.repo, "commit", sha, "error", err)
+				append([]any{"issue", issueKey, "repo", link.repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 			if failed == nil {
 				failed, failedRepo = err, link.repo
 			}
@@ -168,22 +169,17 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 
 // linkedReadRefusal is the refusal of a record whose read of repo, a linked repository, did not
 // answer (err) where no repository was shown to hold the commit: 502 GITHUB_UNREADABLE, the code
-// Dispatch answers a GitHub read that failed with (getAppInstallation), naming the repository,
-// the commit and GitHub's error, and telling the caller to record the result again. Nothing is
-// stored, so the record is made again whole. GitHub's error is worded by gitHubReason, as
-// getAppInstallation's 502 words it: where GitHub refused the read (githubapp.StatusError) or
-// rate-limited it (githubapp.RateLimitError), the body the error's text ends with is replaced by
-// the `message` GitHub wrote, and left out where it wrote none; and the text is cut to
-// gitHubReasonBytes, saying so, since any other error keeps its text: an installation token mint
-// GitHub refused carries GitHub's body as githubapp.ShownBody shows it, its first 512 characters,
-// which may take 2,048 bytes, and its size. Where the read that failed is the installation token
-// mint (delivery.ErrTokenMint), as for a suspended installation's 403, the sentence names the
-// mint, since GitHub was asked nothing about the repository itself. A rate limit names GitHub's
-// wait, in the sentence and in Retry-After, rounded up to whole seconds as every Retry-After
-// Dispatch writes is (ratelimit.RetryAfterSeconds); any other failed read names none, since
-// GitHub gave none.
+// Dispatch answers a GitHub read that failed with (getAppInstallation), naming the repository
+// and the commit, and telling the caller to record the result again. Nothing is stored, so the
+// record is made again whole. The sentence holds no text of err: GitHub's words and its error
+// pages are not Dispatch's to repeat, and the log line of the failed read holds the error's
+// class and status instead (apirefusal.LogFields). Where the read that failed is the
+// installation token mint (delivery.ErrTokenMint), as for a suspended installation's 403, the
+// sentence names the mint, since GitHub was asked nothing about the repository itself. A rate
+// limit names GitHub's wait, in the sentence and in Retry-After, rounded up to whole seconds as
+// every Retry-After Dispatch writes is (ratelimit.RetryAfterSeconds); any other failed read
+// names none, since GitHub gave none.
 func linkedReadRefusal(repo, sha string, err error) error {
-	reason := gitHubReason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
 	again := "record the result again"
 	retryAfter := 0
@@ -195,7 +191,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	if errors.Is(err, delivery.ErrTokenMint) {
 		failed = fmt.Sprintf("Dispatch's GitHub App could not mint an installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
-	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
+	refusal := errorf(apicode.GitHubUnreadable, "%s. Nothing was recorded: %s", failed, again)
 	refusal.retryAfter = retryAfter
 	return refusal
 }
