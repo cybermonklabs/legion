@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -461,8 +462,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			if left := logged.Lines(closedByClientLine); strings.Count(left, "\n") != 1 {
 				t.Errorf("debug lines for the reader that left: %q, want one %s", left, closedByClientLine)
 			}
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
 		})
 	}
@@ -502,8 +503,8 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			response := httptest.NewRecorder()
 			behindTheAccessLog(client).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+tc.path, nil))
 
-			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
-				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
+			if response.Code != http.StatusBadGateway || errorCode(t, response) != apicode.GitHubUpstream.ServerName() {
+				t.Errorf("answer: status %d body %s, want 502 %s", response.Code, response.Body.String(), apicode.GitHubUpstream.ServerName())
 			}
 			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
 				t.Errorf("access-log line %s, want status=502", line)
@@ -531,8 +532,8 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
-		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {
-			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), codeTokenUnavailable)
+		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != apicode.GitHubTokenUnavailable.ServerName() {
+			t.Fatalf("%s: status %d body %s, want 503 %s", read, got.Code, got.Body.String(), apicode.GitHubTokenUnavailable.ServerName())
 		}
 	}
 	absent("first read")

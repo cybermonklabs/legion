@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // updateContract is this package's -update flag, as internal/dispatch/api's: it rewrites the
@@ -113,7 +115,7 @@ func renderContract() []byte {
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
 		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
-		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeTokenUnavailable, codeUpstream, codeRateLimited},
+		ErrorCodes:         []string{apicode.MethodNotAllowed.ServerName(), apicode.GitHubPathRefused.ServerName(), apicode.GitHubTokenUnavailable.ServerName(), apicode.GitHubUpstream.ServerName(), apicode.GitHubRateLimited.ServerName()},
 		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}
