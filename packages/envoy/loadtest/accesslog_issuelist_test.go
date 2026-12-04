@@ -964,3 +964,140 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 		t.Fatal("-v2-forms took routes-INFRA-7548.txt, whose lines of GET /api/v1/issues it would leave out")
 	}
 }
+
+// TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone: under -v2-forms the report judges each
+// row over the whole window and again over the window's last 5 minutes alone (withLastSpan), the
+// lines taken by their time as -from and -to bound the window, and writes each row's two spans side
+// by side on its line. Over a window of 30 minutes and 100 lines of each form at 40 ms, 80 before
+// its last 5 minutes and 20 in them: a form two of whose last 20 lines take 400 ms meets the limits
+// over the whole window (p95 40 ms, p99 400 ms) and fails its last 5 minutes on its p95 there, and
+// the verdict names that span alone; a form six of whose earlier lines take 400 ms fails the whole
+// window on its p95 and passes its last 5 minutes, and the verdict names the whole window alone; a
+// form with no line in the last 5 minutes meets the limits over the whole window and fails the
+// span as unmeasured, and the verdict names the span; and the control, every form at 40 ms in both
+// spans, passes, and the verdict says PASS over both.
+func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := fixtureText(t, "issue-list-production.txt")[6]
+	start := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	spanFrom := end.Add(-lastSpan)
+	const spanWords = "the window's last 5 minutes, 2026-12-04T12:25:00Z to 2026-12-04T12:30:00Z"
+	// logWith is 100 lines of each form at 40 ms, a line every 15 s: the first 80 from the
+	// window's start and the last 20 from its last 5 minutes' start, but form's, whose first
+	// lines take the times of early and whose first lines in the last 5 minutes those of late,
+	// and whose last 20 lines follow its first 80, before the last 5 minutes, where gone is set.
+	logWith := func(form string, early, late []int, gone bool) []accessLine {
+		var text []string
+		for _, rt := range mix.Routes {
+			for i := range 100 {
+				at, ms := start.Add(time.Duration(i)*15*time.Second), 40
+				if i >= 80 && (rt.Caller != form || !gone) {
+					at = spanFrom.Add(time.Duration(i-80) * 15 * time.Second)
+				}
+				if rt.Caller == form {
+					switch {
+					case i < len(early):
+						ms = early[i]
+					case i >= 80 && i-80 < len(late):
+						ms = late[i-80]
+					}
+				}
+				fields := map[string]string{"time": lineTime(at), "user_agent": formAgent(rt.Caller), "elapsed_ms": strconv.Itoa(ms), "db_ms": strconv.Itoa(ms / 2)}
+				if templateForm(rt.Template).route == issueListProjectRoute {
+					fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
+				}
+				text = append(text, withFields(v2, fields))
+			}
+		}
+		return linesOf(t, text...)
+	}
+	for _, c := range []struct {
+		name, form  string
+		early, late []int
+		gone        bool
+		whole, last string
+		verdict     string
+	}{
+		{"slow in its last 5 minutes alone", "v2-plain", nil, []int{400, 400}, false, "", "p95 400 ms is over 300 ms",
+			"1 of 38 rows of the /api/v2 issue list fail the read limits over " + spanWords},
+		{"slow before its last 5 minutes alone", "v2-open", slices.Repeat([]int{400}, 6), nil, false, "p95 400 ms is over 300 ms", "",
+			"1 of 38 rows of the /api/v2 issue list fail the read limits over the whole window"},
+		{"no request in its last 5 minutes", "v2-project-ancestor", nil, nil, true, "", unmeasured,
+			"1 of 38 rows of the /api/v2 issue list fail the read limits over " + spanWords},
+		{"the control within both", "v2-changed-after", nil, nil, false, "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := logWith(c.form, c.early, c.late, c.gone)
+			rep := reportOf(t, lines, &mix, nil)
+			if err := rep.keepV2Forms(&mix); err != nil {
+				t.Fatal(err)
+			}
+			if err := rep.withLastSpan(lines, &mix, end); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			verdict := issueListVerdict(&out, &rep, true, true, false)
+			text := out.String()
+			if !rep.LastFrom.Equal(spanFrom) || !rep.LastTo.Equal(end) || rep.Last == nil || len(rep.Last.Routes) != len(rep.Routes) || len(rep.Last.Forms) != len(rep.Forms) {
+				t.Fatalf("the last span is %v to %v with %v, want %v to %v with the whole window's rows", rep.LastFrom, rep.LastTo, rep.Last, spanFrom, end)
+			}
+			for _, span := range []struct {
+				name string
+				rows []issueListRow
+				fail string
+				n    int
+			}{
+				{"the whole window", append(slices.Clone(rep.Routes), rep.Forms...), c.whole, 100},
+				{"the last 5 minutes", append(slices.Clone(rep.Last.Routes), rep.Last.Forms...), c.last, 20},
+			} {
+				for _, r := range span.rows {
+					failures := strings.Join(r.Failures, "; ")
+					switch {
+					case r.Route == c.form && (span.fail == "") != (failures == ""):
+						t.Errorf("over %s the form %s judged %q, want %q", span.name, r.Route, failures, span.fail)
+					case r.Route == c.form && !strings.Contains(failures, span.fail):
+						t.Errorf("over %s the form %s judged %q, want %q", span.name, r.Route, failures, span.fail)
+					case r.Route != c.form && failures != "":
+						t.Errorf("over %s %s judged %q, want a pass", span.name, r.Route, failures)
+					}
+				}
+				want := span.n
+				if c.gone && span.n == 20 {
+					want = 0
+				}
+				if form := rowNamed(t, span.rows, c.form); form.Completed != want {
+					t.Errorf("over %s the form %s holds %d lines, want %d", span.name, c.form, form.Completed, want)
+				}
+			}
+			// The form's line holds both spans' verdicts, the whole window's first.
+			var row string
+			for _, l := range strings.Split(text, "\n") {
+				if strings.HasPrefix(l, "| `"+c.form+"` |") {
+					row = l
+				}
+			}
+			verdictCell := func(fail string) string {
+				if fail == "" {
+					return "pass"
+				}
+				return "FAIL: " + fail
+			}
+			if !strings.Contains(row, " | "+verdictCell(c.whole)+" | ") || !strings.HasSuffix(row, " | "+verdictCell(c.last)+" |") {
+				t.Errorf("the form %s's line is %q, want its whole window's verdict %q and then its last 5 minutes' %q", c.form, row, verdictCell(c.whole), verdictCell(c.last))
+			}
+			if c.verdict == "" {
+				if verdict != nil || !strings.Contains(text, "PASS: every one of 38 rows of the /api/v2 issue list meets the read limits over the whole window, and over "+spanWords+", judged alone") {
+					t.Fatalf("the control's verdict is %v:\n%s", verdict, text)
+				}
+				return
+			}
+			if verdict == nil || verdict.Error() != c.verdict {
+				t.Fatalf("the verdict is %v, want %q:\n%s", verdict, c.verdict, text)
+			}
+		})
+	}
+}

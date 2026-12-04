@@ -367,8 +367,9 @@ stats_psql() {
 
 # stats_snapshot FILE: with LOADTEST_STATS_SNAPSHOT=1 (the header), one JSON object of the dispatch
 # database into FILE: at, the time; wal_lsn, pg_current_wal_lsn(); wal, pg_stat_wal; issues, the
-# table's pg_stat_user_tables counters with the pg_relation_size of its heap (heap_bytes) and its
-# pg_indexes_size (indexes_bytes); indexes, each index of issues with its pg_relation_size (bytes),
+# table's pg_stat_user_tables counters (PostgreSQL 18's, with its vacuum and analyze times) with the
+# pg_relation_size of its heap (heap_bytes), its pg_indexes_size (indexes_bytes) and pg_class's
+# relpages and relallvisible; indexes, each index of issues with its pg_relation_size (bytes),
 # idx_scan and its pg_get_indexdef (definition), from which c-heap-only's judge reads the columns
 # an index the base lacks names; and issue_last_event and issue_last_event_indexes, the same of
 # that table. A build without that table, as the base is, gets null for both: to_regclass names no
@@ -378,8 +379,8 @@ stats_snapshot() {
   local table indexes
   table="(select row_to_json(s) from (
       select n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_newpage_upd, n_tup_del, n_live_tup, n_dead_tup,
-        last_vacuum, last_autovacuum, vacuum_count, autovacuum_count,
-        pg_relation_size(relid) as heap_bytes, pg_indexes_size(relid) as indexes_bytes
+        last_vacuum, last_autovacuum, vacuum_count, autovacuum_count, autoanalyze_count, total_autovacuum_time, total_autoanalyze_time,
+        pg_relation_size(relid) as heap_bytes, pg_indexes_size(relid) as indexes_bytes, (select relpages from pg_class where oid = relid) as relpages, (select relallvisible from pg_class where oid = relid) as relallvisible
       from pg_stat_user_tables where relid = to_regclass('public.%s')) s)"
   indexes="(select json_agg(json_build_object('name', indexrelname, 'bytes', pg_relation_size(indexrelid), 'idx_scan', idx_scan,
       'definition', pg_get_indexdef(indexrelid)) order by indexrelname) from pg_stat_user_indexes where relid = to_regclass('public.%s'))"

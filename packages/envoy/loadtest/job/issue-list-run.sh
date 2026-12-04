@@ -1437,13 +1437,51 @@ capture_fixture() {
   upload "$file"
 }
 
+# template_vacuums: how many times template_vacuum vacuums the template at most.
+template_vacuums=3
+
+# template_vacuum: the issue list's template (dispatch_seed, which stack.sh seed --corpus
+# issue-lists has just written and no step has cloned yet) vacuumed until the share of the heap
+# pages of issues that its visibility map holds all-visible stops growing, template_vacuums times
+# at most, so each clone of it starts from pages a vacuum has seen whole, as a deployment's are
+# after autovacuum's many visits; the seed's own vacuum analyze (seed-finish) ran while Dispatch
+# served the database. Each step's reset clones the template's files, its visibility map among
+# them. It reads pg_class's relallvisible and relpages of issues, which a vacuum writes, as the seed
+# left them and after each vacuum, prints each reading and writes them to template-vacuum.txt,
+# which the reports of heap-only and v2-tenfold quote. A vacuum, or a reading, that fails ends the
+# run.
+template_vacuum() {
+  local i=0 reading visible pages before_visible before_pages file=$out/template-vacuum.txt
+  : >"$file"
+  while :; do
+    reading=$(stack_psql dispatch_seed -F ' ' -c "select relallvisible, relpages from pg_class where oid = 'public.issues'::regclass") ||
+      fail "could not read the visibility of issues in the template dispatch_seed"
+    read -r visible pages <<<"$reading"
+    [[ $visible =~ ^[0-9]+$ && $pages =~ ^[0-9]+$ ]] || fail "the template dispatch_seed's pg_class gave issues '$reading', not relallvisible and relpages"
+    printf '%s: %s of %s pages of issues all-visible (%s)\n' "$(if ((i == 0)); then echo "as the seed left it"; else echo "after vacuum $i"; fi)" \
+      "$visible" "$pages" "$(awk -v v="$visible" -v p="$pages" 'BEGIN { if (p > 0) printf "%.2f%%", 100 * v / p; else print "no page" }')" >>"$file"
+    note "template: $(tail -n 1 "$file")"
+    # The share grew when visible/pages is above before_visible/before_pages, multiplied out; a
+    # reading of no page grew from one of no page only when it holds pages now.
+    if ((i > 0)) && ! ((visible * before_pages > before_visible * pages || (before_pages == 0 && pages > 0))); then
+      break
+    fi
+    ((i < template_vacuums)) || break
+    i=$((i + 1))
+    before_visible=$visible before_pages=$pages
+    stack_psql dispatch_seed -c 'vacuum issues' || fail "the vacuum $i of issues in the template dispatch_seed failed"
+  done
+  upload "$file"
+}
+
 # load_setup MIX PROFILE: load's, heap-only's, v2-explain's and v2-tenfold's part before the step.
 # It builds Dispatch at the side's commit (dispatch_commit: the base commit on the base side, which
 # it fetches, with this tree's harness) with stack.sh setup on the image's PostgreSQL 18 (pg, its
 # version), starts the stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists at the
 # issue list's profile PROFILE (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen
-# seed-issue-lists), each checked by what it says, and reads the forms of the route mix MIX, a file
-# of loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
+# seed-issue-lists), each checked by what it says, vacuums the template (template_vacuum), and
+# reads the forms of the route mix MIX, a file of loadtest/ (mix_forms), and its rate (requests,
+# the forms' rates summed). step is the directory load_step's run-step.sh writes the step in.
 load_setup() {
   local named built
   # The head side reads the base commit's hash alone, which report.md names.
@@ -1463,6 +1501,7 @@ load_setup() {
   export LOADTEST_MAX_BUSY_BEFORE=${LOADTEST_MAX_BUSY_BEFORE:-1}
   unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC LOADTEST_STATS_SNAPSHOT
   stack_json=$LOADTEST_ROOT/stack.json
+  step=$LOADTEST_ROOT/runs/issue-lists
 
   logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
   pg=$(jq -r '.postgres_version // ""' "$stack_json")
@@ -1485,6 +1524,7 @@ load_setup() {
   cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
   cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
+  template_vacuum
 
   # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
   # which its header names as --requests, both to two decimals.
@@ -1495,14 +1535,13 @@ load_setup() {
 }
 
 # load_step: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists --probe over the mix
-# at its rate (step, its directory), with the container's cgroup read at its start and at its end,
-# checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
+# at its rate (in step, its directory), with the container's cgroup read at its start and at its
+# end, checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
 # archive (step.tgz, the access log left out) go to the bucket.
 load_step() {
   local f
   # The step: every form of the mix at its rate, the writes at ten times production's, behind the
   # probe, after its own reset of the database from the template.
-  step=$LOADTEST_ROOT/runs/issue-lists
   cgroup_reading >"$out/cgroup-start.txt"
   logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
     --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||
@@ -1823,7 +1862,9 @@ v2_totals() {
 # v2_judge_rows_def: the jq definition judge_rows, the rows of loadgen accesslog's issue list
 # report (writeIssueListRows' tables in report.log) as objects: each row's table, its name, its
 # offered and completed counts, the p50, p95 and p99 of its judged server time and of its db_ms,
-# its 5xx, 4xx and 499 counts and its verdict.
+# its 5xx, 4xx and 499 counts and its verdict, over the whole window; and, where the row's line
+# goes on with the same row over the window's last 5 minutes (-v2-forms' last span), last_5_minutes,
+# its completed count, judged server time, db_ms, 5xx and 4xx counts and verdict there.
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 v2_judge_rows_def='def judge_rows:
   def ms($cell): if $cell == "-" then null else ($cell | split(" / ") | map(tonumber) | {p50: .[0], p95: .[1], p99: .[2]}) end;
@@ -1834,19 +1875,137 @@ v2_judge_rows_def='def judge_rows:
       ($line | ltrimstr("| ") | rtrimstr(" |") | split(" | ")) as $c
       | .rows += [{table: .table, row: ($c[0] | ltrimstr("`") | rtrimstr("`")), offered: count($c[1]), completed: count($c[2]),
           server_ms: ms($c[3]), db_ms: ms($c[6]), faults_5xx: count($c[9]), refused_4xx: count($c[10]),
-          client_left_499: count($c[11]), verdict: $c[12]}]
+          client_left_499: count($c[11]), verdict: $c[12]}
+        + if ($c | length) > 13 then {last_5_minutes: {completed: count($c[13]), server_ms: ms($c[14]), db_ms: ms($c[15]),
+            faults_5xx: count($c[16]), refused_4xx: count($c[17]), verdict: $c[18]}} else {} end]
     else . end)
   | .rows;'
 
-# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step,
-# the judge of each /api/v2 route, filter and form (-v2-forms), the totals after the window
-# (v2_totals), and report.md and v2-tenfold.json; it passes only when every row meets the read
-# limits and every page of every form answered its form's count.
+# sleep_until_time TIME: waits until TIME (RFC 3339, as meta.json writes it); a time already past
+# waits not at all.
+sleep_until_time() {
+  sleep "$(awk -v t="$(date -d "$1" +%s.%N)" -v n="$(date +%s.%N)" 'BEGIN { printf "%.3f", (t > n ? t - n : 0) }')"
+}
+
+# v2_visibility_every_s and v2_visibility_tries: how often, and how many times at most, a reading
+# of the all-visible share asks again for its analyze of a table while an autovacuum holds it
+# (analyze (skip_locked) passes over it then), so that a reading never cancels an autovacuum, as an
+# analyze that waited for the table's lock would once deadlock_timeout had passed.
+v2_visibility_every_s=2
+v2_visibility_tries=30
+
+# v2_visibility_table: the subquery of one table of a reading (v2_visibility_reading), a printf
+# format of the table's name: pg_class's relpages and relallvisible, which an analyze writes, and
+# their share, and pg_stat_user_tables' autovacuum_count, autoanalyze_count and last_autovacuum;
+# null for a table the build has not, which to_regclass names no relation for.
+v2_visibility_table="(select json_build_object('relpages', c.relpages, 'relallvisible', c.relallvisible,
+    'share', case when c.relpages > 0 then c.relallvisible::float8 / c.relpages end, 'autovacuum_count', s.autovacuum_count,
+    'autoanalyze_count', s.autoanalyze_count, 'last_autovacuum', s.last_autovacuum)
+  from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = to_regclass('public.%s'))"
+
+# v2_visibility_reading FILE READING: one reading of the all-visible share of the heap pages of
+# issues, and of issue_last_event where the build has it, on the step's database, a JSON line
+# appended to FILE: the reading's name READING, the time (at), and each table's v2_visibility_table,
+# each read just after an analyze of the table, an analyze (skip_locked) asked again while an
+# autovacuum holds the table (v2_visibility_every_s) and done once the table's analyze_count has
+# grown. It returns non-zero, saying why, for a table an autovacuum held at every try; it runs in
+# the background reader, under the script's errexit, so a psql that fails ends the reader.
+v2_visibility_reading() {
+  local file=$1 reading=$2 exists table before after try
+  local -a tables=(issues)
+  exists=$(stack_psql dispatch -c "select to_regclass('public.issue_last_event') is not null")
+  [ "$exists" != t ] || tables+=(issue_last_event)
+  for table in "${tables[@]}"; do
+    for ((try = 1; ; try++)); do
+      before=$(stack_psql dispatch -c "select analyze_count from pg_stat_user_tables where relid = 'public.$table'::regclass")
+      stack_psql dispatch -c "analyze (skip_locked) $table"
+      after=$(stack_psql dispatch -c "select analyze_count from pg_stat_user_tables where relid = 'public.$table'::regclass")
+      ((after > before)) && break
+      if ((try >= v2_visibility_tries)); then
+        printf 'issue-list-run: the %s reading: an autovacuum held %s at each of %s tries, %s s apart, of its analyze\n' "$reading" "$table" "$try" "$v2_visibility_every_s" >&2
+        return 1
+      fi
+      sleep "$v2_visibility_every_s"
+    done
+  done
+  # shellcheck disable=SC2059 # the format is v2_visibility_table, filled with each table's name
+  stack_psql dispatch -c "select json_build_object('reading', '$reading', 'at', clock_timestamp(),
+      'issues', $(printf "$v2_visibility_table" issues), 'issue_last_event', $(printf "$v2_visibility_table" issue_last_event))" >>"$file"
+}
+
+# v2_visibility_reader: in the background beside the step (run_v2_tenfold), the all-visible share
+# of issues around the step's window, into visibility/readings.jsonl (v2_visibility_reading), at
+# three moments the step's own meta.json names. loadgen run writes window_start and window_end
+# into it as its warm-up starts, once its sessions have registered, and common.sh's
+# wait_for_window, the harness's wait for a moment of a window (README.md, "Acting at a moment of
+# the window"), prints window_start as soon as it reads it there. The reading "warm-up start" is
+# taken then: the step's first, after its reset and its probe, as the load starts. "window start"
+# is taken at window_start, the opening of the measured window after the warm-up, the judge's
+# -from; and "window end" at window_end, the judge's -to, during the step's grace. This script
+# runs the step in the foreground, so wait_for_window watches this script's own process ($$); the
+# step's directory holds no earlier run's meta.json, since run-step.sh refuses one that holds a
+# step. It returns non-zero when the step opened no window or a reading failed, its reasons in
+# its log (visibility/reader.log), and run_v2_tenfold then fails.
+v2_visibility_reader() {
+  local file=$out/visibility/readings.jsonl start end
+  # shellcheck source=packages/envoy/loadtest/common.sh
+  source "$lt/common.sh"
+  start=$(wait_for_window "$step" "$$")
+  end=$(jq -er .window_end "$step/meta.json")
+  v2_visibility_reading "$file" "warm-up start"
+  sleep_until_time "$start"
+  v2_visibility_reading "$file" "window start"
+  sleep_until_time "$end"
+  v2_visibility_reading "$file" "window end"
+}
+
+# v2_visibility_how: how report.md and v2-tenfold.json read the all-visible share, which both print.
+v2_visibility_how="How: a reader in the background beside the step read the share of the heap pages of issues, and of issue_last_event where the build has it, that the visibility map holds all-visible (pg_class's relallvisible over relpages), each just after an analyze of the table on the step's database (analyze (skip_locked), asked again every ${v2_visibility_every_s} s while an autovacuum held the table, so that no reading cancelled an autovacuum), with pg_stat_user_tables' autovacuum_count and autoanalyze_count, at three moments of the step's meta.json, which loadgen run writes as its warm-up starts and common.sh's wait_for_window reads: warm-up start, the step's first reading, after its reset and its probe, as the load starts; window start, at window_start, when the measured window opens after the warm-up; and window end, at window_end. The runs in the window are the counts at window end less those at window start; this script's own analyzes count in analyze_count, not in autoanalyze_count."
+
+# v2_visibility_summary: visibility.json, the reader's readings (visibility/readings.jsonl) and, for
+# issues and issue_last_event (null for a table the build has not), the autovacuum and autoanalyze
+# runs from the window's start to its end; and visibility.md, the same as a table under
+# v2_visibility_how, and the template's vacuums before the step (template-vacuum.txt).
+v2_visibility_summary() {
+  jq -s --arg how "$v2_visibility_how" '(map({key: .reading, value: .}) | from_entries) as $r
+    | def runs($t): $r["window start"][$t] as $a | $r["window end"][$t] as $b
+        | if $a == null or $b == null then null
+          else {autovacuum: ($b.autovacuum_count - $a.autovacuum_count), autoanalyze: ($b.autoanalyze_count - $a.autoanalyze_count)} end;
+    {how: $how, readings: ., window: {issues: runs("issues"), issue_last_event: runs("issue_last_event")}}' \
+    "$out/visibility/readings.jsonl" >"$out/visibility.json" || fail "could not read the all-visible share's readings (visibility/readings.jsonl)"
+  {
+    printf '%s\n\n' "$v2_visibility_how"
+    jq -r 'def pct: if . == null then "-" else (. * 10000 | round / 100 | tostring) + "%" end;
+      def vis: if . == null then "- | -" else "\(.relallvisible) of \(.relpages) | \(.share | pct)" end;
+      def runs: if . == null then "-" else "\(.autovacuum) autovacuum runs and \(.autoanalyze) autoanalyze runs" end;
+      "| reading | at | `issues` all-visible pages | share | autovacuum_count | autoanalyze_count | `issue_last_event` all-visible pages | share |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      (.readings[] | "| \(.reading) | \(.at) | \(.issues | vis) | \(.issues.autovacuum_count) | \(.issues.autoanalyze_count) | \(.issue_last_event | vis) |"),
+      "",
+      "From the window'"'"'s start to its end: on `issues` \(.window.issues | runs); on `issue_last_event` \(.window.issue_last_event | runs)."' \
+      "$out/visibility.json"
+    printf '\nThe template before the step, vacuumed until the share of issues stopped growing (template-vacuum.txt):\n\n'
+    sed 's/^/- /' "$out/template-vacuum.txt"
+  } >"$out/visibility.md" || fail "could not write visibility.md (visibility.json)"
+}
+
+# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step
+# with the reader of the all-visible share of issues beside it (v2_visibility_reader), the judge of
+# each /api/v2 route, filter and form (-v2-forms) over the whole window and over its last 5
+# minutes, the totals after the window (v2_totals), and report.md and v2-tenfold.json; it passes
+# only when every row meets the read limits over both spans and every page of every form answered
+# its form's count.
 run_v2_tenfold() {
-  local from to verdict=0 judged totals_failed why=""
+  local from to verdict=0 judged totals_failed why="" reader
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
+  mkdir -p -- "$out/visibility"
+  : >"$out/visibility/readings.jsonl"
+  v2_visibility_reader >"$out/visibility/reader.log" 2>&1 &
+  reader=$!
   load_step
+  wait "$reader" || fail "the reader of the all-visible share of issues around the window did not take its three readings (visibility/reader.log in logs.tgz)"
+  v2_visibility_summary
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge -v2-forms)
@@ -1868,30 +2027,35 @@ run_v2_tenfold() {
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
+    printf '\n## The all-visible share of issues\n\n'
+    cat -- "$out/visibility.md"
     printf '\n## The totals after the window\n\n%s\n\n' "$v2_totals_how"
     cat -- "$out/totals.md"
   } >"$out/report.md"
   jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
     --arg postgres "$pg" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
-    --slurpfile totals "$out/totals.json" --slurpfile pages "$out/totals/pages.jsonl" "$v2_judge_rows_def"'
+    --slurpfile totals "$out/totals.json" --slurpfile pages "$out/totals/pages.jsonl" --slurpfile visibility "$out/visibility.json" \
+    --rawfile template "$out/template-vacuum.txt" "$v2_judge_rows_def"'
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues}),
-     window: {from: $from, to: $to},
+     window: {from: $from, to: $to}, visibility: ($visibility[0] + {template: ($template | split("\n") | map(select(. != "")))}),
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
      totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end),
               forms: [$totals[0][] as $f | $f + {pages: [$pages[] | select(.form == $f.form) | del(.form)]}]}}' \
     >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, totals/pages.jsonl)"
   cp -- "$out/totals/pages.jsonl" "$out/totals-pages.jsonl"
   cp -- "$out/totals/counts.tsv" "$out/totals-counts.tsv"
-  upload "$out/report.md" "$out/v2-tenfold.json" "$out/totals-pages.jsonl" "$out/totals-counts.tsv" "$out/totals-dispatch.log"
+  upload "$out/report.md" "$out/v2-tenfold.json" "$out/visibility.json" "$out/totals-pages.jsonl" "$out/totals-counts.tsv" "$out/totals-dispatch.log"
   printf '\n========== the report ==========\n' >&2
   cat -- "$out/report.md" >&2
 
   if [ "$judged" = pass ] && ((totals_failed == 0)); then
     finish 0
   fi
-  [ "$judged" = pass ] || why="$(grep -oE '[0-9]+ of [0-9]+ rows of the /api/v2 issue list fail the read limits' "$out/report.log" | sed -n 1p) (report.md)"
+  # The judge's error names each span whose rows fail: the whole window, the window's last 5
+  # minutes, or both, joined by "; ".
+  [ "$judged" = pass ] || why="$(grep -oE '[0-9]+ of [0-9]+ rows of the /api/v2 issue list fail the read limits over (the whole window|the window.s last [^;]*)' "$out/report.log" | paste -sd ';' | sed 's/;/; /g') (report.md)"
   ((totals_failed == 0)) || why="${why:+$why; }$totals_failed forms' totals are not their count by SQL (report.md)"
   finish 3 "$why"
 }
