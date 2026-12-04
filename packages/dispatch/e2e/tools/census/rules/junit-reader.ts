@@ -19,12 +19,13 @@ import * as ts from "typescript";
 
 import {
   calleeName,
-  constValue,
+  equalities,
   isCodeFile,
   literalText,
   parseCode,
   perFile,
   type Rule,
+  resolveConst,
   someNode,
   withoutWrappers,
 } from "../rule";
@@ -33,12 +34,6 @@ const ownModule = "packages/dispatch/e2e/tools/census/rules/junit-reader.ts";
 const tagNames = new Set(["testcase", "testsuite", "testsuites"]);
 const tagWord = /\btest(?:case|suites?)\b/;
 const tagPattern = /<test(?:case|suite)/;
-const equalities = new Set([
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-]);
 /** The methods a regular expression is applied to text by: its own, and a string's. */
 const patternMethods = new Set(["exec", "test"]);
 const stringMethods = new Set(["match", "matchAll", "replace", "replaceAll", "search", "split"]);
@@ -51,12 +46,9 @@ function isTagName(expression: ts.Expression): boolean {
   return text !== undefined && tagNames.has(text);
 }
 
-function isTagPattern(expression: ts.Expression, left = constSteps): boolean {
-  const at = withoutWrappers(expression);
-  if (ts.isRegularExpressionLiteral(at)) return tagPattern.test(at.text);
-  if (!ts.isIdentifier(at) || left === 0) return false;
-  const value = constValue(at);
-  return value !== undefined && isTagPattern(value, left - 1);
+function isTagPattern(expression: ts.Expression): boolean {
+  const at = resolveConst(expression, constSteps);
+  return ts.isRegularExpressionLiteral(at) && tagPattern.test(at.text);
 }
 
 /** Whether a node compares a value with a tag name, or applies a tag's pattern to text. */

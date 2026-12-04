@@ -12,6 +12,7 @@
 import * as ts from "typescript";
 
 import {
+  chainModifiers,
   forEachNodeOfTest,
   isCodeFile,
   parseCode,
@@ -37,8 +38,6 @@ const mockMatchers = new Set([
   "toHaveLastReturnedWith",
   "toHaveNthReturnedWith",
 ]);
-
-const chainModifiers = new Set(["not", "resolves", "rejects"]);
 
 /** Whether an `expect(…)` call's chain ends in a call of a mock-call matcher. */
 function endsInMockMatcher(expectCall: ts.CallExpression): boolean {

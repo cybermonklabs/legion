@@ -11,8 +11,11 @@
  * `e2e/__tests__/row-limits.test.ts` and `e2e/__tests__/zero-wait-probes.test.ts`, import it too,
  * so a test holds a scan to the same constant the scan reads; and
  * `e2e/__tests__/fixtures/row-limits.fixture.ts` imports `minimumReasonWords` only as a name a
- * planted limit is stated by. One module holds the measure, so the suite holds one measure of a
- * reason and not two.
+ * planted limit is stated by. Two rules of the test census import it as well:
+ * `e2e/tools/census/rules/head-comment-job.ts` counts the words of a module's `Job:` line by it,
+ * and `e2e/tools/census/rules/source-text-read.ts` reads the declaration above a read of source
+ * by `reasonEndingAbove` and counts its words the same way. One module holds the measure, so the
+ * suite holds one measure of a reason and not two.
  *
  * THE MEASURE. A line carries a reason when a comment ends on the line directly above it and runs
  * to at least `minimumReasonWords` words.
@@ -130,7 +133,8 @@ export function shortReason(reason: string, subject: string, purpose: string): s
  *  ends on the line directly above it, read as one sentence. A run is unbroken when each comment
  *  ends on the line before the next one begins, so `//` lines written together are one reason and
  *  a blank line between them ends it. `ranges` are in the order they stand in the file. It is
- *  exported because `e2e/row-limits.ts` reads a reason by this measure. */
+ *  exported because `e2e/row-limits.ts` and `e2e/tools/census/rules/source-text-read.ts` read a
+ *  reason by this measure. */
 export function reasonEndingAbove(
   sourceFile: ts.SourceFile,
   ranges: readonly ts.CommentRange[],

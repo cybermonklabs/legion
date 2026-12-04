@@ -21,14 +21,19 @@ function gitEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
   return merged;
 }
 
-function runGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): GitResult {
-  const result = Bun.spawnSync(["git", ...args], {
+/** Runs git in `cwd` with the census's environment, its output as bytes. */
+export function spawnGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) {
+  return Bun.spawnSync(["git", ...args], {
     cwd,
     env: gitEnv(env),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
+}
+
+function runGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): GitResult {
+  const result = spawnGit(cwd, args, env);
   return {
     exitCode: result.exitCode,
     stdout: result.stdout.toString("utf8"),
@@ -36,17 +41,22 @@ function runGit(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): 
   };
 }
 
-function mustGit(
+/** The error of a git command that failed: what the census could not do, and what git said, or
+ *  its exit status where it said nothing. */
+export function gitError(what: string, exitCode: number, stderr: string, stdout = ""): Error {
+  const detail = stderr.trim() || stdout.trim() || `exit ${exitCode}`;
+  return new Error(`could not ${what}: ${detail}`);
+}
+
+/** Runs git and returns its output trimmed; throws, naming `what`, where it fails. */
+export function mustGit(
   cwd: string,
   args: readonly string[],
   what: string,
   env?: NodeJS.ProcessEnv
 ): string {
   const res = runGit(cwd, args, env);
-  if (res.exitCode !== 0) {
-    const detail = res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`;
-    throw new Error(`could not ${what}: ${detail}`);
-  }
+  if (res.exitCode !== 0) throw gitError(what, res.exitCode, res.stderr, res.stdout);
   return res.stdout.trim();
 }
 
@@ -56,7 +66,7 @@ export function findRepoRoot(cwd: string, env?: NodeJS.ProcessEnv): string {
 }
 
 /** Whether `repoRoot` is a shallow clone. */
-export function isShallowRepo(repoRoot: string, env?: NodeJS.ProcessEnv): boolean {
+function isShallowRepo(repoRoot: string, env?: NodeJS.ProcessEnv): boolean {
   return (
     mustGit(repoRoot, ["rev-parse", "--is-shallow-repository"], "check shallow state", env) ===
     "true"
@@ -122,11 +132,12 @@ export function ensureCommit(
     }
   }
 
-  const fetched = runGit(repoRoot, ["fetch", "--no-tags", ...depthArgs, "origin", rev], env);
-  if (fetched.exitCode !== 0) {
-    const detail = fetched.stderr.trim() || fetched.stdout.trim() || `exit ${fetched.exitCode}`;
-    throw new Error(`could not fetch ${label} from origin: ${detail}`);
-  }
+  mustGit(
+    repoRoot,
+    ["fetch", "--no-tags", ...depthArgs, "origin", rev],
+    `fetch ${label} from origin`,
+    env
+  );
   const resolved = verifyLocalCommit(repoRoot, rev, env);
   if (resolved === undefined) {
     throw new Error(`could not resolve ${label} after fetching from origin`);
@@ -144,16 +155,12 @@ export function mergeBaseWithMain(
   env?: NodeJS.ProcessEnv
 ): string {
   if (!isShallowRepo(repoRoot, env)) {
-    const fetchMain = runGit(
+    mustGit(
       repoRoot,
       ["fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+      "fetch origin/main",
       env
     );
-    if (fetchMain.exitCode !== 0) {
-      const detail =
-        fetchMain.stderr.trim() || fetchMain.stdout.trim() || `exit ${fetchMain.exitCode}`;
-      throw new Error(`could not fetch origin/main: ${detail}`);
-    }
     ensureCommit(repoRoot, targetHeadSha, { label: `head ${targetHeadSha}`, env });
     return mustGit(
       repoRoot,
@@ -182,26 +189,18 @@ export function mergeBaseWithMain(
     );
     if (combined.exitCode !== 0) {
       // Retry main alone first so an absent origin/main fails naming main clearly.
-      const mainOnly = runGit(
+      mustGit(
         tempBare,
         ["fetch", "--no-tags", "--filter=tree:0", url, "+refs/heads/main:refs/remotes/origin/main"],
+        `fetch origin/main from ${url}`,
         env
       );
-      if (mainOnly.exitCode !== 0) {
-        const detail =
-          mainOnly.stderr.trim() || mainOnly.stdout.trim() || `exit ${mainOnly.exitCode}`;
-        throw new Error(`could not fetch origin/main from ${url}: ${detail}`);
-      }
-      const headOnly = runGit(
+      mustGit(
         tempBare,
         ["fetch", "--no-tags", "--filter=tree:0", url, targetHeadSha],
+        `fetch head ${targetHeadSha} from ${url}`,
         env
       );
-      if (headOnly.exitCode !== 0) {
-        const detail =
-          headOnly.stderr.trim() || headOnly.stdout.trim() || `exit ${headOnly.exitCode}`;
-        throw new Error(`could not fetch head ${targetHeadSha} from ${url}: ${detail}`);
-      }
     }
     const baseSha = mustGit(
       tempBare,
@@ -253,7 +252,7 @@ function readPullRequestHeadSha(eventPath: string | undefined): string {
   throw new Error(`event payload at ${eventPath} has no non-empty pull_request.head.sha`);
 }
 
-export type ResolvedBase = {
+type ResolvedBase = {
   readonly sha: string;
   readonly label: string;
 };
@@ -264,8 +263,7 @@ export function resolveBase(
   options: { readonly cliBase?: string; readonly env?: NodeJS.ProcessEnv }
 ): ResolvedBase {
   const env = options.env ?? process.env;
-  const explicit =
-    options.cliBase ?? (env.CENSUS_BASE && env.CENSUS_BASE !== "" ? env.CENSUS_BASE : undefined);
+  const explicit = options.cliBase ?? (env.CENSUS_BASE || undefined);
   if (explicit !== undefined) {
     const sha = ensureCommit(repoRoot, explicit, { label: `base ${explicit}`, env });
     return { sha, label: explicit };
@@ -288,25 +286,30 @@ export function resolveBase(
   return { sha, label: "merge-base(HEAD, origin/main)" };
 }
 
-/** Read a single UTF-8 file at `rev` (`undefined` if absent in that revision's tree; throws on
- *  any git failure so a failed read never becomes an empty or missing baseline). */
-export function readFileAtRevision(
+/** The UTF-8 text of each file under `repoRelDir` at `rev`, by its path from the repository root:
+ *  one `git ls-tree` of the directory and one `git show` of each file it lists, so a directory the
+ *  revision does not hold reads as no file. Throws on any git failure, so a failed read never
+ *  becomes an empty or missing file. */
+export function readFilesAtRevision(
   repoRoot: string,
   rev: string,
-  repoRelPath: string,
+  repoRelDir: string,
   env?: NodeJS.ProcessEnv
-): string | undefined {
+): Map<string, string> {
   const listed = mustGit(
     repoRoot,
-    ["ls-tree", "-z", "--name-only", rev, "--", repoRelPath],
-    `inspect ${repoRelPath} at ${rev}`,
+    ["ls-tree", "-r", "-z", "--name-only", rev, "--", `${repoRelDir}/`],
+    `inspect ${repoRelDir} at ${rev}`,
     env
   );
-  if (listed === "") return undefined;
-  const shown = runGit(repoRoot, ["show", `${rev}:${repoRelPath}`], env);
-  if (shown.exitCode !== 0) {
-    const detail = shown.stderr.trim() || shown.stdout.trim() || `exit ${shown.exitCode}`;
-    throw new Error(`could not read ${repoRelPath} at ${rev}: ${detail}`);
+  const files = new Map<string, string>();
+  for (const path of listed.split("\0")) {
+    if (path === "") continue;
+    const shown = runGit(repoRoot, ["show", `${rev}:${path}`], env);
+    if (shown.exitCode !== 0) {
+      throw gitError(`read ${path} at ${rev}`, shown.exitCode, shown.stderr, shown.stdout);
+    }
+    files.set(path, shown.stdout);
   }
-  return shown.stdout;
+  return files;
 }

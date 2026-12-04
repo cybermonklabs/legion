@@ -21,6 +21,8 @@
  *  before it, and inside each `$(…)` of the line too.
  *
  *  Nothing here reads the disk, the environment or git: each helper is pure over its arguments.
+ *  Inside `parsingOnce`, `parseCode` keeps the syntax tree of each file it reads, so the rules the
+ *  census runs over one tree share one parse of each file.
  */
 
 import * as ts from "typescript";
@@ -35,12 +37,11 @@ export type CensusFile = { readonly path: string; readonly text: string };
  *  of a key, a baseline line or a comparison, so moving an item within its file changes nothing. */
 export type Item = { readonly file: string; readonly content: string; readonly line?: number };
 
-/** The populations of the plan's W3 "Populations", plus `web-code` (every code file of web/src,
- *  which `row-guard` reads). The core worker's `files.ts` decides membership; a rule only names
- *  which populations it reads and may skip further paths itself (a rule's own exclusions, as the
- *  plan's rule table gives them: `stopped-write-note`'s exact path, `hand-sql`/`psql-child`'s
- *  `e2e/__recordings__`, `row-guard`'s `e2e/__tests__` only, `head-comment-job`'s set,
- *  `junit-reader`'s own module). */
+/** The populations of files the census reads, `web-code` (every code file of web/src, which
+ *  `row-guard` reads) among them. `files.ts` decides membership; a rule only names which
+ *  populations it reads and may skip further paths itself: `stopped-write-note`'s exact path,
+ *  `hand-sql`/`psql-child`'s `e2e/__recordings__`, `row-guard`'s `e2e/__tests__` only,
+ *  `head-comment-job`'s set, `junit-reader`'s own module. */
 export type Population =
   | "web-tests"
   | "web-support"
@@ -52,20 +53,26 @@ export type Population =
   | "e2e-sql";
 
 export type Rule = {
-  /** The rule's id, as the plan's rule table names it; its baseline is `baselines/<id>.txt`. */
+  /** The rule's id; its baseline is `baselines/<id>.txt`. */
   readonly id: string;
   /** One line that says what an item of the rule is, printed above its items. */
   readonly summary: string;
   /** The populations whose files the census hands `find`, each file once even when it is in two. */
   readonly reads: readonly Population[];
   /** `true` for `spyon-api` alone: the baseline holds one count per file, and `find` returns one
-   *  item per call (the core counts them per file). */
+   *  item per call (`items.ts` counts them per file). */
   readonly counts: boolean;
   /** Every item the files hold, in file order; the same content twice in one file is two items. */
   find(files: readonly CensusFile[]): readonly Item[] | Promise<readonly Item[]>;
 };
 
-/** Content as the plan's W3 defines it: the text trimmed, each run of white space made one space. */
+/** Orders two strings by their UTF-16 code units, as `<` does, whatever the locale: the order of
+ *  every list the census prints or writes. */
+export function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** An item's content: the text trimmed, each run of white space made one space. */
 export function oneLine(text: string): string {
   return text.trim().replace(/\s+/g, " ");
 }
@@ -95,15 +102,38 @@ export function isShellFile(path: string): boolean {
   return extensionOf(path) === "sh";
 }
 
-/** A code file's syntax tree, with parent links, read with the script kind its extension gives. */
+/** The syntax trees `parseCode` read in the `parsingOnce` that runs now, by file; none outside
+ *  one. */
+let parsedTrees: Map<CensusFile, ts.SourceFile> | undefined;
+
+/** A code file's syntax tree, with parent links, read with the script kind its extension gives.
+ *  Inside `parsingOnce` a file is parsed once, and every later call is handed the same tree. */
 export function parseCode(file: CensusFile): ts.SourceFile {
-  return ts.createSourceFile(
+  const parsed = parsedTrees?.get(file);
+  if (parsed !== undefined) return parsed;
+  const source = ts.createSourceFile(
     file.path,
     file.text,
     ts.ScriptTarget.Latest,
     true,
     scriptKindOf(file.path)
   );
+  parsedTrees?.set(file, source);
+  return source;
+}
+
+/** Runs `work` with each file `parseCode` reads parsed once and its syntax tree shared by every
+ *  rule `work` runs, then drops those trees. The census runs every rule over one tree inside one
+ *  `parsingOnce`, so it holds one tree's syntax trees at a time. A file is known by its object, so
+ *  two trees never share a syntax tree, whatever their paths. */
+export async function parsingOnce<T>(work: () => Promise<T>): Promise<T> {
+  if (parsedTrees !== undefined) throw new Error("parsingOnce runs inside another parsingOnce");
+  parsedTrees = new Map();
+  try {
+    return await work();
+  } finally {
+    parsedTrees = undefined;
+  }
 }
 
 function scriptKindOf(path: string): ts.ScriptKind {
@@ -250,6 +280,31 @@ export function constValue(identifier: ts.Identifier): ts.Expression | undefined
   return undefined;
 }
 
+/** An expression past its wrappers (`withoutWrappers`) and past the `const`s that name it
+ *  (`constValue`), at most `steps` names deep: where a name binds no `const`, or the steps run
+ *  out, the expression it stops at. */
+export function resolveConst(expression: ts.Expression, steps: number): ts.Expression {
+  let at = withoutWrappers(expression);
+  for (let left = steps; left > 0 && ts.isIdentifier(at); left -= 1) {
+    const value = constValue(at);
+    if (value === undefined) break;
+    at = withoutWrappers(value);
+  }
+  return at;
+}
+
+/** The operators of an equality: `===`, `==`, `!==` and `!=`. */
+export const equalities: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+
+/** The members an `expect(…)` chain may pass before its matcher: `.not`, `.resolves` and
+ *  `.rejects`. */
+export const chainModifiers: ReadonlySet<string> = new Set(["not", "resolves", "rejects"]);
+
 /** The modifiers a test call may carry between `test`/`it` and its arguments; a name ending `()`
  *  is a modifier called with arguments of its own, as `test.each(rows)` is. */
 const testMembers = new Set([
@@ -313,7 +368,8 @@ function isDescribeChain(chain: readonly string[]): boolean {
   );
 }
 
-function isFunction(node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression {
+/** Whether a node is an arrow function or a function expression. */
+export function isFunction(node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression {
   return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }
 

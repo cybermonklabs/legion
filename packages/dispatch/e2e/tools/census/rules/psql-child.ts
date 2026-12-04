@@ -14,11 +14,11 @@
 
 import * as ts from "typescript";
 
+import { isE2eOutsideRecordings } from "../files";
 import {
   calleeName,
   commandOf,
   commandsOf,
-  constValue,
   forEachNode,
   isCodeFile,
   isShellFile,
@@ -27,26 +27,14 @@ import {
   parseCode,
   perFile,
   type Rule,
+  resolveConst,
   shellParts,
   withoutWrappers,
 } from "../rule";
 
-const e2e = "packages/dispatch/e2e/";
-const recordings = "packages/dispatch/e2e/__recordings__/";
 const spawners = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
 /** How many `const` names deep a callee or a command is followed. */
 const constSteps = 3;
-
-/** An expression past the `const`s that name it, at most `constSteps` names deep. */
-function resolved(expression: ts.Expression): ts.Expression {
-  let at = withoutWrappers(expression);
-  for (let left = constSteps; left > 0 && ts.isIdentifier(at); left -= 1) {
-    const value = constValue(at);
-    if (value === undefined) break;
-    at = withoutWrappers(value);
-  }
-  return at;
-}
 
 /** The name a spawner is called by: `spawn` for `spawn` and for `Bun.spawn`. */
 function spawnerName(callee: ts.Expression): string | undefined {
@@ -59,7 +47,7 @@ function spawnerName(callee: ts.Expression): string | undefined {
 function isSpawner(callee: ts.Expression): boolean {
   if (spawners.has(spawnerName(callee) ?? "")) return true;
   if (!ts.isIdentifier(callee)) return false;
-  const value = resolved(callee);
+  const value = resolveConst(callee, constSteps);
   if (!ts.isCallExpression(value) || calleeName(value) !== "promisify") return false;
   const [wrapped] = value.arguments;
   return wrapped !== undefined && spawners.has(spawnerName(wrapped) ?? "");
@@ -68,7 +56,7 @@ function isSpawner(callee: ts.Expression): boolean {
 /** A word of a command as the file writes it: a literal, or a template's text after its last
  *  substitution (`${dir}/psql` ends in `/psql`); nothing for a word the file does not spell. */
 function wordOf(expression: ts.Expression): string | undefined {
-  const at = resolved(expression);
+  const at = resolveConst(expression, constSteps);
   const text = literalText(at);
   if (text !== undefined) return text;
   if (!ts.isTemplateExpression(at)) return undefined;
@@ -78,7 +66,7 @@ function wordOf(expression: ts.Expression): string | undefined {
 
 /** The words of an array the file writes out; none for anything else. */
 function wordsOf(list: ts.Expression | undefined): (string | undefined)[] {
-  const at = list === undefined ? undefined : resolved(list);
+  const at = list === undefined ? undefined : resolveConst(list, constSteps);
   return at !== undefined && ts.isArrayLiteralExpression(at) ? at.elements.map(wordOf) : [];
 }
 
@@ -87,7 +75,7 @@ function wordsOf(list: ts.Expression | undefined): (string | undefined)[] {
 function argvOf(call: ts.CallExpression): (string | undefined)[] {
   const [first, second] = call.arguments;
   if (first === undefined) return [];
-  const command = resolved(first);
+  const command = resolveConst(first, constSteps);
   if (ts.isArrayLiteralExpression(command)) return wordsOf(command);
   if (ts.isObjectLiteralExpression(command)) {
     const cmd = command.properties.find(
@@ -115,7 +103,7 @@ export const rule: Rule = {
   reads: ["e2e", "shell"],
   counts: false,
   find: perFile((file) => {
-    if (!file.path.startsWith(e2e) || file.path.startsWith(recordings)) return [];
+    if (!isE2eOutsideRecordings(file.path)) return [];
     if (isShellFile(file.path)) {
       return shellParts(file.text)
         .filter(

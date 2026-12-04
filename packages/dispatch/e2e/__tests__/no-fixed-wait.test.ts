@@ -1,72 +1,45 @@
 /** Job: bun test runs each row and cannot say which spellings of a fixed wait Biome's GritQL
  *  plugin finds, so these rows hand the pinned Biome planted waits and hold each diagnostic.
  *
- *  The rows are W-1 to W-29 of the plan's W2 (dispatch://INFRA-7719), for the plugin
- *  `biome/no-fixed-wait.grit` run through its config `biome/fixed-waits.json`. W-30 to W-32 are
- *  this change's own: W-30 and W-32 hold the `tick.resolve` and `window.setTimeout` forms that
- *  the census's first run over the tree, set beside a `git grep` of the wait words, found beside
- *  the plan's destructured one, and W-31 holds that a resolver is a name a declaration binds in a
- *  scope around the call, not any name of the file.
+ *  The rows W-1 to W-32 hold the plugin `biome/no-fixed-wait.grit` run through its config
+ *  `biome/fixed-waits.json`: each spelling of a fixed wait it finds, each timer it leaves alone,
+ *  and which files the census hands it. W-30 and W-32 hold a timer whose callback is the resolve
+ *  of a whole `Promise.withResolvers` and `window.setTimeout` of such a resolve, and W-31 holds
+ *  that a resolver is a name a declaration binds in a scope around the call, not any name of the
+ *  file.
  *
- *  THE FIXTURES. Each planted input is a case of `fixtures/census/no-fixed-wait.txt`, because no
- *  census rule reads a `.txt` file: a wait planted in this file's code would be a wait of the
- *  census's own tests. A case starts with a line `=== <row id> <path>`, the path from the
- *  repository root. Each row writes its cases under their paths into a `mkdtemp` directory, runs
- *  Biome there with `lintWithPlugin` (the census's own command: the plugin's config, the paths as
- *  arguments and `--reporter=json`), and holds the category, the message, the file and the lines
- *  of each diagnostic. The rows that need the census's populations (W-22, W-25, W-29) make the
- *  directory a git work tree and read it as the census does.
+ *  THE FIXTURES. Each planted input is a case of `fixtures/census/no-fixed-wait.txt`, read by
+ *  `census-cases.ts`, because no census rule reads a `.txt` file: a wait planted in this file's
+ *  code would be a wait of the census's own tests. A case's path is from the repository root.
+ *  Each row writes its cases under their paths into a `mkdtemp` directory, runs Biome there with
+ *  `lintWithPlugin` (the census's own command: the plugin's config, the paths as arguments and
+ *  `--reporter=json`), and holds the category, the message, the file and the lines of each
+ *  diagnostic. The rows that need the census's populations (W-22, W-25, W-29) make the directory
+ *  a git work tree and read it as the census does.
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { filesForRule, readWorkingTreePopulations } from "../tools/census/files";
-import type { CensusFile } from "../tools/census/rule";
+import { type CensusFile, compareCodeUnit } from "../tools/census/rule";
 import { lintWithPlugin, pluginConfig, rule } from "../tools/census/rules/fixed-waits";
+import { type Case, casesOf as fixtureCases, writeFiles } from "./census-cases";
 
-const fixturePath = join(import.meta.dir, "fixtures", "census", "no-fixed-wait.txt");
 const repositoryRoot = resolve(import.meta.dir, "..", "..", "..", "..");
 const gitBin = hostTool("git") ?? "git";
 const makeDirectory = temporaryDirectories("no-fixed-wait");
-const caseHead = "=== ";
 
-type Case = CensusFile & { readonly row: string };
-
-function loadCases(): readonly Case[] {
-  const cases: { row: string; path: string; lines: string[] }[] = [];
-  for (const line of readFileSync(fixturePath, "utf8").split("\n")) {
-    if (!line.startsWith(caseHead)) {
-      cases.at(-1)?.lines.push(line);
-      continue;
-    }
-    const [row, path, ...rest] = line.slice(caseHead.length).split(" ");
-    if (row === undefined || path === undefined || rest.length > 0) {
-      throw new Error(`no-fixed-wait.txt: a case starts "=== <row id> <path>", not "${line}"`);
-    }
-    cases.push({ row, path, lines: [] });
-  }
-  return cases.map(({ row, path, lines }) => ({ row, path, text: lines.join("\n") }));
-}
-
-const cases = loadCases();
+const cases = fixtureCases("no-fixed-wait.txt");
 
 function casesOf(row: string): readonly Case[] {
   const planted = cases.filter((input) => input.row === row);
   if (planted.length === 0) throw new Error(`no-fixed-wait.txt holds no case of ${row}`);
   return planted;
-}
-
-function plant(root: string, files: readonly CensusFile[]): void {
-  for (const file of files) {
-    const full = join(root, file.path);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, file.text, "utf8");
-  }
 }
 
 /** One diagnostic as a row holds it: the file, the first and the last line of its span. */
@@ -86,7 +59,7 @@ type Reported = {
  *  each is the plugin's, by its category and its message. */
 function diagnosticsOf(files: readonly CensusFile[]): Seen[] {
   const root = makeDirectory("biome");
-  plant(root, files);
+  writeFiles(root, Object.fromEntries(files.map((file) => [file.path, file.text])));
   const run = lintWithPlugin(
     root,
     files.map((file) => file.path)
@@ -107,7 +80,7 @@ function diagnosticsOf(files: readonly CensusFile[]): Seen[] {
         end: diagnostic.location.end.line,
       };
     })
-    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start));
+    .sort((a, b) => compareCodeUnit(a.file, b.file) || a.start - b.start);
 }
 
 /** The spans one case gives, each as the lines it starts and ends on. */
@@ -222,7 +195,7 @@ for (const row of rows) {
       (row.spans[index] ?? []).map(([start, end]) => ({ file: input.path, start, end }))
     );
     expect(diagnosticsOf(planted)).toEqual(
-      want.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start))
+      want.sort((a, b) => compareCodeUnit(a.file, b.file) || a.start - b.start)
     );
   });
 }
@@ -235,7 +208,7 @@ function censusTree(files: readonly CensusFile[]): { root: string; handed: Censu
   const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(scratch, "home")) };
   const init = Bun.spawnSync([gitBin, "init", "-q", root], { env, stdout: "pipe", stderr: "pipe" });
   expect(init.exitCode).toBe(0);
-  plant(root, files);
+  writeFiles(root, Object.fromEntries(files.map((file) => [file.path, file.text])));
   const handed = filesForRule(readWorkingTreePopulations(root, new Set(rule.reads)), rule.reads);
   return { root, handed };
 }

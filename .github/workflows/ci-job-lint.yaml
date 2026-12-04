@@ -255,9 +255,11 @@ jobs:
       # head and the merge base from origin itself, anonymously, as the daemon API contract step
       # above fetches its base. On a pull request and a merge group that step's fetch without blobs
       # has made the checkout a partial clone by then, so the merge base the census reads holds no
-      # blobs either, and git fetches the blobs the census reads when it reads them. A whole-tree
-      # check that fails does not stop `bun run lint`: the step runs it, then exits with the
-      # whole-tree check's status, so one run shows both.
+      # blobs either, and git fetches the blobs the census reads when it reads them. The step runs
+      # `bun run lint` whatever the whole-tree check's status, and fails when either fails.
+      # `bun run lint` is `bunx biome check web/src e2e && <the census with --rule fixed-waits>`, so
+      # a Biome failure in packages/dispatch/web/src or packages/dispatch/e2e also skips the
+      # fixed-wait census in that run.
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
         run: |

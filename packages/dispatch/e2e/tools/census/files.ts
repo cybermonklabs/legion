@@ -2,11 +2,12 @@
  *  populations each census rule reads, so this module builds those populations from git.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type CensusFile, isCodeFile, isShellFile, type Population } from "./rule";
+import { gitError, mustGit, spawnGit } from "./base";
+import { type CensusFile, compareCodeUnit, isCodeFile, isShellFile, type Population } from "./rule";
 
 /** Every population the census defines, in display order. */
 export const allPopulations: readonly Population[] = [
@@ -26,7 +27,11 @@ export const optionalPopulations: ReadonlySet<Population> = new Set(["e2e-sql"])
 
 export type PopulationFiles = ReadonlyMap<Population, readonly CensusFile[]>;
 
-const webSrcPrefix = "packages/dispatch/web/src/";
+/** The directories the populations, and the rules' own exclusions, are named by: each a prefix of
+ *  a path from the repository root. */
+export const webSrcPrefix = "packages/dispatch/web/src/";
+export const e2eTestsPrefix = "packages/dispatch/e2e/__tests__/";
+export const e2eToolsPrefix = "packages/dispatch/e2e/tools/";
 const e2ePrefix = "packages/dispatch/e2e/";
 const e2eRecordingsPrefix = "packages/dispatch/e2e/__recordings__/";
 const dispatchPrefix = "packages/dispatch/";
@@ -39,12 +44,14 @@ const packageRoots = ["packages/dispatch", "packages/proof-editor"] as const;
  *  `.d` stands between the stem and `.ts`. */
 const collectedTestName = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 
-function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+/** Whether a path is under `e2e` and not under `e2e/__recordings__`: an `e2e-sql` file's place,
+ *  and the files `hand-sql` and `psql-child` read. */
+export function isE2eOutsideRecordings(path: string): boolean {
+  return path.startsWith(e2ePrefix) && !path.startsWith(e2eRecordingsPrefix);
 }
 
 /** Whether `path` is in the `web-tests` population (collected by `bun test` under `web/src`). */
-export function isWebTestPath(path: string): boolean {
+function isWebTestPath(path: string): boolean {
   if (!path.startsWith(webSrcPrefix)) return false;
   const segments = path.slice(webSrcPrefix.length).split("/");
   const name = segments.pop();
@@ -56,7 +63,7 @@ export function isWebTestPath(path: string): boolean {
 }
 
 /** Whether `path` is in the `web-support` population. */
-export function isWebSupportPath(path: string): boolean {
+function isWebSupportPath(path: string): boolean {
   if (!path.startsWith(webSrcPrefix) || !isCodeFile(path) || isWebTestPath(path)) return false;
   const segments = path.slice(webSrcPrefix.length).split("/");
   const name = segments.pop();
@@ -107,38 +114,47 @@ function classifyPaths(
     if (target.has("dispatch-code") && inDispatch && code) {
       populations.get("dispatch-code")?.push(path);
     }
-    if (
-      target.has("e2e-sql") &&
-      inE2e &&
-      !path.startsWith(e2eRecordingsPrefix) &&
-      /\.sql$/i.test(path)
-    ) {
+    if (target.has("e2e-sql") && isE2eOutsideRecordings(path) && /\.sql$/i.test(path)) {
       populations.get("e2e-sql")?.push(path);
     }
   }
   return populations;
 }
 
-function runGitBytes(cwd: string, args: readonly string[], what: string): Buffer {
-  const result = Bun.spawnSync(["git", ...args], {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim() || `exit ${result.exitCode}`;
-    throw new Error(`could not ${what}: ${detail}`);
-  }
-  return Buffer.from(result.stdout);
+/** Every path the populations hold, each once. */
+function pathsOf(classified: ReadonlyMap<Population, readonly string[]>): string[] {
+  return [...new Set([...classified.values()].flat())];
 }
 
-function splitNullPaths(raw: Buffer): string[] {
-  if (raw.length === 0) return [];
-  return raw
-    .toString("utf8")
-    .split("\0")
-    .filter((entry) => entry.length > 0);
+function splitNullPaths(raw: string): string[] {
+  return raw.split("\0").filter((entry) => entry.length > 0);
+}
+
+/** `git archive`'s tar of `paths` at `rev`, as bytes: the one git command here whose output is
+ *  no text. Each path is read as itself, not as a pattern. */
+function archiveOf(repoRoot: string, rev: string, paths: readonly string[]): Uint8Array {
+  const result = spawnGit(repoRoot, [
+    "--literal-pathspecs",
+    "archive",
+    "--format=tar",
+    rev,
+    "--",
+    ...paths,
+  ]);
+  if (result.exitCode !== 0) {
+    throw gitError(`archive ${rev}`, result.exitCode, result.stderr.toString("utf8"));
+  }
+  return result.stdout;
+}
+
+/** Whether a path stands on disk as a file: a path missing on disk, or a broken symlink, does
+ *  not. */
+function isFileOnDisk(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function hydratePopulations(
@@ -162,89 +178,56 @@ function hydratePopulations(
   return result;
 }
 
-/** Read populations from the working tree: tracked plus untracked non-ignored files on disk,
- *  excluding tracked files deleted from the working tree. */
+/** Read populations from the working tree: tracked plus untracked non-ignored files, each that
+ *  stands on disk as a file, so a tracked file deleted from the working tree is none. */
 export function readWorkingTreePopulations(
   repoRoot: string,
   needed?: ReadonlySet<Population>
 ): PopulationFiles {
   const presentRoots = packageRoots.filter((dir) => existsSync(join(repoRoot, dir)));
-  if (presentRoots.length === 0) {
-    return hydratePopulations(classifyPaths([], needed), repoRoot);
-  }
-
-  const deleted = new Set(
-    splitNullPaths(
-      runGitBytes(
-        repoRoot,
-        ["ls-files", "--deleted", "-z", "--", ...presentRoots],
-        "list deleted files"
-      )
-    )
+  const listed =
+    presentRoots.length === 0
+      ? []
+      : splitNullPaths(
+          mustGit(
+            repoRoot,
+            ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...presentRoots],
+            "list working-tree files"
+          )
+        );
+  const classified = classifyPaths(listed, needed);
+  const onDisk = new Set(pathsOf(classified).filter((path) => isFileOnDisk(join(repoRoot, path))));
+  const present = new Map(
+    [...classified].map(([pop, paths]) => [pop, paths.filter((path) => onDisk.has(path))] as const)
   );
-  const listed = splitNullPaths(
-    runGitBytes(
-      repoRoot,
-      ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...presentRoots],
-      "list working-tree files"
-    )
-  );
-
-  const existing: string[] = [];
-  for (const path of listed) {
-    if (deleted.has(path)) continue;
-    try {
-      if (statSync(join(repoRoot, path)).isFile()) {
-        existing.push(path);
-      }
-    } catch {
-      // Skip paths missing on disk or broken symlinks.
-    }
-  }
-
-  return hydratePopulations(classifyPaths(existing, needed), repoRoot);
+  return hydratePopulations(present, repoRoot);
 }
 
-/** Read populations at a git revision using `git ls-tree` and `git archive` into a scratch
- *  directory under `$TMPDIR`. Never runs `git ls-files` on the extracted archive. */
+/** Read populations at a git revision: its paths from `git ls-tree`, and the text of each path a
+ *  population holds from a `git archive` of those paths alone, extracted into a scratch directory
+ *  under `$TMPDIR`. Never runs `git ls-files` on the extracted archive. */
 export function readRevisionPopulations(
   repoRoot: string,
   rev: string,
   needed?: ReadonlySet<Population>
 ): PopulationFiles {
   const listed = splitNullPaths(
-    runGitBytes(
+    mustGit(
       repoRoot,
       ["ls-tree", "-r", "-z", "--name-only", rev, "--", ...packageRoots],
       `list files at ${rev}`
     )
   );
   const classified = classifyPaths(listed, needed);
-
-  let anyFile = false;
-  for (const paths of classified.values()) {
-    if (paths.length > 0) {
-      anyFile = true;
-      break;
-    }
-  }
-  if (!anyFile) {
+  const paths = pathsOf(classified);
+  if (paths.length === 0) {
     return hydratePopulations(classified, repoRoot);
   }
 
-  const archiveRoots = packageRoots.filter((prefix) =>
-    listed.some((path) => path.startsWith(`${prefix}/`))
-  );
   const scratch = mkdtempSync(join(tmpdir(), "census-archive-"));
   try {
-    mkdirSync(scratch, { recursive: true });
-    const archive = runGitBytes(
-      repoRoot,
-      ["archive", "--format=tar", rev, "--", ...archiveRoots],
-      `archive ${rev}`
-    );
     const extracted = Bun.spawnSync(["tar", "-xf", "-", "-C", scratch], {
-      stdin: archive,
+      stdin: archiveOf(repoRoot, rev, paths),
       stdout: "pipe",
       stderr: "pipe",
     });

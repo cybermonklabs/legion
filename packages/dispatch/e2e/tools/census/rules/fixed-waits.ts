@@ -2,11 +2,11 @@
  *  find a fixed wait in a whole tree, so this rule runs the plugin over copies of the census's
  *  files and makes each wait it reports an item keyed by its file and its text.
  *
- *  The rule is R2's (`bun run lint` runs it with `--rule fixed-waits`; `bun run census:tests`
- *  does not). The plugin is `biome/no-fixed-wait.grit`, and `biome/fixed-waits.json` is a Biome
- *  config that holds it alone: no rule of Biome's own, no formatter, no assist, and the root
- *  config's file size limit. It is not named `biome.json`, so neither the whole-tree
- *  `biome check .` nor an editor loads it.
+ *  `bun run lint` runs the rule with `--rule fixed-waits`; `bun run census:tests` does not, since
+ *  it is among `lintRules` of `census.ts`. The plugin is `biome/no-fixed-wait.grit`, and
+ *  `biome/fixed-waits.json` is a Biome config that holds it alone: no rule of Biome's own, no
+ *  formatter, no assist, and the root config's file size limit. It is not named `biome.json`, so
+ *  neither the whole-tree `biome check .` nor an editor loads it.
  *
  *  `find` hands Biome the JavaScript and TypeScript files of the e2e, web-test and web-support
  *  populations by path, as the census decided them, so no product file, stylesheet or JSON file
@@ -32,7 +32,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "typescript";
 
-import { type CensusFile, type Item, isCodeFile, oneLine, parseCode, type Rule } from "../rule";
+import {
+  type CensusFile,
+  compareCodeUnit,
+  type Item,
+  isCodeFile,
+  oneLine,
+  parseCode,
+  type Rule,
+} from "../rule";
 
 /** `packages/dispatch`, which holds `biome/`. */
 const packageDirectory = resolve(import.meta.dir, "..", "..", "..", "..");
@@ -44,8 +52,9 @@ const biomeBinary = join(packageDirectory, "..", "..", "node_modules", ".bin", "
 export const pluginConfig = join(packageDirectory, "biome", "fixed-waits.json");
 
 /** The most bytes of paths one Biome command line holds, well below Linux's limit for a whole
- *  command line and its environment. */
-const batchBytes = 64 * 1024;
+ *  command line and its environment: a quarter of the stack's limit, 2 MiB under the default
+ *  8 MiB. */
+const batchBytes = 256 * 1024;
 
 const ignoreMark = "biome-ignore";
 
@@ -268,7 +277,7 @@ export function waitsOfReport(
     waits.push({ item: { file: file.path, content, line: start.line }, at: from });
   }
   return waits
-    .sort((a, b) => (a.item.file < b.item.file ? -1 : a.item.file > b.item.file ? 1 : a.at - b.at))
+    .sort((a, b) => compareCodeUnit(a.item.file, b.item.file) || a.at - b.at)
     .map(({ item }) => item);
 }
 

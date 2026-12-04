@@ -1,23 +1,17 @@
 /** Job: bun test cannot say which tests of the whole tree break a rule of the test census, so
  *  these rows hand each rule of the census planted inputs and hold what it finds.
  *
- *  The rows are R-S, R-M, R-W, R-T, R-C and R-K of the plan's W3 (dispatch://INFRA-7719), for
- *  the rules of what a test checks, `spyon-api`, `mock-only`, `stopped-write-note`,
- *  `source-text-read`, `class-string` and `source-skip`; and R-Q, R-P, R-L, R-G, R-J and R-H, for
- *  the rules of the harness, `hand-sql`, `psql-child`, `shell-sleep`, `row-guard`, `junit-reader`
- *  and `head-comment-job`. Each is the `rule` of `e2e/tools/census/rules/<id>.ts`, and each row is
- *  one test. R-S6, R-T12, R-T13, R-Q13, R-P6, R-L6, R-G11 and R-G12 are this change's own: each
- *  holds a form that the rule's first run over the tree read wrongly. R-P7 holds the rule table's
- *  `$` form, which no row of the plan plants.
+ *  The rows R-S, R-M, R-W, R-T, R-C and R-K hold the rules of what a test checks, `spyon-api`,
+ *  `mock-only`, `stopped-write-note`, `source-text-read`, `class-string` and `source-skip`; and
+ *  R-Q, R-P, R-L, R-G, R-J and R-H the rules of the harness, `hand-sql`, `psql-child`,
+ *  `shell-sleep`, `row-guard`, `junit-reader` and `head-comment-job`. Each is the `rule` of
+ *  `e2e/tools/census/rules/<id>.ts`, and each row is one test.
  *
  *  THE FIXTURES. Each planted input is a case of `fixtures/census/<rule id>.txt`, one file for each
- *  rule, because no census rule reads a `.txt` file: an input planted in this file's code would be
- *  an item of the rule it plants, and the census's own files hold no item of any rule. A fixture's
- *  lines before its first case are a note. A case starts with a line `=== <row id> <path>`: the
- *  row it belongs to, and the path from the repository root of the code, shell or SQL file whose
- *  text the row hands the rule, since the path decides how the text is read and what a rule skips.
- *  The case's text is the lines after that one, up to the next such line or the end of the file.
- *  A row that names two inputs has a case for each, and each case gives the row's items.
+ *  rule, read by `census-cases.ts`, because no census rule reads a `.txt` file: an input planted in
+ *  this file's code would be an item of the rule it plants, and the census's own files hold no item
+ *  of any rule. A case's path decides how its text is read and what a rule skips. A row that names
+ *  two inputs has a case for each, and each case gives the row's items.
  *
  *  A row states how many items each of its cases gives, or, for a rule whose items are a test's
  *  titles or a file, the content of each item in order. A row of a rule whose content is the
@@ -26,10 +20,9 @@
  */
 
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
-import type { CensusFile, Rule } from "../tools/census/rule";
+import { censusRules } from "../tools/census/census";
+import type { Rule } from "../tools/census/rule";
 import { rule as classString } from "../tools/census/rules/class-string";
 import { rule as handSql } from "../tools/census/rules/hand-sql";
 import { rule as headCommentJob } from "../tools/census/rules/head-comment-job";
@@ -42,30 +35,7 @@ import { rule as sourceSkip } from "../tools/census/rules/source-skip";
 import { rule as sourceTextRead } from "../tools/census/rules/source-text-read";
 import { rule as spyonApi } from "../tools/census/rules/spyon-api";
 import { rule as stoppedWriteNote } from "../tools/census/rules/stopped-write-note";
-
-/** One planted input: the row it belongs to, and the file the row hands the rule. */
-type Case = CensusFile & { readonly row: string };
-
-const fixtureDirectory = join(import.meta.dir, "fixtures", "census");
-const caseHead = "=== ";
-
-/** The cases of a rule's fixture, in the order the file writes them. */
-function casesOf(rule: Rule): readonly Case[] {
-  const fixture = `${rule.id}.txt`;
-  const cases: { row: string; path: string; lines: string[] }[] = [];
-  for (const line of readFileSync(join(fixtureDirectory, fixture), "utf8").split("\n")) {
-    if (!line.startsWith(caseHead)) {
-      cases.at(-1)?.lines.push(line);
-      continue;
-    }
-    const [row, path, ...rest] = line.slice(caseHead.length).split(" ");
-    if (row === undefined || path === undefined || rest.length > 0) {
-      throw new Error(`${fixture}: a case starts "=== <row id> <path>", not "${line}"`);
-    }
-    cases.push({ row, path, lines: [] });
-  }
-  return cases.map(({ row, path, lines }) => ({ row, path, text: lines.join("\n") }));
-}
+import { casesOf } from "./census-cases";
 
 type Row = {
   readonly id: string;
@@ -241,9 +211,8 @@ const rows: readonly Row[] = [
     what: "a read under the census comment of three words is an item",
     expected: 1,
   },
-  // R-T12 and R-T13 hold the two forms the first run over the tree read wrongly: a name is read
-  // through the `const` its own scope binds, and a path is the literal it ends in, not every
-  // literal a `const` named anywhere in it holds.
+  // R-T12 and R-T13 hold that a name is read through the `const` its own scope binds, and that a
+  // path is the literal it ends in, not every literal a `const` named anywhere in it holds.
   {
     id: "R-T12",
     rule: sourceTextRead,
@@ -659,22 +628,7 @@ const rows: readonly Row[] = [
   },
 ];
 
-const fixtures = new Map(
-  [
-    classString,
-    handSql,
-    headCommentJob,
-    junitReader,
-    mockOnly,
-    psqlChild,
-    rowGuard,
-    shellSleep,
-    sourceSkip,
-    sourceTextRead,
-    spyonApi,
-    stoppedWriteNote,
-  ].map((rule) => [rule.id, casesOf(rule)])
-);
+const fixtures = new Map(censusRules.map((rule) => [rule.id, casesOf(`${rule.id}.txt`)]));
 
 for (const row of rows) {
   test(`${row.id}: ${row.what}`, async () => {

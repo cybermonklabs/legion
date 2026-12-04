@@ -5,7 +5,7 @@
  *  and whose first argument, past type assertions and parentheses, is the identifier `api`,
  *  wherever the call stands and however many lines it runs over. A spy named in a comment or a
  *  string is no call. The census keeps one count for each file, so `find` returns one item for
- *  each call and the core counts them by file.
+ *  each call and `items.ts` counts them by file.
  */
 
 import * as ts from "typescript";

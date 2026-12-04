@@ -14,10 +14,9 @@
 import * as ts from "typescript";
 
 import { minimumReasonWords, reasonWords } from "../../../reason-comments";
+import { e2eTestsPrefix, e2eToolsPrefix } from "../files";
 import { type CensusFile, isCodeFile, isShellFile, parseCode, perFile, type Rule } from "../rule";
 
-const e2eTests = "packages/dispatch/e2e/__tests__/";
-const e2eTools = "packages/dispatch/e2e/tools/";
 const reporter = /^packages\/dispatch\/e2e\/[^/]+-reporter\.ts$/;
 
 /** The lines of a comment's text with its markers taken off: `/**`, `/*`, `//`, the `*` a block
@@ -95,7 +94,7 @@ export const rule: Rule = {
   find: perFile((file) => {
     const inSet =
       reporter.test(file.path) ||
-      ((file.path.startsWith(e2eTests) || file.path.startsWith(e2eTools)) &&
+      ((file.path.startsWith(e2eTestsPrefix) || file.path.startsWith(e2eToolsPrefix)) &&
         (isCodeFile(file.path) || isShellFile(file.path)));
     if (!inSet) return [];
     const head = isShellFile(file.path) ? shellHead(file.text) : codeHead(file);

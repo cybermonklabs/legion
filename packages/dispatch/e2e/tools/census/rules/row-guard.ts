@@ -14,9 +14,11 @@
 
 import * as ts from "typescript";
 
+import { e2eTestsPrefix, webSrcPrefix } from "../files";
 import {
   forEachNode,
   isCodeFile,
+  isFunction,
   isTestCall,
   literalText,
   namesTest,
@@ -27,9 +29,6 @@ import {
   titlesOf,
   withoutWrappers,
 } from "../rule";
-
-const webSource = "packages/dispatch/web/src/";
-const e2eTests = "packages/dispatch/e2e/__tests__/";
 
 /** The names a file calls `rowLimit` by: its own, and each an import of it gives. */
 function rowLimitNames(source: ts.SourceFile): Set<string> {
@@ -69,7 +68,7 @@ function timeoutOf(test: ts.CallExpression): ts.Expression | undefined {
   }
   if (third === undefined) return undefined;
   const at = withoutWrappers(third);
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) return undefined;
+  if (isFunction(at)) return undefined;
   return !ts.isObjectLiteralExpression(at) || holdsTimeout(at) ? third : undefined;
 }
 
@@ -90,7 +89,7 @@ export const rule: Rule = {
   counts: false,
   find: perFile((file) => {
     if (!isCodeFile(file.path)) return [];
-    if (!file.path.startsWith(webSource) && !file.path.startsWith(e2eTests)) return [];
+    if (!file.path.startsWith(webSrcPrefix) && !file.path.startsWith(e2eTestsPrefix)) return [];
     const source = parseCode(file);
     const names = rowLimitNames(source);
     const timeouts = new Set<ts.Node>();

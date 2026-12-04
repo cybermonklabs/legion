@@ -1,10 +1,10 @@
 /** Job: bun test cannot verify the census CLI's baseline comparisons, revision reads, or base
  *  resolution on its own, so these rows run the census command in scratch git repositories.
  *
- *  Covers plan rows G-1 through G-21, I-1, B-1 through B-5, and, for the `fixed-waits` rule,
- *  A-1 through A-10 and F-1 through F-4 for `e2e/tools/census/`. G-22 is this change's own: a
- *  rewrite with no `--rule` takes `fixed-waits` too, and the check with no `--rule` does not.
- *  All planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
+ *  The rows G-1 through G-22, I-1 and B-1 through B-5 hold the command of `e2e/tools/census/`,
+ *  and A-1 through A-10 and F-1 through F-4 its `fixed-waits` rule. G-22 holds that a rewrite
+ *  with no `--rule` takes `fixed-waits` too, and that the check with no `--rule` does not. All
+ *  planted rule inputs live in `fixtures/census/command.txt` (and F-1's in
  *  `fixtures/census/waits.txt`), so this test file holds no item of any census rule.
  *
  *  F-1 to F-4 read four reports of the pinned Biome kept under `fixtures/census/`, each written
@@ -20,8 +20,9 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { readRevisionPopulations, readWorkingTreePopulations } from "../tools/census/files";
-import type { CensusFile, Item } from "../tools/census/rule";
+import { type CensusFile, compareCodeUnit, type Item } from "../tools/census/rule";
 import { rule as fixedWaits, waitsOfReport } from "../tools/census/rules/fixed-waits";
+import { writeFiles } from "./census-cases";
 
 const censusScript = resolve(import.meta.dir, "..", "tools", "census", "census.ts");
 const fixturePath = join(import.meta.dir, "fixtures", "census", "command.txt");
@@ -109,14 +110,6 @@ function git(cwd: string, env: Record<string, string>, args: readonly string[]):
   return result.stdout.toString("utf8").trim();
 }
 
-function writeFiles(root: string, files: Record<string, string>): void {
-  for (const [rel, content] of Object.entries(files)) {
-    const full = join(root, rel);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content, "utf8");
-  }
-}
-
 const minimalPopulations: Record<string, string> = {
   "packages/dispatch/web/src/clean.test.ts": fixture("clean-web-test"),
   "packages/dispatch/web/src/__tests__/support.ts": fixture("clean-web-support"),
@@ -154,15 +147,31 @@ function createBareOrigin(source: RepoHandle): string {
   return origin;
 }
 
+/** A clone of `origin` one commit deep, as CI checks one out: of `branch`, or of the default
+ *  branch where none is named, in a scratch directory of its own with a home of its own. */
+function shallowClone(
+  name: string,
+  origin: string,
+  branch?: string
+): RepoHandle & { readonly scratch: string } {
+  const scratch = makeDir(name);
+  const home = join(scratch, "home");
+  const root = join(scratch, "work");
+  mkdirSync(home, { recursive: true });
+  const env = makeEnv(home);
+  const at = branch === undefined ? [] : ["--branch", branch];
+  git(scratch, env, ["clone", "--depth=1", ...at, `file://${origin}`, root]);
+  return { root, home, env, scratch };
+}
+
 function runCensus(
   repo: RepoHandle,
   args: readonly string[],
-  extraEnv?: Record<string, string | undefined>,
-  cwd?: string
+  extraEnv?: Record<string, string | undefined>
 ): RunResult {
   const env = makeEnv(repo.home, extraEnv);
   const result = Bun.spawnSync([process.execPath, censusScript, ...args], {
-    cwd: cwd ?? join(repo.root, "packages", "dispatch"),
+    cwd: join(repo.root, "packages", "dispatch"),
     env,
     stdin: "ignore",
     stdout: "pipe",
@@ -189,8 +198,14 @@ function headsPath(root: string): string {
 function writeBaseline(root: string, ruleId: string, lines: readonly string[]): void {
   const path = baselinePath(root, ruleId);
   mkdirSync(dirname(path), { recursive: true });
-  const sorted = [...lines].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = [...lines].sort(compareCodeUnit);
   writeFileSync(path, sorted.length === 0 ? "" : `${sorted.join("\n")}\n`, "utf8");
+}
+
+/** Writes the tree's `heads.txt`, its lines as they are given. */
+function writeHeads(root: string, lines: readonly string[]): void {
+  mkdirSync(dirname(headsPath(root)), { recursive: true });
+  writeFileSync(headsPath(root), lines.length === 0 ? "" : `${lines.join("\n")}\n`, "utf8");
 }
 
 function readBaselineLines(root: string, ruleId: string): string[] {
@@ -216,34 +231,77 @@ const betaFile = "packages/dispatch/web/src/beta.test.ts";
 const inboxFile = "packages/dispatch/web/src/features/inbox/Inbox.test.tsx";
 const goingAnswerFile = "packages/proof-editor/tests/going-answer-no-link.test.ts";
 
-/** Extract the single `stopped-write-note` item content from a fixture by running `--seed` or reading its line. */
-function alphaItemLine(file = alphaFile): string {
-  const callLine = fixture("stopped-write-alpha")
+/** The `stopped-write-note` baseline line of the one call the fixture `stopped-write-<name>`
+ *  holds, as it stands in `file` (by default the file that name is planted in): the call's text,
+ *  read from the fixture's line that names `name`. */
+function itemLine(name: "alpha" | "beta", file = name === "alpha" ? alphaFile : betaFile): string {
+  const callLine = fixture(`stopped-write-${name}`)
     .split("\n")
-    .find((line) => line.includes("alpha"))
+    .find((line) => line.includes(name))
     ?.trim()
     .replace(/^return\s+/, "")
     .replace(/;$/, "");
-  if (callLine === undefined) throw new Error("alpha fixture missing call line");
+  if (callLine === undefined) throw new Error(`${name} fixture missing call line`);
   return `${file}\t${callLine}`;
 }
 
-function betaItemLine(file = betaFile): string {
-  const callLine = fixture("stopped-write-beta")
-    .split("\n")
-    .find((line) => line.includes("beta"))
-    ?.trim()
-    .replace(/^return\s+/, "")
-    .replace(/;$/, "");
-  if (callLine === undefined) throw new Error("beta fixture missing call line");
-  return `${file}\t${callLine}`;
+/** A tree whose main holds alpha's note and 147 spies in the inbox test, with an origin, and
+ *  three pull requests off main: #3924 adds beta's note, #6606 raises the spies to 151 and puts
+ *  alpha's note in beta's file, and #2813 lowers the spies to 136 (below 147, so no numbered
+ *  `spyon-api` line for #2813). Main is checked out again. `seedArgs` are the census's arguments
+ *  that seed the baselines of `stopped-write-note` and `spyon-api` from the three. */
+function threePullRequests(): {
+  readonly repo: RepoHandle;
+  readonly mainSha: string;
+  readonly sha3924: string;
+  readonly sha6606: string;
+  readonly sha2813: string;
+  readonly seedArgs: readonly string[];
+} {
+  const repo = createRepo({
+    [alphaFile]: fixture("stopped-write-alpha"),
+    [inboxFile]: spyonFile(147),
+  });
+  const mainSha = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
+  createBareOrigin(repo);
+  git(repo.root, repo.env, ["fetch", "origin"]);
+
+  git(repo.root, repo.env, ["checkout", "-b", "pr-3924", mainSha]);
+  writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
+  const sha3924 = commitAll(repo, "pr 3924");
+
+  git(repo.root, repo.env, ["checkout", "-b", "pr-6606", mainSha]);
+  writeFiles(repo.root, {
+    [inboxFile]: spyonFile(151),
+    [betaFile]: fixture("stopped-write-alpha"),
+  });
+  const sha6606 = commitAll(repo, "pr 6606");
+
+  git(repo.root, repo.env, ["checkout", "-b", "pr-2813", mainSha]);
+  writeFiles(repo.root, { [inboxFile]: spyonFile(136) });
+  const sha2813 = commitAll(repo, "pr 2813");
+
+  git(repo.root, repo.env, ["checkout", "main"]);
+  const seedArgs = [
+    "--rule",
+    "stopped-write-note",
+    "--rule",
+    "spyon-api",
+    "--seed",
+    `3924=${sha3924}`,
+    "--seed",
+    `6606=${sha6606}`,
+    "--seed",
+    `2813=${sha2813}`,
+  ];
+  return { repo, mainSha, sha3924, sha6606, sha2813, seedArgs };
 }
 
 test("G-1: items equal to the baseline, which equals the base's", () => {
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const base = commitAll(repo, "add baseline");
 
   const result = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
@@ -254,7 +312,7 @@ test("G-1: items equal to the baseline, which equals the base's", () => {
   expect(result.output).toContain("proof-editor-tests:");
   expect(result.output).toContain("stopped-write-note");
   expect(result.output).toContain(alphaFile);
-  expect(result.output).toContain(alphaItemLine().split("\t")[1]);
+  expect(result.output).toContain(itemLine("alpha").split("\t")[1]);
 });
 
 test("G-2: a new item fails naming rule, file, and content", () => {
@@ -269,7 +327,7 @@ test("G-2: a new item fails naming rule, file, and content", () => {
   expect(result.output).toContain("new item");
   expect(result.output).toContain("stopped-write-note");
   expect(result.output).toContain(alphaFile);
-  expect(result.output).toContain(alphaItemLine().split("\t")[1]);
+  expect(result.output).toContain(itemLine("alpha").split("\t")[1]);
 });
 
 test("G-3: a stale baseline line and a count below baseline warn and exit 0", () => {
@@ -277,7 +335,7 @@ test("G-3: a stale baseline line and a count below baseline warn and exit 0", ()
     [alphaFile]: fixture("stopped-write-alpha"),
     [inboxFile]: spyonFile(3),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t3`]);
   const base = commitAll(repo, "with items and baselines");
 
@@ -319,11 +377,11 @@ test("G-5: swapping an old item for a new one in the baseline fails as added ent
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const base = commitAll(repo, "alpha baseline");
 
   writeFiles(repo.root, { [alphaFile]: fixture("stopped-write-beta") });
-  writeBaseline(repo.root, "stopped-write-note", [betaItemLine(alphaFile)]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("beta", alphaFile)]);
 
   const result = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
   expect(result.exitCode).toBe(1);
@@ -344,22 +402,22 @@ test("G-6: raising a file's spyon-api allowance by 1 fails as raised count (unnu
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t8`, `${inboxFile}\t7\t#6606`]);
   const unnumbered = runCensus(repo, ["--rule", "spyon-api", "--base", base]);
   expect(unnumbered.exitCode).toBe(1);
-  expect(unnumbered.output).toContain("raised count");
-  expect(unnumbered.output).toContain(inboxFile);
+  expect(unnumbered.output).toContain(`spyon-api: raised count: ${inboxFile}\t8 (base 5)`);
+  expect(unnumbered.output).not.toContain("added entry");
 
   // Raise numbered line above base
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t5`, `${inboxFile}\t8\t#6606`]);
   const numbered = runCensus(repo, ["--rule", "spyon-api", "--base", base]);
   expect(numbered.exitCode).toBe(1);
-  expect(numbered.output).toContain("raised count");
-  expect(numbered.output).toContain(inboxFile);
+  expect(numbered.output).toContain(`spyon-api: raised count: ${inboxFile}\t8\t#6606 (base 7)`);
+  expect(numbered.output).not.toContain("added entry");
 });
 
 test("G-7: removing an item and its baseline line exits 0", () => {
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const base = commitAll(repo, "base with alpha");
 
   writeFiles(repo.root, { [alphaFile]: fixture("clean-web-test") });
@@ -373,7 +431,7 @@ test("G-8: inserting an unrelated line above an item exits 0", () => {
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const base = commitAll(repo, "base");
 
   writeFiles(repo.root, { [alphaFile]: fixture("stopped-write-alpha-shifted") });
@@ -386,7 +444,7 @@ test("G-9: same content twice in one file listed twice passes; found three times
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha-twice"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(), alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("alpha")]);
   const base = commitAll(repo, "twice");
 
   const passResult = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
@@ -402,11 +460,11 @@ test("G-10: renaming a file with its baseline line changed fails as added entry"
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(alphaFile)]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha", alphaFile)]);
   const base = commitAll(repo, "before rename");
 
   git(repo.root, repo.env, ["mv", alphaFile, betaFile]);
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(betaFile)]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha", betaFile)]);
   commitAll(repo, "rename file");
 
   const result = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
@@ -420,14 +478,14 @@ test("G-11: moving an item to another file with its baseline line changed fails 
     [alphaFile]: fixture("stopped-write-alpha"),
     [betaFile]: fixture("clean-web-test"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(alphaFile)]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha", alphaFile)]);
   const base = commitAll(repo, "before move");
 
   writeFiles(repo.root, {
     [alphaFile]: fixture("clean-web-test"),
     [betaFile]: fixture("stopped-write-alpha"),
   });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(betaFile)]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha", betaFile)]);
 
   const result = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
   expect(result.exitCode).toBe(1);
@@ -479,46 +537,28 @@ test("G-12: base with no baseline file validates against base tree and pinned he
   git(source.root, source.env, ["push", "origin", `${pr3924Sha}:refs/pull/3924/head`]);
 
   // Create a shallow depth=1 clone of main (as in CI)
-  const cloneScratch = makeDir("g12-clone");
-  const cloneHome = join(cloneScratch, "home");
-  const cloneRoot = join(cloneScratch, "work");
-  mkdirSync(cloneHome, { recursive: true });
-  const cloneEnv = makeEnv(cloneHome);
-  git(cloneScratch, cloneEnv, ["clone", "--depth=1", `file://${origin}`, cloneRoot]);
-  const repo: RepoHandle = { root: cloneRoot, home: cloneHome, env: cloneEnv };
-
-  const writeHeads = (lines: readonly string[]) => {
-    mkdirSync(dirname(headsPath(repo.root)), { recursive: true });
-    writeFileSync(headsPath(repo.root), lines.length === 0 ? "" : `${lines.join("\n")}\n`, "utf8");
-  };
+  const repo = shallowClone("g12-clone", origin);
 
   // 1. A head line found at the base -> exit 0
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
-  writeHeads([`#3924\t${pr3924Sha}\t${baseSha}`]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
+  writeHeads(repo.root, [`#3924\t${pr3924Sha}\t${baseSha}`]);
   const case1 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case1.exitCode).toBe(0);
 
   // 2. A head line not at the base -> exit 1
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(), betaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   const case2 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case2.exitCode).toBe(1);
 
   // 3. A line with #3924 whose item is added at the pinned commit -> exit 0 printing "accepted by #3924"
   // Also count fetches via GIT_TRACE2_EVENT in a fresh shallow clone to prove one fetch per missing revision.
-  const freshScratch = makeDir("g12-trace");
-  const freshHome = join(freshScratch, "home");
-  const freshRoot = join(freshScratch, "work");
-  const traceFile = join(freshScratch, "trace2.jsonl");
-  mkdirSync(freshHome, { recursive: true });
-  const freshEnv = makeEnv(freshHome);
-  git(freshScratch, freshEnv, ["clone", "--depth=1", `file://${origin}`, freshRoot]);
-  const freshRepo: RepoHandle = { root: freshRoot, home: freshHome, env: freshEnv };
+  const freshRepo = shallowClone("g12-trace", origin);
+  const traceFile = join(freshRepo.scratch, "trace2.jsonl");
   writeBaseline(freshRepo.root, "stopped-write-note", [
-    alphaItemLine(),
-    `${betaItemLine()}\t#3924`,
+    itemLine("alpha"),
+    `${itemLine("beta")}\t#3924`,
   ]);
-  mkdirSync(dirname(headsPath(freshRepo.root)), { recursive: true });
-  writeFileSync(headsPath(freshRepo.root), `#3924\t${pr3924Sha}\t${baseSha}\n`, "utf8");
+  writeHeads(freshRepo.root, [`#3924\t${pr3924Sha}\t${baseSha}`]);
   const case3 = runCensus(freshRepo, ["--rule", "stopped-write-note", "--base", baseSha], {
     GIT_TRACE2_EVENT: traceFile,
   });
@@ -529,8 +569,8 @@ test("G-12: base with no baseline file validates against base tree and pinned he
 
   // 4. A line with #3924 whose item is not at the pinned commit (false number) -> exit 1
   writeBaseline(repo.root, "stopped-write-note", [
-    alphaItemLine(),
-    `${alphaItemLine(betaFile)}\t#3924`,
+    itemLine("alpha"),
+    `${itemLine("alpha", betaFile)}\t#3924`,
   ]);
   const case4 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case4.exitCode).toBe(1);
@@ -541,24 +581,24 @@ test("G-12: base with no baseline file validates against base tree and pinned he
   expect(case5.exitCode).toBe(1);
 
   // 6. A line with #9999, which heads.txt does not pin -> exit 1
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(), `${betaItemLine()}\t#9999`]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), `${itemLine("beta")}\t#9999`]);
   const case6 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case6.exitCode).toBe(1);
   expect(case6.output).toContain("#9999");
 
   // 7. A pinned commit that cannot be fetched -> exit 1
   const nonexistentSha = "1111111111111111111111111111111111111111";
-  writeHeads([`#3924\t${nonexistentSha}\t${baseSha}`]);
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(), `${betaItemLine()}\t#3924`]);
+  writeHeads(repo.root, [`#3924\t${nonexistentSha}\t${baseSha}`]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), `${itemLine("beta")}\t#3924`]);
   const case7 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case7.exitCode).toBe(1);
 
   // 8. Two #3924 lines for an item that #3924 adds once -> exit 1 naming the second line
-  writeHeads([`#3924\t${pr3924Sha}\t${baseSha}`]);
+  writeHeads(repo.root, [`#3924\t${pr3924Sha}\t${baseSha}`]);
   writeBaseline(repo.root, "stopped-write-note", [
-    alphaItemLine(),
-    `${betaItemLine()}\t#3924`,
-    `${betaItemLine()}\t#3924`,
+    itemLine("alpha"),
+    `${itemLine("beta")}\t#3924`,
+    `${itemLine("beta")}\t#3924`,
   ]);
   const case8 = runCensus(repo, ["--rule", "stopped-write-note", "--base", baseSha]);
   expect(case8.exitCode).toBe(1);
@@ -598,8 +638,8 @@ test("G-15: --update drops stale unnumbered lines, lowers unnumbered counts, kee
     [inboxFile]: spyonFile(2),
   });
   writeBaseline(repo.root, "stopped-write-note", [
-    alphaItemLine(alphaFile),
-    `${alphaItemLine(betaFile)}\t#3924`,
+    itemLine("alpha", alphaFile),
+    `${itemLine("alpha", betaFile)}\t#3924`,
   ]);
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t5`, `${inboxFile}\t9\t#6606`]);
   commitAll(repo, "initial baselines");
@@ -615,7 +655,7 @@ test("G-15: --update drops stale unnumbered lines, lowers unnumbered counts, kee
 
   // Unnumbered alpha dropped; numbered #3924 kept; new beta NOT added.
   expect(readBaselineLines(repo.root, "stopped-write-note")).toEqual([
-    `${alphaItemLine(betaFile)}\t#3924`,
+    `${itemLine("alpha", betaFile)}\t#3924`,
   ]);
   // Unnumbered 5 lowered to 2; numbered #6606 kept.
   expect(readBaselineLines(repo.root, "spyon-api")).toEqual([
@@ -625,58 +665,19 @@ test("G-15: --update drops stale unnumbered lines, lowers unnumbered counts, kee
 });
 
 test("G-16: --seed over a tree and three revisions with Inbox.test.tsx counts (147; 147, 151, 136)", () => {
-  const repo = createRepo({
-    [alphaFile]: fixture("stopped-write-alpha"),
-    [inboxFile]: spyonFile(147),
-  });
-  const mainSha = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
-  const origin = createBareOrigin(repo);
-  git(repo.root, repo.env, ["fetch", "origin"]);
+  const { repo, mainSha, sha3924, sha6606, sha2813, seedArgs } = threePullRequests();
 
-  // PR #3924: keeps 147 in Inbox, adds beta item
-  git(repo.root, repo.env, ["checkout", "-b", "pr-3924", mainSha]);
-  writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
-  const sha3924 = commitAll(repo, "pr 3924");
-
-  // PR #6606: raises Inbox to 151, adds alpha in betaFile
-  git(repo.root, repo.env, ["checkout", "-b", "pr-6606", mainSha]);
-  writeFiles(repo.root, {
-    [inboxFile]: spyonFile(151),
-    [betaFile]: fixture("stopped-write-alpha"),
-  });
-  const sha6606 = commitAll(repo, "pr 6606");
-
-  // PR #2813: lowers Inbox to 136 (below 147, so no numbered spyon-api line for #2813)
-  git(repo.root, repo.env, ["checkout", "-b", "pr-2813", mainSha]);
-  writeFiles(repo.root, { [inboxFile]: spyonFile(136) });
-  const sha2813 = commitAll(repo, "pr 2813");
-
-  // Return to main
-  git(repo.root, repo.env, ["checkout", "main"]);
-  expect(origin).toBeTruthy();
-
-  const result = runCensus(repo, [
-    "--rule",
-    "stopped-write-note",
-    "--rule",
-    "spyon-api",
-    "--seed",
-    `3924=${sha3924}`,
-    "--seed",
-    `6606=${sha6606}`,
-    "--seed",
-    `2813=${sha2813}`,
-  ]);
+  const result = runCensus(repo, seedArgs);
   expect(result.exitCode).toBe(0);
 
   // stopped-write-note: alpha (main, unnumbered), beta (#3924), alpha-in-beta (#6606).
   // alpha was at both PRs and merge base, so it gets NO number!
   expect(readBaselineLines(repo.root, "stopped-write-note")).toEqual(
     [
-      alphaItemLine(alphaFile),
-      `${betaItemLine(betaFile)}\t#3924`,
-      `${alphaItemLine(betaFile)}\t#6606`,
-    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      itemLine("alpha", alphaFile),
+      `${itemLine("beta", betaFile)}\t#3924`,
+      `${itemLine("alpha", betaFile)}\t#6606`,
+    ].sort(compareCodeUnit)
   );
 
   // spyon-api: 147 unnumbered, 151 #6606 only (147 and 136 are not > 147).
@@ -695,42 +696,8 @@ test("G-16: --seed over a tree and three revisions with Inbox.test.tsx counts (1
 });
 
 test("G-17: --drop 6606 over G-16 baselines drops #6606 only and passes against base", () => {
-  const repo = createRepo({
-    [alphaFile]: fixture("stopped-write-alpha"),
-    [inboxFile]: spyonFile(147),
-  });
-  const mainSha = git(repo.root, repo.env, ["rev-parse", "HEAD"]);
-  createBareOrigin(repo);
-  git(repo.root, repo.env, ["fetch", "origin"]);
-
-  git(repo.root, repo.env, ["checkout", "-b", "pr-3924", mainSha]);
-  writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
-  const sha3924 = commitAll(repo, "pr 3924");
-
-  git(repo.root, repo.env, ["checkout", "-b", "pr-6606", mainSha]);
-  writeFiles(repo.root, {
-    [inboxFile]: spyonFile(151),
-    [betaFile]: fixture("stopped-write-alpha"),
-  });
-  const sha6606 = commitAll(repo, "pr 6606");
-
-  git(repo.root, repo.env, ["checkout", "-b", "pr-2813", mainSha]);
-  writeFiles(repo.root, { [inboxFile]: spyonFile(136) });
-  const sha2813 = commitAll(repo, "pr 2813");
-
-  git(repo.root, repo.env, ["checkout", "main"]);
-  const seed = runCensus(repo, [
-    "--rule",
-    "stopped-write-note",
-    "--rule",
-    "spyon-api",
-    "--seed",
-    `3924=${sha3924}`,
-    "--seed",
-    `6606=${sha6606}`,
-    "--seed",
-    `2813=${sha2813}`,
-  ]);
+  const { repo, mainSha, sha3924, sha2813, seedArgs } = threePullRequests();
+  const seed = runCensus(repo, seedArgs);
   expect(seed.exitCode).toBe(0);
   const seededBase = commitAll(repo, "seeded baselines");
 
@@ -746,9 +713,7 @@ test("G-17: --drop 6606 over G-16 baselines drops #6606 only and passes against 
 
   expect(readBaselineLines(repo.root, "spyon-api")).toEqual([`${inboxFile}\t147`]);
   expect(readBaselineLines(repo.root, "stopped-write-note")).toEqual(
-    [alphaItemLine(alphaFile), `${betaItemLine(betaFile)}\t#3924`].sort((a, b) =>
-      a < b ? -1 : a > b ? 1 : 0
-    )
+    [itemLine("alpha", alphaFile), `${itemLine("beta", betaFile)}\t#3924`].sort(compareCodeUnit)
   );
   const headsLines = readFileSync(headsPath(repo.root), "utf8").trim().split("\n");
   expect(headsLines).toEqual([`#2813\t${sha2813}\t${mainSha}`, `#3924\t${sha3924}\t${mainSha}`]);
@@ -764,7 +729,7 @@ test("G-17: --drop 6606 over G-16 baselines drops #6606 only and passes against 
   expect(check.exitCode).toBe(0);
 });
 
-test("G-18: moving numbered allowance to unnumbered line or stripping #3924 fails as added entry", () => {
+test("G-18: moving a numbered allowance to the unnumbered line fails as a raised count, and stripping #3924 as an added entry", () => {
   const repo = createRepo({
     [alphaFile]: fixture("stopped-write-alpha"),
     [betaFile]: fixture("stopped-write-beta"),
@@ -772,8 +737,8 @@ test("G-18: moving numbered allowance to unnumbered line or stripping #3924 fail
   });
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t147`, `${inboxFile}\t151\t#6606`]);
   writeBaseline(repo.root, "stopped-write-note", [
-    alphaItemLine(alphaFile),
-    `${betaItemLine(betaFile)}\t#3924`,
+    itemLine("alpha", alphaFile),
+    `${itemLine("beta", betaFile)}\t#3924`,
   ]);
   const base = commitAll(repo, "seeded base");
 
@@ -781,21 +746,25 @@ test("G-18: moving numbered allowance to unnumbered line or stripping #3924 fail
   writeBaseline(repo.root, "spyon-api", [`${inboxFile}\t151`]);
   const spyonRes = runCensus(repo, ["--rule", "spyon-api", "--base", base]);
   expect(spyonRes.exitCode).toBe(1);
-  expect(spyonRes.output).toContain("added entry");
+  expect(spyonRes.output).toContain(`spyon-api: raised count: ${inboxFile}\t151 (base 147)`);
+  expect(spyonRes.output).not.toContain("added entry");
 
   // 2. Strip #3924 from an item line
   writeBaseline(repo.root, "stopped-write-note", [
-    alphaItemLine(alphaFile),
-    betaItemLine(betaFile),
+    itemLine("alpha", alphaFile),
+    itemLine("beta", betaFile),
   ]);
   const itemRes = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
   expect(itemRes.exitCode).toBe(1);
-  expect(itemRes.output).toContain("added entry");
+  expect(itemRes.output).toContain(
+    `stopped-write-note: added entry: ${itemLine("beta", betaFile)}`
+  );
+  expect(itemRes.output).not.toContain("raised count");
 });
 
 test("G-19: a numbered line that no item matches warns naming the line and #2813 and exits 0", () => {
   const repo = createRepo();
-  writeBaseline(repo.root, "stopped-write-note", [`${betaItemLine(betaFile)}\t#2813`]);
+  writeBaseline(repo.root, "stopped-write-note", [`${itemLine("beta", betaFile)}\t#2813`]);
   const base = commitAll(repo, "with #2813 line");
 
   const result = runCensus(repo, ["--rule", "stopped-write-note", "--base", base]);
@@ -900,21 +869,21 @@ test("I-1: web-tests population matches the files bun test collects under --repo
   const censusI1 = (populations.get("web-tests") ?? [])
     .map((f) => f.path)
     .filter((p) => p.startsWith("packages/dispatch/web/src/i1/"))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    .sort(compareCodeUnit);
 
-  const junitSorted = [...junitFiles].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const junitSorted = [...junitFiles].sort(compareCodeUnit);
   expect(junitSorted.length).toBe(38);
   expect(censusI1).toEqual(junitSorted);
 });
 
 test("B-1: CENSUS_BASE selects the comparison base commit", () => {
   const repo = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha")]);
   const firstBase = commitAll(repo, "first base");
 
   // Second commit adds beta item and its baseline line
   writeFiles(repo.root, { [betaFile]: fixture("stopped-write-beta") });
-  writeBaseline(repo.root, "stopped-write-note", [alphaItemLine(), betaItemLine()]);
+  writeBaseline(repo.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   commitAll(repo, "second commit");
 
   // With CENSUS_BASE=firstBase, beta's baseline entry is an added entry
@@ -926,13 +895,13 @@ test("B-1: CENSUS_BASE selects the comparison base commit", () => {
 
 test("B-2: GITHUB_EVENT_NAME=merge_group in a depth=1 clone resolves the main commit below it", () => {
   const source = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const mainTip = commitAll(source, "main tip");
 
   // Queue commit built on mainTip that adds beta + baseline line
   git(source.root, source.env, ["checkout", "-b", "queue-head", mainTip]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine(), betaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   commitAll(source, "queue commit");
 
   git(source.root, source.env, ["checkout", "main"]);
@@ -940,20 +909,7 @@ test("B-2: GITHUB_EVENT_NAME=merge_group in a depth=1 clone resolves the main co
   git(source.root, source.env, ["push", "origin", "queue-head:refs/heads/queue-head"]);
 
   // Depth=1 clone of queue-head
-  const cloneScratch = makeDir("b2-clone");
-  const cloneHome = join(cloneScratch, "home");
-  const cloneRoot = join(cloneScratch, "work");
-  mkdirSync(cloneHome, { recursive: true });
-  const cloneEnv = makeEnv(cloneHome);
-  git(cloneScratch, cloneEnv, [
-    "clone",
-    "--depth=1",
-    "--branch",
-    "queue-head",
-    `file://${origin}`,
-    cloneRoot,
-  ]);
-  const repo: RepoHandle = { root: cloneRoot, home: cloneHome, env: cloneEnv };
+  const repo = shallowClone("b2-clone", origin, "queue-head");
 
   const result = runCensus(repo, ["--rule", "stopped-write-note"], {
     GITHUB_EVENT_NAME: "merge_group",
@@ -965,7 +921,7 @@ test("B-2: GITHUB_EVENT_NAME=merge_group in a depth=1 clone resolves the main co
 
 test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's merge base with main (plain and stacked)", () => {
   const source = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const forkBase = commitAll(source, "fork base on main");
 
   // Parent branch forks from forkBase
@@ -976,14 +932,17 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
   // Child stacked PR forks from parentBase and adds beta + baseline line
   git(source.root, source.env, ["checkout", "-b", "child-pr", parentBase]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine(), betaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   const childHead = commitAll(source, "child PR adds beta");
 
   // Meanwhile main advances with a new item (still on main, already baselined on main)
   git(source.root, source.env, ["checkout", "main"]);
   const mainExtraFile = "packages/dispatch/web/src/main-extra.test.ts";
   writeFiles(source.root, { [mainExtraFile]: fixture("stopped-write-beta") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine(), betaItemLine(mainExtraFile)]);
+  writeBaseline(source.root, "stopped-write-note", [
+    itemLine("alpha"),
+    itemLine("beta", mainExtraFile),
+  ]);
   const newerMain = commitAll(source, "newer main");
 
   // Parent branch merges newerMain AFTER child forked
@@ -1004,9 +963,9 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
     childHead,
   ]);
   writeBaseline(source.root, "stopped-write-note", [
-    alphaItemLine(),
-    betaItemLine(),
-    betaItemLine(mainExtraFile),
+    itemLine("alpha"),
+    itemLine("beta"),
+    itemLine("beta", mainExtraFile),
   ]);
   commitAll(source, "merge ref baseline");
 
@@ -1014,9 +973,9 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
   git(source.root, source.env, ["checkout", "-b", "plain-pr", newerMain]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
   writeBaseline(source.root, "stopped-write-note", [
-    alphaItemLine(),
-    betaItemLine(mainExtraFile),
-    betaItemLine(),
+    itemLine("alpha"),
+    itemLine("beta", mainExtraFile),
+    itemLine("beta"),
   ]);
   const plainPrHead = commitAll(source, "plain pr adds beta");
 
@@ -1032,22 +991,10 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
 
   // Case A: plain PR on main in a depth=1 clone
   {
-    const scratch = makeDir("b3-plain");
-    const home = join(scratch, "home");
-    const root = join(scratch, "work");
-    const eventPath = join(scratch, "event.json");
-    mkdirSync(home, { recursive: true });
-    const env = makeEnv(home);
-    git(scratch, env, [
-      "clone",
-      "--depth=1",
-      "--branch",
-      "plain-merge-ref",
-      `file://${origin}`,
-      root,
-    ]);
+    const clone = shallowClone("b3-plain", origin, "plain-merge-ref");
+    const eventPath = join(clone.scratch, "event.json");
     writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: plainPrHead } } }));
-    const result = runCensus({ root, home, env }, ["--rule", "stopped-write-note"], {
+    const result = runCensus(clone, ["--rule", "stopped-write-note"], {
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_EVENT_PATH: eventPath,
     });
@@ -1061,15 +1008,10 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
   // Base must be forkBase (where child forked from main), NOT parentTip or newerMain.
   // So mainExtraFile (added in newerMain, absent at forkBase) is ALSO reported as an added entry!
   {
-    const scratch = makeDir("b3-stacked");
-    const home = join(scratch, "home");
-    const root = join(scratch, "work");
-    const eventPath = join(scratch, "event.json");
-    mkdirSync(home, { recursive: true });
-    const env = makeEnv(home);
-    git(scratch, env, ["clone", "--depth=1", "--branch", "pr-merge-ref", `file://${origin}`, root]);
+    const clone = shallowClone("b3-stacked", origin, "pr-merge-ref");
+    const eventPath = join(clone.scratch, "event.json");
     writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: childHead } } }));
-    const result = runCensus({ root, home, env }, ["--rule", "stopped-write-note"], {
+    const result = runCensus(clone, ["--rule", "stopped-write-note"], {
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_EVENT_PATH: eventPath,
     });
@@ -1082,13 +1024,13 @@ test("B-3: GITHUB_EVENT_NAME=pull_request in a depth=1 clone resolves head's mer
 
 test("B-4: GITHUB_EVENT_NAME=workflow_dispatch resolves fork on a branch, and HEAD on main", () => {
   const source = createRepo({ [alphaFile]: fixture("stopped-write-alpha") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha")]);
   const mainTip = commitAll(source, "main tip");
 
   // Branch forked from main adds beta + baseline line
   git(source.root, source.env, ["checkout", "-b", "feature", mainTip]);
   writeFiles(source.root, { [betaFile]: fixture("stopped-write-beta") });
-  writeBaseline(source.root, "stopped-write-note", [alphaItemLine(), betaItemLine()]);
+  writeBaseline(source.root, "stopped-write-note", [itemLine("alpha"), itemLine("beta")]);
   commitAll(source, "feature commit");
 
   git(source.root, source.env, ["checkout", "main"]);

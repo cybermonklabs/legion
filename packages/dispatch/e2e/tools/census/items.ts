@@ -2,18 +2,18 @@
  *  this module implements baseline formats, comparisons, updates, drops, and seeding.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { Item, Rule } from "./rule";
+import { compareCodeUnit, type Item, type Rule } from "./rule";
 
-export type ItemEntry = {
+type ItemEntry = {
   readonly file: string;
   readonly content: string;
   readonly pr?: string;
 };
 
-export type CountEntry = {
+type CountEntry = {
   readonly file: string;
   readonly count: number;
   readonly pr?: string;
@@ -25,20 +25,18 @@ export type HeadPin = {
   readonly mergeBase: string;
 };
 
-export type ComparisonResult = {
+type ComparisonResult = {
   readonly accepted: readonly string[];
   readonly warnings: readonly string[];
   readonly errors: readonly string[];
 };
 
 const prPattern = /^#\d+$/;
-const countPattern = /^\d+$/;
+const digits = /^\d+$/;
 
+/** The directory of the baselines, from the repository root; the census reads the base's
+ *  baselines by it. */
 export const baselinesRelDir = "packages/dispatch/e2e/tools/census/baselines";
-
-export function compareCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 export function baselineRelPath(ruleId: string): string {
   return `${baselinesRelDir}/${ruleId}.txt`;
@@ -50,19 +48,19 @@ export function headsRelPath(): string {
 
 export function normalizePrNumber(input: string): string {
   const trimmed = input.trim().replace(/^#/, "");
-  if (!/^\d+$/.test(trimmed)) {
+  if (!digits.test(trimmed)) {
     throw new Error(`invalid pull request number "${input}": expected digits (for example 6606)`);
   }
   return `#${trimmed}`;
 }
 
-export function formatItemEntry(entry: ItemEntry): string {
+function formatItemEntry(entry: ItemEntry): string {
   return entry.pr === undefined
     ? `${entry.file}\t${entry.content}`
     : `${entry.file}\t${entry.content}\t${entry.pr}`;
 }
 
-export function formatCountEntry(entry: CountEntry): string {
+function formatCountEntry(entry: CountEntry): string {
   return entry.pr === undefined
     ? `${entry.file}\t${entry.count}`
     : `${entry.file}\t${entry.count}\t${entry.pr}`;
@@ -72,7 +70,7 @@ export function formatHeadPin(pin: HeadPin): string {
   return `${pin.pr}\t${pin.head}\t${pin.mergeBase}`;
 }
 
-export function serializeLines(lines: readonly string[]): string {
+function serializeLines(lines: readonly string[]): string {
   if (lines.length === 0) return "";
   return `${[...lines].sort(compareCodeUnit).join("\n")}\n`;
 }
@@ -84,74 +82,72 @@ function splitNonEmptyLines(text: string): string[] {
   return trimmed.split("\n");
 }
 
-export function parseItemBaseline(text: string, source: string): ItemEntry[] {
-  const entries: ItemEntry[] = [];
-  for (const [index, line] of splitNonEmptyLines(text).entries()) {
+/** Each line of a baseline file split at its tabs and handed to `read` with where it stands
+ *  (`<source>:<line>`), for an error; throws where a line holds a number of fields that `fields`
+ *  does not list. */
+function parseLines<T>(
+  text: string,
+  source: string,
+  fields: readonly number[],
+  read: (parts: readonly string[], at: string) => T
+): T[] {
+  return splitNonEmptyLines(text).map((line, index) => {
+    const at = `${source}:${index + 1}`;
     const parts = line.split("\t");
-    if (parts.length !== 2 && parts.length !== 3) {
+    if (!fields.includes(parts.length)) {
       throw new Error(
-        `${source}:${index + 1}: expected 2 or 3 tab-separated fields, got ${parts.length}`
+        `${at}: expected ${fields.join(" or ")} tab-separated fields, got ${parts.length}`
       );
     }
-    const [file, content, pr] = parts;
-    if (file === undefined || content === undefined || file === "") {
-      throw new Error(`${source}:${index + 1}: empty file field`);
-    }
-    if (pr !== undefined && !prPattern.test(pr)) {
-      throw new Error(`${source}:${index + 1}: invalid pull request tag "${pr}"`);
-    }
-    entries.push(pr === undefined ? { file, content } : { file, content, pr });
-  }
-  return entries;
+    return read(parts, at);
+  });
 }
 
-export function parseCountBaseline(text: string, source: string): CountEntry[] {
-  const entries: CountEntry[] = [];
-  for (const [index, line] of splitNonEmptyLines(text).entries()) {
-    const parts = line.split("\t");
-    if (parts.length !== 2 && parts.length !== 3) {
-      throw new Error(
-        `${source}:${index + 1}: expected 2 or 3 tab-separated fields, got ${parts.length}`
-      );
-    }
-    const [file, rawCount, pr] = parts;
-    if (file === undefined || rawCount === undefined || file === "") {
-      throw new Error(`${source}:${index + 1}: empty file field`);
-    }
-    if (!countPattern.test(rawCount)) {
-      throw new Error(`${source}:${index + 1}: invalid count "${rawCount}"`);
+function parseItemBaseline(text: string, source: string): ItemEntry[] {
+  return parseLines(text, source, [2, 3], ([file, content, pr], at) => {
+    if (file === undefined || content === undefined || file === "") {
+      throw new Error(`${at}: empty file field`);
     }
     if (pr !== undefined && !prPattern.test(pr)) {
-      throw new Error(`${source}:${index + 1}: invalid pull request tag "${pr}"`);
+      throw new Error(`${at}: invalid pull request tag "${pr}"`);
+    }
+    return pr === undefined ? { file, content } : { file, content, pr };
+  });
+}
+
+function parseCountBaseline(text: string, source: string): CountEntry[] {
+  return parseLines(text, source, [2, 3], ([file, rawCount, pr], at) => {
+    if (file === undefined || rawCount === undefined || file === "") {
+      throw new Error(`${at}: empty file field`);
+    }
+    if (!digits.test(rawCount)) {
+      throw new Error(`${at}: invalid count "${rawCount}"`);
+    }
+    if (pr !== undefined && !prPattern.test(pr)) {
+      throw new Error(`${at}: invalid pull request tag "${pr}"`);
     }
     const count = Number(rawCount);
-    entries.push(pr === undefined ? { file, count } : { file, count, pr });
-  }
-  return entries;
+    return pr === undefined ? { file, count } : { file, count, pr };
+  });
 }
 
 export function parseHeadsFile(text: string, source: string): HeadPin[] {
-  const pins: HeadPin[] = [];
-  for (const [index, line] of splitNonEmptyLines(text).entries()) {
-    const parts = line.split("\t");
-    if (parts.length !== 3) {
-      throw new Error(
-        `${source}:${index + 1}: expected 3 tab-separated fields, got ${parts.length}`
-      );
-    }
-    const [pr, head, mergeBase] = parts;
+  return parseLines(text, source, [3], ([pr, head, mergeBase], at) => {
     if (pr === undefined || !prPattern.test(pr) || !head || !mergeBase) {
-      throw new Error(`${source}:${index + 1}: malformed heads.txt line`);
+      throw new Error(`${at}: malformed heads.txt line`);
     }
-    pins.push({ pr, head, mergeBase });
-  }
-  return pins;
+    return { pr, head, mergeBase };
+  });
 }
 
+/** A file's text, or `undefined` where it does not exist; any other failure to read it throws. */
 export function readOptionalDiskFile(repoRoot: string, relPath: string): string | undefined {
-  const full = join(repoRoot, relPath);
-  if (!existsSync(full)) return undefined;
-  return readFileSync(full, "utf8");
+  try {
+    return readFileSync(join(repoRoot, relPath), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 export function writeBaselineFile(
@@ -164,25 +160,35 @@ export function writeBaselineFile(
   writeFileSync(full, serializeLines(lines), "utf8");
 }
 
-export function countByFile(items: readonly Item[]): Map<string, number> {
+/** How many of `values` stand for each key `keyOf` gives. */
+function countBy<T>(values: readonly T[], keyOf: (value: T) => string): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const item of items) {
-    counts.set(item.file, (counts.get(item.file) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function itemPairKey(file: string, content: string): string {
-  return `${file}\t${content}`;
-}
-
-function multisetOfItems(items: readonly Item[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const item of items) {
-    const key = itemPairKey(item.file, item.content);
+  for (const value of values) {
+    const key = keyOf(value);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
+}
+
+export function countByFile(items: readonly Item[]): Map<string, number> {
+  return countBy(items, (item) => item.file);
+}
+
+/** The key an item or a baseline line is compared by: its file and its content. */
+function itemPairKey(item: { readonly file: string; readonly content: string }): string {
+  return `${item.file}\t${item.content}`;
+}
+
+/** The file and the content an `itemPairKey` joins. */
+function splitPairKey(key: string): { readonly file: string; readonly content: string } {
+  const tab = key.indexOf("\t");
+  return { file: key.slice(0, tab), content: key.slice(tab + 1) };
+}
+
+/** The numbers the lines of a baseline carry, each once, in code-unit order. */
+function numbersOf(entries: readonly { readonly pr?: string }[]): string[] {
+  const numbers = entries.flatMap((entry) => (entry.pr === undefined ? [] : [entry.pr]));
+  return [...new Set(numbers)].sort(compareCodeUnit);
 }
 
 /** The lines of the items of each file and content, in order, for items whose rule gives one. */
@@ -190,7 +196,7 @@ function linesOfItems(items: readonly Item[]): Map<string, number[]> {
   const lines = new Map<string, number[]>();
   for (const item of items) {
     if (item.line === undefined) continue;
-    const key = itemPairKey(item.file, item.content);
+    const key = itemPairKey(item);
     const list = lines.get(key) ?? [];
     list.push(item.line);
     lines.set(key, list);
@@ -205,37 +211,56 @@ function linesSuffix(lines: readonly number[] | undefined): string {
   return ` (${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")})`;
 }
 
-function multisetOfItemEntries(entries: readonly ItemEntry[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const entry of entries) {
-    const key = formatItemEntry(entry);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
+/** The commits `heads.txt` pins for a number, or why they could not be read. */
+export type PinnedCommits =
+  | { readonly head: string; readonly mergeBase: string }
+  | { readonly error: string };
 
-export type FallbackRuleInputs = {
-  /** Items produced by running the head's rule over the base commit's tree. */
-  readonly baseItems: readonly Item[];
-  /** Lookup of pinned PR head + merge-base items, loaded lazily on demand. */
-  readonly prItems: (pr: string) => Promise<
-    | {
-        readonly headItems: readonly Item[];
-        readonly mergeBaseItems: readonly Item[];
-      }
-    | { readonly error: string }
-  >;
+/** What `compareRule` reads where the base holds no baseline of the rule. */
+type FallbackRuleInputs = {
+  /** The base's commit. */
+  readonly base: string;
+  /** The commits `heads.txt` pins for a number. */
+  readonly pinned: (pr: string) => PinnedCommits;
+  /** The rule's items over the tree of a commit `fallbackCommits` names. */
+  readonly itemsAt: (sha: string) => readonly Item[];
 };
 
+/** The commits whose items `compareRule` reads for a rule where the base holds no baseline of it:
+ *  none where the head's baseline holds no line; else the base, and for each number a line
+ *  carries, the head `heads.txt` pins for it and, for a rule of items, the merge base pinned
+ *  beside it. A count is held to the pinned head's count alone, so a count rule reads no merge
+ *  base. A number whose commits could not be read names none. */
+export function fallbackCommits(
+  rule: Rule,
+  headBaselineText: string | undefined,
+  fallback: Pick<FallbackRuleInputs, "base" | "pinned">
+): string[] {
+  if (headBaselineText === undefined) return [];
+  const source = baselineRelPath(rule.id);
+  const entries = rule.counts
+    ? parseCountBaseline(headBaselineText, source)
+    : parseItemBaseline(headBaselineText, source);
+  if (entries.length === 0) return [];
+  const commits = [fallback.base];
+  for (const pr of numbersOf(entries)) {
+    const pin = fallback.pinned(pr);
+    if ("error" in pin) continue;
+    commits.push(pin.head);
+    if (!rule.counts) commits.push(pin.mergeBase);
+  }
+  return commits;
+}
+
 /** The single comparison function every rule uses. */
-export async function compareRule(options: {
+export function compareRule(options: {
   readonly rule: Rule;
   readonly headItems: readonly Item[];
   readonly headBaselineText: string | undefined;
   readonly baseBaselineText: string | undefined;
-  readonly loadFallback: () => Promise<FallbackRuleInputs>;
-}): Promise<ComparisonResult> {
-  const { rule, headItems, headBaselineText, baseBaselineText, loadFallback } = options;
+  readonly fallback: FallbackRuleInputs;
+}): ComparisonResult {
+  const { rule, headItems, headBaselineText, baseBaselineText, fallback } = options;
   const accepted: string[] = [];
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -265,9 +290,8 @@ export async function compareRule(options: {
         );
       } else if (entries.length > 0 && actual < allowance) {
         const stalePrs = entries
-          .filter((e) => e.count > actual && e.pr !== undefined)
-          .map((e) => e.pr)
-          .sort((a, b) => compareCodeUnit(a ?? "", b ?? ""));
+          .flatMap((e) => (e.count > actual && e.pr !== undefined ? [e.pr] : []))
+          .sort(compareCodeUnit);
         const prSuffix = stalePrs.length > 0 ? ` (${stalePrs.join(", ")})` : "";
         warnings.push(
           `${rule.id}: stale: ${file}: count ${actual} is below baseline allowance ${allowance}${prSuffix}`
@@ -289,48 +313,39 @@ export async function compareRule(options: {
         const baseCount = baseByKey.get(key);
         const line = formatCountEntry(entry);
         if (baseCount === undefined) {
-          errors.push(`${rule.id}: added entry (raised count): ${line} (not in base)`);
+          errors.push(`${rule.id}: added entry: ${line} (not in base)`);
         } else if (entry.count > baseCount) {
-          errors.push(`${rule.id}: raised count (added entry): ${line} (base ${baseCount})`);
+          errors.push(`${rule.id}: raised count: ${line} (base ${baseCount})`);
         }
       }
     } else if (headEntries.length > 0) {
-      const fallback = await loadFallback();
-      const baseCounts = countByFile(fallback.baseItems);
-      const prCountCache = new Map<
-        string,
-        { readonly headCounts: Map<string, number> } | { readonly error: string }
-      >();
+      const countsAt = new Map<string, Map<string, number>>();
+      const countAt = (sha: string, file: string): number => {
+        let counts = countsAt.get(sha);
+        if (counts === undefined) {
+          counts = countByFile(fallback.itemsAt(sha));
+          countsAt.set(sha, counts);
+        }
+        return counts.get(file) ?? 0;
+      };
 
       for (const entry of headEntries) {
         const line = formatCountEntry(entry);
         if (entry.pr === undefined) {
-          const baseCount = baseCounts.get(entry.file) ?? 0;
+          const baseCount = countAt(fallback.base, entry.file);
           if (entry.count > baseCount) {
-            errors.push(
-              `${rule.id}: raised count (added entry): ${line} (base count ${baseCount})`
-            );
+            errors.push(`${rule.id}: raised count: ${line} (base count ${baseCount})`);
           }
           continue;
         }
-        let cached = prCountCache.get(entry.pr);
-        if (cached === undefined) {
-          const loaded = await fallback.prItems(entry.pr);
-          cached =
-            "error" in loaded
-              ? { error: loaded.error }
-              : { headCounts: countByFile(loaded.headItems) };
-          prCountCache.set(entry.pr, cached);
-        }
-        if ("error" in cached) {
-          errors.push(`${rule.id}: added entry: ${line} (${cached.error})`);
+        const pin = fallback.pinned(entry.pr);
+        if ("error" in pin) {
+          errors.push(`${rule.id}: added entry: ${line} (${pin.error})`);
           continue;
         }
-        const prHeadCount = cached.headCounts.get(entry.file) ?? 0;
+        const prHeadCount = countAt(pin.head, entry.file);
         if (entry.count > prHeadCount) {
-          errors.push(
-            `${rule.id}: raised count (added entry): ${line} (${entry.pr} count ${prHeadCount})`
-          );
+          errors.push(`${rule.id}: raised count: ${line} (${entry.pr} count ${prHeadCount})`);
         } else {
           accepted.push(`${rule.id}: accepted by ${entry.pr}: ${line}`);
         }
@@ -345,17 +360,14 @@ export async function compareRule(options: {
     headBaselineText === undefined ? [] : parseItemBaseline(headBaselineText, headSource);
 
   // 1. Head items vs head baseline (unnumbered lines match first, so stale reports numbered ones)
-  const headMultiset = multisetOfItems(headItems);
+  const headMultiset = countBy(headItems, itemPairKey);
   const headLines = linesOfItems(headItems);
-  const baselineGroups = new Map<
-    string,
-    { file: string; content: string; unnumbered: number; numbered: string[] }
-  >();
+  const baselineGroups = new Map<string, { unnumbered: number; numbered: string[] }>();
   for (const entry of headEntries) {
-    const key = itemPairKey(entry.file, entry.content);
+    const key = itemPairKey(entry);
     let group = baselineGroups.get(key);
     if (group === undefined) {
-      group = { file: entry.file, content: entry.content, unnumbered: 0, numbered: [] };
+      group = { unnumbered: 0, numbered: [] };
       baselineGroups.set(key, group);
     }
     if (entry.pr === undefined) group.unnumbered += 1;
@@ -371,10 +383,7 @@ export async function compareRule(options: {
     const unnumbered = group?.unnumbered ?? 0;
     const numbered = group === undefined ? [] : [...group.numbered].sort(compareCodeUnit);
     const totalAllowed = unnumbered + numbered.length;
-
-    const tab = pair.indexOf("\t");
-    const file = pair.slice(0, tab);
-    const content = pair.slice(tab + 1);
+    const { file, content } = splitPairKey(pair);
 
     if (actual > totalAllowed) {
       const where = linesSuffix(headLines.get(pair));
@@ -395,9 +404,8 @@ export async function compareRule(options: {
 
   // 2. Head baseline vs base baseline (or fallback over base tree + pinned PRs)
   if (baseBaselineText !== undefined) {
-    const baseEntries = parseItemBaseline(baseBaselineText, baseSource);
-    const baseMulti = multisetOfItemEntries(baseEntries);
-    const headMulti = multisetOfItemEntries(headEntries);
+    const baseMulti = countBy(parseItemBaseline(baseBaselineText, baseSource), formatItemEntry);
+    const headMulti = countBy(headEntries, formatItemEntry);
     for (const key of [...headMulti.keys()].sort(compareCodeUnit)) {
       const headCount = headMulti.get(key) ?? 0;
       const baseCount = baseMulti.get(key) ?? 0;
@@ -406,51 +414,39 @@ export async function compareRule(options: {
       }
     }
   } else if (headEntries.length > 0) {
-    const fallback = await loadFallback();
-    const baseMulti = multisetOfItems(fallback.baseItems);
-
-    // Group head baseline entries by (pr ?? "", file, content)
-    const unnumberedCounts = new Map<string, number>();
-    const numberedCounts = new Map<string, Map<string, number>>();
-    for (const entry of headEntries) {
-      const pair = itemPairKey(entry.file, entry.content);
-      if (entry.pr === undefined) {
-        unnumberedCounts.set(pair, (unnumberedCounts.get(pair) ?? 0) + 1);
-      } else {
-        let byPair = numberedCounts.get(entry.pr);
-        if (byPair === undefined) {
-          byPair = new Map<string, number>();
-          numberedCounts.set(entry.pr, byPair);
-        }
-        byPair.set(pair, (byPair.get(pair) ?? 0) + 1);
-      }
-    }
-
-    for (const pair of [...unnumberedCounts.keys()].sort(compareCodeUnit)) {
-      const want = unnumberedCounts.get(pair) ?? 0;
+    const baseMulti = countBy(fallback.itemsAt(fallback.base), itemPairKey);
+    const unnumbered = countBy(
+      headEntries.filter((entry) => entry.pr === undefined),
+      itemPairKey
+    );
+    for (const pair of [...unnumbered.keys()].sort(compareCodeUnit)) {
+      const want = unnumbered.get(pair) ?? 0;
       const atBase = baseMulti.get(pair) ?? 0;
       for (let i = 0; i < want - atBase; i += 1) {
         errors.push(`${rule.id}: added entry: ${pair} (not at base)`);
       }
     }
 
-    for (const pr of [...numberedCounts.keys()].sort(compareCodeUnit)) {
-      const byPair = numberedCounts.get(pr);
-      if (byPair === undefined) continue;
-      const loaded = await fallback.prItems(pr);
-      if ("error" in loaded) {
-        for (const pair of [...byPair.keys()].sort(compareCodeUnit)) {
+    for (const pr of numbersOf(headEntries)) {
+      const byPair = countBy(
+        headEntries.filter((entry) => entry.pr === pr),
+        itemPairKey
+      );
+      const pairs = [...byPair.keys()].sort(compareCodeUnit);
+      const pin = fallback.pinned(pr);
+      if ("error" in pin) {
+        for (const pair of pairs) {
           const want = byPair.get(pair) ?? 0;
           for (let i = 0; i < want; i += 1) {
-            errors.push(`${rule.id}: added entry: ${pair}\t${pr} (${loaded.error})`);
+            errors.push(`${rule.id}: added entry: ${pair}\t${pr} (${pin.error})`);
           }
         }
         continue;
       }
 
-      const prHeadMulti = multisetOfItems(loaded.headItems);
-      const prBaseMulti = multisetOfItems(loaded.mergeBaseItems);
-      for (const pair of [...byPair.keys()].sort(compareCodeUnit)) {
+      const prHeadMulti = countBy(fallback.itemsAt(pin.head), itemPairKey);
+      const prBaseMulti = countBy(fallback.itemsAt(pin.mergeBase), itemPairKey);
+      for (const pair of pairs) {
         const want = byPair.get(pair) ?? 0;
         const added = Math.max(0, (prHeadMulti.get(pair) ?? 0) - (prBaseMulti.get(pair) ?? 0));
         const okCount = Math.min(want, added);
@@ -481,9 +477,8 @@ export function updateRuleBaseline(
 
   if (rule.counts) {
     const actualByFile = countByFile(headItems);
-    const existing = parseCountBaseline(existingText, source);
     const next: string[] = [];
-    for (const entry of existing) {
+    for (const entry of parseCountBaseline(existingText, source)) {
       if (entry.pr !== undefined) {
         next.push(formatCountEntry(entry));
         continue;
@@ -492,52 +487,48 @@ export function updateRuleBaseline(
       if (actual === 0) continue;
       next.push(formatCountEntry({ file: entry.file, count: Math.min(entry.count, actual) }));
     }
-    return next.sort(compareCodeUnit);
+    return next;
   }
 
-  const headMulti = multisetOfItems(headItems);
-  const existing = parseItemBaseline(existingText, source);
-  const remaining = new Map(headMulti);
+  const remaining = countBy(headItems, itemPairKey);
   const next: string[] = [];
-  for (const entry of existing) {
+  for (const entry of parseItemBaseline(existingText, source)) {
     if (entry.pr !== undefined) {
       next.push(formatItemEntry(entry));
       continue;
     }
-    const pair = itemPairKey(entry.file, entry.content);
+    const pair = itemPairKey(entry);
     const left = remaining.get(pair) ?? 0;
     if (left > 0) {
       remaining.set(pair, left - 1);
       next.push(formatItemEntry(entry));
     }
   }
-  return next.sort(compareCodeUnit);
+  return next;
 }
 
-/** Remove every line tagged with `pr` (e.g. `#6606`) from a baseline file. */
-export function dropPrFromBaseline(rule: Rule, existingText: string, pr: string): string[] {
+/** Remove every line tagged with one of `prs` (e.g. `#6606`) from a baseline file. */
+export function dropPrFromBaseline(
+  rule: Rule,
+  existingText: string,
+  prs: ReadonlySet<string>
+): string[] {
   const source = baselineRelPath(rule.id);
+  const kept = (entry: { readonly pr?: string }) => entry.pr === undefined || !prs.has(entry.pr);
   if (rule.counts) {
-    return parseCountBaseline(existingText, source)
-      .filter((entry) => entry.pr !== pr)
-      .map(formatCountEntry)
-      .sort(compareCodeUnit);
+    return parseCountBaseline(existingText, source).filter(kept).map(formatCountEntry);
   }
-  return parseItemBaseline(existingText, source)
-    .filter((entry) => entry.pr !== pr)
-    .map(formatItemEntry)
-    .sort(compareCodeUnit);
+  return parseItemBaseline(existingText, source).filter(kept).map(formatItemEntry);
 }
 
-/** Remove `pr` from `heads.txt`. */
-export function dropPrFromHeads(existingText: string, pr: string): string[] {
+/** Remove each of `prs` from `heads.txt`. */
+export function dropPrFromHeads(existingText: string, prs: ReadonlySet<string>): string[] {
   return parseHeadsFile(existingText, headsRelPath())
-    .filter((pin) => pin.pr !== pr)
-    .map(formatHeadPin)
-    .sort(compareCodeUnit);
+    .filter((pin) => !prs.has(pin.pr))
+    .map(formatHeadPin);
 }
 
-export type SeededPrItems = {
+type SeededPrItems = {
   readonly pr: string;
   readonly headItems: readonly Item[];
   readonly mergeBaseItems: readonly Item[];
@@ -556,33 +547,29 @@ export function seedRuleBaseline(
       if (count > 0) lines.push(formatCountEntry({ file, count }));
     }
     for (const pr of prs) {
-      const prCounts = countByFile(pr.headItems);
-      for (const [file, count] of prCounts) {
+      for (const [file, count] of countByFile(pr.headItems)) {
         const baseCount = workingCounts.get(file) ?? 0;
         if (count > baseCount) {
           lines.push(formatCountEntry({ file, count, pr: pr.pr }));
         }
       }
     }
-    return lines.sort(compareCodeUnit);
+    return lines;
   }
 
   for (const item of workingItems) {
     lines.push(formatItemEntry({ file: item.file, content: item.content }));
   }
   for (const pr of prs) {
-    const prHeadMulti = multisetOfItems(pr.headItems);
-    const prBaseMulti = multisetOfItems(pr.mergeBaseItems);
-    for (const [pair, headCount] of prHeadMulti) {
+    const prBaseMulti = countBy(pr.mergeBaseItems, itemPairKey);
+    for (const [pair, headCount] of countBy(pr.headItems, itemPairKey)) {
       const added = headCount - (prBaseMulti.get(pair) ?? 0);
       if (added <= 0) continue;
-      const tab = pair.indexOf("\t");
-      const file = pair.slice(0, tab);
-      const content = pair.slice(tab + 1);
+      const { file, content } = splitPairKey(pair);
       for (let i = 0; i < added; i += 1) {
         lines.push(formatItemEntry({ file, content, pr: pr.pr }));
       }
     }
   }
-  return lines.sort(compareCodeUnit);
+  return lines;
 }

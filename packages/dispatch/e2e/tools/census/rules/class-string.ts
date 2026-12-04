@@ -18,10 +18,13 @@ import * as ts from "typescript";
 
 import {
   calleeName,
+  chainModifiers,
   constValue,
+  equalities,
   forEachNode,
   forEachNodeOfTest,
   isCodeFile,
+  isFunction,
   literalText,
   parseCode,
   perFile,
@@ -33,13 +36,6 @@ import {
 } from "../rule";
 
 const wholeMatchers = new Set(["toBe", "toEqual", "toStrictEqual", "toMatchObject"]);
-const chainModifiers = new Set(["not", "resolves", "rejects"]);
-const equalities = new Set([
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-]);
 
 /** What a file and one of its tests give a comparison to resolve its names against. */
 type Scope = {
@@ -84,7 +80,7 @@ function readersOf(source: ts.SourceFile): ReadonlySet<string> {
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
       node.initializer !== undefined &&
-      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+      isFunction(node.initializer)
     ) {
       bodies.set(node.name.text, node.initializer.body);
     }
@@ -181,7 +177,7 @@ function reads(expression: ts.Expression, scope: Scope, followed: Set<string>): 
     return (
       calleeName(at) === "map" &&
       callback !== undefined &&
-      (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) &&
+      isFunction(callback) &&
       returnsOf(callback).some((value) => reads(value, scope, followed))
     );
   }

@@ -23,10 +23,12 @@
 
 import * as ts from "typescript";
 
+import { isE2eOutsideRecordings } from "../files";
 import {
   isCodeFile,
   isDescribeCall,
   isShellFile,
+  literalText,
   namesTest,
   oneLine,
   parseCode,
@@ -34,9 +36,6 @@ import {
   type Rule,
   shellParts,
 } from "../rule";
-
-const e2e = "packages/dispatch/e2e/";
-const recordings = "packages/dispatch/e2e/__recordings__/";
 
 /** The shapes of a statement, each matched on its text made one line. */
 const statementShapes: readonly RegExp[] = [
@@ -78,7 +77,8 @@ function sqlStatements(text: string): string[] {
 
 /** A literal's whole text: a string's, or a template's with each substitution as its source. */
 function textOf(node: ts.Node, source: ts.SourceFile): string | undefined {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  const text = literalText(node);
+  if (text !== undefined) return text;
   if (!ts.isTemplateExpression(node)) return undefined;
   return (
     node.head.text +
@@ -114,7 +114,7 @@ export const rule: Rule = {
   reads: ["e2e", "shell", "e2e-sql"],
   counts: false,
   find: perFile((file) => {
-    if (!file.path.startsWith(e2e) || file.path.startsWith(recordings)) return [];
+    if (!isE2eOutsideRecordings(file.path)) return [];
     if (isCodeFile(file.path)) return codeStatements(parseCode(file));
     if (isShellFile(file.path)) {
       return shellParts(file.text)

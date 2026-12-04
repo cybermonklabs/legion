@@ -14,7 +14,6 @@ import * as ts from "typescript";
 
 import {
   calleeName,
-  constValue,
   forEachNode,
   isCodeFile,
   isDescribeCall,
@@ -24,6 +23,7 @@ import {
   parseCode,
   perFile,
   type Rule,
+  resolveConst,
   someNode,
   titlesOf,
 } from "../rule";
@@ -41,15 +41,15 @@ function isValueReference(identifier: ts.Identifier): boolean {
 }
 
 /** Whether `root` holds a node `accepts` takes, among its own nodes or those of the value of a
- *  `const` a name in it binds (`constValue`), followed at most `constSteps` names deep. */
+ *  `const` a name in it binds (`resolveConst`), followed at most `constSteps` names deep. */
 function holdsThroughConsts(root: ts.Node, accepts: (node: ts.Node) => boolean): boolean {
   const followed = new Set<ts.Expression>();
   const holds = (node: ts.Node, left: number): boolean =>
     someNode(node, (inner) => {
       if (accepts(inner)) return true;
       if (left <= 0 || !ts.isIdentifier(inner) || !isValueReference(inner)) return false;
-      const value = constValue(inner);
-      if (value === undefined || followed.has(value)) return false;
+      const value = resolveConst(inner, 1);
+      if (value === inner || followed.has(value)) return false;
       followed.add(value);
       return holds(value, left - 1);
     });
