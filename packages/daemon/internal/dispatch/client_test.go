@@ -1350,15 +1350,15 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	defer server.Close()
 
 	client := New(server.URL, BearerTransport(dispatchToken, nil))
-	client.timeout = 20 * time.Millisecond
+	client.timeout = time.Second
 	_, err := client.IssueRow(context.Background(), "LEGION-11")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
-	}
 	select {
 	case <-started:
-	default:
+	case <-time.After(3 * time.Second):
 		t.Fatal("server never received the bounded request")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
 	}
 }
 
