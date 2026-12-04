@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { baseUrl, getArtifactText } from "./api";
 import { harnessVariables, stackValue } from "./harness-ports";
 import { type DispatchProcess, pinnedTo, processPinCookie } from "./harness-processes";
+import { sql } from "./psql";
 import { type Browser, type BrowserContext, expect, type Page } from "./test";
 import { signIn } from "./users";
 
@@ -65,13 +66,34 @@ export async function storedText(
   return body.unsettled ? null : body.markdown;
 }
 
+/** The application_name a settlement's transaction shows in pg_stat_activity while it runs, on a
+ *  server with the test hooks on, as every harness process is (`docs.SettlementApplicationName`). */
+const SETTLEMENT_APPLICATION_NAME = "dispatch-settlement";
+
+/** How long the database must show no settlement in flight, with the stored text settled, before A
+ *  counts as quiet: longer than the harness's settle delay (250 ms, `e2e/run-server.sh`), so a
+ *  change made before the window began has started its settlement inside it. */
+const QUIET_MS = 750;
+
+/** How many settlements run on this run's database now, on any process and of any document. */
+async function settlementsInFlight(): Promise<number> {
+  return Number(
+    await sql(
+      `select count(*) from pg_stat_activity
+       where datname = current_database() and application_name = '${SETTLEMENT_APPLICATION_NAME}'`
+    )
+  );
+}
+
 /** Waits until A is quiet on the document `id`: the update an editor makes on its own as it first
  *  opens the document - an id for each heading, which changes the document's token and none of its
- *  text - is stored, and the stored text at `textUrl` owes no settlement, both as B reads them.
- *  `created` is the token B answered before the editor opened the document. A spec takes this wait
- *  right before each stop of A: A settles that update in a transaction that holds the document's
- *  lock, and a stop inside that transaction makes each write of the document on B wait on the
- *  lock until A runs again. */
+ *  text - is stored, and then, for QUIET_MS in a row, the stored text at `textUrl` owes no
+ *  settlement as B reads it and no settlement runs on the database. `created` is the token B
+ *  answered before the editor opened the document. A spec takes this wait right before each stop
+ *  of A: a settlement holds its issue's owner lock in its transaction, whichever of the issue's
+ *  documents it settles (`lockArtifactOwner`, internal/dispatch/docs/service.go), and a stop inside
+ *  that transaction makes each write of the issue on B, the delete among them, wait on the lock
+ *  until A runs again. */
 export async function awaitOpeningWriteSettled(
   page: Page,
   id: string,
@@ -84,5 +106,20 @@ export async function awaitOpeningWriteSettled(
       "the heading ids the editor gave"
     )
     .not.toBe(created);
-  await expect.poll(() => storedText(page, textUrl, "b")).not.toBeNull();
+  let quietSince: number | undefined;
+  await expect
+    .poll(
+      async () => {
+        const quiet =
+          (await storedText(page, textUrl, "b")) !== null && (await settlementsInFlight()) === 0;
+        if (!quiet) {
+          quietSince = undefined;
+          return false;
+        }
+        quietSince ??= Date.now();
+        return Date.now() - quietSince >= QUIET_MS;
+      },
+      { intervals: [100], message: "no settlement in flight and the stored text settled" }
+    )
+    .toBe(true);
 }
