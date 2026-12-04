@@ -283,6 +283,7 @@ export function useInboxDismiss({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
     label: (input) => (input.restore === true ? "Threads moved to the Inbox" : "Threads dismissed"),
+    made: "made",
     onError: (error, input, rollback) => {
       // What the press did not do, which is what the reader is told. A press under the
       // narrowing names no row, and a restore's rows come out of the Dismissed read rather than

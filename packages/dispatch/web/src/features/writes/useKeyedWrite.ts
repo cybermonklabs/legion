@@ -38,6 +38,10 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
 > & {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the write does once it lands, in the reader's words (`WriteSpec.made`): what the
+   *  shell's rows say it may have been once it ends without Dispatch's verdict. Left out,
+   *  `saved`. */
+  readonly made?: string;
   /** Whether this surface shows a refusal itself (a form the reader is in front of): the
    *  indicator then shows the write only while it is out. A function decides it per write, from
    *  its variables and the refusal, when Dispatch refuses it. */
@@ -344,6 +348,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   keyed,
   kind,
   label,
+  made,
   method,
   onError,
   onMutate,
@@ -395,6 +400,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         keyed,
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
+        made,
         presentation: "indicator",
       } as const;
       return (

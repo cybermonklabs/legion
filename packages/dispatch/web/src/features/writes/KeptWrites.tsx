@@ -5,6 +5,7 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { notConfirmedRowNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that
@@ -18,8 +19,8 @@ function keptWrites(rows: readonly Write[]): readonly Write[] {
 /**
  * What a lapsed session keeps, on the sign-in page: the person's writes by name, under the login
  * whose sign-in takes them up again (`Writes.signedIn`), so they see what waits for them; one
- * Dispatch refused offers Discard, since only they can drop it. Nothing while the page keeps none,
- * as after a sign-out.
+ * Dispatch refused, or one that ended without its verdict, says so and offers Discard, since only
+ * they can drop it. Nothing while the page keeps none, as after a sign-out.
  */
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
@@ -43,7 +44,16 @@ export function KeptWrites(): ReactNode {
                   {row.status === "refused" ? (
                     <>
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {row.label} — Not saved
+                        {/* One that ended without Dispatch's verdict after a request of it went
+                            out, or may have - stopped, interrupted by a reload after its request
+                            went out, or its key run out - may have landed: the row says Dispatch
+                            has not confirmed it, and what its Retry does once the person is back
+                            (`notConfirmedRowNote`). Dispatch's refusal, an error, and a write a
+                            reload interrupted before anything of it went out were not saved. */}
+                        {row.refusal instanceof SendStoppedError &&
+                        !(row.refusal instanceof SendInterruptedError)
+                          ? notConfirmedRowNote(row, row.refusal)
+                          : `${row.label} — Not saved`}
                       </span>
                       <button
                         className={secondaryButtonCompact}

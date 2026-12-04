@@ -347,6 +347,7 @@ function ChangeComposer({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
+    made: "posted",
     method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),

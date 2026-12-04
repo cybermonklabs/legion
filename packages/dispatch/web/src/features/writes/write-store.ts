@@ -38,6 +38,7 @@ import {
   type WriteStorage,
   writeStorage,
 } from "./write-storage";
+import { DEFAULT_MADE } from "./write-words";
 
 /** Where a write stands: waiting its turn behind an earlier write to its target (`queued`), out
  *  within its deadline (`sending`), out past it (`late`, `stopping` once the reader pressed Stop
@@ -55,7 +56,8 @@ export type WriteState =
 
 /** A write apart from where it stands: its key, its kind and its kind's record (`detail`), the
  *  login of the person who pressed it (stamped at the press, never again), whether it goes under
- *  its key, what it is called and where it shows, and the target its line is ordered on. */
+ *  its key, what it is called, what it does once it lands and where it shows, and the target its
+ *  line is ordered on. */
 export interface WriteBase<D = unknown> {
   readonly id: number;
   readonly key: string;
@@ -74,6 +76,12 @@ export interface WriteBase<D = unknown> {
    *  request; kept with it (`KeptWrite.keyed`), so a reload reads it back. */
   readonly keyed: boolean;
   readonly label: string;
+  /** What the write does once it lands, in the reader's words (`saved`, `made`, `recorded`,
+   *  `posted`, `delivered`): its spec's (`WriteSpec.made`), else `saved`. What a surface and the
+   *  shell's rows say it may have been once it ends without Dispatch's verdict
+   *  (`notConfirmedRowNote`), and what they say its Retry makes at most once (`retryNote`). Kept
+   *  with it (`KeptWrite.made`), so a reload reads it back. */
+  readonly made: string;
   readonly presentation: Presentation;
   readonly target: string | undefined;
   /** The issue the write changes, where it names one: its press's (`WriteSpec.issue`), or the
@@ -115,7 +123,8 @@ export function isLive(write: Write): boolean {
 /** `write` apart from where it stands, for a new state to be put on. */
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { pressedAt, pressedKey, retried, sent, signingOutElsewhere, target, uploaded } = write;
+  const { made, pressedAt, pressedKey, retried, sent, signingOutElsewhere, target } = write;
+  const { uploaded } = write;
   return {
     detail,
     id,
@@ -126,6 +135,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     kind,
     label,
     login,
+    made,
     presentation,
     pressedAt,
     pressedKey,
@@ -300,6 +310,8 @@ interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
   readonly detail: D;
   readonly label: string;
+  /** What the write does once it lands, in the reader's words (`Write.made`); left out, `saved`. */
+  readonly made?: string;
   readonly presentation: Presentation;
   /** `true` drops the refusal because its surface shows it. A function can decide for each
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
@@ -636,6 +648,7 @@ export class Writes {
         kind: spec.kind.name,
         label: spec.label,
         login,
+        made: spec.made ?? DEFAULT_MADE,
         presentation: spec.presentation,
         pressedAt: Date.now(),
         pressedKey: key,
@@ -852,6 +865,7 @@ export class Writes {
         kind: spec.kind.name,
         label: spec.label,
         login,
+        made: DEFAULT_MADE,
         presentation: "indicator",
         pressedAt: Date.now(),
         pressedKey: key,
@@ -1067,12 +1081,13 @@ export class Writes {
    * unmade. One still out and pressed within `KEPT_SEND_RESUME_MS` is made again under its key, as
    * the request it last was, past its deadline already if it was then, and Dispatch answers the
    * repeat with what the first did; one the reader was stopping is asked once more and lands or
-   * ends stopped. One pressed longer ago is not made again on its own: it shows refused
-   * (`SendInterruptedError`), for a Retry under its key or Discard. A refusal shows again; a
-   * conflict a surface takes to settle with the reader (`WriteKind.claims`) comes back as that
-   * surface's, claimed, and an unsent claim a refused write carries too goes
-   * (`#supersedeUnsent`). A quiet write is let go rather than shown. The app calls this once
-   * signed in.
+   * ends stopped. One pressed longer ago is not made again on its own: it shows refused, for a
+   * Retry under its key or Discard - not sent (`SendInterruptedError`) where nothing went out
+   * under its key, and one the reader stopped (`SendStoppedError`) where a request of it went
+   * out, since that one may have landed (`refusalFrom`). A refusal shows again; a conflict a
+   * surface takes to settle with the reader (`WriteKind.claims`) comes back as that surface's,
+   * claimed, and an unsent claim a refused write carries too goes (`#supersedeUnsent`). A quiet
+   * write is let go rather than shown. The app calls this once signed in.
    */
   resume(login: string): void {
     if (this.#resumed) return;
@@ -1146,6 +1161,7 @@ export class Writes {
         kind: kept.kind,
         label: kept.label,
         login: kept.login,
+        made: kept.made,
         presentation: kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
@@ -1618,6 +1634,7 @@ export class Writes {
       kind: write.kind,
       label: write.label,
       login: write.login,
+      made: write.made,
       presentation: write.presentation,
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),

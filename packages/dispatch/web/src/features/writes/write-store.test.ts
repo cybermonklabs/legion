@@ -452,8 +452,9 @@ test("Stop trying ends a late write, and Retry keeps its key until Dispatch has 
 
 // A write is kept from its press, so a reload takes it up again under its key - which Dispatch
 // answers with what the first did - and makes it once. One pressed longer ago than five minutes is
-// not made again on its own: it comes back refused, for Retry under its key or Discard. A PUT and a
-// DELETE are kept and resumed like any write (W29).
+// not made again on its own: it comes back refused, for Retry under its key or Discard - as one the
+// reader stopped where its request went out, since it may have landed. A PUT and a DELETE are kept
+// and resumed like any write (W29).
 test("a write survives a reload and resumes once, PUT included, and an old one comes back refused", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -514,11 +515,135 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
       expect(send).toHaveBeenCalledTimes(2);
       const resumed = row(later);
       expect(resumed).toMatchObject({ label: "CORE-1 set to done", status: "refused" });
-      expect(resumed?.status === "refused" ? resumed.refusal : undefined).toBeInstanceOf(
-        SendInterruptedError
-      );
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal).not.toBeInstanceOf(SendInterruptedError);
     } finally {
       send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+/** Moves the press of the write `tab` keeps under `key` back past the five minutes in which a
+ *  reload makes it again on its own (`KEPT_SEND_RESUME_MS`), as a page that reloads that late
+ *  finds it. */
+function pressedLongAgo(tab: KeptTab, key: string): void {
+  const kept = tab.kept(key) as object;
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
+  );
+}
+
+/** A reply to an ask, as the reply composer posts it: a `POST`, which goes under its key. */
+const reply: WriteRequest = {
+  body: { body: "Ship it on Friday" },
+  method: "POST",
+  path: "/api/v1/asks/ask-1/comments",
+};
+
+/** Presses `reply` in `writes`, labelled `label`, which does `made` once it lands: its request
+ *  goes out under its key and is never answered, as the page a reload ends leaves it. Answers its
+ *  key. */
+async function sentUnanswered(writes: Writes, label: string, made: string): Promise<string> {
+  void writes
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label,
+      made,
+      method: "POST",
+      presentation: "indicator",
+      write: attemptOf(reply, () => Promise.withResolvers<never>().promise),
+    })
+    .catch(() => {});
+  await settle();
+  return row(writes)?.key ?? "";
+}
+
+/** Records the `Idempotency-Key` of each request the page sends, as Dispatch receives it, and
+ *  answers each with `answer`. */
+function recordedKeys(answer: () => Promise<Response>): {
+  readonly keys: (string | null)[];
+  readonly restore: () => void;
+} {
+  const keys: (string | null)[] = [];
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
+    _input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+    return answer();
+  }) as typeof fetch);
+  return { keys, restore: () => fetched.mockRestore() };
+}
+
+/** Dispatch's answer to a reply it made. */
+const posted = () =>
+  Promise.resolve(
+    new Response("{}", { headers: { "Content-Type": "application/json" }, status: 201 })
+  );
+
+// A write a reload interrupted after its request went out may have landed. Pressed longer ago than
+// a page makes one again on its own, it comes back as one the reader stopped - never as one that
+// was not sent - with its own word for what it may have been, and its Retry asks Dispatch again
+// under its own key, which Dispatch answers with what the first request did.
+test("unknown outcome: a write a reload interrupted after its request went out, pressed long ago, retries under its own key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const sent = recordedKeys(posted);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const key = await sentUnanswered(before, "Reply on “Ship it?”", "posted");
+      expect(tab.kept(key)).toMatchObject({ carried: "POST", made: "posted" });
+      pressedLongAgo(tab, key);
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      const resumed = row(after);
+      expect(resumed).toMatchObject({ key, made: "posted", status: "refused" });
+      const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+      expect(refusal).toBeInstanceOf(SendStoppedError);
+      expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+      expect(sent.keys).toEqual([]);
+
+      after.retry(resumed?.id ?? 0);
+      await settle();
+      expect(sent.keys).toEqual([key]);
+      expect(after.rows()).toEqual([]);
+    } finally {
+      sent.restore();
+      tab.close();
+    }
+  });
+});
+
+// The same write, pressed less than five minutes before the reload, is shown as no refusal at all:
+// the page makes it again on its own under its key, as the write it was, its own word for what it
+// may have been included, and Dispatch answers it with what the first request did.
+test("unknown outcome: a write a reload interrupted after its request went out, pressed lately, is sent again on its own under its key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const answer = Promise.withResolvers<Response>();
+    const sent = recordedKeys(() => answer.promise);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const key = await sentUnanswered(before, "Approval of spec.md", "recorded");
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(sent.keys).toEqual([key]);
+      expect(row(after)).toMatchObject({ key, made: "recorded", status: "sending" });
+
+      answer.resolve(await posted());
+      await settle();
+      expect(after.rows()).toEqual([]);
+      expect(tab.kept(key)).toBeUndefined();
+    } finally {
+      sent.restore();
       tab.close();
     }
   });

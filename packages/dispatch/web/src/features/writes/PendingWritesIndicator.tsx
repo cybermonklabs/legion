@@ -21,23 +21,29 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  notConfirmedRowNote,
+  notSentRowNote,
+  SendInterruptedError,
+  SendStoppedError,
+} from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
-function refusalReason(keyed: boolean, refusal: Error): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
-  }
-  const retry = retryNote(keyed, refusal, "saved");
-  return refusal instanceof SendInterruptedError
-    ? `this page was closed before Dispatch confirmed it. ${retry}`
-    : `Dispatch has not confirmed it. ${retry}`;
+/** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
+ *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
+ *  after a request of it went out, or may have - stopped, interrupted by a reload after its
+ *  request went out, or its key run out - may have landed: it says Dispatch has not confirmed it
+ *  and that it may have been made (`notConfirmedRowNote`). One a reload interrupted before any
+ *  request of it went out says it was not saved because the page closed first
+ *  (`notSentRowNote`). Each ends with what its Retry does, by whether the write goes under its key
+ *  (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends none, so no Retry of one asks under a
+ *  key. Dispatch's refusal, or an error, says it was not saved and why. */
+function refusedLine(write: Pick<Write, "keyed" | "label" | "made">, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
+  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
 
 /** The reader's own text a write a conflict refused carried, drawn as they wrote it, with a way
@@ -292,10 +298,9 @@ export function PendingWritesIndicator(): ReactNode {
                 {row.status === "refused" ? (
                   <>
                     <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {conflict ?? "Not saved"}: {row.label}
                       {conflict === undefined
-                        ? ` — ${refusalReason(row.keyed, row.refusal)}`
-                        : null}
+                        ? refusedLine(row, row.refusal)
+                        : `${conflict}: ${row.label}`}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
                     {conflict === undefined ? (

@@ -69,6 +69,8 @@ export interface AskPress {
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the write does once it lands, in the reader's words (`KeyedWriteOptions.made`). */
+  readonly made?: string;
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
@@ -105,6 +107,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   label,
+  made,
   method,
   onError,
   onSettled,
@@ -124,6 +127,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     }),
     inline: true,
     label,
+    made,
     method,
     write,
     onMutate: async (press) => {

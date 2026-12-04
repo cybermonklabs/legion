@@ -65,6 +65,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
         : api.snoozeAsk(press.askId, press.until, bounds).then(() => undefined),
     inline: true,
     label: ({ until }) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    made: "saved",
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -169,6 +170,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               inline: true,
               kind: plainWrite,
               label: "Ask snoozed",
+              made: "saved",
               presentation: "indicator",
               request,
               target: `ask-snooze:${id}`,

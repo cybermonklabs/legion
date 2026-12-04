@@ -20,6 +20,8 @@ import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
   EXPIRED_RETRY_WORDS,
+  notConfirmedRowText,
+  notSentRowText,
   SAME_KEY_RETRY_WORDS,
   STOPPED_SEND_WORDS,
   STOPPED_WRITE_WORDS,
@@ -108,10 +110,11 @@ export function keySpent(carried: WriteMethod | null, key: string, now: number):
   return carried !== null && goesUnderKey(carried) && keyExpired(key, now);
 }
 
-/** A write that stopped trying before Dispatch confirmed it: the reader pressed Stop trying. Not
- *  Dispatch's refusal: the write may have reached it, and a Retry under the same key is answered
- *  with what that first one did rather than done a second time - within the key's lifetime
- *  (`sameKeyRetryNote`). */
+/** A write that stopped trying before Dispatch confirmed it: the reader pressed Stop trying, or a
+ *  reload interrupted it after a request of it went out, longer ago than `KEPT_SEND_RESUME_MS`
+ *  (`refusalFrom`), which ends it as Stop trying would. Not Dispatch's refusal: the write may have
+ *  reached it, and a Retry under the same key is answered with what that first one did rather
+ *  than done a second time - within the key's lifetime (`sameKeyRetryNote`). */
 export class SendStoppedError extends Error {
   constructor(
     message = `${STOPPED_SEND_WORDS.unconfirmed} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`
@@ -121,8 +124,12 @@ export class SendStoppedError extends Error {
   }
 }
 
-/** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`), which
- *  the page does not make again on its own: the reader may no longer mean it. It stopped as a
+/** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`) before
+ *  any request of it went out under its key (`refusalFrom`, `carried === null`), which the page
+ *  does not make again on its own: the reader may no longer mean it. Nothing of it reached
+ *  Dispatch, so it says it was not sent (`STOPPED_SEND_WORDS.interrupted`). One a reload
+ *  interrupted after its request went out may have landed, and comes back as a plain
+ *  `SendStoppedError` instead, or `SendExpiredError` once its key is spent. It stopped as a
  *  stopped write does, so it offers what a stopped write offers - a Retry under the same key, and
  *  Discard. */
 export class SendInterruptedError extends SendStoppedError {
@@ -212,12 +219,13 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
 
 /**
  * What a Retry of a write `refusal` ended does, in the reader's words: the one account of it a
- * surface's sentence (`stoppedWriteNote`) and the shell's indicator both end with. A write that
- * goes under its key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it
- * while Dispatch holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has
- * forgotten it (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a
- * `DELETE` sends no key, and Dispatch keeps nothing under one for it, so neither promise is true
- * of its Retry: that sends the same change again, which is the same however often it is made.
+ * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator and of the sign-in
+ * page's kept changes (`notConfirmedRowNote`, `notSentRowNote`) end with. A write that goes under
+ * its key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it while Dispatch
+ * holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has forgotten it
+ * (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends no
+ * key, and Dispatch keeps nothing under one for it, so neither promise is true of its Retry: that
+ * sends the same change again, which is the same however often it is made.
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {
@@ -254,6 +262,40 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
   const note = retryNote(goesUnderKey(control.method), control.stopped, made);
   return `${unconfirmed}${pressed} ${note}`;
+}
+
+/** What a row of Pending changes or of Kept changes names of its write: what it is called, what
+ *  it does once it lands (`Write.made`), and whether it goes under its key (`Write.keyed`). */
+export interface RowWrite {
+  readonly keyed: boolean;
+  readonly label: string;
+  readonly made: string;
+}
+
+/**
+ * What a row of the shell's Pending changes, or of Kept changes on the sign-in page, says of a
+ * write `stopped` ended without Dispatch's verdict after a request of it went out, or may have:
+ * the reader stopped it, a reload interrupted it after its request went out, or its key ran out.
+ * It may have landed, so the row says that Dispatch has not confirmed it and that it may have
+ * been made (`notConfirmedRowText`), never that it was not saved, and ends with what its Retry
+ * does (`retryNote`). A write a reload interrupted before any request of it went out says so
+ * instead (`notSentRowNote`).
+ */
+export function notConfirmedRowNote(
+  { keyed, label, made }: RowWrite,
+  stopped: SendStoppedError
+): string {
+  return `${notConfirmedRowText(label, made)} ${retryNote(keyed, stopped, made)}`;
+}
+
+/** What a row of Pending changes says of a write a reload interrupted before any request of it
+ *  went out (`SendInterruptedError`): it was not saved, since nothing of it reached Dispatch
+ *  (`notSentRowText`), and what its Retry does (`retryNote`). */
+export function notSentRowNote(
+  { keyed, label, made }: RowWrite,
+  interrupted: SendInterruptedError
+): string {
+  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made)}`;
 }
 
 /** What ended one attempt without Dispatch's verdict, and so makes the write again under its key:

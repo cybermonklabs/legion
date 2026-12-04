@@ -301,6 +301,7 @@ export function AskReplyComposer({
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press: ReplyPress) => `Reply on “${press.questionWords}”`,
+    made: "posted",
     mutationKey,
     onSuccess: (_comment, press) => {
       clearReplyDraft(press.ask.id, press.text);
