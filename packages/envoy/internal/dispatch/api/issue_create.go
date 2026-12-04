@@ -715,13 +715,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The related-item check runs after the write committed, whatever writeAdvice
-	// answered, and waits at most relatedAllowance; its result rides the advice, or advice of its
-	// own when the write-advice read failed. An answered ask it offers carries the display tree
-	// of that answer where this request asked for the trees, which its reader fills before the
-	// response is written. The request line names the gate's step and the check's own time, the
-	// total_ms of its related_checks row.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
+	// The request line names the gate's step and the check's own time, the total_ms of its
+	// related_checks row.
 	suggestions, relatedMS := s.timedRelatedCheck(r.Context(), relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
@@ -729,10 +725,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
 		viewer:  viewer,
 		record:  true,
-		trees:   trees,
 	})
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{Step: accesslog.CreateStepRan, MS: &relatedMS})
-	trees.resolve()
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
