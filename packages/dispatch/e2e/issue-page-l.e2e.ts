@@ -41,6 +41,7 @@ import {
   READER,
   rowAct,
   rowOf,
+  rowWords,
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
@@ -1586,26 +1587,41 @@ function statementCases(seeded: StatementsSeed): {
 
 /**
  * Writes `one.words` as a comment on the statement `one` names, with the keys alone, from the
- * stage the page draws now - the outline or the Spec view. Fails unless `r` on the statement's
- * row puts the caret in the box; the target line says "Replying to:" and the page's word for a
- * statement, and draws none of `one.drawsNone` and no address, since the statement stands whole
- * in its own row; the placeholder is the statement's own; the box sends the statement's whole
- * words as the anchor's quote and no occurrence, and Dispatch stores the comment anchored in the
- * spec to the statement's block, or a block inside it, with that quote, as `blocks`, the spec's
- * blocks, which the caller reads once, since no comment changes them; the focus is back on the
- * statement's row; and, once the page's read of the issue's comments holds the comment, no row of
- * it is drawn under the statement. The outline draws it as a row under the issue, at its end, and
- * no margin beside the statement draws it yet; neither is checked here.
+ * stage the page draws now, which `stage` names - the outline or the Spec view. Fails unless `r`
+ * on the statement's row puts the caret in the box; the target line says "Replying to:" and the
+ * page's word for a statement, and draws none of `one.drawsNone` and no address, since the
+ * statement stands whole in its own row; the placeholder is the statement's own; the box sends
+ * the statement's whole words as the anchor's quote and no occurrence, and Dispatch stores the
+ * comment anchored in the spec to the statement's block, or a block inside it, with that quote,
+ * as `blocks`, the spec's blocks, which the caller reads once, since no comment changes them; the
+ * focus is back on the statement's row; and, once the page's read of the issue's comments holds
+ * the comment, no row of it is drawn under the statement. The outline draws it as a row under the
+ * issue, at its end, and no margin beside the statement draws it yet; neither is checked here.
  */
 async function commentOnStatement(
   page: Page,
   seeded: StatementsSeed,
   one: StatementCase,
-  blocks: readonly ArtifactBlock[]
+  blocks: readonly ArtifactBlock[],
+  stage: "outline" | "spec" = "outline"
 ): Promise<void> {
   const statement = blockNode(seeded.specSlug, one.block);
   await expect(nodeRow(page, statement), `${one.what} draws no row`).toHaveCount(1);
-  await focusRow(page, statement);
+  if (stage === "spec") {
+    // The Spec view draws each statement whole, focused or not, and so draws no
+    // `[data-node-body]` for `focusRow` to wait for (`SpecFilterBody.tsx`'s `Statement`). It can
+    // draw a statement from the spec's blocks read before the statement's words arrive
+    // (`tree-drafts.ts`), so the row waits for the words, then for the focus, before `r`.
+    const row = nodeRow(page, statement).first();
+    const lead = one.drawsNone[0];
+    if (lead !== undefined) {
+      await expect(rowWords(row), `${one.what} draws no words`).toContainText(lead);
+    }
+    await row.focus();
+    await expect(row, `${one.what} did not take the focus`).toBeFocused();
+  } else {
+    await focusRow(page, statement);
+  }
   await page.keyboard.press("r");
   await expect(composerField(page), `r on ${one.what} put no caret in the box`).toBeFocused();
   const target = composerTarget(page);
@@ -1775,6 +1791,8 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
 // c-statement-reply, its Spec view half (R11): `r` on a focused statement of the Spec view aims
 // the box at it as on the outline, and what is sent is a comment on the statement's text, read as
 // the outline's half reads it.
+// SLOW(>=2s): a reset database and a seeded spec, then one write from the box read back from
+// the server; 3.7 to 4.6 s in 20 runs of a builds Job.
 test("r on a statement in the Spec view writes a comment on its text", async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/spec`);
@@ -1787,7 +1805,8 @@ test("r on a statement in the Spec view writes a comment on its text", async ({ 
         what: "the Spec view's statement of two paragraphs",
         words: "A comment on the statement from the Spec view.",
       },
-      await getArtifactBlocks(seeded.specArtifactId)
+      await getArtifactBlocks(seeded.specArtifactId),
+      "spec"
     );
   });
 });
