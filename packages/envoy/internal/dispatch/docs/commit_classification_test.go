@@ -1150,8 +1150,9 @@ type classifiedRow struct {
 	// nil leaves it unchecked.
 	touches []touchExpect
 	// touched is the blocks the head's note of each of the row's commits touched, by commit from
-	// from on, replays left out, each taken from the test's own transaction; nil leaves it
-	// unchecked.
+	// from on, replays left out, each taken from the test's own transaction: one list for each
+	// commit that takes a note, empty for a commit that touched no top-level block. Every row
+	// states it, empty for a row whose commits take no note; nil fails the row's check.
 	touched [][]touchedJSON
 	// both and head are the row's own assertions: those that hold in both trees, and those only
 	// the head passes.
@@ -1186,35 +1187,39 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	t.Helper()
 	room := row.room
 	room.stream.checkNotes(t, room.service, room.artifactID, room.record, room.notes)
-	if row.touched != nil {
-		t.Run("each note names the blocks its commit touched", func(t *testing.T) {
-			next := 0
-			for index, entry := range room.stream.entries[row.from:] {
-				if entry.replay {
-					continue
-				}
-				if next >= len(row.touched) {
-					break
-				}
-				want := row.touched[next]
-				next++
-				if want == nil {
-					continue
-				}
-				note, err := noteOf(entry)
-				if err != nil {
-					t.Errorf("%s carries %v", describeEntry(row.from+index, entry), err)
-					continue
-				}
-				if got := note.Touched; !reflect.DeepEqual(got, sortTouched(want)) {
-					t.Errorf("%s: its note touched %+v, want %+v", describeEntry(row.from+index, entry), got, sortTouched(want))
-				}
+	t.Run("each note names the blocks its commit touched", func(t *testing.T) {
+		if row.touched == nil {
+			t.Error("the row names no touched blocks: want one list for each of its commits that takes a note")
+			return
+		}
+		taken := 0
+		for index, entry := range room.stream.entries[row.from:] {
+			if entry.replay {
+				continue
 			}
-			if next < len(row.touched) {
-				t.Errorf("the row made %d commits that take a note, want %d", next, len(row.touched))
+			taken++
+			if taken > len(row.touched) {
+				t.Errorf("%s takes a note past the %d commits the row names touched blocks for", describeEntry(row.from+index, entry), len(row.touched))
+				continue
 			}
-		})
-	}
+			want := row.touched[taken-1]
+			if want == nil {
+				t.Errorf("the row names no touched blocks for %s: want a list, empty where it touched none", describeEntry(row.from+index, entry))
+				continue
+			}
+			note, err := noteOf(entry)
+			if err != nil {
+				t.Errorf("%s carries %v", describeEntry(row.from+index, entry), err)
+				continue
+			}
+			if got := note.Touched; !reflect.DeepEqual(got, sortTouched(want)) {
+				t.Errorf("%s: its note touched %+v, want %+v", describeEntry(row.from+index, entry), got, sortTouched(want))
+			}
+		}
+		if taken != len(row.touched) {
+			t.Errorf("the row made %d commits that take a note, want %d", taken, len(row.touched))
+		}
+	})
 	if row.head != nil {
 		row.head(t)
 	}
@@ -1273,6 +1278,7 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originPeer) }}
 		}},
 		{name: "the apply of a published agent edit", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
@@ -1286,6 +1292,7 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originLiveWrite) }}
 		}},
 		{name: "the apply of a published margin write", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
@@ -1309,6 +1316,9 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+2)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[3]}}},
+				// MarkQuote's commit changes the Charlie paragraph's text; ProjectMark's writes the
+				// margin record, outside the document's fragment, and touches no block.
+				touched: [][]touchedJSON{{{ID: ids[3], Kind: "changed"}}, {}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originLiveWrite, originLiveWrite)
 					if margin := room.stream.entries[from+1]; margin.changed {
@@ -1333,7 +1343,9 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("write the anchored comment: %v", err)
 			}
 			room.stream.awaitEntries(t, from+2)
-			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[3]}}}, both: func(t *testing.T) {
+			// MarkQuote's commit changes the Charlie paragraph's text; ProjectMark's writes the
+			// margin record, outside the document's fragment, and touches no block.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[3]}}}, touched: [][]touchedJSON{{{ID: ids[3], Kind: "changed"}}, {}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originLiveWrite, originLiveWrite)
 				for index, entry := range room.stream.entries[from:] {
 					if entry.changed || !slices.Equal(entry.rendering.asks, []string{"scope"}) {
@@ -1355,6 +1367,9 @@ func liveCommitRows() []liveCommitRow {
 			pending := room.live(t).PendingStats()
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{whole: true}},
+				// The first commit only parks the browser's text, which changes no type; the second
+				// integrates the paragraph the text waited for, which it inserts.
+				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originPeer, originPeer)
 					parked, drained := room.stream.entries[from], room.stream.entries[from+1]
@@ -1386,6 +1401,7 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originRemote) }}
 		}},
 		{name: "the marks sweep", exercises: []string{"Service.unmarkExpired"}, run: func(t *testing.T) classifiedRow {
@@ -1405,6 +1421,7 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[4]}}},
+				touched: [][]touchedJSON{{{ID: ids[4], Kind: "changed"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originApply)
 					swept, err := room.liveTree(t)
@@ -1431,7 +1448,19 @@ func liveCommitRows() []liveCommitRow {
 			waitForLandedAppends(t, room.service, room.artifactID)
 			room.stream.take(t)
 			stored := len(room.stream.entries)
+			settled, err := room.liveTree(t)
+			if err != nil {
+				t.Fatalf("read the stamped room: %v", err)
+			}
+			settledIDs := topBlockIDs(settled)
+			if len(settledIDs) != len(ids) {
+				t.Fatalf("the stamped room holds the top-level blocks %q, want %d", settledIDs, len(ids))
+			}
 			return classifiedRow{room: room, from: from,
+				// The room's edit changes the Alpha paragraph. Settlement's stamp renames the
+				// repeated id of the second ask block, the last one: the note names that block by
+				// the id it holds after the stamp, read from the room by its position.
+				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: settledIDs[len(ids)-1], Kind: "changed"}}},
 				both: func(t *testing.T) {
 					repairs := room.stream.entriesFrom(from, originRepair)
 					if len(repairs) != 1 {
@@ -1467,7 +1496,9 @@ func liveCommitRows() []liveCommitRow {
 				}}
 		}},
 		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
-			room := newClassifiedRoom(t, identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n"))
+			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
 			room.load(t)
 			from, _ := room.marks(t)
 			// A browser leaves the first option without a label: settlement repairs the block.
@@ -1479,7 +1510,10 @@ func liveCommitRows() []liveCommitRow {
 			waitForLandedAppends(t, room.service, room.artifactID)
 			room.stream.take(t)
 			stored := len(room.stream.entries)
-			return classifiedRow{room: room, from: from, both: func(t *testing.T) {
+			// The browser's edit rewrites the ask block's first option and settlement's repair the
+			// ask block, each in place (pmdoc.Update keeps an element of the same type): each
+			// changes that block.
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[0], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}}, both: func(t *testing.T) {
 				if repairs := room.stream.entriesFrom(from, originRepair); len(repairs) != 1 {
 					t.Errorf("the settlement made %d identity repairs, want one: its typed-block repair", len(repairs))
 				}
@@ -1503,7 +1537,17 @@ func liveCommitRows() []liveCommitRow {
 			waitForLandedAppends(t, room.service, room.artifactID)
 			room.stream.awaitEntries(t, from+1)
 			stored := len(room.stream.entries)
-			return classifiedRow{room: room, from: from, both: func(t *testing.T) {
+			backfilled, err := room.liveTree(t)
+			if err != nil {
+				t.Fatalf("read the backfilled room: %v", err)
+			}
+			backfilledIDs := topBlockIDs(backfilled)
+			if len(backfilledIDs) != len(fixture.Children) {
+				t.Fatalf("the backfilled room holds the top-level blocks %q, want %d", backfilledIDs, len(fixture.Children))
+			}
+			// The backfill's stamp sets the third block's id: the note names that block by the id
+			// it holds after the stamp, read from the room by its position.
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: backfilledIDs[2], Kind: "changed"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originRepair)
 				waitForLandedAppends(t, room.service, room.artifactID)
 				room.stream.take(t)
@@ -1553,6 +1597,7 @@ func liveCommitRows() []liveCommitRow {
 				// The room's format, the browser's deletion and ygo's cleanup each change the
 				// paragraph's text, and the keystroke the heading's.
 				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
+				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originApply, originPeer, "<nil>", originPeer)
 				}}
@@ -1585,8 +1630,10 @@ func liveCommitRows() []liveCommitRow {
 			// as the replay says, as every other.
 			sendRaw(t, peer, predecessor)
 			room.stream.awaitEntries(t, from+2)
-			// The commit that only parks changes no type: only the one that integrates it is recorded.
-			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{whole: true}}, both: func(t *testing.T) {
+			// The commit that only parks changes no type: only the one that integrates it is
+			// recorded. The first note touches no block; the second names the paragraph its commit
+			// inserts.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{whole: true}}, touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originPeer, originPeer)
 				if !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
 					t.Errorf("%s, want a commit that only parks", describeEntry(from, parked))
@@ -1625,8 +1672,9 @@ func liveCommitRows() []liveCommitRow {
 			queued := queuedAt(parked) || queuedAt(replayed)
 			typeAsPeer(t, peer, typeInto("Typed ", ids[1]))
 			room.stream.awaitEntries(t, from+3)
-			// The parked delete and its replay change no type: only the keystroke is recorded.
-			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, both: func(t *testing.T) {
+			// The parked delete and its replay change no type: only the keystroke is recorded. The
+			// parked delete's note touches no block, and the replay takes no note.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, touched: [][]touchedJSON{{}, {{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originPeer, originPeer, originPeer)
 				if parked.replay || !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
 					t.Errorf("%s, want a commit that only parks the delete", describeEntry(from, parked))
@@ -1657,6 +1705,8 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{whole: true}},
+				// The element the hook inserts carries no block id.
+				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originApply)
 					if entry := room.stream.entries[from]; entry.rendering.verdict != "outside" {
@@ -1674,6 +1724,8 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{whole: true}},
+				// The element the hook appends carries no block id.
+				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originApply)
 					if entry := room.stream.entries[from]; entry.rendering.verdict != "unknown" {
@@ -1714,12 +1766,13 @@ func liveCommitRows() []liveCommitRow {
 			room.load(t)
 			peer := room.connect(t, "alice")
 			from, _ := room.marks(t)
-			// More delete ranges than the room's pending queue takes: refused, and rolled back.
+			// More delete ranges than the room's pending queue takes: refused, and rolled back, so
+			// it logs no commit and only the keystroke takes a note.
 			sendRaw(t, peer, unknownDeleteRanges(testPendingItems+1))
 			typeAsPeer(t, peer, typeInto("After ", ids[1]))
 			room.stream.awaitEntries(t, from+1)
 			pending := room.live(t).PendingStats()
-			return classifiedRow{room: room, from: from, both: func(t *testing.T) {
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originPeer)
 				if entry := room.stream.entries[from]; bytes.Equal(entry.logged.Update, emptyUpdateV1) || !entry.changed {
 					t.Errorf("%s, want only the keystroke after the refused update", describeEntry(from, entry))
@@ -1735,10 +1788,11 @@ func liveCommitRows() []liveCommitRow {
 			room.load(t)
 			peer := room.connect(t, "alice")
 			from, _ := room.marks(t)
+			// The update the room holds already commits nothing: only the keystroke takes a note.
 			sendRaw(t, peer, crdt.EncodeStateAsUpdateV1(room.live(t), nil))
 			typeAsPeer(t, peer, typeInto("After ", ids[1]))
 			room.stream.awaitEntries(t, from+1)
-			return classifiedRow{room: room, from: from, both: func(t *testing.T) {
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				room.stream.requireOrigins(t, from, originPeer)
 				if entry := room.stream.entries[from]; bytes.Equal(entry.logged.Update, emptyUpdateV1) || !entry.changed {
 					t.Errorf("%s, want only the keystroke after the update the room held", describeEntry(from, entry))
@@ -1746,7 +1800,9 @@ func liveCommitRows() []liveCommitRow {
 			}}
 		}},
 		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive"}, run: func(t *testing.T) classifiedRow {
-			room := newClassifiedRoom(t, identifiedFixture(t, "Context\n\n"+regionBlock))
+			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
 			serveTwoBuilds(t, room.database)
 			room.load(t)
 			settleCurrentGeneration(t, room.service, room.artifactID)
@@ -1756,7 +1812,9 @@ func liveCommitRows() []liveCommitRow {
 			region := blockAskOn(t, room.service, room.artifactID, "region")
 			writeIssueAskStates(t, room.service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
 			room.stream.awaitEntries(t, from+1)
-			return classifiedRow{room: room, from: from, both: func(t *testing.T) {
+			// The write's publish brings the withdrawn state of the region ask block, the second
+			// block, into the room: it changes that block.
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				// The rewrite commits into the write's fork, with no origin; the room takes only
 				// the write's publish.
 				for index, entry := range room.stream.entries[from:] {
@@ -1791,6 +1849,7 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{ids[2]}}},
+				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both: func(t *testing.T) {
 					if entry := room.stream.entries[from]; entry.changed || !slices.Equal(entry.rendering.asks, []string{"scope"}) {
 						t.Errorf("%s, want the markdown unchanged with the ask block scope held", describeEntry(from, entry))
@@ -1808,6 +1867,9 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{blocks: []string{nul}}},
+				// The rename changes the ask block: the note names it by the id it holds after the
+				// commit.
+				touched: [][]touchedJSON{{{ID: nul, Kind: "changed"}}},
 				both: func(t *testing.T) {
 					seeded, entry := room.stream.seeded, room.stream.entries[from]
 					if !slices.Equal(seeded.asks, []string{replacement}) || !slices.Equal(entry.rendering.asks, []string{nul}) || entry.changed || entry.rendering.verdict != "inside" {
@@ -1823,6 +1885,8 @@ func liveCommitRows() []liveCommitRow {
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 				touches: []touchExpect{{whole: true}},
+				// A text carries no block id.
+				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}},
 				both: func(t *testing.T) {
 					if entry := room.stream.entries[from]; entry.rendering.verdict != "outside" {
 						t.Errorf("%s, want a commit outside the schema", describeEntry(from, entry))
@@ -1912,7 +1976,7 @@ func bootstrapRow(t *testing.T, room *classifiedRoom, ids []string, both func(t 
 	touchesFrom := room.touches.count()
 	room.edit(t, typeInto("Edited ", ids[1]))
 	room.stream.awaitEntries(t, 1)
-	return classifiedRow{room: room, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, both: func(t *testing.T) {
+	return classifiedRow{room: room, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 		if entriesBefore != 0 || deliveriesBefore != 0 {
 			t.Errorf("between the load's return and the first commit the stream held %d entries and the recorder %d deliveries, want none", entriesBefore, deliveriesBefore)
 		}
@@ -1962,6 +2026,8 @@ func heldObserverRow(t *testing.T) classifiedRow {
 	room.stream.awaitEntries(t, from+2)
 	return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
 		touches: []touchExpect{{blocks: []string{ids[1]}}, {whole: true}},
+		// A changes the Alpha paragraph; B inserts an element that carries no block id.
+		touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: "", Kind: "inserted"}}},
 		both: func(t *testing.T) {
 			room.stream.requireOrigins(t, from, originApply, originApply)
 			if a, b := room.stream.entries[from], room.stream.entries[from+1]; a.rendering.verdict != "inside" || b.rendering.verdict != "outside" {
