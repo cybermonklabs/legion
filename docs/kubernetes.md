@@ -11850,7 +11850,8 @@ A release reads a pod in which no role process runs only through the pod's launc
 The refusal names the pause that stands under `pause`, and under `heldPods` each pod a pause still holds: its issue, the pause that holds it, when the hold began (`heldAt`), and the claims of the pod stored suspended by `released`, the source a pause stops a role by.
 The command prints the refusal and exits 1.
 Resume the project (`legion project resume`), then end each pod's hold by resuming one claim of the pod (`legion claims resume --operator-token-file <file> --claim <token>`): the hold ends at that role's ready.
-A worker of an open phase comes back on its own within the idle release's backstop, and its ready ends its pod's hold as well; a pod with no such worker stays held until its next wake.
+A worker of an open phase comes back on its own within the idle release's backstop, and its ready ends its pod's hold as well.
+A hold also ends with no role resumed once nothing needs its pod after the resume, when the release of a pod no claim owns deletes the pod or an update round replaces it ([Pausing a project](#pausing-a-project)); a pod that none of these frees stays held until its next wake.
 Then run the release again.
 The daemon reads the pause before the release sets its mark, and again in the transaction that records the release, which takes the same lock as the pause's own transaction, so of a pause and a release asked at the same moment one is refused.
 A daemon process that has run a release answers that release, its dry run included, before it reads the pause, as it does with no pause, since that answer starts nothing: a pause is refused while the release runs (below), so a pause that holds the project then was taken once the release had finished, and the command run again prints that release and exits as it does with no pause.
@@ -12404,6 +12405,7 @@ The contract the caller states in its request decides that, or, where it states 
 Against a daemon process that has run no release, `legion project release` ([Releasing a project's pods](#releasing-a-projects-pods)) answers 409 `PROJECT_PAUSED` while the project is paused and while a pause's hold stands on a pod, its dry run included, and records, stops and deletes nothing: a release reads a held pod in which no role process runs only through its launcher, whose count is narrower than its read through a role, asks nobody of it and deletes it, so the work its roles did not push could go with the pod uncounted.
 The refusal names the pause that stands and each pod a pause still holds (`heldPods`), with the claims of the pod stored suspended by `released`.
 Resume the project first, then end each pod's hold by resuming one role of the pod (`legion claims resume --claim <token>`), which works once the project runs, and run the release again.
+A hold also ends with no role resumed once nothing needs its pod after the resume, when the release of a pod no claim owns deletes the pod or an update round replaces it.
 
 **A restart or an upgrade.**
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.

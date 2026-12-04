@@ -131,8 +131,8 @@ const projectReleaseErrorInFull = "project release: an error in full; the result
 // project's issue pods, which the release settles before it deletes a pod, forgetting each one
 // whose act was not made (settleReplacements).
 type projectReleaseStore interface {
-	PauseRefusesProjectRelease(ctx context.Context, project string) error
-	StartProjectRelease(ctx context.Context, project string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error)
+	PauseRefusesProjectRelease(ctx context.Context, project, dispatchProject string) error
+	StartProjectRelease(ctx context.Context, project, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error)
 	RecordProjectRelease(ctx context.Context, id int64, result json.RawMessage) error
 	FinishProjectRelease(ctx context.Context, id int64, result json.RawMessage, at time.Time) error
 	ReadProjectRelease(ctx context.Context, project string) (store.ProjectRelease, bool, error)
@@ -203,11 +203,14 @@ func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bo
 type projectReleaser struct {
 	// ctx is the release goroutine's lifetime, supervision's: a daemon that stops ends the release
 	// where it stands, and the next boot ends its record and starts the claims it had stopped.
-	ctx      context.Context
-	project  string
-	mark     *projectRelease
-	store    projectReleaseStore
-	machines *supervisor
+	ctx context.Context
+	// project is the claim token's spelling, which the release's record and the claims hold, and
+	// dispatchProject the Dispatch key, which the pause's records hold.
+	project         string
+	dispatchProject string
+	mark            *projectRelease
+	store           projectReleaseStore
+	machines        *supervisor
 	// pods is the runtime's part a release needs, nil on a runtime that runs no pod (tmux),
 	// which refuses the release (api.ErrProjectReleaseRunsNoPod).
 	pods runtime.ProjectPods
@@ -245,7 +248,7 @@ type projectReleaser struct {
 // pod (tmux) gives it no pods, and every start it is asked is refused (api.ErrProjectReleaseRunsNoPod).
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
-		ctx: s.supervisor.ctx, project: s.plan.project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
 		// run fills the plan's enqueue beside repository before supervision opens, which the boot does
 		// before it serves.
 		enqueue:      s.plan.enqueue,
@@ -374,7 +377,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	// starts between it and the answer. StartProjectRelease asks it again in the release's own
 	// transaction, which a pause cannot commit across, and refuses a pause that committed between
 	// the two reads; the mark is then cleared below.
-	if err := r.store.PauseRefusesProjectRelease(ctx, r.project); err != nil {
+	if err := r.store.PauseRefusesProjectRelease(ctx, r.project, r.dispatchProject); err != nil {
 		r.mu.Unlock()
 		return api.ProjectReleaseResponse{}, false, err
 	}
@@ -413,7 +416,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	// (unmark), so the operator's next run gets a whole bound; a run whose outcome is still unknown
 	// at the deadline answers store.ErrCommitOutcomeUnknown, which unmark's doc follows.
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
-	release, takenOver, stop, err := r.store.StartProjectRelease(recording, r.project, r.now, bound)
+	release, takenOver, stop, err := r.store.StartProjectRelease(recording, r.project, r.dispatchProject, r.now, bound)
 	cancel()
 	if err != nil {
 		r.mark.unmark()

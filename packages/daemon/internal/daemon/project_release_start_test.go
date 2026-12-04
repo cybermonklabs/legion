@@ -16,7 +16,7 @@ import (
 // commit, and then answers the last run's error (store.StartProjectRelease).
 type unansweredStart struct{ *releaseRecord }
 
-func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+func (unansweredStart) StartProjectRelease(ctx context.Context, _, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
 	<-ctx.Done()
 	return store.ProjectRelease{}, nil, nil, ctx.Err()
 }

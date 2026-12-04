@@ -64,9 +64,9 @@ type releaseRecord struct {
 // PauseRefusesProjectRelease answers that no pause holds the project: the release's refusal is
 // the store's own, which TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject runs over a real
 // one.
-func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
+func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string, string) error { return nil }
 
-func (s *releaseRecord) StartProjectRelease(_ context.Context, project string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+func (s *releaseRecord) StartProjectRelease(_ context.Context, project, _ string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
 	startedAt := now().UTC()
 	return store.ProjectRelease{ID: 1, Project: project, StartedAt: startedAt, BoundAt: startedAt.Add(bound)}, s.takenOver, s.stop, nil
 }
@@ -346,7 +346,7 @@ const releaseRetry = 10 * time.Millisecond
 // as the release's tests build one: a default bound of a minute, a stop timeout and a re-read of a
 // second, a poll of 10ms, and releaseRetry between two tries and between two lists.
 func testReleaser(ctx context.Context, mark *projectRelease, st projectReleaseStore, sup *supervisor, pods *releasePods) *projectReleaser {
-	return &projectReleaser{ctx: ctx, project: "legion", mark: mark, store: st, machines: sup, pods: pods,
+	return &projectReleaser{ctx: ctx, project: "legion", dispatchProject: "LEGION", mark: mark, store: st, machines: sup, pods: pods,
 		defaultBound: time.Minute, stopTimeout: time.Second, reread: time.Second, poll: 10 * time.Millisecond,
 		retry: releaseRetry, listPause: releaseRetry, now: time.Now, log: quietLogger()}
 }

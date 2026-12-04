@@ -265,7 +265,7 @@ func TestPauseCommands(t *testing.T) {
 		ctx := context.Background()
 		reach := []string{"--operator-token-file", d.tokenFile}
 		started := d.clock.now().Add(-time.Minute)
-		release, _, _, err := d.store.StartProjectRelease(ctx, "legion", func() time.Time { return started }, 30*time.Minute)
+		release, _, _, err := d.store.StartProjectRelease(ctx, "legion", "LEGION", func() time.Time { return started }, 30*time.Minute)
 		if err != nil {
 			t.Fatalf("record the release: %v", err)
 		}
@@ -717,8 +717,8 @@ func TestProjectReleaseExitsOneWhenTheDaemonRefuses(t *testing.T) {
 
 // dispatch://INFRA-3583 R13: a daemon whose release a pause refuses — the project paused, or a pod
 // a pause stopped still held — makes the command exit 1, its dry run too, printing the daemon's 409
-// with the held pod, its claim to resume and the resume that ends the hold, and reading no
-// release after it.
+// with the held pod, its claim to resume, the resume that ends the hold and the deletes of a pod
+// nothing needs that end it with no role resumed, and reading no release after it.
 func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	refused := &store.ProjectPausedError{Project: "legion", Held: []store.HeldPausePod{{Issue: "LEGION-208", Pause: 7,
@@ -728,7 +728,8 @@ func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 	for _, flags := range [][]string{{"--dry-run"}, nil} {
 		code, out, errb := d.projectRelease(append(d.reach(), flags...)...)
 		if code != 1 || out != "" || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release refused: a pause still holds 1 pod(s)") ||
-			!strings.Contains(errb, "LEGION-208 (resume one of legion-legion-legion-208-implementer)") || !strings.Contains(errb, "legion claims resume --claim <token>") {
+			!strings.Contains(errb, "LEGION-208 (resume one of legion-legion-legion-208-implementer)") || !strings.Contains(errb, "legion claims resume --claim <token>") ||
+			!strings.Contains(errb, "the daemon's release of a pod no claim owns deletes the pod or an update round replaces it") {
 			t.Fatalf("legion project release %v while a pause holds a pod = %d, stdout %q, stderr %q; want 1 with the daemon's 409 naming the held pod", flags, code, out, errb)
 		}
 	}

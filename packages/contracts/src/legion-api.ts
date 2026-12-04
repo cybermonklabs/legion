@@ -3004,10 +3004,12 @@ export const LegionProjectResumeResponse = z.object({
 export const LegionP0BoundResponse = legionP0Bound;
 
 /** `api.PauseHeldPodView` — one pod a pause still holds, as a refused project release names it
- * (entry 20261204043902): the pod's `issue`, the `pause` that holds it, `heldAt`, when the hold began, and
- * `claims`, the claims of the pod stored suspended by `released`, the source a pause stops a role
- * by, in token order and never null. An operator's `legion claims resume --claim <token>` of one
- * of them runs a role of the pod again, and that role's ready ends the hold. */
+ * (entry 20261204043902): the pod's `issue`, the `pause` that holds it, `heldAt`, when the hold
+ * began, and `claims`, the claims of the pod stored suspended by `released`, the source a pause
+ * stops a role by, in token order and never null. An operator's `legion claims resume --claim
+ * <token>` of one of them runs a role of the pod again, and that role's ready ends the hold. A hold
+ * also ends with no role resumed once nothing needs its pod after the resume, when the daemon's
+ * release of a pod no claim owns deletes the pod or an update round replaces it. */
 const legionPauseHeldPod = z.object({
   issue: issueKey,
   pause: z.number().int().positive(),

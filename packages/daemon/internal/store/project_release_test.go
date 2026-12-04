@@ -200,7 +200,7 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
 		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
 
-	release, takenOver, stop, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
+	release, takenOver, stop, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatalf("StartProjectRelease: %v", err)
 	}
@@ -275,23 +275,30 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 	})
 }
 
-// A release's start refuses a release with no project, one with no clock to read its start from
-// and one bound before it starts, and writes nothing for any of them.
+// A release's start refuses a release with no project, one with no Dispatch key to read its pause
+// by, one with no clock to read its start from and one bound before it starts, and writes nothing
+// for any of them; the pause's read refuses a release with no Dispatch key too.
 func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	if _, _, _, err := st.StartProjectRelease(ctx, "", atReleaseStart, releaseLength); err == nil {
+	if _, _, _, err := st.StartProjectRelease(ctx, "", "LEGION", atReleaseStart, releaseLength); err == nil {
 		t.Fatal("a release with no project was recorded")
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "legion", nil, releaseLength); err == nil {
+	if _, _, _, err := st.StartProjectRelease(ctx, "legion", "", atReleaseStart, releaseLength); err == nil {
+		t.Fatal("a release with no Dispatch key was recorded")
+	}
+	if err := st.PauseRefusesProjectRelease(ctx, "legion", ""); err == nil {
+		t.Fatal("the pause's read of a release with no Dispatch key answered no refusal")
+	}
+	if _, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", nil, releaseLength); err == nil {
 		t.Fatal("a release with no clock was recorded")
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, -time.Second); err == nil {
+	if _, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, -time.Second); err == nil {
 		t.Fatal("a release bound before its start was recorded")
 	}
 	if _, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
-		t.Fatalf("ReadProjectRelease after three refusals = %t, %v; want no release", found, err)
+		t.Fatalf("ReadProjectRelease after the refusals = %t, %v; want no release", found, err)
 	}
 }
 
@@ -314,7 +321,7 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	fault.PassAgainAfter(fired)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	release, takenOver, stop, err := faulted.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
+	release, takenOver, stop, err := faulted.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength)
 	testdb.Met(t, fired)
 	if err != nil {
 		t.Fatalf("the start whose commit landed and whose reply was lost = %v, want nil", err)
@@ -359,7 +366,7 @@ func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *te
 	fired := fault.Cut("insert into project_releases", testdb.CutBeforeCommit)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	release, _, _, err := faulted.StartProjectRelease(ctx, "legion", clock, releaseLength)
+	release, _, _, err := faulted.StartProjectRelease(ctx, "legion", "LEGION", clock, releaseLength)
 	testdb.Met(t, fired)
 	if err != nil {
 		t.Fatalf("the start whose first run's commit never reached the server = %v, want nil", err)
@@ -398,15 +405,15 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	if _, found, err := st.ReadProjectRelease(ctx, "legion"); err != nil || found {
 		t.Fatalf("ReadProjectRelease of a project that never released = %t, %v; want none", found, err)
 	}
-	earlier, _, _, err := st.StartProjectRelease(ctx, "legion", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
+	earlier, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, _, _, err := st.StartProjectRelease(ctx, "other", atReleaseStart, releaseLength)
+	other, _, _, err := st.StartProjectRelease(ctx, "other", "OTHER", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
+	release, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,10 +476,11 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 // records anything. While the project is paused, the refusal names the pause that stands and each
 // pod a pause holds, with the claims of the pod stored suspended by `released` in token order. Once
 // the resume has ended the pause, a pod whose hold still stands — no role of it has run again —
-// still refuses the release, naming that pod and no pause. Once that hold has ended at a role's
-// ready, the release is recorded. The refusal reads alike on the pool, where the release asks it
-// before it sets its mark, and in the release's own transaction, which then records nothing: no
-// release, and no take-over of the idle release in flight.
+// still refuses the release, naming that pod and no pause. A queued tester of the pod, a claim that
+// may run, keeps the pod needed, so no release of an unused held pod ends that hold here. Once that
+// hold has ended at a role's ready, the release is recorded. The refusal reads alike on the pool,
+// where the release asks it before it sets its mark, and in the release's own transaction, which
+// then records nothing: no release, and no take-over of the idle release in flight.
 func TestAProjectReleaseIsRefusedWhileAPauseHoldsItsProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -497,24 +505,9 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsItsProject(t *testing.T) {
 
 	refuses := func(when string, wantPaused bool) {
 		t.Helper()
-		for _, read := range []struct {
-			name string
-			err  func() error
-		}{
-			{"the read on the pool", func() error { return st.PauseRefusesProjectRelease(ctx, "legion") }},
-			{"the release's transaction", func() error {
-				_, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
-				return err
-			}},
-		} {
-			var refused *ProjectPausedError
-			if err := read.err(); !errors.As(err, &refused) {
-				t.Fatalf("%s %s = %v, want a *ProjectPausedError", when, read.name, err)
-			}
-			if refused.Paused != wantPaused || wantPaused && refused.Pause.ID != paused.ID || len(refused.Held) != 1 ||
-				refused.Held[0].Issue != held.Issue || refused.Held[0].Pause != held.Pause || !refused.Held[0].HeldAt.Equal(held.HeldAt) ||
-				!slices.Equal(refused.Held[0].Claims, held.Claims) {
-				t.Fatalf("%s %s refused %+v, want paused %t (pause %d) and LEGION-208's hold %+v", when, read.name, refused, wantPaused, paused.ID, held)
+		for name, refused := range releaseRefusedBy(t, st, "legion", "LEGION") {
+			if refused.Paused != wantPaused || wantPaused && refused.Pause.ID != paused.ID || !sameHeldPods(refused.Held, []HeldPausePod{held}) {
+				t.Fatalf("%s %s refused %+v, want paused %t (pause %d) and LEGION-208's hold %+v", when, name, refused, wantPaused, paused.ID, held)
 			}
 		}
 		if n := pauseCount(t, st, `select count(*) from project_releases`); n != 0 {
@@ -529,18 +522,131 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsItsProject(t *testing.T) {
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: pausedAt.Add(time.Minute)}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
+	seedProjectClaim(t, st, "legion", "LEGION-208", claim.RoleTester, supervise.StateQueued, "")
+	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-208"); err != nil || !stands || !hold.UnusedSince.IsZero() {
+		t.Fatalf("LEGION-208's hold after the resume = %+v, %t, %v; want it standing over a pod its queued tester needs", hold, stands, err)
+	}
 	refuses("after the resume, with the pod still held,", false)
 
 	if ended, err := st.EndPausePodHold(ctx, "LEGION", "LEGION-208", PausePodHoldReady, pausedAt.Add(2*time.Minute)); err != nil || !ended {
 		t.Fatalf("end the hold of LEGION-208 at a role's ready = %t, %v", ended, err)
 	}
-	if err := st.PauseRefusesProjectRelease(ctx, "legion"); err != nil {
+	if err := st.PauseRefusesProjectRelease(ctx, "legion", "LEGION"); err != nil {
 		t.Fatalf("the read once the last hold ended = %v, want no refusal", err)
 	}
-	release, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
+	release, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength)
 	if err != nil || release.ID == 0 {
 		t.Fatalf("the release once the last hold ended = %+v, %v; want it recorded", release, err)
 	}
+}
+
+// Once nothing needs a held pod after the resume, the daemon's release of a pod no claim owns, or
+// an update round, deletes the pod and ends its hold (PausePodHoldDeleted), and a project release
+// no longer names that pod. A held pod that a claim that may run still needs keeps its hold, and
+// the release is still refused, naming that pod alone.
+func TestAProjectReleaseNoLongerNamesAHeldPodMainReleased(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	paused, _ := pauseLegion(t, st, pausedAt)
+	heldAt := pausedAt.Add(time.Second)
+	var held []HeldPausePod
+	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
+		// The pause's stop of the issue's implementer, as its stop transaction leaves it: the
+		// claim stored suspended by `released`, and its pod held.
+		stopped := seedProjectClaim(t, st, "legion", issue, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByReleased)
+		if opened, err := holdPod(st, paused, issue, heldAt); err != nil || !opened {
+			t.Fatalf("hold the pod of %s = %t, %v; want it held", issue, opened, err)
+		}
+		held = append(held, HeldPausePod{Issue: issue, Pause: paused.ID, HeldAt: heldAt, Claims: []claim.Token{stopped}})
+	}
+	resumedAt := pausedAt.Add(time.Minute)
+	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: resumedAt}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	seedProjectClaim(t, st, "legion", "LEGION-209", claim.RoleTester, supervise.StateQueued, "")
+	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-208"); err != nil || !stands || !hold.UnusedSince.Equal(resumedAt) {
+		t.Fatalf("LEGION-208's hold after the resume = %+v, %t, %v; want it standing over a pod nothing needs since %s", hold, stands, err, resumedAt)
+	}
+	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-209"); err != nil || !stands || !hold.UnusedSince.IsZero() {
+		t.Fatalf("LEGION-209's hold after the resume = %+v, %t, %v; want it standing over a pod its queued tester needs", hold, stands, err)
+	}
+	for name, refused := range releaseRefusedBy(t, st, "legion", "LEGION") {
+		if refused.Paused || !sameHeldPods(refused.Held, held) {
+			t.Fatalf("%s before the unused pod's release refused %+v, want both held pods %+v and no pause", name, refused, held)
+		}
+	}
+
+	// The release of the pod no claim owns ends the hold of the pod it deleted so
+	// (internal/daemon's outbox.podDeleted).
+	if ended, err := st.EndPausePodHold(ctx, "LEGION", "LEGION-208", PausePodHoldDeleted, resumedAt.Add(time.Minute)); err != nil || !ended {
+		t.Fatalf("end the hold of LEGION-208 at its pod's delete = %t, %v", ended, err)
+	}
+	for name, refused := range releaseRefusedBy(t, st, "legion", "LEGION") {
+		if refused.Paused || !sameHeldPods(refused.Held, held[1:]) {
+			t.Fatalf("%s once LEGION-208's pod was released refused %+v, want only LEGION-209's hold %+v", name, refused, held[1])
+		}
+	}
+}
+
+// The release's refusal reads the project's pause and the holds of its pods by the project's
+// Dispatch key, which project_pauses and project_pause_pod_holds hold, and the claims it names by
+// the claim token. A release of the project whose token is "widgets" and whose key is "ACME", two
+// spellings that differ in more than case, names ACME's pause and ACME's held pod with the token's
+// claim of it, and nothing of the pause of WIDGETS, the key whose lowercase is the token.
+func TestAProjectReleaseReadsItsPauseByTheDispatchKey(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	acme, _ := pauseProject(t, st, "ACME", pausedAt)
+	widgets, _ := pauseProject(t, st, "WIDGETS", pausedAt)
+	stopped := seedProjectClaim(t, st, "widgets", "ACME-7", claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByReleased)
+	heldAt := pausedAt.Add(time.Second)
+	for _, hold := range []struct {
+		pause Pause
+		issue string
+	}{{acme, "ACME-7"}, {widgets, "WIDGETS-3"}} {
+		if opened, err := holdPod(st, hold.pause, hold.issue, heldAt); err != nil || !opened {
+			t.Fatalf("hold the pod of %s = %t, %v; want it held", hold.issue, opened, err)
+		}
+	}
+	want := []HeldPausePod{{Issue: "ACME-7", Pause: acme.ID, HeldAt: heldAt, Claims: []claim.Token{stopped}}}
+	for name, refused := range releaseRefusedBy(t, st, "widgets", "ACME") {
+		if !refused.Paused || refused.Pause.ID != acme.ID || !sameHeldPods(refused.Held, want) {
+			t.Fatalf("%s refused %+v, want ACME's pause %d and its hold %+v", name, refused, acme.ID, want)
+		}
+	}
+}
+
+// releaseRefusedBy is the refusal of a project release of project, the claim token's spelling,
+// whose Dispatch key is dispatchProject, by the name of each read that answers it: the read on the
+// pool, which the release asks before it sets its mark, and the release's own transaction. A read
+// that answers anything but a *ProjectPausedError fails the test.
+func releaseRefusedBy(t *testing.T, st *Store, project, dispatchProject string) map[string]*ProjectPausedError {
+	t.Helper()
+	ctx := context.Background()
+	refusals := map[string]*ProjectPausedError{}
+	for name, read := range map[string]func() error{
+		"the read on the pool": func() error { return st.PauseRefusesProjectRelease(ctx, project, dispatchProject) },
+		"the release's transaction": func() error {
+			_, _, _, err := st.StartProjectRelease(ctx, project, dispatchProject, atReleaseStart, releaseLength)
+			return err
+		},
+	} {
+		var refused *ProjectPausedError
+		if err := read(); !errors.As(err, &refused) {
+			t.Fatalf("%s of a release of %s (%s) = %v, want a *ProjectPausedError", name, project, dispatchProject, err)
+		}
+		refusals[name] = refused
+	}
+	return refusals
+}
+
+// sameHeldPods is whether got names the held pods of want, in order, each with its pause, the
+// moment its hold began and its claims.
+func sameHeldPods(got, want []HeldPausePod) bool {
+	return slices.EqualFunc(got, want, func(g, w HeldPausePod) bool {
+		return g.Issue == w.Issue && g.Pause == w.Pause && g.HeldAt.Equal(w.HeldAt) && slices.Equal(g.Claims, w.Claims)
+	})
 }
 
 // dispatch://INFRA-3583 R13: while a project release runs — recorded, not finished and not ended
@@ -565,7 +671,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 		t.Run(end.name, func(t *testing.T) {
 			st := migratedStore(t)
 			seedPauseClaims(t, st)
-			release, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength)
+			release, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength)
 			if err != nil {
 				t.Fatalf("record the release: %v", err)
 			}

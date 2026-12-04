@@ -50,10 +50,10 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 		return rows, marks
 	}
 
-	if _, _, _, err := st.StartProjectRelease(ctx, "other", atReleaseStart, releaseLength); err != nil {
+	if _, _, _, err := st.StartProjectRelease(ctx, "other", "OTHER", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start another project's release: %v", err)
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "legion", atReleaseStart, releaseLength); err != nil {
+	if _, _, _, err := st.StartProjectRelease(ctx, "legion", "LEGION", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start the project release: %v", err)
 	}
 

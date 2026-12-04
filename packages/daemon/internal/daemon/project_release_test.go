@@ -53,16 +53,19 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 // refuses the release is the transaction's read (store.StartProjectRelease).
 type pausePreCheckSkipped struct{ releasingStore }
 
-func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) error { return nil }
+func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string, string) error {
+	return nil
+}
 
 // dispatch://INFRA-3583 R13, over the real store: the release, a dry run included, answers a
 // *store.ProjectPausedError while the project is paused, and again after the resume while the pod
-// the pause stopped is still held, naming that pod and the claim of it the pause stopped. Each
-// refusal comes before anything of the release acts: the mark is not set, no Sandbox is listed,
-// read, stopped or deleted, no release is recorded, and the stopped claim stays as the pause left
-// it. A pause that commits between the release's first read and its transaction is refused there,
-// and the mark the release set is cleared again. Once the last hold has ended at a role's ready,
-// the release is taken, and deletes the pod.
+// the pause stopped is still held, naming that pod and the claim of it the pause stopped. A queued
+// tester of the pod, a claim that may run, keeps the pod needed after the resume, so no release of
+// an unused held pod ends that hold here. Each refusal comes before anything of the release acts:
+// the mark is not set, no Sandbox is listed, read, stopped or deleted, no release is recorded, and
+// the stopped claim stays as the pause left it. A pause that commits between the release's first
+// read and its transaction is refused there, and the mark the release set is cleared again. Once
+// the last hold has ended at a role's ready, the release is taken, and deletes the pod.
 func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,6 +140,13 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 
 	if _, err := st.Resume(ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now()}); err != nil {
 		t.Fatalf("resume: %v", err)
+	}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
+		Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, State: supervise.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	if hold, stands, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-208"); err != nil || !stands || !hold.UnusedSince.IsZero() {
+		t.Fatalf("LEGION-208's hold after the resume = %+v, %t, %v; want it standing over a pod its queued tester needs", hold, stands, err)
 	}
 	refused("after the resume, with the pod still held", false, true, false)
 

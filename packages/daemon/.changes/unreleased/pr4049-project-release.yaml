@@ -53,8 +53,10 @@ body: |-
   While the project is paused, or while a pod that a pause stopped is still held after the resume,
   a daemon process that has run no release answers the release `409 PROJECT_PAUSED`, its dry run
   included, names each held pod with the claims to resume (`legion claims resume --claim
-  <token>`), and records, stops and deletes nothing; one that has run a release answers that
-  release, as it does with no pause. While a release runs, `legion project pause` and the
+  <token>`), says that a hold also ends with no role resumed once nothing needs its pod after the
+  resume and the release of a pod no claim owns deletes the pod or an update round replaces it,
+  and records, stops and deletes nothing; one that has run a release answers that release, as it
+  does with no pause. While a release runs, `legion project pause` and the
   controller's `pause` answer `409 PROJECT_RELEASING` and pause nothing; once the release has
   finished, a pause is taken.
   The command prints one line for each Sandbox and each stopped claim, and exits 0 once the

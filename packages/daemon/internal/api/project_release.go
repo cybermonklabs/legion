@@ -338,9 +338,11 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 // pod a pause still holds with its claims stored suspended by `released`. Its sentence says why the
 // release waits — it reads a pod in which no role runs only through the pod's launcher, which does
 // not count every commit its roles did not push, and deletes it with no role asked to push — that
-// nothing was recorded, stopped or deleted, and how an operator ends each hold:
-// the resume of the project, then `legion claims resume --claim <token>` of one role of each held
-// pod, whose ready ends that pod's hold.
+// nothing was recorded, stopped or deleted, and how an operator ends each hold: the resume of the
+// project, then `legion claims resume --claim <token>` of one role of each held pod, whose ready
+// ends that pod's hold. It says too that a hold ends with no role resumed where nothing needs the
+// pod after the resume and the release of a pod no claim owns, or an update round, deletes the pod
+// (store.PausePodHoldDeleted).
 func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	body := PauseFailure{Failure: Failure{Code: projectPaused}}
 	var why []string
@@ -367,7 +369,8 @@ func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 		end = "Resume the project first (legion project resume); then end the hold of each pod the pause stopped by resuming one role of the pod (legion claims resume --claim <token>), whose ready ends the hold, and run the release again"
 	}
 	body.Error = "project release refused: " + strings.Join(why, ", and ") +
-		". A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while a pause holds the project; nothing was recorded, stopped or deleted. " + end
+		". A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while a pause holds the project; nothing was recorded, stopped or deleted. " + end +
+		". A hold also ends with no role resumed once nothing needs its pod after the resume, when the daemon's release of a pod no claim owns deletes the pod or an update round replaces it"
 	return body
 }
 

@@ -241,7 +241,8 @@ func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
 // dispatch://INFRA-3583 R13: a release the daemon's release refuses because a pause holds the
 // project (store.ProjectPausedError) is answered 409 PROJECT_PAUSED, a dry run's included: the
 // body names the pause that stands and each pod a pause still holds, with the claims of it stored
-// suspended by `released`, and the sentence names those pods and the resume that ends each hold.
+// suspended by `released`, and the sentence names those pods, the resume that ends each hold, and
+// the release of a pod no claim owns and the update round that end a hold with no role resumed.
 // A refusal that names only held pods, once the project runs again, names no pause and tells the
 // operator to resume a role of each pod rather than the project. The daemon's own release over a
 // real store is TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject (internal/daemon).
@@ -272,7 +273,7 @@ func TestProjectReleaseRouteAnswersPausedWhileAPauseHoldsTheProject(t *testing.T
 					!slices.Equal(refused.HeldPods[0].Claims, held.Claims) || (refused.Pause != nil) != tc.refused.Paused {
 					t.Fatalf("POST %+v answered %+v, want PROJECT_PAUSED naming LEGION-208's hold and its claim, and the pause only while one stands", body, refused)
 				}
-				for _, want := range append(tc.want, "nothing was") {
+				for _, want := range append(tc.want, "nothing was", "A hold also ends with no role resumed once nothing needs its pod after the resume, when the daemon's release of a pod no claim owns deletes the pod or an update round replaces it") {
 					if !strings.Contains(refused.Error, want) {
 						t.Fatalf("POST %+v answered the sentence %q, which does not say %q", body, refused.Error, want)
 					}
