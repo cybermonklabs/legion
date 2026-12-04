@@ -41,7 +41,6 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
   const { exitCode, stdout, stderr } = run([
     "packages/envoy/AGENTS.md",
     "packages/envoy/cmd/dispatch/README.md",
-    "packages/envoy/cmd/dispatch/README/database-migrations.md",
   ]);
   expect(stdout).toBe("");
   expect(stderr).toBe("");
@@ -88,7 +87,6 @@ test("the guide files hold no raw HTML block, which the checker skips", () => {
   const found: string[] = [];
   for (const file of [
     ...GUIDES,
-    "packages/envoy/cmd/dispatch/README/database-migrations.md",
     ...markdownFiles(DISPATCH_GUIDES),
   ]) {
     const tree = fromMarkdown(readFileSync(resolve(REPO_ROOT, file), "utf8"), {
@@ -115,7 +113,6 @@ test("--write changes none of the guide files, which the checker accepts", () =>
   const files = [
     "packages/envoy/AGENTS.md",
     "packages/envoy/cmd/dispatch/README.md",
-    "packages/envoy/cmd/dispatch/README/database-migrations.md",
     ...GUIDES,
     ...markdownFiles(DISPATCH_GUIDES),
   ];

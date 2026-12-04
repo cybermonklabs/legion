@@ -2885,7 +2885,6 @@ GUIDE_LAYOUT_READS = reads(
     ("docs/site/src/content/docs/dispatch/server/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the Dispatch server guide pages keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#DISPATCH_GUIDES`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
-    ("packages/envoy/cmd/dispatch/README/database-migrations.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )
 
 # docs-pages.yaml builds and publishes main's site in a workflow of its own (its header says why),
