@@ -53,10 +53,11 @@ import (
 // walk's position with its staged figures, and a check run its removal of its days from the
 // rebuild's queue (dropVerified): so the walks, the queue and the staging stand as they stood
 // before it, and the pass, which spends a batch's days of the walks' batch (gapBatch) only once it
-// has committed, leaves them to the next pass to build again. A day of a walk in the open writes
-// its rows in one transaction, its last, that moves the walk's record past it (walkWrite): the
-// days of its batch before it stand, each committed in its own, and the batch records the walk at
-// the day rolled back and spends the days before it alone (walkBatch), so the next pass builds
+// has committed, leaves them to the next pass to build again, the next batch of the batch's scope
+// half as long as the one cancelled (gapBatch.sizes, rebuildBatch). A day of a walk in the open
+// writes its rows in one transaction, its last, that moves the walk's record past it (walkWrite):
+// the days of its batch before it stand, each committed in its own, and the batch records the walk
+// at the day rolled back and spends the days before it alone (walkBatch), so the next pass builds
 // that day and no day before it again. A project's fold of the walked figures writes them in one
 // transaction, which rolls back whole: the projects folded before it stand, each committed, and
 // the cuts of it and of each project after it are marked stale, once the watch has ended, for the
@@ -334,37 +335,38 @@ func (s *Store) endedBehind(ctx context.Context, what, wait string, arg any) (ti
 // watchedBatch runs run, one batch of the pass's work that yields to a person's write, a batch of
 // the rebuild (rebuildBatch), a day of a walk in the open (walkBatch) or a project's fold of the
 // walked figures (foldWalked), under a watch of the pass's signal (watchWrites), and answers
-// whether a write ended the pass; fields name the batch in the lines it logs. The batch's
-// transaction, where it writes, is its last: it takes the watch's lock (joinWatch) and ends with
-// the watch's check before its commit (writeWatch.beforeCommit). A write that waits as the batch
-// would begin holds it back: it begins nothing, and one line is logged. One that arrives while it
-// runs cancels it, its reads, the loops of its builds and its transaction, which rolls back whole
-// at its next statement or at its check before the commit, and one line logs the rollback
-// (logRollback). Either way the pass is yielded to the write (yieldToWrite). A write the watch
-// took after the batch's last statement, where the batch then answered nil, ends the pass the same
-// way, a rollback whose cause is errWriteYielded: the batch committed nothing, since its check
-// before the commit answers that error once a write has come.
-func (r *refresh) watchedBatch(ctx context.Context, run func(context.Context) error, fields ...any) (bool, error) {
+// whether a write ended the pass, and whether it did so by rolling the batch back; fields name the
+// batch in the lines it logs. The batch's transaction, where it writes, is its last: it takes the
+// watch's lock (joinWatch) and ends with the watch's check before its commit
+// (writeWatch.beforeCommit). A write that waits as the batch would begin holds it back: it begins
+// nothing, and one line is logged. One that arrives while it runs cancels it, its reads, the loops
+// of its builds and its transaction, which rolls back whole at its next statement or at its check
+// before the commit, and one line logs the rollback (logRollback). Either way the pass is yielded
+// to the write (yieldToWrite). A write the watch took after the batch's last statement, where the
+// batch then answered nil, ends the pass the same way, a rollback whose cause is errWriteYielded:
+// the batch committed nothing, since its check before the commit answers that error once a write
+// has come.
+func (r *refresh) watchedBatch(ctx context.Context, run func(context.Context) error, fields ...any) (yielded, rolledBack bool, err error) {
 	if write, waits := r.takeWrite(); waits {
 		r.yieldToWrite()
 		slog.Info("dispatch: the eval day-row refresher held a batch back for a person's write",
 			append(fields, "channel", write.Channel, "project", write.Project, "known_ms", msSince(write.At, time.Now()))...)
-		return true, nil
+		return true, false, nil
 	}
 	began := time.Now()
 	watched, watch := r.watchWrites(ctx)
 	watch.sending("its reads")
-	err := run(watched)
+	err = run(watched)
 	yield := watch.stop()
 	if yield == nil {
-		return false, err
+		return false, false, err
 	}
 	if err == nil {
 		err = errWriteYielded
 	}
 	r.logRollback("dispatch: the eval day-row refresher rolled back a batch for a person's write", began, yield, err,
 		func() (time.Time, error) { return r.store.watchEnded(ctx) }, fields...)
-	return true, nil
+	return true, true, nil
 }
 
 // logRollback logs message, one line of a watched work begun at began that yield rolled back,

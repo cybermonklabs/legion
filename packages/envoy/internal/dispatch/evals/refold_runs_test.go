@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -25,7 +26,8 @@ import (
 // eval of its project (recordMovedRefolds), each folded in runs of up to the pass's batch of end
 // days, with no time budget and none of them of the gap's batch, each run under the watch of a
 // person's write (rebuildBatch), which stops a run's fold of a cut before its next eval
-// (stageFigures), at most one gap of them a pass (refresh.gap).
+// (stageFigures) and an eval's fold before its next end day (figureGroup.foldEnds), at most one gap
+// of them a pass (refresh.gap).
 
 // refoldRunsBatch is the batch of the schedule the checks of the refold runs' size and bound give a
 // pass: small, so the end days of one record are more than one run.
@@ -181,14 +183,9 @@ type runTrace struct {
 }
 
 func (r *runTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "delete from eval_rebuild_reverify queued") || len(data.Args) < 5 || data.Args[1] != walkFigures {
+	run, ok := foldedRunOf(data)
+	if !ok {
 		return ctx
-	}
-	days, _ := data.Args[3].([]time.Time)
-	eval, _ := data.Args[4].(string)
-	run := foldedRun{eval: eval}
-	for _, day := range days {
-		run.days = append(run.days, day.Format(time.DateOnly))
 	}
 	r.mu.Lock()
 	r.runs = append(r.runs, run)
@@ -203,6 +200,70 @@ func (r *runTrace) taken() []foldedRun {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.runs)
+}
+
+// foldedRunOf is the run whose last statement data is, its drop of end days of the stored figures
+// from the rebuild's queue (dropVerified), and false where data is no such statement.
+func foldedRunOf(data pgx.TraceQueryStartData) (foldedRun, bool) {
+	if !strings.Contains(data.SQL, "delete from eval_rebuild_reverify queued") || len(data.Args) < 5 || data.Args[1] != walkFigures {
+		return foldedRun{}, false
+	}
+	days, _ := data.Args[3].([]time.Time)
+	eval, _ := data.Args[4].(string)
+	run := foldedRun{eval: eval}
+	for _, day := range days {
+		run.days = append(run.days, day.Format(time.DateOnly))
+	}
+	return run, true
+}
+
+// runCanceller is a tracer (storetest.TracedStore) of the runs a pass folds of a rebuild's queued
+// end days, as runTrace is, that brings a person's write in at the last statement of every run of
+// more than most end days (dropVerified), as writeArrival brings one in (arrive), whose writes and
+// guard it holds: the run's watch cancels that statement, and the run rolls back whole. It records
+// each run it traced, in order, and whether it brought a write in at it.
+type runCanceller struct {
+	most    int
+	arrival writeArrival
+	mu      sync.Mutex
+	runs    []cancelledRun
+}
+
+// cancelledRun is one run a runCanceller traced, and whether it brought a write in at it.
+type cancelledRun struct {
+	foldedRun
+	cancelled bool
+}
+
+func (c cancelledRun) String() string {
+	if c.cancelled {
+		return fmt.Sprintf("%d, cancelled", len(c.days))
+	}
+	return fmt.Sprint(len(c.days))
+}
+
+func (c *runCanceller) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	run, ok := foldedRunOf(data)
+	if !ok {
+		return ctx
+	}
+	cancel := len(run.days) > c.most
+	c.mu.Lock()
+	c.runs = append(c.runs, cancelledRun{foldedRun: run, cancelled: cancel})
+	c.mu.Unlock()
+	if cancel {
+		c.arrival.arrive(ctx, data.SQL)
+	}
+	return ctx
+}
+
+func (c *runCanceller) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// taken is every run traced so far, in the order the passes folded them.
+func (c *runCanceller) taken() []cancelledRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.runs)
 }
 
 // foldedOnce checks that runs, of eval alone, folded each of want once and no other end day; it
@@ -728,6 +789,109 @@ func TestAPersonsWriteDuringACutsFoldStopsTheRunBeforeTheCutsNextEval(t *testing
 	}
 }
 
+// endFold is one call of foldEndHook: the cut, the eval, the end day whose ranges the fold folds
+// next (the zero time before its day rows), the last of its end days, and whether the work's
+// context was done as it was called.
+type endFold struct {
+	cut       figureCut
+	eval      string
+	end, last time.Time
+	done      bool
+}
+
+func (f endFold) String() string {
+	next := "its day rows"
+	if !f.end.IsZero() {
+		next = "the end day " + f.end.Format(time.DateOnly)
+	}
+	return fmt.Sprintf("%s of %s, whose end days run through %s, of the cut %q (deploy repository %q), context done %t",
+		next, f.eval, f.last.Format(time.DateOnly), f.cut.repo, f.cut.deployRepo, f.done)
+}
+
+// TestAPersonsWriteDuringAnEvalsFoldStopsItBeforeItsNextEndDay (the check between end days): over
+// the rebuild of EVAL held at its flip (holdRefoldRebuild), a default move's refold record of EVAL
+// queues its end days. The next pass's first refold run folds them, and as its fold of an eval of a
+// cut is about to fold the ranges of an end day before the last of the eval's end days
+// (foldEndHook), a person's write arrives, and the hook waits for the watch to cancel the run's
+// context. The fold then folds no end day after the cancel, nor the eval's day rows: the hook is
+// called for none, the eval's next end day among them. The pass ends yielded with the rebuild
+// building, it logs one line that it rolled a refold run back, at its fold of a cut, and every end
+// day of the run stands queued. The passes after it fold the end days and flip. It logs the folds
+// it compared, and fails where the write arrived at no end day with another after it. Red where
+// the fold of an eval checks for a cancel before it alone (endCheck answers no cancel): the fold
+// goes on through the eval's end days after the cancel. Not parallel: it sets foldEndHook, which
+// every fold of an eval calls, and reads the default logger's records.
+func TestAPersonsWriteDuringAnEvalsFoldStopsItBeforeItsNextEndDay(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "end-cancel-build", 0)
+	queued := r.queueRefold(t, rb, "", r.recordProjectRefold)
+	r.writes = NewPersonWrites()
+	guard := testwait.Context(t)
+	var arrival *endFold
+	var after []endFold
+	cancelled := false
+	foldEndHook = func(ctx context.Context, cut figureCut, evalID string, end, last time.Time) {
+		if watchOf(ctx) == nil {
+			return
+		}
+		one := endFold{cut: cut, eval: evalID, end: end, last: last, done: ctx.Err() != nil}
+		switch {
+		case arrival != nil:
+			after = append(after, one)
+			return
+		case end.IsZero() || !end.Before(last):
+			return
+		}
+		arrival = &one
+		r.writes.Note(delivery.SettingsChannel)("")
+		select {
+		case <-ctx.Done():
+			cancelled = true
+		case <-guard.Done():
+		}
+	}
+	t.Cleanup(func() { foldEndHook = nil })
+	seen := len(recorder.Records())
+	report, _ := r.pass(t)
+	foldEndHook = nil
+	if arrival == nil {
+		t.Fatal("the pass's refold run folded no end day of an eval before the last of the eval's end days, and the check needs a person's write as it begins one")
+	}
+	var failures []string
+	if !cancelled {
+		failures = append(failures, "the run's context was not done after the person's write arrived at "+arrival.String()+", before the eval's next end day")
+	}
+	if len(after) > 0 {
+		failures = append(failures, fmt.Sprintf("the fold went on %d times after the cancel, the first to %s", len(after), after[0]))
+	}
+	rolledBack := logLines(recorder.Records()[seen:], batchRolledBack)
+	if len(rolledBack) != 1 || rolledBack[0]["batch"].String() != batchRefold || rolledBack[0]["check_walk"].String() != r.project ||
+		rolledBack[0]["statement"].String() != "its fold of a cut" {
+		failures = append(failures, fmt.Sprintf("the pass logged the batches rolled back %v; want one, a refold run of %s at its fold of a cut", rolledBack, r.project))
+	}
+	if left := len(r.queuedEnds(t, rb)); left != len(queued) {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left %d end days queued, of the %d queued", left, len(queued)))
+	}
+	if !report.yielded || r.count(t, rebuildsBuilding) != 1 {
+		failures = append(failures, fmt.Sprintf("the pass whose refold run a person's write cancelled left yielded %t and %d rebuilds building; want true and 1",
+			report.yielded, r.count(t, rebuildsBuilding)))
+	}
+	for passes := 1; r.count(t, rebuildsFlipped) == 0; passes++ {
+		if passes > 10 {
+			failures = append(failures, "10 passes after the cancel left the rebuild unflipped")
+			break
+		}
+		r.pass(t)
+	}
+	t.Logf("compared the write's arrival at %s, the context done before the next end day %t, %d folds after the cancel (%v), the lines of the batches rolled back (%v) and %d queued end days",
+		arrival, cancelled, len(after), after, rolledBack, len(queued))
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of a person's write during an eval's fold hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
+	}
+}
+
 // TestAPassWithAWakeOwedBeginsNoRefoldRunAfterItsFirst (the pass's yield): over the rebuild of EVAL
 // held at its flip (holdRefoldRebuild), a default move's refold record of EVAL queues its end days,
 // more than one run of the schedule's batch of two end days (refoldRunsBatch) the passes below run
@@ -894,5 +1058,316 @@ func TestAnEndDayQueuedForAnEvalAndForEveryEvalIsFoldedOnceForEveryEval(t *testi
 	}
 	if len(failures) > 0 {
 		t.Fatalf("%d checks of an end day queued for an eval and for every eval hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
+	}
+}
+
+// halvedRunsMost is the most end days of a run the canceller of the checks of a cancelled run's
+// size (runCanceller) lets commit: it cancels every run of more.
+const halvedRunsMost = 3
+
+// halvedRunsSlack is how many passes past those the rule of the halved runs needs
+// (halvedPasses) the checks of a cancelled run's size make before they fail a rebuild unflipped.
+const halvedRunsSlack = 10
+
+// halvedRun is one run of a scope's consecutive queued end days (verifyQueued) as the rule of the
+// scope's size gives it (gapBatch.sizes): its end days, the size the scope stood at as it began,
+// and whether a person's write cancelled it.
+type halvedRun struct {
+	days, size int
+	cancelled  bool
+}
+
+func (h halvedRun) String() string {
+	if h.cancelled {
+		return fmt.Sprintf("%d, cancelled", h.days)
+	}
+	return fmt.Sprint(h.days)
+}
+
+// halvedPasses is the runs of each pass that fold n consecutive queued end days of one scope,
+// under a pass's batch of size end days, where a person's write cancels every run of more than
+// most: each run folds as many end days as the scope's size, and no more than are left; a cancel
+// ends its pass and leaves the size half the cancelled run's end days, down to one, and a commit
+// doubles the size, up to size.
+func halvedPasses(n, size, most int) [][]halvedRun {
+	var passes [][]halvedRun
+	for scope := size; n > 0; {
+		var pass []halvedRun
+		for n > 0 {
+			run := halvedRun{days: min(n, scope), size: scope}
+			run.cancelled = run.days > most
+			pass = append(pass, run)
+			if run.cancelled {
+				scope = max(run.days/2, 1)
+				break
+			}
+			n -= run.days
+			scope = min(scope*2, size)
+		}
+		passes = append(passes, pass)
+	}
+	return passes
+}
+
+// expectHalvedRuns makes passes of the rebuild rb, held at its flip (holdRefoldRebuild) with
+// queued, consecutive end days its runs of kind fold of eval ("" for every eval), each pass under
+// a schedule whose batch is walkBatch end days, all with one batch of the gap (gapBatch), as the
+// loop gives the passes after a yielded one, and with a canceller (runCanceller) that brings a
+// person's write in at the last statement of every run of more than halvedRunsMost end days,
+// until the rebuild flips. A cancel leaves the next run of the scope half the end days of the one
+// cancelled, down to one, and each run that commits doubles that size again, up to walkBatch
+// (gapBatch.sizes); so each pass folds the runs the rule gives it (halvedPasses): the passes begin
+// with runs of walkBatch, half, a quarter and an eighth of it, each cancelled, down to a run of
+// halvedRunsMost end days or fewer, which commits, and each pass after it folds such a run and then
+// one of twice its size, unless the queue holds no more. It checks the runs of each pass, that the
+// runs that commit fold each queued end day once, that the line of each rollback names its run's
+// end days and, where its scope's size was below walkBatch, that size (check_size), and no size at
+// walkBatch, that no batch was held back, that a watch cancelled each write's statement, and that
+// the passes flip with no end day queued. It logs the runs of each pass, and fails where it
+// compared none. A rebuild still unflipped after halvedRunsSlack passes more than the rule needs
+// fails it at once.
+func (r *refresherRig) expectHalvedRuns(t *testing.T, recorder *logtest.Recorder, rb int64, kind, eval string, queued []string) {
+	t.Helper()
+	want := halvedPasses(len(queued), walkBatch, halvedRunsMost)
+	r.writes = NewPersonWrites()
+	canceller := &runCanceller{most: halvedRunsMost, arrival: writeArrival{writes: r.writes, guard: testwait.Context(t)}}
+	plain := r.registry
+	r.registry = r.tracedStore(t, canceller)
+	batch := &gapBatch{}
+	seen := len(recorder.Records())
+	var passes [][]cancelledRun
+	for r.count(t, rebuildsFlipped) == 0 {
+		if len(passes) == len(want)+halvedRunsSlack {
+			r.registry, r.writes = plain, nil
+			t.Fatalf("%d passes left %d of the %d queued end days queued and the rebuild unflipped, where the rule of the halved runs flips it in %d passes (%v); the runs of each pass: %v",
+				len(passes), len(r.queuedEnds(t, rb)), len(queued), len(want), want, passes)
+		}
+		before := len(canceller.taken())
+		r.passUnder(t.Context(), t, RefresherGap, walkBatch, 0, batch)
+		passes = append(passes, canceller.taken()[before:])
+	}
+	r.registry, r.writes = plain, nil
+	var failures []string
+	if len(passes) != len(want) {
+		failures = append(failures, fmt.Sprintf("the rebuild flipped after %d passes; the rule of the halved runs wants %d", len(passes), len(want)))
+	}
+	var committed []foldedRun
+	var began []int
+	compared := 0
+	for index, pass := range passes {
+		var rule []halvedRun
+		if index < len(want) {
+			rule = want[index]
+		}
+		if !slices.EqualFunc(pass, rule, func(got cancelledRun, wanted halvedRun) bool {
+			return len(got.days) == wanted.days && got.cancelled == wanted.cancelled
+		}) {
+			failures = append(failures, fmt.Sprintf("pass %d folded the runs of %v end days; the rule of the halved runs wants %v", index+1, pass, rule))
+		}
+		if len(pass) > 0 {
+			began = append(began, len(pass[0].days))
+		}
+		for _, run := range pass {
+			compared++
+			if !run.cancelled {
+				committed = append(committed, run.foldedRun)
+			}
+		}
+	}
+	failures = append(failures, foldedOnce("the runs that committed", eval, committed, queued)...)
+	var cancelled []halvedRun
+	for _, pass := range want {
+		for _, run := range pass {
+			if run.cancelled {
+				cancelled = append(cancelled, run)
+			}
+		}
+	}
+	records := recorder.Records()[seen:]
+	rolledBack, held := logLines(records, batchRolledBack), logLines(records, batchHeld)
+	if len(held) != 0 {
+		failures = append(failures, fmt.Sprintf("the passes logged %d batches held back, want none: %v", len(held), held))
+	}
+	if len(rolledBack) != len(cancelled) {
+		failures = append(failures, fmt.Sprintf("the passes logged %d batches rolled back; the rule of the halved runs cancels %d (%v)", len(rolledBack), len(cancelled), cancelled))
+	} else {
+		for index, line := range rolledBack {
+			run, days := cancelled[index], line["check_days"]
+			size, sized := line["check_size"]
+			switch {
+			case line["batch"].String() != kind || line["check_walk"].String() != r.project || days.Kind() != slog.KindInt64 || days.Int64() != int64(run.days):
+				failures = append(failures, fmt.Sprintf("rollback %d names the batch %q of %q and %v end days; want %q, %q and %d", index+1, line["batch"], line["check_walk"], days, kind, r.project, run.days))
+			case run.size < walkBatch && (!sized || size.Kind() != slog.KindInt64 || size.Int64() != int64(run.size)):
+				failures = append(failures, fmt.Sprintf("rollback %d, of a run of %d end days, names the size %v (named %t); want %d, below the pass's batch of %d", index+1, run.days, size, sized, run.size, walkBatch))
+			case run.size >= walkBatch && sized:
+				failures = append(failures, fmt.Sprintf("rollback %d, of a run of %d end days at the pass's batch of %d, names the size %v; want none", index+1, run.days, walkBatch, size))
+			}
+		}
+	}
+	if cancels, unwatched, stuck := canceller.arrival.counts(); cancels != len(cancelled) || unwatched != 0 || len(stuck) > 0 {
+		failures = append(failures, fmt.Sprintf("a watch cancelled %d statements, %d ran under no watch and %q waited for a cancel no watch made; want %d, 0 and none",
+			cancels, unwatched, stuck, len(cancelled)))
+	}
+	if left := r.queuedEnds(t, rb); len(left) != 0 {
+		failures = append(failures, fmt.Sprintf("the passes left %d end days queued, the first %s", len(left), left[0].day.Format(time.DateOnly)))
+	}
+	t.Logf("compared %d queued end days, %s through %s, and %d %ss in %d passes, which began with runs of %v end days: %v; the rule of the halved runs wants %v",
+		len(queued), queued[0], queued[len(queued)-1], compared, kind, len(passes), began, passes, want)
+	if compared == 0 {
+		t.Errorf("compared %d queued end days and no run, and the check needs some", len(queued))
+	}
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of the runs a person's write cancelled hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures[:min(len(failures), 24)], "\n\t"))
+	}
+}
+
+// TestARefoldRunAPersonsWriteCancelledComesBackAtHalfItsSize (a cancelled run's size): over the
+// rebuild of EVAL held at its flip (holdRefoldRebuild), with a reading of review-latency
+// longLatencyDays days before today, a register write's refold record of review-latency queues
+// more of the eval's consecutive end days than walkBatch. Passes whose schedule's batch is
+// walkBatch, all with one batch of the gap, and a person's write at every refold run of more than
+// halvedRunsMost end days fold them all and flip (expectHalvedRuns): the passes begin with runs of
+// walkBatch, half, a quarter and an eighth of it, each cancelled, then a run of halvedRunsMost end
+// days or fewer commits and the next is twice its size, and each pass after folds such a pair.
+// It logs the runs of each pass, and fails where it saw none. Red with no shrink: each pass begins
+// with a run of walkBatch end days, which its write cancels, and the passes leave the end days
+// queued and the rebuild unflipped ("passes left ... end days queued"). Not parallel: it reads the
+// default logger's records.
+func TestARefoldRunAPersonsWriteCancelledComesBackAtHalfItsSize(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "halved-runs-build", longLatencyDays)
+	evalID := r.reviewLatency()
+	queued := r.queueRefold(t, rb, evalID, r.recordLatencyRefold)
+	if len(queued) <= walkBatch {
+		t.Fatalf("the record of %s queued %d end days, and the check needs more than a batch of %d", evalID, len(queued), walkBatch)
+	}
+	r.expectHalvedRuns(t, recorder, rb, batchRefold, evalID, queued)
+}
+
+// TestACheckRunAPersonsWriteCancelledComesBackAtHalfItsSize: as
+// TestARefoldRunAPersonsWriteCancelledComesBackAtHalfItsSize, for the check runs of a project's
+// queued end days (verifyQueued), which spend the gap's batch: over the rebuild of EVAL held at its
+// flip (holdRefoldRebuild), walkBatch consecutive end days of every eval of EVAL through the last
+// end day stand queued, no refold record's, as a write of the stored figures queues them, as many
+// as one batch of the gap gives EVAL's figures. Passes whose schedule's batch is walkBatch, all
+// with that one batch, and a person's write at every check run of more than halvedRunsMost end
+// days fold them all and flip, in runs that halve after each cancel and double after each commit
+// (expectHalvedRuns). It logs the runs of each pass, and fails where it saw none. Red with no
+// shrink: each pass begins with a check run of walkBatch end days, which its write cancels, and
+// the passes leave the end days queued and the rebuild unflipped ("passes left ... end days
+// queued"). Not parallel: it reads the default logger's records.
+func TestACheckRunAPersonsWriteCancelledComesBackAtHalfItsSize(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	r := newRefresherRig(t)
+	rb := r.holdRefoldRebuild(t, "halved-checks-build", 0)
+	last := refresherToday.AddDate(0, 0, FigureLead)
+	r.exec(t, "queue walkBatch end days of every eval of EVAL, as a write of the stored figures queues them", `
+		insert into eval_rebuild_reverify (rebuild_id, project_key, family, day)
+		select $1, $2, $3, end_day::date from generate_series($4::date, $5::date, interval '1 day') as end_day`,
+		rb, r.project, walkFigures, last.AddDate(0, 0, 1-walkBatch), last)
+	var queued []string
+	for _, one := range r.queuedEnds(t, rb) {
+		if one.project != r.project || one.eval != "" || one.refold {
+			t.Fatalf("the rebuild's queue holds %s's end day %s of the eval %q, a refold record's %t, and the check needs EVAL's of every eval alone",
+				one.project, one.day.Format(time.DateOnly), one.eval, one.refold)
+		}
+		queued = append(queued, one.day.Format(time.DateOnly))
+	}
+	if len(queued) != walkBatch {
+		t.Fatalf("the rebuild's queue holds %d end days, and the check needs a batch of %d", len(queued), walkBatch)
+	}
+	r.expectHalvedRuns(t, recorder, rb, batchCheck, "", queued)
+}
+
+// wakeAt is a tracer (storetest.TracedStore) that makes a wake of the pass's loop owed, as a
+// change that commits during the pass owes one: once arm has matched a statement, as the first
+// statement at matches starts, it fills owed, the wake the pass's context carries (duty.WithWake).
+type wakeAt struct {
+	arm, at     func(pgx.TraceQueryStartData) bool
+	owed        chan struct{}
+	mu          sync.Mutex
+	armed, owes bool
+}
+
+func (w *wakeAt) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	switch {
+	case !w.armed:
+		w.armed = w.arm(data)
+	case !w.owes && w.at(data):
+		w.owes = true
+		w.owed <- struct{}{}
+	}
+	return ctx
+}
+
+func (w *wakeAt) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// fired reports whether the wake is owed.
+func (w *wakeAt) fired() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.owes
+}
+
+// TestAWakeOwedBeforeARebuildWalksBatchLeavesItsScopesSize (no batch that builds nothing commits):
+// over the settled delivery and Legion histories (seedHistories), a release's first pass, under a
+// schedule of two days a batch and with a batch of the gap (gapBatch) whose sizes hold the scope of
+// LEGION's Legion walk of the rebuild at one day, as a person's write's cancel leaves it
+// (gapBatch.sizes), begins the rebuild and builds a batch of its delivery walk; and once the pass
+// has touched the rebuild (touchRebuild), a wake of its loop becomes owed (duty.WakeOwed) as
+// LEGION's Legion walk of the rebuild reads its first input day (legionStart), after the walk's
+// check of the pass's yield and before its first batch. The walk then begins no batch (walkDays):
+// the pass ends yielded, LEGION's walk still to begin, and its scope keeps its size of one day, since
+// no batch of it committed. It logs what it compared, and fails where the wake came at no such read.
+// Red where the walk's batch begins and stops for the wake before its first day (walkBatch): it
+// builds nothing, and its scope's size doubles all the same.
+func TestAWakeOwedBeforeARebuildWalksBatchLeavesItsScopesSize(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	_, legion := r.seedHistories(t)
+	r.settle(t)
+	r.batch = 2
+	r.release("owed-walk-build")
+	scope := batchScope{key: rebuildBatchKey(walkKey{family: walkLegion, project: legion.Project})}
+	batch := &gapBatch{sizes: map[batchScope]int{scope: 1}}
+	owed := make(chan struct{}, 1)
+	wake := &wakeAt{owed: owed, arm: sqlHolds("update eval_rebuilds set updated_at = now() where id = $1"),
+		at: func(data pgx.TraceQueryStartData) bool {
+			return strings.Contains(data.SQL, "select min(closed_at) from issue_facts where project_key = $1") && len(data.Args) > 0 && data.Args[0] == legion.Project
+		}}
+	plain := r.registry
+	r.registry = r.tracedStore(t, wake)
+	report, _ := r.refreshIn(duty.WithWake(t.Context(), owed), t, batch)
+	r.registry = plain
+	if !wake.fired() {
+		t.Fatalf("the release's first pass read no first input day of %s's Legion walk once it had touched the rebuild, and the check needs the wake owed as it does", legion.Project)
+	}
+	var failures []string
+	deliveryNext, deliveryRebuilding := r.rebuildNext(t, walkDelivery, "")
+	if !deliveryRebuilding || deliveryNext == nil {
+		failures = append(failures, fmt.Sprintf("the pass left the rebuild's delivery walk at %s, rebuilding %t; the check needs a batch of it built before the wake",
+			nextText(deliveryNext), deliveryRebuilding))
+	}
+	legionNext, legionRebuilding := r.rebuildNext(t, walkLegion, legion.Project)
+	if !legionRebuilding || legionNext != nil {
+		failures = append(failures, fmt.Sprintf("the pass left the rebuild's Legion walk of %s at %s, rebuilding %t; want it still to begin", legion.Project, nextText(legionNext), legionRebuilding))
+	}
+	if !report.yielded {
+		failures = append(failures, "the pass whose wake became owed before the Legion walk's batch did not end yielded")
+	}
+	size := batch.sized(scope, r.batch)
+	if size != 1 {
+		failures = append(failures, fmt.Sprintf("the scope of %s's Legion walk of the rebuild stands at %d days after the pass; want 1, the size the cancel left it at, since no batch of it built a day",
+			legion.Project, size))
+	}
+	t.Logf("compared the rebuild's delivery walk at %s, %s's Legion walk at %s, the pass yielded %t and the size of that walk's scope, %d days of the pass's %d",
+		nextText(deliveryNext), legion.Project, nextText(legionNext), report.yielded, size, r.batch)
+	if len(failures) > 0 {
+		t.Fatalf("%d checks of a rebuild's walk stopped by a wake before its batch hold another state than the one they should:\n\t%s", len(failures), strings.Join(failures, "\n\t"))
 	}
 }

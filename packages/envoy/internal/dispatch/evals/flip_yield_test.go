@@ -1083,9 +1083,10 @@ func TestAPassesFirstCheckRunTakesAPersonsWriteThatWaits(t *testing.T) {
 // first days (verifyDays), at a statement of its transaction. The pass, made with a batch of the
 // test's own as the loop makes it, spends none of that batch on the rebuild's delivery walk, and the
 // next pass, which the loop gives the same batch (runRefresher keeps a yielded pass's batch), takes
-// the run's days off the queue: the delivery walk's first two queued days, a batch of two days. Red
-// where a run's days are spent before it runs: the cancelled run spent the walk's batch, and the
-// next pass leaves its days queued.
+// the first half of the run's days off the queue and leaves the rest, the next run of its scope
+// half the one cancelled (gapBatch.sizes): the delivery walk's first queued day of the run's two.
+// Red where a run's days are spent before it runs: the cancelled run spent the walk's batch, and
+// the next pass leaves its days queued; and red with no shrink: the next pass takes both off.
 func TestACancelledCheckRunLeavesItsDaysInThePassesBatch(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsRigByIssue(t, 2)
@@ -1117,15 +1118,24 @@ func TestACancelledCheckRunLeavesItsDaysInThePassesBatch(t *testing.T) {
 	if len(days) <= r.batch {
 		t.Fatalf("the delivery walk's queue holds the days %v, and the check needs more than a batch of %d", days, r.batch)
 	}
-	days = days[:r.batch]
+	run, half := days[:r.batch], max(r.batch/2, 1)
 	if built := batch.built[rebuildBatchKey(walkKey{family: walkDelivery})]; built != 0 {
 		t.Errorf("the pass whose check run a person's write rolled back spent %d days of its batch on the rebuild's delivery walk, and the run built none", built)
 	}
 	r.passOf(t, refresherPage, batch)
 	left := r.queue(t)
 	for line := range queued {
-		if fields := strings.Fields(line); fields[0] == walkDelivery && slices.Contains(days, fields[2]) && left[line] {
-			t.Errorf("the pass after the cancel, with the cancelled pass's batch, left %q queued, a day of the run the cancel rolled back", line)
+		fields := strings.Fields(line)
+		if fields[0] != walkDelivery {
+			continue
+		}
+		at := slices.Index(run, fields[2])
+		switch {
+		case at < 0:
+		case at < half && left[line]:
+			t.Errorf("the pass after the cancel, with the cancelled pass's batch, left %q queued, a day of the first half of the run the cancel rolled back", line)
+		case at >= half && !left[line]:
+			t.Errorf("the pass after the cancel, with the cancelled pass's batch, took %q off the queue, a day of the second half of the run the cancel rolled back, which the next run of its scope, half the one cancelled, leaves queued", line)
 		}
 	}
 }
@@ -1178,9 +1188,10 @@ type rebuildBatchPoint struct {
 // pass began, the pass spent none of its batch on the walk, and the pass logs one line of the
 // rollback, naming the batch's kind, family, walk and days, the write's channel and project, the
 // step and the times of the rollback (logRollback). The next pass, given the same batch, as the
-// loop gives the pass after a yielded one (runRefresher), builds the batch again: the walk moves
-// past where it stood, the batch's days spent. The passes after it flip the rebuild, which lands
-// as want, the outcome of the same rebuild that ran with no write (movedRebuildOutcome).
+// loop gives the pass after a yielded one (runRefresher), builds the first half of the batch again,
+// the next batch of its scope half the one cancelled (gapBatch.sizes): the walk moves past where it
+// stood, half the batch's days spent. The passes after it flip the rebuild, which lands as want,
+// the outcome of the same rebuild that ran with no write (movedRebuildOutcome).
 func expectBatchRolledBack(t *testing.T, recorder *logtest.Recorder, kind string, key walkKey, point rebuildBatchPoint, want flipOutcome) {
 	t.Helper()
 	r, deliveries := newSettingsRigByIssue(t, 2)
@@ -1250,9 +1261,10 @@ func expectBatchRolledBack(t *testing.T, recorder *logtest.Recorder, kind string
 	}
 
 	r.passOf(t, refresherPage, batch)
-	if next, _ := r.rebuildNext(t, key.family, key.project); next == nil || stood != nil && !next.After(*stood) || batch.built[spent] != r.batch {
-		t.Errorf("the pass after the cancel at %s, with the cancelled pass's batch, left the walk at %s, from %s, and spent %d days of the batch on it; want past it, and %d",
-			point.name, nextText(next), nextText(stood), batch.built[spent], r.batch)
+	half := max(r.batch/2, 1)
+	if next, _ := r.rebuildNext(t, key.family, key.project); next == nil || stood != nil && !next.After(*stood) || batch.built[spent] != half {
+		t.Errorf("the pass after the cancel at %s, with the cancelled pass's batch, left the walk at %s, from %s, and spent %d days of the batch on it; want past it, and %d, half the batch of %d the cancel rolled back",
+			point.name, nextText(next), nextText(stood), batch.built[spent], half, r.batch)
 	}
 	for passes := 1; r.count(t, rebuildsFlipped) == 0; passes++ {
 		if passes > 100 {
@@ -1270,10 +1282,10 @@ func expectBatchRolledBack(t *testing.T, recorder *logtest.Recorder, kind string
 // batch's day builds, and a statement of the transaction that stages the batch with the walk's
 // progress. The write cancels the batch, which rolls back whole: the walk, its first input days
 // and the staging stand as they stood, the pass spends none of its batch on the walk, and one line
-// logs the rollback; the pass after it builds the batch again, and the flip lands with the result
-// of the same rebuild that ran with no write (expectBatchRolledBack). Red where the batch runs
-// under no watch: it stages its days and moves the walk before the pass ends. Not parallel: it
-// reads the default logger's records.
+// logs the rollback; the pass after it builds the first half of the batch again, and the flip lands
+// with the result of the same rebuild that ran with no write (expectBatchRolledBack). Red where the
+// batch runs under no watch: it stages its days and moves the walk before the pass ends. Not
+// parallel: it reads the default logger's records.
 func TestAPersonsWriteCancelsABatchOfARebuildsWalkInFlight(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1297,10 +1309,10 @@ func TestAPersonsWriteCancelsABatchOfARebuildsWalkInFlight(t *testing.T) {
 // transaction that stages the figures with the walk's progress, and, once that transaction's last
 // statement has answered, its check before the commit. The write cancels the batch, which rolls
 // back whole: the walk is still to begin, the staging stands as it stood, the pass spends none of
-// its batch on the walk, and one line logs the rollback; the pass after it builds the batch again,
-// and the flip lands with the result of the same rebuild that ran with no write
-// (expectBatchRolledBack). Red where the batch runs under no watch: it stages its figures and
-// moves the walk before the pass ends. Not parallel: it reads the default logger's records.
+// its batch on the walk, and one line logs the rollback; the pass after it builds the first half
+// of the batch again, and the flip lands with the result of the same rebuild that ran with no
+// write (expectBatchRolledBack). Red where the batch runs under no watch: it stages its figures
+// and moves the walk before the pass ends. Not parallel: it reads the default logger's records.
 func TestAPersonsWriteCancelsABatchOfARebuildsFiguresWalkInFlight(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)

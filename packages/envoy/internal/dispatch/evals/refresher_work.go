@@ -1719,8 +1719,9 @@ func (r *refresh) yields(ctx context.Context) bool {
 // no row a whole walk would not hold. A walk in the open writes each day in a transaction of its
 // own (walkWrite), and each day yields to a person's write (walkBatch, flip_yield.go). A rebuild's
 // walk is one too (rebuildWalk): its days are staged where a walk's are written (walkWrite), its
-// record is the staging of its batch (stageWalk), and the whole batch yields to a person's write
-// (rebuildBatch).
+// record is the staging of its batch (stageWalk), the whole batch yields to a person's write
+// (rebuildBatch), and it builds at most the days the size of its scope gives it (gapBatch.sized),
+// fewer than the batch's after a cancel.
 func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	begin func(context.Context) (*time.Time, error), build func(context.Context, time.Time) error,
 	record func(context.Context, walkKey, time.Time) error) (bool, error) {
@@ -1752,8 +1753,17 @@ func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 	if r.staging == nil {
 		return r.walkBatch(ctx, key, *next, last, build, record)
 	}
+	scope := batchScope{key: spent}
+	last = r.batched.sizedEnd(scope, r.batch, *next, last)
+	// A wake that became owed after the check above, during begin's reads say, stops the walk here,
+	// before its batch: a batch that begins builds its first day whatever wake is owed (walkBatch),
+	// so no batch of the rebuild's walk commits with no day built, which would double its scope's
+	// size (gapBatch.committed) with nothing done.
+	if r.yields(ctx) {
+		return true, nil
+	}
 	more := false
-	yielded, err := r.rebuildBatch(ctx, r.staging.rebuild, batchWalk, key, int(last.Sub(*next)/(24*time.Hour))+1,
+	yielded, err := r.rebuildBatch(ctx, r.staging.rebuild, batchWalk, key, scope, int(last.Sub(*next)/(24*time.Hour))+1,
 		func(ctx context.Context) (err error) {
 			more, err = r.walkBatch(ctx, key, *next, last, build, record)
 			return err
@@ -1764,22 +1774,25 @@ func (r *refresh) walkDays(ctx context.Context, key walkKey, next *time.Time,
 // walkBatch builds the batch of the walk key from from through last with build, stopping between
 // two days for an owed wake (yields), records where the walk stands with record, and then spends
 // the days it built of the pass's batch (gapBatch). It answers whether days before today are left.
-// Its first day begins the batch (beginBatch). A batch of a rebuild's walk runs whole under the
+// Its first day begins the batch (beginBatch). A batch of a rebuild's walk, which walkDays begins
+// only where the pass has not yielded, builds its first day whatever wake is owed and stops for
+// one only between two days after it, so it builds a day at least. It runs whole under the
 // batch's watch (rebuildBatch), so one a person's write rolls back records nothing and spends
-// nothing, and the next pass builds it again. A batch of a walk in the open commits each day in a
-// transaction of its own (walkWrite), so each day runs under a watch of its own (watchedBatch, a
-// batch of kind batchOpenWalk), its reads, its build and its transaction, the first day's with the
-// batch's begin: a person's write that waits as the day would begin holds it back, and one that
-// arrives while it runs rolls it back, and either way the batch stops there. The days before it
-// stand, each committed, and the batch records the walk at that day in a write of its own, outside
-// any watch, so the walk stands past every day the batch built and no day it did not, and it
-// spends those days alone.
+// nothing, and the next pass builds its days again, half of them in its next batch
+// (gapBatch.sizes). A batch of a walk in the open commits each day in a transaction of its own
+// (walkWrite), so each day runs under a watch of its own (watchedBatch, a batch of kind
+// batchOpenWalk), its reads, its build and its transaction, the first day's with the batch's
+// begin: a person's write that waits as the day would begin holds it back, and one that arrives
+// while it runs rolls it back, and either way the batch stops there. The days before it stand,
+// each committed, and the batch records the walk at that day in a write of its own, outside any
+// watch, so the walk stands past every day the batch built and no day it did not, and it spends
+// those days alone.
 func (r *refresh) walkBatch(ctx context.Context, key walkKey, from, last time.Time,
 	build func(context.Context, time.Time) error, record func(context.Context, walkKey, time.Time) error) (bool, error) {
 	built := 0
 	day := from
 	for ; !day.After(last); day = day.AddDate(0, 0, 1) {
-		if r.yields(ctx) {
+		if (built > 0 || r.staging == nil) && r.yields(ctx) {
 			break
 		}
 		run := func(ctx context.Context) error {
@@ -1795,7 +1808,7 @@ func (r *refresh) walkBatch(ctx context.Context, key walkKey, from, last time.Ti
 			if err := run(ctx); err != nil {
 				return false, err
 			}
-		} else if yielded, err := r.watchedBatch(ctx, run, "batch", batchOpenWalk, "check_family", key.family, "check_walk", key.project,
+		} else if yielded, _, err := r.watchedBatch(ctx, run, "batch", batchOpenWalk, "check_family", key.family, "check_walk", key.project,
 			"check_days", 1, "check_day", day.Format(time.DateOnly)); err != nil {
 			return false, err
 		} else if yielded {

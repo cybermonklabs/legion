@@ -493,7 +493,7 @@ func (r *refresh) foldWalked(ctx context.Context) error {
 	for index, project := range projects {
 		yielded := r.writeYielded
 		if !yielded {
-			if yielded, err = r.watchedBatch(ctx, func(ctx context.Context) error {
+			if yielded, _, err = r.watchedBatch(ctx, func(ctx context.Context) error {
 				return r.store.foldFiguresOfDays(ctx, r.build, project, byProject[project])
 			}, "batch", batchWalkedFigures, "check_walk", project); err != nil {
 				return err
