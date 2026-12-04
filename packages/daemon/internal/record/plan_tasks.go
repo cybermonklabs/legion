@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -109,8 +110,9 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // SetJoinConflicts writes needs as the needs of task of the plan of issue at generation whose merge
-// into the task's branch GitHub refused as a conflict, in place of what the row held: each
-// task_branch row of the task joins its needs again, so the newest join is the one its first step
+// into the branch the join of its needs is made on GitHub refused as a conflict, in place of what
+// the row held: the task's branch, or its join branch where it has several needs. Each end of a
+// join (the workflow's taskJoined) writes them, so the newest join is the one its first step
 // repairs. A task the plan does not hold is refused, naming it.
 func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error {
 	describe := fmt.Sprintf("write the needs whose join conflicted of task %s of %s at generation %d", task, issue, generation)
@@ -119,6 +121,26 @@ func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4 where issue = $1 and generation = $2 and task = $3`,
 		issue, int64(generation), task, needs)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetJoinUnmerged writes unmerged as whether GitHub refused as a conflict the merge of the join
+// branch of task of the plan of issue at generation into the task's own branch, in place of what
+// the row held: only the task's own work on its branch makes that conflict, which a start again of
+// the task meets, and its first step merges the join branch there by hand. Each end of a join (the
+// workflow's taskJoined) writes it, with the needs whose merge conflicted (SetJoinConflicts). A task
+// the plan does not hold is refused, naming it.
+func (s *Postgres) SetJoinUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, unmerged bool) error {
+	describe := fmt.Sprintf("write whether the join branch of task %s of %s at generation %d merged into its branch", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set join_unmerged = $4 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, unmerged)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -173,12 +195,38 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
+// WaitForJoin writes that the step at the place of the running task of the plan of issue at
+// generation waits for the join of its task's needs (StepWaitJoin), since at, and answers the
+// attempt of that join: the task's last attempt and one more, written in the same statement, so
+// each write of the wait names a join of its own. The task_branch row that makes the join carries
+// the attempt and the end of the join names it again (record.TaskBranch, intake.TaskJoined), so
+// the row and the end of a join that a stop and a later start of the task replaced are told from
+// the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
+// the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
+// task that is not running and a task the plan does not hold are refused, naming it.
+func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
+	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
+	var attempt int
+	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return attempt, nil
+}
+
 // SetStepWait writes what the step at the place of the running task of the plan of issue at
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
-// with a nil at, which ends a wait. A step that waits is one whose start was not delivered, which
-// only a running task's place holds, and a later wait takes its own moment. A wait with no moment,
-// no wait with one, a wait of no kind, a task that is not running and a task the plan does not hold
-// are refused, naming it.
+// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
+// is one whose start was not delivered, which only a running task's place holds, and a later wait
+// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
+// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
+// does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
@@ -200,23 +248,23 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // KeepWaitedStart writes start as what the start of the step at the place of the running task of
-// the plan of issue at generation kept for after the wait of that step for its agent
+// the plan of issue at generation kept for after the wait of that step for its join or its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
-// the transaction that finds the step waiting, after its wait (SetStepWait), so the start after the
-// wait raises the entry and tells the task that start would have. Every move and every stop of the
-// task clears it (MoveTask, StopTask), and a carry that carries its run copies it (CarryPlan). A
-// task that is not running, whose step does not wait for its agent, or that the plan does not hold
-// is refused, naming it.
+// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
+// start after the wait raises the entry and tells the task that start would have. Every move and
+// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
+// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
+// hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8
-		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'agent'`,
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait in ('join', 'agent')`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its agent", describe)
+		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its join or its agent", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

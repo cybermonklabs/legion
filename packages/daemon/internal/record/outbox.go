@@ -2313,21 +2313,30 @@ func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
 // TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
 // (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
-// repository's default branch for a task with no needs, at the head of its one need, and at its
-// first need with a merge of each other need for a task with several, writing on the task's row
-// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
-// that does not take the issue's own branch, and for a task on the issue's own branch that has
-// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// repository's default branch for a task with no needs, at the head of its one need, and, for a
+// task with several, on its join branch (claim.JoinBranchSuffix) at its first need with a merge of
+// each other need, the task's branch then standing at the join branch's head. It ends with the
+// fact intake.TaskJoined, which names the needs whose merge conflicted and whether the join branch
+// merged into the task's branch, and which the workflow writes on the task as it ends the wait of
+// the task's step for this join (StepWaitJoin). The workflow queues one for each start of a task
+// that does not take the issue's own branch, and of a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's Engine.start); a
 // task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
 // so the one task of a plan of one queues none. No start of the issue waits for a row of this
-// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
-// no role of the issue.
+// kind, as one waits for IssueBranch (outboxInOrder): the step of its task waits for the join
+// itself, so a branch GitHub keeps refusing holds back that task's step alone.
 type TaskBranch struct {
 	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
 	// one of an earlier generation among them, finishes without acting.
 	Generation uint64 `json:"generation"`
 	// Task is the id of the task, as the plan's rows name it.
 	Task string `json:"task"`
+	// Attempt is the attempt of the join the row makes (PlanTask.JoinAttempt, which each write of
+	// the task's wait for a join makes one more than the last): the row acts only for the task's
+	// current attempt, and the end of the join it applies names it, so the row and the end of a
+	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
+	// before the attempts queued, which serves no attempt and finishes without acting.
+	Attempt int `json:"attempt"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }

@@ -32,7 +32,9 @@ import (
 // A task's hold is a column of its row (store migration 20261203035000_task_held), and so are the
 // wait of the step at its place and the reason a start of that step that waits for its agent kept
 // (store migration 20261204000200_step_wait), and what else that start kept for after the wait
-// (store migration 20261204000201_waited_starts).
+// (store migration 20261204000201_waited_starts). So are the wait of that step for the join of its
+// task's needs, whether the join branch merged into the task's branch, and the attempt of the join
+// (store migration 20261204062900_join_wait).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -72,13 +74,18 @@ const (
 func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || state == TaskHeld }
 
 // StepWait is what the step at a running task's place waits for before its start is delivered
-// (PlanTask.StepWait): nothing, or its agent, which runs a step of another task of the issue. A step
-// that waits is no running step (Issue.Running): nothing of it has started.
+// (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
+// another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
+// has started.
 type StepWait string
 
 const (
 	// StepWaitNone is a step that waits for nothing.
 	StepWaitNone StepWait = ""
+	// StepWaitJoin is a step that waits for the join of its task's needs, which the task_branch row
+	// of its task makes on GitHub and whose end is the fact intake.TaskJoined (WaitForJoin writes
+	// it, PlanTask.JoinAttempt names the join waited for).
+	StepWaitJoin StepWait = "join"
 	// StepWaitAgent is a step that waits for its agent, which runs a step of another task.
 	StepWaitAgent StepWait = "agent"
 )
@@ -237,15 +244,20 @@ type ReturnCounts struct {
 // writes (MoveTask, StopTask, PutReturnCounts), and a hold and its release (HoldTask, ReleaseTask):
 // HoldReason is why a held task is held, "" for one whose agent's claim failed and for every task
 // that is not held. Branch is the GitHub branch the task works on, "" until its first start gives
-// it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into that branch
-// GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil where they hold
-// none. HeldStart is the start of the task that the open Dispatch children of its issue hold, where
-// the plan holds several tasks (SetHeldStart), and the zero HeldStart for every other task.
-// StepWait and StepWaitSince are what the step at a running task's place waits for and since when,
-// StepWaitNone and nil where it waits for nothing (SetStepWait); a move and a stop of the task end
-// its wait. WaitedStart is what the start that found that step waiting for its agent kept for the
-// start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
-// any later move or stop.
+// it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into the branch
+// the join of its needs is made on GitHub refused as a conflict (SetJoinConflicts): the task's
+// branch, or its join branch (claim.JoinBranchSuffix) where it has several needs. JoinUnmerged says
+// GitHub refused as a conflict the merge of that join branch into the task's branch
+// (SetJoinUnmerged). Needs and JoinConflicts are nil where they hold none. HeldStart is the start of
+// the task that the open Dispatch children of its issue hold, where the plan holds several tasks
+// (SetHeldStart), and the zero HeldStart for every other task. StepWait and StepWaitSince are what
+// the step at a running task's place waits for and since when, StepWaitNone and nil where it waits
+// for nothing (SetStepWait, WaitForJoin); a move and a stop of the task end its wait. JoinAttempt is
+// the identity of the join the step waits for, or last waited for, which each write of the wait for
+// a join makes one more than the task's last (WaitForJoin) and no move or stop clears: 0 for a task
+// whose step never waited for a join. WaitedStart is what the start that found that step waiting
+// for its join or its agent kept for the start after the wait (KeepWaitedStart), the zero
+// WaitedStart where no start kept one and after any later move or stop.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -269,6 +281,8 @@ type PlanTask struct {
 	Counts         ReturnCounts
 	Branch         string
 	JoinConflicts  []string
+	JoinUnmerged   bool
+	JoinAttempt    int
 	HoldReason     HoldReason
 	HeldStart      HeldStart
 	StepWait       StepWait
@@ -277,11 +291,12 @@ type PlanTask struct {
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
-// it finds that step waiting for its agent (KeepWaitedStart, store migration
-// 20261204000201_waited_starts), so that the start after the wait, once the agent is free (the
-// workflow's hand-on), raises the entry and tells the task that start would have, had the step
-// waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
-// names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
+// it finds that step waiting for the join of its task's needs or for its agent (KeepWaitedStart,
+// store migration 20261204000201_waited_starts), so that the start after the wait, once the join
+// has ended (the workflow's taskJoined) or the agent is free (the workflow's hand-on), raises the
+// entry and tells the task that start would have, had the step waited for nothing. StepWaitFrom is
+// the phase the start moved the issue from, which its entry names (PhaseRow.EntryFrom), and
+// StartMovedBack whether that move was a move back
 // (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
 // its reason: the report of the step before it and the task's pull request, as the move read them;
 // StartReason is the start's reason, a move back's or a restart's (store migration
@@ -829,7 +844,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
 	plan_tasks.children_wait_start, plan_tasks.children_wait_task, plan_tasks.children_wait_reason,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
-	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back`
+	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back,
+	plan_tasks.join_unmerged, plan_tasks.join_attempt`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -844,7 +860,7 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
 			&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason,
 			&task.StepWait, &task.StepWaitSince, &task.StartReason,
-			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack); err != nil {
+			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &task.JoinUnmerged, &task.JoinAttempt); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
@@ -956,11 +972,14 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
 // on where they stood, so each task keeps its state, its hold's reason, its place, its counts, its
-// branch, the needs whose join conflicted, the start a wait on children holds of it (HeldStart),
-// since the carried run keeps its phase and its wait (Issue.ChildrenWait), whose return sends each
-// task's held start, and the wait of its step for its agent since when (StepWait, StepWaitSince)
-// with what the start that found it waiting kept for the start after the wait (WaitedStart), since
-// a step that waits goes on waiting for an agent that still runs another task's step; and to keeps
+// branch, the needs whose join conflicted, whether its join branch merged into its branch and the
+// attempt of its join (JoinConflicts, JoinUnmerged, JoinAttempt), the start a wait on children
+// holds of it (HeldStart), since the carried run keeps its phase and its wait (Issue.ChildrenWait),
+// whose return sends each task's held start, and the wait of its step for its join or its agent
+// since when (StepWait, StepWaitSince) with what the start that found it waiting kept for the start
+// after the wait (WaitedStart), since a step that waits goes on waiting for an agent that still
+// runs another task's step, and one that waits for its join goes on to wait for it at the new
+// generation, where the settle queues the join again (the workflow's joinAgain); and to keeps
 // every name from gave a task (AssignTaskBranch), since the run goes on in those branches. Without
 // carried, the plan starts from its start: each task waits at no act with no hold, no held start,
 // no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
@@ -991,11 +1010,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
+			cap_told, branch, join_conflicts, join_unmerged, join_attempt, children_wait_start, children_wait_task, children_wait_reason,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
-			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
+			cap_told, branch, join_conflicts, join_unmerged, join_attempt, children_wait_start, children_wait_task, children_wait_reason,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
@@ -1129,7 +1148,9 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 // endsStepWait is the assignments of an update of plan_tasks that end the wait of the step at a
 // task's place (StepWait) and what its start kept for after the wait (WaitedStart): the one list a
 // move (MoveTask) and a stop (StopTask) each write, so a later column of the wait is cleared in one
-// place.
+// place. It leaves join_attempt, which counts the joins the task's step waited for and so only ever
+// grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
+// that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false`
 

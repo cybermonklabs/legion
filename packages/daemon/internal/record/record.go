@@ -3944,11 +3944,14 @@ type Store interface {
 	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
 	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
-	// SetStepWait writes what the step at a running task's place waits for, since at;
-	// StepWaitNone with a nil at ends its wait.
+	// SetStepWait writes what the step at a running task's place waits for, since at: its agent;
+	// StepWaitNone with a nil at ends any wait, the wait for a join among them.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
+	// needs, since at, and answers the attempt of that join, one more than the task's last.
+	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
-	// its agent, kept for the start after the wait.
+	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
 	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
 	// longest first (by the moment its wait began, then by task id).
@@ -3967,9 +3970,12 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
-	// SetJoinConflicts writes the needs of task whose merge into its branch GitHub refused as a
-	// conflict, in place of what the task held.
+	// SetJoinConflicts writes the needs of task whose merge into the branch the join of its needs
+	// is made on GitHub refused as a conflict, in place of what the task held.
 	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
+	// SetJoinUnmerged writes whether GitHub refused as a conflict the merge of task's join branch
+	// into its own branch, in place of what the task held.
+	SetJoinUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, unmerged bool) error
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)
@@ -4295,6 +4301,10 @@ type Store interface {
 	// BranchQueued says whether the outbox still holds an issue_branch row of issue, whatever its
 	// lease or its next_at: the branch the row creates may not exist on GitHub yet.
 	BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// TaskBranchQueued says whether the outbox still holds a task_branch row of task of issue at
+	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
+	// not ended.
+	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)

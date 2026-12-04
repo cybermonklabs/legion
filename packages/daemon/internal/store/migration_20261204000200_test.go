@@ -101,9 +101,9 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 		t.Fatalf("the steps after the migration = %v, want %v: no release before this one wrote a wait", got, noWait)
 	}
 	for sql, constraint := range map[string]string{
-		`update plan_tasks set step_wait = 'join', step_wait_since = now() where task = 'a'`: "plan_tasks_step_wait_check",
-		`update plan_tasks set step_wait = 'agent' where task = 'a'`:                         "plan_tasks_step_wait_since_check",
-		`update plan_tasks set step_wait_since = now() where task = 'a'`:                     "plan_tasks_step_wait_since_check",
+		`update plan_tasks set step_wait = 'review', step_wait_since = now() where task = 'a'`: "plan_tasks_step_wait_check",
+		`update plan_tasks set step_wait = 'agent' where task = 'a'`:                           "plan_tasks_step_wait_since_check",
+		`update plan_tasks set step_wait_since = now() where task = 'a'`:                       "plan_tasks_step_wait_since_check",
 	} {
 		if err := exec(sql); !refusedBy(err, "23514", constraint) {
 			t.Errorf("%s = %v, want the check %s to refuse it (23514)", sql, err, constraint)
