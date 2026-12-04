@@ -1,7 +1,6 @@
 packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts	packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts
 packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
 packages/dispatch/e2e/__tests__/bounded-subprocess.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.ts
-packages/dispatch/e2e/__tests__/broker-credential-request.test.ts	packages/dispatch/e2e/__tests__/broker-credential-request.test.ts	#7119
 packages/dispatch/e2e/__tests__/bus-selection.test.ts	packages/dispatch/e2e/__tests__/bus-selection.test.ts
 packages/dispatch/e2e/__tests__/check-slow-rows.test.ts	packages/dispatch/e2e/__tests__/check-slow-rows.test.ts
 packages/dispatch/e2e/__tests__/clock-selection.test.ts	packages/dispatch/e2e/__tests__/clock-selection.test.ts
