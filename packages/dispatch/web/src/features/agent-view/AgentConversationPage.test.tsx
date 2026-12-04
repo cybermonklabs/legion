@@ -736,8 +736,6 @@ test("an opaque stream id cannot hide a distinct stored message or share its tur
   expect(thread.getByText(terminal)).toBeInTheDocument();
 });
 
-// R2 (LINUX-2533): a later frame adds or changes elements and removes none. A streamed turn that
-// grows past its first paragraph keeps the paragraph it already drew, as the reader saw it.
 test("a later frame that grows a streamed turn keeps the paragraph the view already drew", async () => {
   const at = Date.parse("2026-09-27T21:16:16Z");
   const first = "The first paragraph is already on screen.";

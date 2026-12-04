@@ -1548,6 +1548,53 @@ test("preserves unchanged list items when an earlier list disappears and the kep
   }
 });
 
+test("preserves unchanged list items shared by many candidate lists", async () => {
+  const first = [
+    "- unrelated",
+    ...Array.from({ length: 9 }, (_, index) => `- kept\n- old label ${index + 1}`),
+  ].join("\n\nBetween lists.\n\n");
+  const view = render(<MarkdownBody markdown={first} />);
+  const body = markdownElement(view.container);
+  try {
+    const label = await within(body).findByText("old label 1");
+    const list = label.closest("ul");
+    const kept = list?.querySelector("li");
+    const text = kept?.firstChild;
+    expect(kept).toHaveTextContent("kept");
+
+    view.rerender(<MarkdownBody markdown={"- kept\n- added"} />);
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    expect(body.querySelector("ul")).toBe(list);
+    expect(within(body).getByText("kept")).toBe(kept);
+    expect(kept?.firstChild).toBe(text);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("preserves unchanged items inside a growing quote when an earlier quote disappears", async () => {
+  const view = render(<MarkdownBody markdown={"> - unrelated\n\nBetween quotes.\n\n> - kept"} />);
+  const body = markdownElement(view.container);
+  try {
+    const kept = await within(body).findByText("kept");
+    const item = kept.closest("li");
+    const list = kept.closest("ul");
+    const quote = kept.closest("blockquote");
+    const text = kept.firstChild;
+    expect(quote).toBeInstanceOf(HTMLElement);
+
+    view.rerender(<MarkdownBody markdown={"> - kept\n> - added"} />);
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    expect(body.querySelector("blockquote")).toBe(quote);
+    expect(body.querySelector("ul")).toBe(list);
+    expect(body.querySelector("li")).toBe(item);
+    expect(within(body).getByText("kept")).toBe(kept);
+    expect(kept.firstChild).toBe(text);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("preserves unchanged paragraphs and their paint timing when siblings reorder", async () => {
   const firstPaint = "First paragraph.\n\nSecond paragraph.\n\nLast paragraph.";
   const view = render(<MarkdownBody markdown={firstPaint} />);

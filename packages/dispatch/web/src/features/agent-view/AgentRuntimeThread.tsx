@@ -37,10 +37,20 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
     : { actor: message.author, issue: message.issue_key ?? undefined };
 }
 
+const DISPATCH_ID_PREFIX = "dispatch:";
+const STREAM_ID_PREFIX = "stream:";
+
 /** The id a stored Dispatch message is rendered under, which a streamed turn that took that
  *  message over carries as its `turn` mark: one key for both, spelt here alone. */
 function dispatchId(messageId: string): string {
-  return `dispatch:${messageId}`;
+  return `${DISPATCH_ID_PREFIX}${messageId}`;
+}
+
+/** Escape both prefixes so rendered stream IDs stay distinct from stored IDs and each other. */
+function streamId(rawId: string): string {
+  return rawId.startsWith(DISPATCH_ID_PREFIX) || rawId.startsWith(STREAM_ID_PREFIX)
+    ? `${STREAM_ID_PREFIX}${rawId}`
+    : rawId;
 }
 
 /**
@@ -180,9 +190,7 @@ export function AgentRuntimeThread({
       );
     const streamed = toThreadMessages(conversation).map((message) => {
       const rawId = message.id;
-      // Escape both the stored prefix and the escape prefix to keep this mapping one-to-one.
-      const ownId =
-        rawId.startsWith("dispatch:") || rawId.startsWith("stream:") ? `stream:${rawId}` : rawId;
+      const ownId = streamId(rawId);
       const source = matched.get(rawId);
       let borrowed = message.role === "user" ? previousKeys?.borrowed.get(rawId) : undefined;
       if (borrowed !== undefined) {

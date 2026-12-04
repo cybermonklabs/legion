@@ -338,25 +338,28 @@ export function* reconcileMarkdown(
         }
       }
 
-      // An exact child shared by many old shells does not distinguish them. Cap the index
-      // per identity so duplicates cannot turn the search into a cross-product.
-      function* pairSharedChildren(): Generator<SliceYield> {
-        const maxShellsPerChild = 8;
-        const byKind = new Map<string, Map<number, ChildNode[] | null>>();
-        for (let at = start; at < oldEnd; at += 1) {
+      function* pairSharedChildren<Key extends number | string>(
+        evidence: (shell: Node, paint: PaintOutlets | undefined) => Generator<Key | undefined>
+      ): Generator<SliceYield> {
+        const maxScoredShells = 8;
+        const byKind = new Map<string, Map<Key, ChildNode[]>>();
+        let common: Set<ChildNode[]> | undefined;
+        // Rare evidence scores each candidate. Common evidence keeps an ordered queue instead.
+        for (let at = oldEnd - 1; at >= start; at -= 1) {
           const live = old[at];
           if (used.has(live)) continue;
           const shell = kind(live, previous);
-          for (let child = live.firstChild; child !== null; child = child.nextSibling) {
-            const id = ids.get(child);
+          for (const id of evidence(live, previous)) {
             if (id !== undefined) {
               let index = byKind.get(shell);
               if (index === undefined) byKind.set(shell, (index = new Map()));
               const matches = index.get(id);
               if (matches === undefined) index.set(id, [live]);
-              else if (matches !== null && matches.at(-1) !== live) {
-                if (matches.length === maxShellsPerChild) index.set(id, null);
-                else matches.push(live);
+              else if (matches.at(-1) !== live) {
+                matches.push(live);
+                if (matches.length === maxScoredShells + 1) {
+                  (common ??= new Set()).add(matches);
+                }
               }
             }
             yield;
@@ -370,14 +373,22 @@ export function* reconcileMarkdown(
           if (kept.has(fresh)) continue;
           const index = byKind.get(kind(fresh, next));
           if (index !== undefined) {
-            const seen = new Set<number>();
+            const seen = new Set<Key>();
             const scores = new Map<ChildNode, number>();
-            for (let child = fresh.firstChild; child !== null; child = child.nextSibling) {
-              const id = ids.get(child);
+            for (const id of evidence(fresh, next)) {
               const matches = id === undefined ? undefined : index.get(id);
-              if (id !== undefined && matches != null && !seen.has(id)) {
+              if (
+                id !== undefined &&
+                matches !== undefined &&
+                matches.length <= maxScoredShells &&
+                !seen.has(id)
+              ) {
                 seen.add(id);
-                for (const live of matches) scores.set(live, (scores.get(live) ?? 0) + 1);
+                // Score in old order, the same order in which the queues are drained.
+                for (let i = matches.length - 1; i >= 0; i -= 1) {
+                  const live = matches[i];
+                  scores.set(live, (scores.get(live) ?? 0) + 1);
+                }
               }
               yield;
             }
@@ -399,14 +410,73 @@ export function* reconcileMarkdown(
             yield;
           }
         }
+
+        if (common === undefined) return;
+        for (let at = start; at < newEnd; at += 1) {
+          const fresh = incoming[at];
+          const index = kept.has(fresh) ? undefined : byKind.get(kind(fresh, next));
+          if (index !== undefined) {
+            for (const id of evidence(fresh, next)) {
+              const matches = id === undefined ? undefined : index.get(id);
+              if (matches !== undefined && common.has(matches)) {
+                let live = matches.pop();
+                while (live !== undefined && used.has(live)) {
+                  yield;
+                  live = matches.pop();
+                }
+                if (live !== undefined) {
+                  kept.set(fresh, live);
+                  used.add(live);
+                  break;
+                }
+              }
+              yield;
+            }
+          }
+          yield;
+        }
+      }
+
+      function* childIds(shell: Node): Generator<number | undefined> {
+        for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
+          yield ids.get(child);
+        }
+      }
+
+      function* pairSharedDescendants(): Generator<SliceYield> {
+        const paths = new Map<string, number>();
+        // A descendant is useful only down the same chain of compatible shells. Intern each
+        // path one step at a time so its key does not grow with the depth of the tree.
+        function* descendantIds(
+          shell: Node,
+          paint: PaintOutlets | undefined,
+          path?: number
+        ): Generator<string | undefined> {
+          for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
+            const id = ids.get(child);
+            yield path === undefined || id === undefined ? undefined : `${path}:${id}`;
+            const first = child.firstChild;
+            if (first === null || !ids.has(first)) continue;
+            const key = JSON.stringify([path, kind(child, paint)]);
+            let childPath = paths.get(key);
+            if (childPath === undefined) {
+              childPath = paths.size;
+              paths.set(key, childPath);
+            }
+            yield* descendantIds(child, paint, childPath);
+          }
+        }
+        yield* pairSharedChildren(descendantIds);
       }
 
       yield* pair((node) => ids.get(node));
-      if (kept.size < Math.min(oldEnd - start, newEnd - start)) {
-        // Give unchanged children first choice of a shell, even when an earlier sibling changed.
-        yield* pairSharedChildren();
-        yield* pair(kind);
-      }
+      const pairLimit = Math.min(oldEnd, newEnd) - start;
+      const choiceLimit = Math.min(pairLimit, Math.max(oldEnd, newEnd) - start - 1);
+      // Give unchanged children first choice, then look inside changed wrappers before pairing
+      // by kind alone. If only one old and one new shell remain, kind already decides.
+      if (kept.size < choiceLimit) yield* pairSharedChildren(childIds);
+      if (kept.size < choiceLimit) yield* pairSharedDescendants();
+      if (kept.size < pairLimit) yield* pair(kind);
 
       let firstKept: ChildNode | undefined;
       for (let at = start; at < oldEnd; at += 1) {
