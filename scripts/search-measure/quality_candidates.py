@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 from datetime import date, datetime, time, timedelta, timezone
@@ -27,8 +28,20 @@ def _opened_items(hits):
     ))
 
 
-def _candidate_filters(raw):
-    filters = {key: value for key, value in (raw or {}).items() if key != "number_project"}
+def _candidate_filters(words, raw):
+    raw = raw or {}
+    # number_project picks the project a bare issue number is read in when no project
+    # filter is set (numberScope in search_request.go); otherwise it changes nothing.
+    stripped = words.strip()
+    keep_number_project = (
+        "projects" not in raw
+        and bool(re.fullmatch(r"[0-9]{1,9}", stripped))
+        and int(stripped) > 0
+    )
+    filters = {
+        key: value for key, value in raw.items()
+        if key != "number_project" or keep_number_project
+    }
     projects = filters.get("projects")
     if (isinstance(projects, list) and len(projects) == 1 and isinstance(projects[0], str)
             and type(filters.get("project_count")) is int and filters["project_count"] == 1):
@@ -47,7 +60,7 @@ def _candidate_row(record, rule, opened):
         "text": words,
         "cut": record["words_cut"],
         "class": classify(words, rule),
-        "filters": _candidate_filters(record.get("filters")),
+        "filters": _candidate_filters(words, record.get("filters")),
         "caller": "person",
         "held_out": held_out(record_id),
         "unreadable": [],
@@ -55,41 +68,44 @@ def _candidate_row(record, rule, opened):
     }
 
 
+def _day_records(client, day):
+    params = {
+        "from": f"{day.isoformat()}T00:00:00Z",
+        "to": f"{(day + timedelta(days=1)).isoformat()}T00:00:00Z",
+        "caller_kind": "user",
+        "limit": 500,
+    }
+    while True:
+        items = client.get(f"/api/v2/search-records?{urlencode(params)}")["items"]
+        if not items:
+            return
+        yield from items
+        last = items[-1]
+        params["after"] = f"{last['searched_at']},{last['id']}"
+
+
 def _collect(client, rule, start, end):
     rows = []
     day = start
     while day <= end:
-        next_day = day + timedelta(days=1)
-        params = {
-            "from": f"{day.isoformat()}T00:00:00Z",
-            "to": f"{next_day.isoformat()}T00:00:00Z",
-            "caller_kind": "user",
-            "limit": 500,
-        }
         route_searches = 0
-        day_rows = 0
         nameless = 0
-        while True:
-            items = client.get(f"/api/v2/search-records?{urlencode(params)}")["items"]
-            if not items:
-                break
-            for record in items:
-                if record.get("caller_kind") != "user" or record.get("source") == "answerer":
-                    continue
-                route_searches += 1
-                hits = record.get("opened_hits") or ()
-                opened = _opened_items(hits)
-                if not opened:
-                    if hits:
-                        nameless += 1
-                    continue
-                rows.append(_candidate_row(record, rule, opened))
-                day_rows += 1
-            last = items[-1]
-            params["after"] = f"{last['searched_at']},{last['id']}"
+        before = len(rows)
+        for record in _day_records(client, day):
+            if record.get("caller_kind") != "user" or record.get("source") == "answerer":
+                continue
+            route_searches += 1
+            hits = record.get("opened_hits") or ()
+            opened = _opened_items(hits)
+            if not opened:
+                if hits:
+                    nameless += 1
+                continue
+            rows.append(_candidate_row(record, rule, opened))
+        day_rows = len(rows) - before
         print(f"{day.isoformat()}: {route_searches} people's route searches read, {day_rows} rows kept, "
               f"{nameless} left out with opened hits naming no item")
-        day = next_day
+        day += timedelta(days=1)
     return rows
 
 

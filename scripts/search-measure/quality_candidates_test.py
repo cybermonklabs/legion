@@ -158,7 +158,14 @@ class CandidatesTest(unittest.TestCase):
                 elif parts.path == "/api/v2/search-records":
                     params = parse_qs(parts.query, keep_blank_values=True)
                     fixture.search_queries.append(params)
-                    ordered = sorted(fixture.records, key=lambda record: (record["searched_at"], record["id"]))
+                    window_from = datetime.fromisoformat(params["from"][0]) if "from" in params else None
+                    window_to = datetime.fromisoformat(params["to"][0]) if "to" in params else None
+                    records = [
+                        record for record in fixture.records
+                        if (window_from is None or datetime.fromisoformat(record["searched_at"]) >= window_from)
+                        and (window_to is None or datetime.fromisoformat(record["searched_at"]) < window_to)
+                    ]
+                    ordered = sorted(records, key=lambda record: (record["searched_at"], record["id"]))
                     after_raw = params.get("after", [None])[0]
                     if after_raw is not None:
                         after_at, after_id = after_raw.split(",", 1)
@@ -167,7 +174,7 @@ class CandidatesTest(unittest.TestCase):
                     limit = min(int(params.get("limit", ["500"])[0]), 3)
                     page = ordered[:limit]
                     fixture.search_pages.append(page)
-                    self.respond(200, {"items": page, "total": len(fixture.records), "limit": limit, "offset": 0})
+                    self.respond(200, {"items": page, "total": len(records), "limit": limit, "offset": 0})
                 else:
                     self.respond(404, {})
 
@@ -222,6 +229,10 @@ class CandidatesTest(unittest.TestCase):
             seen += len(page)
         self.assertEqual(seen, len(ordered))
         self.assertIn("3 rows kept", completed.stdout)
+        self.assertIn(
+            f"{DAY}: 5 people's route searches read, 3 rows kept, 1 left out with opened hits naming no item",
+            completed.stdout.splitlines(),
+        )
         for record in self.records:
             self.assertNotIn(record["words"], completed.stdout)
             self.assertNotIn(record["words"], completed.stderr)
@@ -267,6 +278,104 @@ class CandidatesTest(unittest.TestCase):
         self.assertEqual(frozen_set.version, 1)
         self.assertEqual([query.id for query in frozen_set.queries], ["A001", "P001"])
 
+    def test_keeps_filters_that_change_a_search(self):
+        ten_keys = [f"ACME{i}" for i in range(1, 11)]
+        cases = [
+            ("00000000-0000-4000-8000-000000000101", f"{DAY}T10:00:00Z",
+             " 1042 ", {"number_project": "ACME"}, {"number_project": "ACME"}),
+            ("00000000-0000-4000-8000-000000000102", f"{DAY}T10:01:00Z",
+             "1042", {"projects": ["BETA"], "project_count": 1, "number_project": "ACME"}, {"project": "BETA"}),
+            ("00000000-0000-4000-8000-000000000103", f"{DAY}T10:02:00Z",
+             "0", {"number_project": "ACME"}, {}),
+            ("00000000-0000-4000-8000-000000000104", f"{DAY}T10:03:00Z",
+             "parcel 1042", {"number_project": "ACME"}, {}),
+            ("00000000-0000-4000-8000-000000000105", f"{DAY}T10:04:00Z",
+             "1042", {"projects": ["ACME", "BETA"], "project_count": 2, "number_project": "ACME"},
+             {"projects": ["ACME", "BETA"], "project_count": 2}),
+            ("00000000-0000-4000-8000-000000000106", f"{DAY}T10:05:00Z",
+             "parcel label", {"projects": ten_keys, "project_count": 12},
+             {"projects": ten_keys, "project_count": 12}),
+        ]
+        self.records = [
+            _record(
+                record_id,
+                searched_at,
+                words=words,
+                filters=raw_filters,
+                opened_hits=[{"rank": 1, "opened_at": searched_at, "kind": "issue", "id": "ACME-1"}],
+            )
+            for record_id, searched_at, words, raw_filters, _ in cases
+        ]
+        self.command("--from", DAY, "--issue", ISSUE, expected=0)
+        uploaded = (self.directory / f"{ISSUE}.1.set-part-c-candidates.jsonl").read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in uploaded.splitlines()]
+        self.assertEqual(
+            {row["id"]: row["filters"] for row in rows},
+            {record_id: expected_filters for record_id, _, _, _, expected_filters in cases},
+        )
+        self.assertEqual(len(rows), len(cases))
+
+    def test_range_reads_each_day_from_its_own_start(self):
+        next_day = "2026-12-01"
+        day_one = [
+            _record("00000000-0000-4000-8000-000000000201", f"{DAY}T09:00:00Z",
+                    opened_hits=[{"rank": 1, "opened_at": f"{DAY}T09:00:01Z", "kind": "issue", "id": "ACME-1"}]),
+            _record("00000000-0000-4000-8000-000000000202", f"{DAY}T10:00:00Z",
+                    opened_hits=None),
+            _record("00000000-0000-4000-8000-000000000203", f"{DAY}T11:00:00Z",
+                    opened_hits=[{"rank": 1, "opened_at": f"{DAY}T11:00:01Z", "kind": "issue", "id": "ACME-2"}]),
+            _record("00000000-0000-4000-8000-000000000204", f"{DAY}T12:00:00Z",
+                    opened_hits=[{"rank": 1, "opened_at": f"{DAY}T12:00:01Z", "kind": "issue", "id": "ACME-3"}]),
+        ]
+        day_two = [
+            _record("00000000-0000-4000-8000-000000000205", f"{next_day}T00:00:00Z",
+                    opened_hits=[{"rank": 1, "opened_at": f"{next_day}T00:00:01Z", "kind": "issue", "id": "ACME-4"}]),
+            _record("00000000-0000-4000-8000-000000000206", f"{next_day}T08:00:00Z",
+                    opened_hits=[{"rank": 1, "opened_at": f"{next_day}T08:00:01Z", "kind": "issue", "id": "ACME-5"}]),
+        ]
+        self.records = day_one + day_two
+        completed = self.command("--from", DAY, "--to", next_day, "--issue", ISSUE, expected=0)
+
+        groups = []
+        current = []
+        for query, page in zip(self.search_queries, self.search_pages, strict=True):
+            current.append((query, page))
+            if not page:
+                groups.append(current)
+                current = []
+        self.assertEqual(current, [])
+        self.assertEqual(len(groups), 2)
+        self.assertGreater(len(groups[0]), 2)
+
+        expected_windows = [
+            (f"{DAY}T00:00:00Z", f"{next_day}T00:00:00Z"),
+            (f"{next_day}T00:00:00Z", "2026-12-02T00:00:00Z"),
+        ]
+        for group, (window_from, window_to) in zip(groups, expected_windows, strict=True):
+            for index, (query, _page) in enumerate(group):
+                self.assertEqual(query["from"], [window_from])
+                self.assertEqual(query["to"], [window_to])
+                if index == 0:
+                    self.assertNotIn("after", query)
+                else:
+                    last = group[index - 1][1][-1]
+                    self.assertEqual(query.get("after"), [f"{last['searched_at']},{last['id']}"])
+
+        uploaded = (self.directory / f"{ISSUE}.1.set-part-c-candidates.jsonl").read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in uploaded.splitlines()]
+        self.assertEqual(
+            [row["id"] for row in rows],
+            [
+                "00000000-0000-4000-8000-000000000201",
+                "00000000-0000-4000-8000-000000000203",
+                "00000000-0000-4000-8000-000000000204",
+                "00000000-0000-4000-8000-000000000205",
+                "00000000-0000-4000-8000-000000000206",
+            ],
+        )
+        day_lines = [line for line in completed.stdout.splitlines() if line.startswith((f"{DAY}:", f"{next_day}:"))]
+        self.assertEqual([line.split(":", 1)[0] for line in day_lines], [DAY, next_day])
+
     def test_refuses_today_before_any_read_or_upload(self):
         today = datetime.now(timezone.utc).date().isoformat()
         completed = self.command("--from", today, "--issue", ISSUE, expected=2)
@@ -275,6 +384,43 @@ class CandidatesTest(unittest.TestCase):
         self.assertEqual(self.reads, [])
         self.assertFalse((self.directory / "writes.jsonl").exists())
         self.assertEqual(list(self.directory.glob(f"{ISSUE}.*.set-part-c-candidates.jsonl")), [])
+
+    def test_refuses_to_before_from_before_any_read(self):
+        completed = self.command("--from", DAY, "--to", "2026-11-29", "--issue", ISSUE, expected=2)
+        self.assertIn(DAY, completed.stderr)
+        self.assertIn("2026-11-29", completed.stderr)
+        self.assertEqual(self.reads, [])
+        self.assertFalse((self.directory / "writes.jsonl").exists())
+        self.assertEqual(list(self.directory.glob(f"{ISSUE}.*.set-part-c-candidates.jsonl")), [])
+
+    def test_no_kept_row_uploads_nothing(self):
+        self.records = [record for record in self.records if record["id"] in {N1_ID, N2_ID, N3_ID, N4_ID}]
+        completed = self.command("--from", DAY, "--issue", ISSUE, expected=0)
+        self.assertIn(
+            f"0 rows kept; nothing uploaded to {ISSUE} set-part-c-candidates.jsonl",
+            completed.stdout.splitlines(),
+        )
+        self.assertFalse((self.directory / "writes.jsonl").exists())
+        self.assertEqual(list(self.directory.glob(f"{ISSUE}.*.set-part-c-candidates.jsonl")), [])
+
+    def test_second_run_writes_next_version_on_the_one_it_read(self):
+        self.command("--from", DAY, "--issue", ISSUE, expected=0)
+        self.command("--from", DAY, "--issue", ISSUE, expected=0)
+
+        versions = sorted(self.directory.glob(f"{ISSUE}.*.set-part-c-candidates.jsonl"))
+        self.assertEqual([path.name for path in versions], [
+            f"{ISSUE}.1.set-part-c-candidates.jsonl",
+            f"{ISSUE}.2.set-part-c-candidates.jsonl",
+        ])
+        first_token = "sha256:" + hashlib.sha256(versions[0].read_bytes()).hexdigest()
+
+        writes = [json.loads(line) for line in (self.directory / "writes.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(writes), 2)
+        self.assertNotIn("--precondition-json", writes[0]["argv"])
+        second_argv = writes[1]["argv"]
+        self.assertIn("--precondition-json", second_argv)
+        precondition = json.loads(second_argv[second_argv.index("--precondition-json") + 1])
+        self.assertEqual(precondition, {"document": first_token})
 
 
 if __name__ == "__main__":
