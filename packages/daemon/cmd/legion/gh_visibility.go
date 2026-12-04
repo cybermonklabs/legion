@@ -69,8 +69,7 @@ var parentLookupUnset = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN
 // of parentLookupUnset. A name set to the empty string counts as set: the check takes the names
 // out, and environmentOf keeps an empty value. Every other call, one that differs from the lookup
 // by one word or one of these variables included, takes the path it takes with no lookup to
-// answer. runGh decides it after the refusals of a reentry and of a gh that cannot run, and before
-// it reads gh's help, routes the call or runs the guard (answerParentLookup).
+// answer.
 func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repository, bool) {
 	if len(argv) < 4 || env["GH_HOST"] != "github.com" {
 		return ghrepo.Repository{}, false
@@ -282,15 +281,10 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 // no shared check, no visibility read and no private-name pass runs for it. A guard would read it
 // whole, since no read grammar takes its --hostname (ghroute.Target.WritesNothing): it would run
 // the shared check again inside the check's own scan, and a private-name rule naming the push's
-// destination would refuse the check's own read of it. Its gh is
-// ghVisibilityReadChild's for repo, the one the guard's own visibility reads run: the directory
-// repo routes to (ghroute.DirFor), or GH_CONFIG_DIR under the caller's GH_TOKEN or GITHUB_TOKEN,
-// with GH_PAGER=cat, GH_PATH the wrapper, leakguard.RunByRealGhVar the real gh, and
-// ghChildEnviron's allowlist, which keeps no GH_HOST and no enterprise token: the argv names the
-// host. A refusal of that routing (an owner the bundle holds no directory for, with no caller
-// token; a rename to such an owner; a gh directory ghConfigShape refuses) is printed, exit 1, and
-// no gh starts. Nothing else reads the repository in its place, neither GH_CONFIG_DIR's token nor
-// curl nor a read with no credential: the check reads the exit 1 as a failed lookup.
+// destination would refuse the check's own read of it. Its gh is ghVisibilityReadChild's for repo,
+// the one the guard's own visibility reads run, and a refusal of that function is printed, exit 1,
+// and no gh starts. Nothing else reads the repository in its place, neither GH_CONFIG_DIR's token
+// nor curl nor a read with no credential: the check reads the exit 1 as a failed lookup.
 //
 // gh reads /dev/null on standard input and writes stdout and stderr itself, which runGh hands it
 // as this process's own descriptors, as runGhChild hands them to gh: nothing filters, parses or
@@ -303,7 +297,8 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 // gh would start, gh does not start; where it passes while gh runs, procgroup stops the group, a
 // SIGTERM and then a SIGKILL after its grace, and what gh wrote before the stop has reached the
 // caller as gh wrote it. Either way this says so in one line on standard error, writes nothing on
-// standard output, and exits 1. A start that fails exits 1 with its error. A signal that ends ctx,
+// standard output, and exits 1. A start that fails otherwise exits 1 naming gh and why (ghRunError),
+// and gh's exit is read as runGhChild reads it (ghRunStatus). A signal that ends ctx,
 // runGh's beforeGh, before or during the run stops the group the same way and ends this command
 // with 128+<signal> (signalled, endedBySignal). Nothing is tried again: the check owns its two
 // tries.
@@ -323,35 +318,41 @@ func answerParentLookup(ctx context.Context, started time.Time, env map[string]s
 	child.Env = read.Env
 	child.Stdout, child.Stderr = stdout, stderr
 	killed := procgroup.Configure(child)
-	err = child.Run()
+	if err := child.Start(); err != nil {
+		if status, ok := signalled(ctx); ok {
+			return status
+		}
+		// exec starts nothing under a context that has ended, and answers its error.
+		if errors.Is(err, context.DeadlineExceeded) {
+			ghroute.PrintRefusal(stderr, parentLookupNotStarted(bound))
+			return 1
+		}
+		ghroute.PrintRefusal(stderr, ghRunError(read.Program, err))
+		return 1
+	}
+	err = child.Wait()
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
-	// A bound that passed before gh would start leaves no process: exec refuses the start with the
-	// context's error, and the line names the bound as it does for a gh the bound stopped.
-	if ran := killed(); ran || child.Process == nil && errors.Is(err, context.DeadlineExceeded) {
-		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, ran))
+	if killed() {
+		ghroute.PrintRefusal(stderr, parentLookupStopped(bound))
 		return 1
 	}
-	var exited *exec.ExitError
-	switch {
-	case err == nil, errors.Is(err, exec.ErrWaitDelay):
-		// exec answers ErrWaitDelay only for a gh that exited 0 while something it started still
-		// held a stream exec copies: gh's own status is 0.
-		return 0
-	case errors.As(err, &exited):
-		return procgroup.ExitStatus(exited.ProcessState)
+	status, err := ghRunStatus(read.Program, err)
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
 	}
-	ghroute.PrintRefusal(stderr, err)
-	return 1
+	return status
 }
 
-// parentLookupPastBound is answerParentLookup's line where bound, visibilityAnswerBound counted
-// from the start of the call, ended the lookup: before its gh started, or, where ran, while it ran.
-// It names the bound in milliseconds and no part of the call, whose repository is the caller's.
-func parentLookupPastBound(bound time.Duration, ran bool) error {
-	if ran {
-		return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, so its gh was stopped and the lookup answers nothing", bound.Milliseconds())
-	}
+// parentLookupNotStarted and parentLookupStopped are answerParentLookup's lines where bound,
+// visibilityAnswerBound counted from the start of the call, ended the lookup before its gh started
+// and while it ran. Each names the bound in milliseconds and no part of the call, whose repository
+// is the caller's.
+func parentLookupNotStarted(bound time.Duration) error {
 	return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, before gh started, so gh was not started and the lookup answers nothing", bound.Milliseconds())
+}
+
+func parentLookupStopped(bound time.Duration) error {
+	return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, so its gh was stopped and the lookup answers nothing", bound.Milliseconds())
 }

@@ -82,10 +82,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // git-credential`, which answers above before any of this, the exact `gh api rate_limit`
 // (ghRateLimitRead), the guard's own visibility reads (ghVisibilityRead), and the shared check's
 // fork-parent lookup (sharedCheckParentLookup), which this command answers with one run of the
-// real gh after the refusals of a reentry and of a gh that cannot run, before it reads the command
-// (answerParentLookup). This command's own guards, over a call and over the shared check's own
-// visibility read, which this command answers itself (sharedCheckVisibilityRead) before it reads
-// anything else of the call, run those reads with the real gh itself, routed as this command
+// real gh (answerParentLookup). This command's own guards, over a call and over the shared check's
+// own visibility read, which this command answers itself (sharedCheckVisibilityRead) before it
+// reads anything else of the call, run those reads with the real gh itself, routed as this command
 // routes them and handed what it would hand gh (ghGuardRead, ghVisibilityReadChild), so a guarded
 // call and that read each start one `legion gh`, not two; only a guard that runs `gh` from PATH,
 // such as one a `legion` of another build runs, reaches this command with them. gh runs the
@@ -130,10 +129,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // this command routes, are the guard's and not that gh's. Each such read runs its own real gh
 // under the variable again, whether the guard runs it itself (ghGuardRead) or it comes back
 // through this command, so a real gh that leads back is still refused one start later, with or
-// without a caller's GH_TOKEN. The shared check's fork-parent lookup is answered only after the
-// refusal of a call under the variable, since its gh runs the call's own argv: a lookup made under
-// the variable is refused, and a real gh that leads back from the lookup meets that refusal one
-// start later rather than starting gh again.
+// without a caller's GH_TOKEN.
 //
 // Everything this command starts before gh — the git reads of the repository's configuration and
 // remotes (ghRepoGitConfigRefusal, ghroute.ReadGitRemotes), the help reads (ghroute.ReadHelp), and
@@ -324,13 +320,11 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// the limit, so it is the third, answered before the command is read at all; a method or
 	// endpoint other than that exact argv stays guarded. The shared check's fork-parent lookup
 	// (sharedCheckParentLookup) is the fourth: the check's own read of the repository its push
-	// goes to, made from inside its scan, where a guard would run the check again. It returned
-	// above, after the refusals of a reentry and of a gh that cannot run, run by this command
-	// with its own argv and no guard (answerParentLookup); a call that differs from it by one
-	// word or one variable stays guarded. Each is decided before a call that writes nothing:
-	// `auth git-credential`, the shared check's read and its lookup return above, and
-	// ghCallModeOf takes the rate-limit read and the guard's own reads first, so none of them is
-	// ever taken for one.
+	// goes to, made from inside its scan, where a guard would run the check again; a call that
+	// differs from it by one word or one variable stays guarded. Each is decided before a call
+	// that writes nothing: `auth git-credential`, the shared check's read and its lookup return
+	// above, and ghCallModeOf takes the rate-limit read and the guard's own reads first, so none of
+	// them is ever taken for one.
 	//
 	// A call that writes nothing (ghroute.Target.WritesNothing, decided from the words it is
 	// typed with) is handed to the guard as one (leakguard.GhRequest.WritesNothing), with the
@@ -690,7 +684,7 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		}
 		// A cancellation this command cannot name a signal for is no death a shell reads as a
 		// status: it is gh not started, and that is what it answers with.
-		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, cause))
+		ghroute.PrintRefusal(stderr, ghRunError(gh, cause))
 		return 1
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
@@ -716,24 +710,17 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	call.startReporting()
 	if err := child.Start(); err != nil {
 		copied.abort()
-		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
+		ghroute.PrintRefusal(stderr, ghRunError(gh, err))
 		return 1
 	}
 	copied.started()
 	defer forwardTo(child.Process, signals)()
 	err := child.Wait()
 	copied.wait()
-	status := 0
-	var exited *exec.ExitError
-	switch {
-	case err == nil, errors.Is(err, exec.ErrWaitDelay):
-		// exec answers ErrWaitDelay only for a gh that exited 0 while something it started still
-		// held its standard error WaitDelay later: gh's own status is 0.
-	case !errors.As(err, &exited):
-		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
-		return 1
-	default:
-		status = procgroup.ExitStatus(exited.ProcessState)
+	status, err := ghRunStatus(gh, err)
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return status
 	}
 	if _, ended := signalled(ctx); tail != nil && status != 0 && !ended {
 		if host, ok := tlstimeout.HostInLine(string(tail.kept)); ok {
@@ -744,6 +731,28 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		}
 	}
 	return status
+}
+
+// ghRunStatus is the status of a run of the real gh at gh that err, exec's answer to Wait, ended,
+// for each caller that runs gh with the caller's own output (runGhChild, answerParentLookup): gh's
+// own exit status, and with it nil; or, where err is no exit of gh's, 1 and the refusal naming gh
+// (ghRunError), which the caller prints. exec answers ErrWaitDelay only for a gh that exited 0
+// while something it started still held one of its streams WaitDelay later: gh's own status is 0.
+func ghRunStatus(gh string, err error) (int, error) {
+	var exited *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		return 0, nil
+	case errors.As(err, &exited):
+		return procgroup.ExitStatus(exited.ProcessState), nil
+	}
+	return 1, ghRunError(gh, err)
+}
+
+// ghRunError is the refusal of a run of the real gh at gh that err ended before gh answered: its
+// start refused, its wait failed, or a cancellation that is no signal before it started.
+func ghRunError(gh string, err error) error {
+	return fmt.Errorf("run %s: %w", gh, err)
 }
 
 // forwardTo sends each signal it reads from signals on to process, until the returned stop is
