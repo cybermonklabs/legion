@@ -1,7 +1,7 @@
 ---
 title: Dispatch identity and GitHub App client
 parent: dispatch-server
-depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
+depends_on: [dispatch-api, dispatch-architecture, dispatch-text, dispatch-events, dispatch-model, dispatch-store, envoy-listener]
 paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi, packages/envoy/internal/dispatch/access]
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
