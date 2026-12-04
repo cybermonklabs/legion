@@ -10,12 +10,15 @@
 # which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
-# again after it sources this file.
+# again after it sources this file. rpc_cwd, empty unless the caller sets it, is the directory Oh My
+# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (rig.sh owner_cases_session).
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
+# The directory Oh My Pi runs in, when it is not $R/cwd (the header).
+rpc_cwd=''
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
@@ -190,9 +193,10 @@ rpc_end() {
 
 # launch_rpc BOUND [START...] -- [THEN...] runs the label's Oh My Pi as the runtime starts a
 # pane: `--model @default --mode rpc --append-system-prompt $R/system-prompt.md`, with the run's
-# --session-dir, in $R/cwd under $R/pane.env alone. The pane's variables reach Oh My Pi through the
-# launch file's environment, never through process arguments: an owner's pane can carry the launch
-# answer's NATS URL, including a credential. The file starts itself again with an empty environment,
+# --session-dir, in $R/cwd (rpc_cwd when it is set) under $R/pane.env alone. The pane's variables
+# reach Oh My Pi through the launch file's environment, never through process arguments: an
+# owner's pane can carry the launch answer's NATS URL, including a credential. The file starts
+# itself again with an empty environment,
 # exports each pane line, and execs Oh My Pi with the pane's lines as its whole environment. The
 # frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows claims/ready, it sends
 # each START file's text as one RPC prompt, and then each THEN file's once the turn before it ended.
@@ -223,7 +227,7 @@ launch_rpc() {
 #!/usr/bin/env bash
 [ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
 exec $rpc_fd>&-
-cd $(printf %q "$R/cwd") || exit 1
+cd $(printf %q "${rpc_cwd:-$R/cwd}") || exit 1
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
 for var in "\${vars[@]}"; do export "\$var"; done
