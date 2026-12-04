@@ -169,6 +169,12 @@ require (
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
 // personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
 // request.
+// v1.55.1-legion.10 is the cut release/v1.55.1/2026-12-04. It holds every member of
+// v1.55.1-legion.7, below, at the same commits, and the member rel/v1.55.1-peer-hooks:
+// Server.OnPeerJoin, called once a peer is in its room, and Server.OnPeerLeave, called right after
+// the peer leaves the room and before the last-peer flush, each with the peer's request context,
+// by which the docs service counts each editing socket (internal/dispatch/docs, onPeerJoin and
+// onPeerLeave). It does not hold the members v1.55.1-legion.8 and v1.55.1-legion.9 added.
 // v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
 // v1.55.1-legion.6, which brings ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
 // its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
@@ -187,4 +193,4 @@ require (
 // Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
 // waits out the WebSocket closing handshake, up to 5 s, before the connection closes
 // (closeHandshakeTimeout).
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.10
