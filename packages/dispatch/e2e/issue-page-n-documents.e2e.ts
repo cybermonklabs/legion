@@ -1137,19 +1137,15 @@ function viewRowReadings(page: Page): {
 // reading of a drawn row is soft, and each logs every control's box.
 // The readings are three rows, each on a seed of its own, so that each stays well inside its
 // bound beside the shard's other workers and the shard table weighs each: the views at both
-// widths, and Conversation with no view on at each width. As one row, alone on 4 CPUs with one
-// worker (builds Job e2e-rows-z6cqn), they took 193 s: 37 s for the views, then 10 s to load
-// Conversation and 26 to 43 s for each of its four readings, 16 to 21 s of each the reading of the
-// drawn row, which reads each control's box and the points another element covers one call at a
-// time on a page of thousands of rows. In CI beside the shard's other workers that row ran four to
-// five times slower, and once past its bound (run 47214105341).
+// widths, and Conversation with no view on at each width.
 // SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits, in each row;
 // and the loads and readings each row names.
 test.describe("the view row draws every control whole with a view on and long counts", () => {
+  // Each row fails by its own deadline, inside the 18 minutes the shard's browser step has.
+  test.describe.configure({ timeout: 720_000 });
   test("with the Spec view on and with a document opened from Documents' list, at 1440 and 1280 px", async ({
     browser,
   }) => {
-    test.setTimeout(720_000);
     await phase(browser, seedLongCounts, async (page, seeded) => {
       await fourDigitCounts(page, seeded.key);
       const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
@@ -1216,7 +1212,6 @@ test.describe("the view row draws every control whole with a view on and long co
     // the press, `readRow` waits two frames before it reads, within which the page has drawn what
     // the press gave it (`nextFrames`).
     test(`with no view on, at ${width} px`, async ({ browser }) => {
-      test.setTimeout(720_000);
       await phase(browser, seedLongCounts, async (page, seeded) => {
         await fourDigitCounts(page, seeded.key);
         const { readRow } = viewRowReadings(page);
