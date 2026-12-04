@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -547,6 +549,33 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 	}
 }
 
+// `legion leak-check credentials` runs gitleaks' default rules over what it is piped, and nothing
+// else: a credential is refused, exit 3, with the line and the rule's id on standard error and
+// never the token or its line; a customer's name in prose passes, exit 0 and nothing printed; and
+// so does the fixture's host while the fixture's rule file is named and the shared check named
+// refuses everything, since the form reads neither. A call it cannot read is 2, as the text
+// form's is (TestLeakCheckRefusesACallItCannotRead).
+func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
+	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
+	token := "ghp_" + hex.EncodeToString(sum[:18])
+	const kind = "rebuilt case"
+	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
+	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
+	code, printed := leakCheck(t, "a first line of no interest\nthe token is "+token+" for now\n", "credentials", kind)
+	if want := "LEAK CHECK: refusing " + kind + ": gitleaks' default rules match it\n  line 2: github-pat\n"; code != 3 || printed != want {
+		t.Errorf("legion leak-check credentials over a token = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
+	}
+	for _, text := range []string{
+		"a reader could make Anthropic refuse every INFRA session\n",
+		"the runner answers at " + leakguardtest.RulesHost + " today\n",
+	} {
+		if code, printed := leakCheck(t, text, "credentials", kind); code != 0 || printed != "" {
+			t.Errorf("legion leak-check credentials over %q = exit %d, stderr %q; want exit 0 and nothing printed", text, code, printed)
+		}
+	}
+}
+
 // With no rule file named — LEGION_PRIVATE_NAME_RULES_FILE unset, as in a pod whose launch handed
 // it none — the guard runs the shared check alone, so a write naming the fixture's host, which the
 // fixture's rules refuse, is cleared: exit 0, and standard error holds nothing at all. The command
@@ -592,6 +621,7 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 		{name: "a pre-push with no url", args: []string{"pre-push", "origin"}, code: 2, says: leakCheckPrePushUsage},
 		{name: "a pre-push with a third argument", args: []string{"pre-push", "origin", "url", "extra"}, code: 2, says: leakCheckPrePushUsage},
 		{name: "a text with no kind", args: []string{"text"}, code: 2, says: leakCheckTextUsage},
+		{name: "a credentials scan with no kind", args: []string{"credentials"}, code: 2, says: leakCheckCredentialsUsage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, printed := leakCheck(t, "", tc.args...)

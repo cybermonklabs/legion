@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    `legion leak-check credentials <kind>` checks the text on its standard input with gitleaks' own
+    default rule set and nothing else: no shared public leak check, no private-name rule file and
+    no visibility read. A customer's name, a private name or private code passes it. A credential or
+    a private key does not. It exits 0 when no rule matches, 3 when one does, and 2 when it cannot
+    scan, as `legion leak-check text` does. A refusal prints on standard error the line and the id
+    of each rule that matched, never the matched text or its line. The rebuild tool's stage
+    (`packages/pi-legion/scripts/skill-scenarios/rebuild.ts`) runs it for a planning case that sets
+    `world.scan: "credentials"`.
+time: 2026-12-04T07:15:56Z
+custom:
+    Issue: pr0000
