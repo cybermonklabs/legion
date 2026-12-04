@@ -134,7 +134,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
         "Ask back on an open document ask and Reply on an answered one post a comment on the ask's document whose body can cite an issue.",
       rowId: "answer-decline-clarify-ask",
     },
-  "features/inbox/useAskHandOn.ts#useAskHandOn|api.handAskTo|PUT /api/v1/asks/{id}/asked-of|<none>":
+  "features/inbox/useAskHandOn.ts#handOnWrite|api.handAskTo|PUT /api/v1/asks/{id}/asked-of|<none>":
     {
       countChanging: false,
       reason: "Reassigning an ask's asked_of writes no relation read by the backlink count.",
