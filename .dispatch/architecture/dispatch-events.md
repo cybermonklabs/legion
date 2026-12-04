@@ -14,7 +14,7 @@ the appended event (id, sequence, time, project) reaches the caller through a ca
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
-The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
+The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch, and the package declares the event horizon's pool with it (`events.HorizonPurpose`, a `store.Purpose`).
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
 

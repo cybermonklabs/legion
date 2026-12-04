@@ -36,9 +36,9 @@ import (
 // statementTracer records every round trip the connections of one store make to Postgres: each
 // statement sent on its own (pgx.QueryTracer) and each pipeline (pgx.BatchTracer), a pipeline
 // being one round trip however many statements it carries. It is installed on the store's
-// connection configuration (storetest.Traced), and every pool the store opens later is opened from a
-// copy of that configuration (store.Pool.separate), so it sees the shared pool's connections and
-// those of the rooms pool and of any pool of the rooms' own alike.
+// connection configuration (storetest.Traced), and every purpose pool opened beside it later is
+// opened from a copy of that configuration (store.PurposePool.Open), so it sees the shared pool's
+// connections and those of the rooms pool and of any pool of the rooms' own alike.
 //
 // A test asks it two things. How many round trips a browser append makes holding its document's
 // lock (lockedAppends): the span, on one connection, from the session pg_advisory_lock of the

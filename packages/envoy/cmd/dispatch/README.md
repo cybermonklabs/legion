@@ -2558,7 +2558,7 @@ No route reads the table yet (Search, below), so search answers alike with the f
   It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads, and `search text versions fill hold renewal`.
 
 **One shared listener per process.**
-Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the store's listener pool and LISTENs on every loop's channel beside the room-sync channels.
+Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the process's listener pool (`pglisten.DialPoolName`, `store.Dedicated`) and LISTENs on every loop's channel beside the room-sync channels.
 A channel is registered only for a loop that will run:
 `dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
@@ -6016,19 +6016,20 @@ A token that may read a route may send `as_of` to it, a read-only token with no 
 It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
+The route then runs its present statements under the cut (`asof.WithCut`), and the cut decorator that the server composes over its pool binds each statement to the cut (`asof.WithCutDecorator`, `asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement, and the decorator refuses at a cut each connection that the pool hands out or dials beside it and each copy (`asof.RefusedAtCutError`).
+The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The purpose pools (`store.PurposePool`: the document loads', the rooms' appends', the compaction's, the event horizon's and the lease pool) check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
+The purpose pools of the document loads, the rooms' appends, the compaction, the event horizon and the health probe, and the lease pool, go through no decorator: they check no cut, and send their SQL as the caller wrote it (`store.PurposePool`, `internal/dispatch/store/README.md`).
+The events outbox's pool and the display tree fill's serve under the shared pool's decorators (`store.WithSameDecorators`), and a connection of the listener pool is refused at a cut before it is dialled (`store.Hijack`, `store.Dedicated`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
-A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
+A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the cut decorator refuses every write at a cut, and the record names the cut as its `as_of` filter.
 
 **The headers of an answer at a cut.**
 Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.

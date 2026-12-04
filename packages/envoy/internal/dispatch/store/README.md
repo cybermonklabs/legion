@@ -52,7 +52,11 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
-Under such a context `Pool` binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
+`Pool` sends each statement, and hands out each connection of the shared pool, through its `Conn`: the pgx pool's own, under each decorator that the pool was opened with (`WithDecorator`), the last one given seeing each call first.
+The pool runs its nested-acquire guard (`ErrNestedAcquire`) before it calls its `Conn`, so a decorator sees no call that the guard refuses.
+The cut decorator is package `asof`'s (`asof.Decorate`, which `asof.WithCutDecorator` gives to `Open` or `NewPool` as a pool option): `asof` imports `store`, and `store` imports no `asof`.
+`cmd/dispatch` opens the pool that it serves from with it, so each handler that reads at a cut, and each callee that it hands the pool to, reads through it; a subcommand's pool is opened with no decorator, and a package whose tests read at a cut opens their stores with it (`storetest.SetDefaultPoolOptions`).
+Under a context that carries a cut the decorator binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
 `Bind` puts the shadow of each shadowed table that the statement names in front of the statement, as a `WITH <table> AS NOT MATERIALIZED (…)` member of the same name.
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
@@ -61,21 +65,41 @@ It reads `events`, the append-only tables, `post_body_history`, `schema_migratio
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
-`Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
+`Bind` reads a statement's tokens through `internal/pgmigrate`'s transcription of PostgreSQL 18's lexer, `scan.l` (`pgmigrate.Tokens`), with `standard_conforming_strings` on: a literal, a quoted identifier and a dollar-quoted body are each one token and a comment is none, so a word inside any of them names no table.
+It refuses a text that `scan.l` refuses, such as a literal or a comment that is not closed, rather than send it unbound, and the refusal names the byte where `scan.l` refuses it.
+At each byte the lexer's driver asks only the rules whose pattern can begin with that byte, and of those only the ones that can still win by the byte after it (`pgmigrate/scanl.go`, `lexCandidates`), so it reads the same tokens as a driver that asks every rule, for `Bind` and for the migration runner and the census alike (`pgmigrate.TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement`).
+`Bind` writes each shadow from a template that `asof` makes once when it starts, the shadow's definition split where it writes its cut, so a call builds no definition's text.
+`Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the decorator sends nothing and returns the refusal (`*asof.RefusedError`).
 A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, which `Bind` refuses.
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
-A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one pooled connection, and the pool rolls that transaction back when the statement or the batch ends.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one pooled connection, which the decorator opens with its `Conn`'s `BeginRead` and rolls back when the statement or the batch ends.
 That costs two round trips more for each such statement: the begin and the rollback.
-A statement that `Bind` changes holds the cut in its text, so the pool sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
-pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the pool sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
+`BeginRead` marks no hold and takes no `BeforeCommit` step, since that transaction is no caller's: it leaves the caller's hold mark and step as the statement sent alone leaves them.
+A statement that `Bind` changes holds the cut in its text, so the decorator sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
+pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the decorator sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
-Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes (`RefusedAtCutError`).
+Under a cut the decorator refuses each connection that the pool hands out and each copy, because a connection sends statements that nothing binds, and a copy writes (`asof.RefusedAtCutError`).
 `Acquire`, `AcquireFunc`, the connections `Hijack` and `Dedicated` dial beside the pool, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
-The purpose pools (`PurposePool`) that the packages using them declare - the document loads', the rooms' appends', the compaction's and the event horizon's among them - check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
-Under a context with no cut, the pool sends each statement as the caller wrote it.
+`Hijack` and `Dedicated` ask each decorator of the pool that checks a context before they dial, since the connection they hand out goes through no decorator.
+A purpose pool (below) goes through none of the shared pool's decorators: a statement sent through the document loads', the rooms' appends', the compaction's, the event horizon's or the health probe's pool, or through the lease pool, is sent as the caller wrote it, under a cut too.
+A user that serves its purpose pool under the shared pool's decorators wraps the opened pool in `NewPool` with `WithSameDecorators`, which composes the decorators of the pool that it names, in that pool's order: the events outbox and the display tree fill do.
+Under a context with no cut, the decorator passes each call on as the caller made it.
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
+
+**Each purpose pool is declared by the package that uses it.**
+A purpose pool is a pool of its own beside the shared pool, for work that must not wait for the shared pool's connections, or must not hold one of them for long.
+Its user declares it (`Purpose`: its name, its size, and the `application_name` its connections give `pg_stat_activity`) beside the argument for that size, and opens it through a `PurposePool`, the one way `store` opens one.
+A `PurposePool` opens at its first `Open`, from a copy of the shared pool's configuration, so its connections keep the shared pool's tracer and its session settings; its `Stat` opens nothing, and its owner, the caller that made it, closes it (`Close`).
+`Pool` holds none, and no method of it opens, returns or reports one.
+A purpose pool that its user does not wrap in a `Pool` (`NewPool`) is outside the nested-acquire guard (`ErrNestedAcquire`): a connection that belongs to no caller of the shared pool cannot close the cycle the guard prevents.
+A serving process declares nine.
+The document store declares three (`docs.NewPgVersioned`), which its builder closes (`docs.PgVersioned.Close`, `docs.Service.ClosePools`): the document loads' (`docs.RoomsPurpose`), the rooms' appends' (`docs.RoomAppendsPurpose`) and the compaction's (`docs.CompactionPurpose`).
+`cmd/dispatch` declares four: the health probe's (`processes.HealthPurpose`), the event horizon's (`events.HorizonPurpose`), which the API's and the document service's horizons share, the lease pool (`duty.LeasePoolName`), which it hands out only as reservations (`LeaseCallers`), and the listener pool (`pglisten.DialPoolName`), which `Hijack` and `Dedicated` dial from.
+It declares the events outbox's (`outbox.PoolPurpose`) where it builds the outbox, and the display tree fill declares and closes its own inside `texttreefill.Run` (`texttreefill.PoolPurpose`).
+`cmd/dispatch`'s shutdown closes the document service's and its own before the shared pool, and the health probe's last, once the shared pool has closed, so the probe answers while the others close.
+`testlimits.ConnectionsPerProcess` sums what a serving process opens: the shared pool, every purpose pool but the listener pool, the registry's own connection (`processes.RegistryPoolSize`) and the connections that the listener pool dials and hands off (`pglisten.ListenerConnections`).
 
 **Ten indexes on `events` serve the reads at a cut.**
 `events` is larger than the 1 GiB that a migration may touch (`pgmigrate.CensusTableLimit`), so each index is a migration of its own, marked `-- pgmigrate:non-transactional`.
@@ -146,7 +170,7 @@ For a later cut it answers `*TextVersionsNotReachedError`, whose `Error()` names
 With no cursor row, the error has `Reached` false and says that the fill has reached no time yet.
 The same is true while the cursor row records rules older than `TextVersionsRules` (2).
 The first rules passed the edit of an issue message and the delete of a comment or a message, and the fill reads those events again before the row records the rules that read them.
-Call `TextVersionsAt` and `TextVersionsReach` with a context that carries no cut (`asof.WithoutCut`): they read the fill's own row and `pg_stat_activity` now.
+Call `TextVersionsAt` and `TextVersionsReach` with a context that carries no cut (`asof.WithoutCut`), so the cut decorator sends their statements unbound: they read the fill's own row and `pg_stat_activity` now.
 
 The reach is the latest time T such that every event whose `created_at` is at or before T has its rows.
 This includes an event that a transaction still open will commit.

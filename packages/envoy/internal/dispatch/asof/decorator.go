@@ -558,11 +558,12 @@ func (b errBatchResults) Tx() pgx.Tx                       { return nil }
 
 // RefusedAtCutError is a method that a read at a cut cannot use. The cut decorator refuses it
 // under a context that carries a cut (WithCut), before it sends anything. It refuses Acquire,
-// AcquireFunc and CopyFrom, and a store.Pool refuses Listener and Dedicated through it
-// (decorator.CheckContext): a connection that the pool hands out sends statements that nothing
-// binds, and a copy writes. It refuses a transaction whose begin query the caller writes
-// (pgx.TxOptions.BeginQuery), because that query sets its own access mode, and the decorator opens
-// each transaction under a cut read-only. A transaction opened under a cut refuses its CopyFrom,
+// AcquireFunc and CopyFrom, and store.Hijack and store.Dedicated are refused through it before
+// they dial, under the methods Listener and Dedicated (decorator.CheckContext): a connection that
+// the pool hands out or dials beside it sends statements that nothing binds, and a copy writes.
+// It refuses a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery),
+// because that query sets its own access mode, and the decorator opens each transaction under a
+// cut read-only. A transaction opened under a cut refuses its CopyFrom,
 // Prepare, LargeObjects and Conn for the same reasons; LargeObjects and Conn return no error, so
 // they panic with this error.
 type RefusedAtCutError struct {

@@ -215,8 +215,8 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // before the request stands at or below it, so paging to the end of this answer skips nothing.
 // At a cut the page also ends at the newest event id at the cut (newestEventIDAtTheCut). The wait
 // for the horizon runs with no cut: it reads no table as it stood at the cut, and where the
-// horizon observes through the shared pool, which binds each statement under a cut, the begin of
-// its observation would be refused.
+// horizon observes through the shared pool, whose cut decorator binds each statement under a cut
+// (asof.Decorate), the begin of its observation would be refused.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {

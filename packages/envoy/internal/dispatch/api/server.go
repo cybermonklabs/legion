@@ -2346,7 +2346,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     than once, and a cut later than the database's now() are answered 400 INVALID_AS_OF, and
 //     next does not run. Any other cut goes on the context (asof.WithCut), and next runs under it
 //     (serveAtCut): the store binds every statement that next sends under that context to the
-//     cut, and refuses every write (store.Pool, asof.Bind), and every answer next writes names the
+//     cut, and refuses every write (asof.Decorate, asof.Bind), and every answer next writes names the
 //     cut and the members it leaves out (pastAnswer). So the layer first resolves the caller, with
 //     no cut on the context, where nothing has resolved it yet: a resolution can write the
 //     caller's own bookkeeping (the people row a sign-in records, a membership's confirmation),
