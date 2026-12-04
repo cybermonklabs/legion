@@ -214,3 +214,50 @@ func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
 		t.Fatalf("the completion of b's tester k at a replaced head is fenced %t with %+v, want it told the merge is its own, the implementer's", fenced, fence)
 	}
 }
+
+// A merge forward asked of the merger in merging while task c's pull request still holds an
+// unlanded implementer ask withdraws that ask and tells task c's own implementer agent impl-c
+// (mergeForward's withdrawn-implementer recipient), while the implementer's phases row now names
+// task a's impl-a.
+//
+// The fault it catches is mergeForward's withdrawn-implementer recipient carrying no claim (its
+// control: merge_forward.go's withdrawnBy recipient passing claim: "", which addressRoles then
+// reads from the implementer's phases row now, a's impl-a).
+func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+	var branchC string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		var err error
+		if branchC, err = records.AssignTaskBranch(t.Context(), tx, "LEGION-208", 1, "c"); err != nil {
+			return err
+		}
+		return records.MoveTask(t.Context(), tx, "LEGION-208", 1, "c", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	})
+	ask := ownTaskAsk(phase.Implementing)
+	ask.Head = ownTaskHeadB
+	seedPR(t, pool, record.PullRequest{
+		State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 48,
+		Branch: branchC, Base: "main", HeadSHA: ownTaskHeadB, ConflictingHead: ownTaskHeadB,
+		Failing: []string{}, MergeForward: &ask,
+	})
+
+	onTask(t, pool, engine, "LEGION-208", "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.issue.Key, "c")
+		if err != nil {
+			return err
+		}
+		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+	})
+
+	want := []record.MergeForwardMessage{{
+		Role: claim.RoleImplementer, Claim: agentClaim(t, "LEGION-208", "impl-c"),
+		Step: record.MergeForwardWithdrawn, Head: ownTaskHeadB, Base: "main",
+		Phase: phase.Merging, PullRequest: 48, Why: record.ConflictCheckNotGreen,
+	}}
+	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the merger's merge forward told the withdrawals %+v, want %+v: task c's implementer impl-c", got, want)
+	}
+}
