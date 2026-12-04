@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
@@ -225,6 +226,49 @@ test("a batch of parallel tool calls comes back with every call and every result
     ["toolu_A", "contents of a"],
     ["toolu_B", "contents of b"],
   ])
+})
+
+// While a turn runs, Claude Code appends a row every few tens of milliseconds. A read of a
+// transcript that keeps growing by appends must still answer: it is the restore a restarted
+// session's first replay waits on, and the page a reader asks for.
+test("a transcript that keeps growing by appends while it is read is still read", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const filler = "x".repeat(4_000)
+  const rows: object[] = [user("u0", null, "start")]
+  for (let index = 1; index <= 1_500; index += 1) {
+    rows.push(user(`u${index}`, `u${index - 1}`, `${index} ${filler}`))
+  }
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: () => undefined,
+  })
+  let last = 1_500
+  let writing = true
+  const writer = (async () => {
+    while (writing) {
+      last += 1
+      await appendFile(path, `${JSON.stringify(user(`u${last}`, `u${last - 1}`, `${last}`))}\n`)
+      await nextTurn()
+    }
+  })()
+  const answers: boolean[] = []
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1)
+      answers.push((await source.read()) !== undefined)
+  } finally {
+    writing = false
+    await writer
+  }
+  expect(answers).toEqual([true, true, true])
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
