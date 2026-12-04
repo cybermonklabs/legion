@@ -542,10 +542,12 @@ func (r *lacksRoleRig) replacedAtTheBound(why string) {
 	})
 }
 
-// wantCheckerStarted waits for the checker's launch in a pod that runs its role, and holds it to
-// the pod that replaced the rig's, no launch failure charged and its task kept. Once a second, it
-// makes the checker's start row due, moves the test clock to the turn the wake pacing gives its
-// launch, and moves the clock a minute, so a waiting claim's retry runs.
+// wantCheckerStarted waits for the checker's launch in a pod that runs its role and for the
+// start's task to reach the claim (RequestSpawn sets Locator before RequestDeliver records
+// Pending), and holds it to the pod that replaced the rig's, no launch failure charged and its
+// task kept. Once a second while the checker has not launched, it makes the checker's start row
+// due, moves the test clock to the turn the wake pacing gives its launch, and moves the clock a
+// minute, so a waiting claim's retry runs.
 func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	r.t.Helper()
 	token := r.checker()
@@ -553,7 +555,7 @@ func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	testwait.WithinPolling(r.t, lacksRoleBound, time.Second, why+": the checker to launch in a pod that runs it", func() bool {
 		if _, found := r.supervisor().Machine(token); found {
 			if c = r.claim(token); c.Locator != nil {
-				return true
+				return c.Pending != nil
 			}
 		}
 		if len(r.startRows(r.issue, checkerRole)) > 0 {
