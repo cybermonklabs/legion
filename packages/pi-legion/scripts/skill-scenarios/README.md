@@ -86,6 +86,23 @@ Writes do not update the historical reads or reach upstream services.
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
 
+## Search real reviewer and tester cases
+
+`own-work-search.ts` finds the real cases of `v-own-work` (three kinds) and `c-own-pass` in cybermonklabs/legion, and writes each as a case file `rebuild.ts` stages.
+It reads whole UTC days back from the date it is given, until each kind holds at least ten cases or 90 days are read, and takes every case of each day it reads:
+
+```sh
+OWN_WORK_SESSION_STORE_READER=/path/to/session-store-read \
+  bun --smol scripts/skill-scenarios/own-work-search.ts /path/to/new-output-dir --date <YYYY-MM-DD>
+```
+
+It reads GitHub with the pod's `gh` (REST, and one GraphQL read of each pull request's body edits), Dispatch with the pod's `dispatch`, and the session stores through the read-only adapter that `OWN_WORK_SESSION_STORE_READER` names: one database name as its argument, SQL on standard input, `psql -At` rows out.
+The deployment provides that adapter, and the repository holds none: every session-store read goes through it.
+A judge sorts each candidate turn into its kind from `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
+The judge is a headless `omp --print` run whose one subagent reads only that rubric and the turn's `judge-input.md`, on the model `OWN_WORK_JUDGE_MODEL` names (default `openai/gpt-6.2-sol`).
+The output directory holds `record.md` (the days read, the count and the cases of each kind, and each case rebuilt where a kind has fewer than ten), `cases/`, `drops.jsonl` (each input it could not read, with why) and `queries.jsonl` (each read with its time).
+Keep that directory outside the checkout: its files quote real sessions.
+
 ## Score rebuilt reviewer and tester runs
 
 The rebuilt cases replace the hand-written reviewer and tester worlds.
