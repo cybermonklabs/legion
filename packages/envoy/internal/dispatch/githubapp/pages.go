@@ -153,6 +153,31 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 	return body, status, header, response, err
 }
 
+// ReadListPages visits each bounded HTTP 200 body, following GitHub's next-page links.
+// If before is non-nil, it runs before each page request. Returning true from visit
+// stops the listing. If another page follows maxPages, the listing returns capped.
+func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, capped error, limit int64, before func() error, visit func([]byte) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, capped: capped}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			if err := before(); err != nil {
+				return nil, false, err
+			}
+		}
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit, raw: true}, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, err
+		}
+		stop, err := visit(body)
+		return response, stop, err
+	})
+}
+
 // nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 

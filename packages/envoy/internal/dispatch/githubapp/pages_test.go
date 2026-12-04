@@ -98,6 +98,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			}
 			return 0, err
 		}},
+		{"ReadListPages", commitPath + "/check-runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ReadListPages(ctx, "test-installation-token", commitPath+"/check-runs?filter=all", 100, 10, nil, PollResponseLimit, nil, func(body []byte) (bool, error) {
+				count, _, err := actions(body)
+				items += count
+				return false, err
+			})
+			return items, err
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var calls atomic.Int32

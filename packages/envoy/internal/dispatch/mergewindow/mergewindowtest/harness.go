@@ -826,6 +826,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(max(page-1, 0)*100, total)
 		end := min(start+100, total)
+		if filter == "all" && end < total {
+			githubtest.LinkNextPage(w, r, max(page, 1)+1)
+		}
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
