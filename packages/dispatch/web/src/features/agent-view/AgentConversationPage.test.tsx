@@ -661,6 +661,116 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
+test("a stored shell command report stays in its command row when replay arrives", async () => {
+  const command = "!cat missing.txt";
+  const output = "cat: missing.txt: No such file or directory";
+  const ending = "The command ended with exit status 1.";
+  const followUp = "Try again from the project directory.";
+  const differentOutput = "Output from a different shell report.";
+  const report = message("report", SHELL_REPORT, {
+    author: { id: SESSION, kind: "session" },
+    created_at: "2026-09-27T21:16:19Z",
+    in_reply_to: "command",
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: message("command", command),
+        replies: [
+          message("follow-up", followUp, {
+            author: { id: SESSION, kind: "session" },
+            created_at: "2026-09-27T21:16:16Z",
+            in_reply_to: "command",
+          }),
+          report,
+          { ...report, id: "duplicate-report" },
+        ],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(output);
+  await thread.findByText(followUp);
+  const row = thread.getByTestId("agent-message-user");
+  const commandLine = within(row).getByText(command);
+  const exitLine = within(row).getByText(ending);
+  const fence = within(row).getByText(output).closest("pre");
+  const reply = thread.getByTestId("agent-dispatch-reply");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:command");
+  expect(fence).not.toBeNull();
+  expect(reply).toHaveTextContent("Reply via Dispatch");
+  expect(reply).toHaveTextContent(followUp);
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // The replay's clocks put these frames after the follow-up, but they cannot move the
+  // already-painted command. A different result with the same tag still has its own row.
+  const at = Date.parse("2026-09-27T21:16:17Z");
+  answer(sockets.latest(), [
+    userFrame(1, at, SHELL_REPORT, "command"),
+    userFrame(2, at + 1, SHELL_REPORT, "command"),
+    userFrame(3, at + 2, `${command}\n\n${differentOutput}`, "command"),
+  ]);
+  const other = await thread.findByText(differentOutput);
+  const users = thread.getAllByTestId("agent-message-user");
+  expect(users).toHaveLength(2);
+  expect(users[0]).toBe(row);
+  expect(other.closest('[data-testid="agent-message-user"]')).toBe(users[1]);
+  expect(within(row).getByText(command)).toBe(commandLine);
+  expect(within(row).getByText(ending)).toBe(exitLine);
+  expect(thread.getByText(output).closest("pre")).toBe(fence);
+  expect(thread.getByTestId("agent-dispatch-reply")).toBe(reply);
+  expect(row.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("a shell command replay without a matching stored report leaves other replies alone", async () => {
+  const command = "!cat missing.txt";
+  const nestedResult = "Output linked to the follow-up, not the command.";
+  const differentCommand = "The spaced command printed nothing.";
+  const reply = {
+    author: { id: SESSION, kind: "session" },
+    created_at: "2026-09-27T21:16:17Z",
+    in_reply_to: "command",
+  } as const;
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: message("command", command),
+        replies: [
+          message("follow-up", "I can check the project directory.", reply),
+          message("nested", `${command}\n\n${nestedResult}`, {
+            ...reply,
+            in_reply_to: "follow-up",
+          }),
+          message("other-line", `! cat missing.txt\n\n${differentCommand}`, reply),
+          message("other-author", SHELL_REPORT, {
+            ...reply,
+            author: { id: OTHER, kind: "session" },
+          }),
+        ],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), SHELL_REPORT, "command")],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const own = within(await thread.findByTestId("agent-message-user"));
+  await own.findByText("The command ended with exit status 1.");
+  expect(thread.getAllByTestId("agent-dispatch-reply").map((row) => row.textContent)).toEqual([
+    expect.stringContaining("I can check the project directory."),
+    expect.stringContaining(nestedResult),
+    expect.stringContaining(differentCommand),
+  ]);
+  expect(thread.getByTestId("agent-message-other")).toHaveTextContent(
+    "The command ended with exit status 1."
+  );
+});
+
 // The session's reply to a message of the person's that is not a `!` line is its own answer and
 // stands on the session's side of the conversation, whether or not the stream took that message
 // over: only the report of a command the person ran is the same text twice.

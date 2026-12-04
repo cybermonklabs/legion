@@ -9,6 +9,7 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
+import { shellCommandReportOutput } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
@@ -98,12 +99,47 @@ function sendRow(
   };
 }
 
+interface StoredShellReports {
+  readonly byCommand: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly replies: ReadonlySet<string>;
+}
+
+/** Only a reply from this session to the exact stored command can supply its output. A reply's
+ *  parent is the Dispatch id it names, not necessarily the root read that contains it. */
+function collectStoredShellReports(
+  stored: readonly AgentConversationMessage[],
+  storedById: ReconciledRows["storedById"],
+  sessionId: string
+): StoredShellReports {
+  const byCommand = new Map<string, Set<string>>();
+  const replies = new Set<string>();
+  for (const reply of stored) {
+    if (
+      reply.author.kind !== "session" ||
+      reply.author.id !== sessionId ||
+      reply.in_reply_to === null
+    ) {
+      continue;
+    }
+    const command = storedById.get(reply.in_reply_to);
+    if (command?.author.kind !== "user") continue;
+    const output = shellCommandReportOutput(reply.body, command.body);
+    if (output === undefined) continue;
+    const outputs = byCommand.get(command.id);
+    if (outputs === undefined) byCommand.set(command.id, new Set([output]));
+    else outputs.add(output);
+    replies.add(reply.id);
+  }
+  return { byCommand, replies };
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one. */
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   stored: readonly AgentConversationMessage[],
+  shellReports: StoredShellReports,
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined
@@ -130,8 +166,38 @@ function mergeTranscript(
     );
   }
 
+  function addStored(message: Message, stream?: StreamPosition): void {
+    const content = [{ text: message.body, type: "text" as const }];
+    const createdAt = new Date(message.created_at);
+    const id = dispatchId(message.id);
+    const corrected: DispatchMarks = {
+      deleted: postDeletion(message) ?? undefined,
+      edited: message.edited_at ?? undefined,
+    };
+    if (message.author.kind === "session" && message.author.id === sessionId) {
+      timeline.push({
+        content,
+        createdAt,
+        id,
+        metadata: dispatchMetadata({ ...corrected, dispatch: true }),
+        role: "assistant",
+        status: { reason: "stop", type: "complete" },
+        storedAt: message.created_at,
+      });
+      return;
+    }
+    const outputs = shellReports.byCommand.get(message.id);
+    if (outputs !== undefined) {
+      for (const output of outputs) content.push({ text: output, type: "text" });
+    }
+    addUser(
+      { content, createdAt, id, role: "user", storedAt: message.created_at, stream },
+      { ...corrected, author: otherAuthor(message, viewer) },
+      message
+    );
+  }
+
   const taken = new Set<string>();
-  const reported = new Set<string>();
   for (const message of stream) {
     const waiting = deferred.get(message.id);
     const turn = turns.get(message.id);
@@ -162,10 +228,22 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
+    const report = match.kind === "shell-report" ? match.output : undefined;
+    const outputs = shellReports.byCommand.get(source.id);
+    if (outputs !== undefined) {
+      // Keep the stored row's actual id, time and text parts. A body echo or a copy of a report
+      // adds nothing; a different report is still its own turn. For a local Send, keep the
+      // matching echo's stream position as placement evidence for other rows.
+      if (report !== undefined && !outputs.has(report)) {
+        timeline.push(message);
+      } else if (slot !== undefined && !taken.has(source.id)) {
+        taken.add(source.id);
+        addStored(source, message.stream);
+      }
+      continue;
+    }
     if (slot !== undefined && taken.has(source.id)) continue;
     taken.add(source.id);
-    const report = match.kind === "shell-report" ? match.output : undefined;
-    if (report !== undefined) reported.add(source.id);
     const content =
       slot === undefined
         ? message.content
@@ -177,43 +255,12 @@ function mergeTranscript(
     );
   }
 
-  // The session posts shell output as a reply too. If the stream already supplied it, omit it.
-  const answersReportedCommand = (message: Message): boolean =>
-    message.author.kind === "session" &&
-    message.author.id === sessionId &&
-    message.in_reply_to !== null &&
-    reported.has(message.in_reply_to);
   const messagesOfReads = posted.length === 0 ? stored : [...stored, ...posted];
   // Keep the stored order to the microsecond; placement interleaves that with whole-ms frames.
   const remaining = messagesOfReads
-    .filter((message) => !taken.has(message.id) && !answersReportedCommand(message))
+    .filter((message) => !taken.has(message.id) && !shellReports.replies.has(message.id))
     .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
-  for (const message of remaining) {
-    const content = [{ text: message.body, type: "text" as const }];
-    const createdAt = new Date(message.created_at);
-    const id = dispatchId(message.id);
-    const corrected: DispatchMarks = {
-      deleted: postDeletion(message) ?? undefined,
-      edited: message.edited_at ?? undefined,
-    };
-    if (message.author.kind === "session" && message.author.id === sessionId) {
-      timeline.push({
-        content,
-        createdAt,
-        id,
-        metadata: dispatchMetadata({ ...corrected, dispatch: true }),
-        role: "assistant",
-        status: { reason: "stop", type: "complete" },
-        storedAt: message.created_at,
-      });
-    } else {
-      addUser(
-        { content, createdAt, id, role: "user", storedAt: message.created_at },
-        { ...corrected, author: otherAuthor(message, viewer) },
-        message
-      );
-    }
-  }
+  for (const message of remaining) addStored(message);
 
   const sends = new Map<string, TranscriptSend>();
   for (const slot of slots.values()) {
@@ -307,9 +354,13 @@ export function AgentRuntimeThread({
   const turns = useMemo(() => dispatchTurns(conversation), [conversation]);
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
+  const shellReports = useMemo(
+    () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
+    [rows.storedById, sessionId, storedRows]
+  );
   const merged = useMemo(
-    () => mergeTranscript(stream, turns, storedRows, rows, sessionId, viewer),
-    [rows, sessionId, storedRows, stream, turns, viewer]
+    () => mergeTranscript(stream, turns, storedRows, shellReports, rows, sessionId, viewer),
+    [rows, sessionId, shellReports, storedRows, stream, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
