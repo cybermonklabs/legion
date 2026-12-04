@@ -62,11 +62,12 @@ const TupleInDocument = "in_document"
 // tables, whose placements the plan reads from the store.
 //
 // A whole read holds the row of every block of the document (ReadBlockIndex). A derived read
-// (DeriveBlockIndex) holds the rows of the blocks a version changed, dropped or holds no node
-// for alone, with what the comparison found beside them (derivation): a block it holds no row
-// for stands as the index holds it, and the pass reads nothing of it. The Held of an indexing
-// the transaction has queued holds the rows that indexing wrote (blocks) and the ids it deleted
-// (dropped), the overlay a later indexing of the same document compares against first.
+// (DeriveBlockIndex) holds the rows of the blocks a version changed, dropped, holds no node for
+// or holds in another block than their row names alone, with what the comparison found beside
+// them (derivation): a block it holds no row for stands as the index holds it, and the pass
+// reads nothing of it (partial). The Held of an indexing the transaction has queued holds the
+// rows that indexing wrote (blocks) and the ids it deleted (dropped), the overlay a later
+// indexing of the same document compares against first.
 type BlockIndex struct {
 	blocks  map[string]storedBlock
 	dropped map[string]struct{}
@@ -74,16 +75,40 @@ type BlockIndex struct {
 	// overlay says the index is what an earlier indexing of this transaction left (Held), whose
 	// writes are queued: the links, the stand and the placements it holds are the document's,
 	// and a pass reading it reads none of them from the tables.
-	overlay     bool
+	overlay bool
+	// partial says the index holds the rows of some of the document's blocks and of no others:
+	// the rows a derived read named and the rows a pass over such a read wrote (Held). A block
+	// of the document it names no row of and has not dropped stands as the index holds it, and
+	// the row it stands at names its node, since a row that names none is a row every derived
+	// read names (blockSummer.differs, HasNode).
+	partial     bool
 	respellable map[string]int
 	links       []indexedLink
 	stand       blockStand
 	placed      map[string]blockFarEnd
 }
 
-// HasNode reports whether the block's index row names its node.
+// HasNode reports whether the block's index row names its node. An index that holds the rows of
+// the blocks a version touched alone (partial) answers for the rest of the document's blocks
+// from what their standing says: a block it holds no row of, that an indexing of this
+// transaction has not dropped and that a derived read did not name, stands at a row that names
+// its node, since a row naming none is one every derived read names. An id the index can key no
+// row for is no node of the store, whatever the index holds.
 func (i BlockIndex) HasNode(blockID string) bool {
-	return i.blocks[blockID].named
+	if stored, held := i.blocks[blockID]; held {
+		return stored.named
+	}
+	if !i.partial || !blockIDIndexable(blockID) {
+		return false
+	}
+	if _, dropped := i.dropped[blockID]; dropped {
+		return false
+	}
+	if i.derived == nil {
+		return true
+	}
+	_, read := i.derived.blocks[blockID]
+	return !read
 }
 
 // indexedLink is one block_refs row the index holds: its pair, when the row was written, the
@@ -352,7 +377,8 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return BlockIndexing{}, err
 	}
 	indexing.held = BlockIndex{
-		blocks: texts.held, dropped: droppedWith(index.dropped, indexing.deleted), overlay: true,
+		blocks: texts.held, dropped: droppedWith(index.dropped, indexing.deleted, texts.held),
+		overlay: true, partial: index.derived != nil,
 		respellable: texts.respellable, links: heldLinks,
 		stand: index.stand.indexedAt(version.Number, rule), placed: placed,
 	}
@@ -360,17 +386,28 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 }
 
 // droppedWith is the ids an indexing of the document leaves deleted for a later indexing of it
-// in the same transaction (Held): the ids an earlier one deleted and the ids this one deletes.
-// Their rows stand in the tables until the write phase runs, so a later indexing reads them
-// there and would take them for blocks the version dropped again (DeriveBlockIndex).
-func droppedWith(dropped map[string]struct{}, deleted []string) map[string]struct{} {
+// in the same transaction (Held): the ids an earlier one deleted and the ids this one deletes,
+// less the ids held, the rows the index holds once this indexing is written, names. Their rows
+// stand in the tables until the write phase runs, so a later indexing reads them there and
+// would take them for blocks the version dropped again (DeriveBlockIndex). An id an earlier
+// indexing of this transaction deleted that this version holds again is one this indexing
+// writes afresh, in a statement after that delete, so the index holds its row once both have
+// run and a later indexing must not read the id as dropped.
+func droppedWith(dropped map[string]struct{}, deleted []string, held map[string]storedBlock) map[string]struct{} {
 	if len(dropped) == 0 && len(deleted) == 0 {
 		return nil
 	}
 	with := make(map[string]struct{}, len(dropped)+len(deleted))
-	maps.Copy(with, dropped)
+	for id := range dropped {
+		if _, restored := held[id]; !restored {
+			with[id] = struct{}{}
+		}
+	}
 	for _, id := range deleted {
 		with[id] = struct{}{}
+	}
+	if len(with) == 0 {
+		return nil
 	}
 	return with
 }
@@ -464,8 +501,9 @@ func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBl
 // nothing at all. A pass whose derived read ordered the same blocks takes what that merge found
 // instead of ordering them again (BlockIndex.repeatedBlocks).
 func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
-	order, repeated, _ := blockIDOrder(blocks)
-	putBlockIDOrder(order)
+	order := takeBlockPositions(len(blocks))
+	_, repeated, _ := blockIDOrder(blocks, order[:0])
+	putBlockPositions(order)
 	return repeated
 }
 
@@ -582,7 +620,7 @@ type blockTexts struct {
 }
 
 // writtenBlock is one block whose document_blocks row the pass writes: whether its address fits
-// the store's key, as blockFits answered it once for the version's blocks, and whether the pass
+// the store's key, as versionNodes.fits answered it for that block, and whether the pass
 // inserts its row.
 type writtenBlock struct {
 	fits, inserted bool

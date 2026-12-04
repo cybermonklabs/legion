@@ -13,7 +13,7 @@ import (
 // parent_block_id names, the block that block's names, and so on, its text the newest
 // document_block_texts row of its block, as BlockTexts reads a block's text. The block index
 // places each block in the innermost block of its document that holds it and that the renderer
-// gives an id (blockParents, placeBlocks): every block but a list item, so a block in a list item
+// gives an id (planBlockParents, placeBlocks): every block but a list item, so a block in a list
 // is held by the list. The outermost container's text and the block's own are slices of one
 // markdown, the document's latest, so a reader finds the block's text inside that container's and
 // reads off the line the block starts on what its containers write before each of its later lines
