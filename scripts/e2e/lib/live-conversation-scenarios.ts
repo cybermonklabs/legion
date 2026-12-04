@@ -103,7 +103,7 @@ function attachmentBody(row: TranscriptRow): string[] {
 
 const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join("\n"));
 const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
-const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row)[0]);
+const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
 
 type Selector = (row: TranscriptRow) => boolean;
 function event(
@@ -485,10 +485,11 @@ export async function scenarios(
     }
   });
   const piBg = "Pi native async Bash";
+  const piBgReply = "CONVERSATION-PI-BACKGROUND-ACK";
   const piBgCommand = "sleep 2; printf CONVERSATION-PI-BACKGROUND";
   await attempt(piBg, async () => {
     await piPrompt(
-      `Call the bash tool with async true and command \`${piBgCommand}\`. When the call returns its job ID, reply CONVERSATION-PI-BACKGROUND-STARTED and stop your turn without waiting. After the runtime delivers its result, reply CONVERSATION-PI-BACKGROUND-ACK. Do not poll.`
+      `Call the bash tool with async true and command \`${piBgCommand}\`. When the call returns its job ID, reply CONVERSATION-PI-BACKGROUND-STARTED and stop your turn without waiting. After the runtime delivers its result, reply ${piBgReply}. Do not poll.`
     );
     await idle(rig.pi);
   });
@@ -560,13 +561,16 @@ export async function scenarios(
       custom("async-result"),
       customBody
     ),
-    words(
-      "reply to background result",
-      piBg,
-      "assistant",
-      "CONVERSATION-PI-BACKGROUND-ACK",
-      textFrom("assistant", "CONVERSATION-PI-BACKGROUND-ACK")
-    ),
+    {
+      ...words("reply to background result", piBg, "assistant", piBgReply),
+      exactPart: piBgReply,
+      // A reply before the journal's result can repeat the instruction without answering it.
+      select: (rows) => {
+        const result = rows.findIndex(custom("async-result"));
+        const answers = textFrom("assistant", piBgReply);
+        return result < 0 ? undefined : rows.find((row, index) => index > result && answers(row));
+      },
+    },
     event(
       "runtime tool roster notice",
       "Pi /conversation-roster",

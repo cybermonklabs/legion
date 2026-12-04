@@ -133,6 +133,8 @@ function assess(
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const marker = check.marker;
+  const matchesMarker = (part: string): boolean =>
+    marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const matches = [...frames.messages.values()].filter(({ message: value }) => {
     const message = fields(value);
@@ -149,11 +151,10 @@ function assess(
       return true;
     }
     return (
-      marker !== undefined &&
+      message.role === check.role &&
       // A separate runtime event can quote the input, such as a file mention or an answer context.
       (event || !text(message.id).startsWith("e:")) &&
-      message.role === check.role &&
-      asText(parts).some((part) => part.includes(marker))
+      asText(parts).some(matchesMarker)
     );
   });
   const ids = new Set(matches.map(({ message }) => text(fields(message).id)));
@@ -178,7 +179,7 @@ function assess(
     }
     if (
       marker !== undefined &&
-      ((shown.testId === check.testId && shown.text.some((part) => part.includes(marker))) ||
+      ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
         (event && shown.event.body?.includes(marker)))
     ) {
       return [index];
