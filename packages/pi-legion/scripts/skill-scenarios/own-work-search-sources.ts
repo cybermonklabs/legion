@@ -107,7 +107,7 @@ function transientRead(diagnostic: string) {
     /^(?:BROKER_TOKEN_RATE_LIMITED|OVERLOADED|EDIT_QUEUE_FULL|DATABASE_BUSY|REQUEST_TIMEOUT|SEARCH_BUSY|INTERNAL|BROKER_UNAVAILABLE|UPSTREAM_UNREACHABLE|GITHUB_UNREADABLE):/.test(
       diagnostic.trimStart()
     ) ||
-    /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (?:reset|refused)|(?:i\/o|TLS handshake|connection) timeout|timed out|socket hang up|temporary failure in name resolution)\b/i.test(
+    /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (?:reset|refused)|(?:i\/o|TLS handshake|connection) timeout|timed out|socket hang up|temporary failure in name resolution|unexpected end of JSON input|unexpected EOF)\b/i.test(
       diagnostic
     )
   );
