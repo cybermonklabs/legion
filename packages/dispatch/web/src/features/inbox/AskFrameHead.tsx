@@ -178,17 +178,16 @@ function StateWord({ state, word }: { state: string; word: string }): ReactNode 
  *  word there.
  *
  *  `onStrip` is the phone strip's form alone (`inbox/PhoneReadingView.tsx`): there the unit
- *  shares one 44 px line with the item's mark and four controls, so the room left to it is
- *  often shorter than the key beside the status icon. A key that cannot give way is drawn past
- *  the unit's own box and clipped with no ellipsis, and a clamped title hides a line of its
- *  own, which the strip's one rule forbids - no part of a letter is drawn cut. On the strip the
- *  unit is the strip's own wrapping line (`components/strip-text.tsx`): the key takes what the
- *  line leaves beside the icon and ends in an ellipsis, and the title goes through `StripText`,
- *  which holds it to its first letter and an ellipsis or moves it to the line the strip clips,
- *  so the key is the last thing to go and a title the line cannot draw at all takes no room.
- *  Its own type is the item's, so the measurements inside it measure the title as it is drawn.
- *  Everywhere else the key is drawn whole and the title alone is clamped (row 16 of
- *  `e2e/header-ask-card.e2e.ts`). */
+ *  shares one 44 px line with the item's marks and three controls, and a clamped title hides a
+ *  line of its own, which the strip's one rule forbids - no part of a letter is drawn cut. On
+ *  the strip the unit is the strip's own wrapping line (`components/strip-text.tsx`): the key
+ *  is drawn whole, as it is everywhere else, and the title goes through `StripText`, which
+ *  holds it to its first letter and an ellipsis or moves it to the line the strip clips. The
+ *  room for the key is the strip's to find: the issue's cell is never narrower than the key
+ *  (`StripTitle`'s floor), and the status icon and the marks beside it give way first (the
+ *  triage's item 3; a key cut to "IN…" names no issue at all). Its own type is the item's, so
+ *  the measurements inside it measure the title as it is drawn. Everywhere else the title
+ *  alone is clamped (row 16 of `e2e/header-ask-card.e2e.ts`). */
 export function IssueUnit({
   className = "",
   issueKey,
@@ -226,9 +225,11 @@ export function IssueUnit({
       ) : (
         <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
       )}
-      <span
-        className={`${onStrip ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap"} ${pageMutedText}`}
-      >{`${issueKey}\u00a0`}</span>
+      {/* The key is drawn whole wherever the unit stands, the strip's 44 px line included: the
+          strip holds the room for it (`StripTitle`'s floor is the key), and what gives way
+          beside it is the status icon, the title, and the marks before them (the triage's
+          item 3). A key cut to "IN…" names no issue at all. */}
+      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
       {onStrip ? (
         <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
       ) : (

@@ -65,10 +65,19 @@ export function stripFloor(label: string): string {
   return label.length <= 5 ? label : `${label.slice(0, 3)}…`;
 }
 
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
+/**
+ * One invisible copy sizes the title's grid cell: the floor, on one line, which is both the
+ * cell's min-content width and its max-content width. So the strip can never squeeze the label
+ * below its floor - a flex line gives way at a neighbour that can shrink before it goes under
+ * that width - and `grow` still lets the cell take whatever room the strip has left. The real
+ * label fills the cell without sizing it, and the generated text adds nothing to the label or
+ * its accessible name.
+ *
+ * A floor set below the words the strip promises is what squeezed the open item's issue into a
+ * column about 55 px wide, where its key, its title and its mark each wrapped onto a line of
+ * their own ("Ph…" / "IN…" / "◐", `menu-reading-view-more-390x844-menu.png`; the triage's
+ * item 3).
+ */
 export function StripTitle({
   children,
   floor,
@@ -81,14 +90,7 @@ export function StripTitle({
   return (
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
-      <StripMeasure
-        className={`whitespace-nowrap pe-px text-sm ${weight}`}
-        text={`${firstGrapheme(floor)}…`}
-      />
-      <StripMeasure
-        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
-        text={floor}
-      />
+      <StripMeasure className={`whitespace-nowrap pe-px text-sm ${weight}`} text={floor} />
     </span>
   );
 }

@@ -41,6 +41,8 @@ import { indexedBlockAsk } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   agentRowId,
+  asSession,
+  OTHER_SESSION,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -694,6 +696,71 @@ export async function seedAnchoredAsk(): Promise<OpenAskSeed> {
     quote: ANCHOR_QUOTE,
   });
   return { askId: ask.id, issueKey: issue.key };
+}
+
+/** The words the margin's open question is anchored to in `margin-anchored-1196-390x844.png`:
+ *  a quote of a whole sentence, which the card draws over its question. */
+export const LONG_ANCHOR_QUOTE =
+  "a question anchored to a quote of the design's own picture of a document's comment margin";
+
+/**
+ * The margin as `margin-anchored-1196-390x844.png` draws it: two cards on one document - a
+ * settled one under "Decided" and an open one under "Needs you" - the open one anchored to a
+ * whole sentence and asked of two live sessions, so its answer box says "Reaches 2". Row 66
+ * reads the sheet's width on it: with one short card the sheet held every card inside the
+ * window, and the picture's card ran past its right edge (the triage's item 14).
+ */
+export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: string }> {
+  // The asker the picture names: a session a Legion claim titles, whose byline reads "Legion
+  // architect … · HAC-1196 · asked 2 hours ago" and holds its key whole (row 63), which is the
+  // widest run of words in the card.
+  const architect = liveSession("hac-margin-architect", KEY_ENDED_TITLE);
+  await setLiveSessions([architect, OTHER_SESSION]);
+  const asking = {
+    actor: { id: architect.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    spec: `# Search\n\nThe search service ${ANCHOR_QUOTE} while the mirror is quiet.\n\nPreview sample: ${LONG_ANCHOR_QUOTE}, read once an hour.\n`,
+    title: "The search index's overnight rebuild window, read from the mirror",
+  });
+  await patchIssue(issue.key, { priority: 2 });
+  const decided = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: ANCHOR_QUOTE },
+      options: [{ label: "Keep the overnight window" }, { label: "Move it to the weekend" }],
+      question: "Does the rebuild still fit the quiet hours once the mirror doubles?",
+    },
+    asking
+  );
+  await answerAsk(decided.id, {
+    expected_edited_at: null,
+    selected: ["Keep the overnight window"],
+  });
+  const ask = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: LONG_ANCHOR_QUOTE },
+      options: [{ label: "Read it once an hour" }, { label: "Read it twice an hour" }],
+      question: `Preview sample: ${LONG_ANCHOR_QUOTE}, and of the design's picture of a document's comment?`,
+    },
+    asking
+  );
+  await createComment(
+    issue.key,
+    { ask_id: ask.id, body: "The mirror is read from the replica, an hour after the drain." },
+    asSession(OTHER_SESSION)
+  );
+  expect(ask.anchor).toMatchObject({
+    artifact_id: issue.primary_artifact_id,
+    orphaned: false,
+    quote: LONG_ANCHOR_QUOTE,
+  });
+  return { askId: ask.id, decidedAskId: decided.id, issueKey: issue.key };
 }
 
 /** R1's shapes at once, for the 1024 px row, the audits and the surface inventory: the root
@@ -2495,6 +2562,39 @@ export async function seedWideKeyParent(): Promise<{
   return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
 }
 
+/** The document name the phone strip's pill is as wide as, read off
+ *  `menu-reading-view-more-390x844-menu.png`: the strip drew "Map-ci-scripts-docs v1" and left
+ *  the open item's issue about 55 px, where its key, its title and its mark each wrapped onto a
+ *  line of their own (the triage's item 3). */
+const WIDE_STRIP_DOCUMENT = "map-ci-scripts-docs.md";
+
+/** An approval request as the phone's strip draws the worst of them, which is the item the
+ *  pictures read: a project whose key is as wide as theirs ("HEADERS-1" against "INFRA-6758"),
+ *  an issue with a long title and a P1 priority, and a document whose name fills the strip's
+ *  pill. Row 69 reads the strip's issue and the card's head on it at 390 px. */
+export async function seedWideStripApproval(): Promise<{
+  askId: string;
+  document: string;
+  issueKey: string;
+}> {
+  await createProject({ key: "HEADERS", name: "The header's own widths" });
+  const issue = await createIssue({
+    force: true,
+    project: "HEADERS",
+    title: "Phase 0 inventory: CI, scripts, docs, deploy and root files",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const mapped = await createIssueArtifact(issue.key, {
+    content: "# The map\n\nLane: MapCiScriptsDocs. A factual map, not a redesign.\n",
+    name: WIDE_STRIP_DOCUMENT,
+  });
+  const opened = withOpenedAsk(
+    await requestApproval(mapped.artifact.id, { summary: "The map, read once." }, asker)
+  );
+  await expectWaitsOnReader(opened.ask.id);
+  return { askId: opened.ask.id, document: WIDE_STRIP_DOCUMENT, issueKey: issue.key };
+}
+
 /** Row 29's Inbox: five open questions, each one short line, so the list of them needs no scroll
  *  at any width the row reads and a key that moves the reader never has to scroll to show where
  *  they went. */
@@ -2898,22 +2998,54 @@ export async function seedSettledBlockOfClosedIssue(): Promise<{
  *  this"). */
 export const WORDS_AFTER_REFERENCE = "and the mirror holds its cap.";
 
-/** A document whose prose holds an inline reference to another issue, whose title is far longer
- *  than the address it is stored as: the title drawn over that address was cut to its width
- *  ("◐ INFRA-6…"), and a title shorter than its address left a blank gap (the triage's item 1).
- *  The reference's own issue and the document's issue are two, so the link reads as a reference
- *  to another issue. */
+/**
+ * A document whose prose holds two inline references and an approval request over it. One names
+ * another issue, whose title is far longer than the address it is stored as: the title drawn
+ * over that address was cut to its width ("◐ INFRA-6…"). The other names a document of the
+ * project, whose title is far shorter than its address: a title drawn over that one left the
+ * rest of the address blank behind it (the triage's item 1). Both run before more words, which
+ * an overprinting title hid.
+ *
+ * The reference's own issue and the document's issue are two, so the link reads as a reference
+ * to another issue.
+ */
 export async function seedReferenceInProse(): Promise<{
+  askId: string;
+  document: { name: string; reference: string };
   issueKey: string;
+  specId: string;
   target: { key: string; title: string };
 }> {
   const target = await newIssue(
     "The eastern ledger's mirror, read an hour after the drain, with its cap held through the freeze"
   );
-  const issue = await newIssue("The cutover's prose, which names another issue in its line", {
-    spec: `# Cutover\n\nThe drain runs before dispatch://${target.key} ${WORDS_AFTER_REFERENCE}\n`,
+  const readings = await createProjectDocument(await project(), {
+    content: "# The mirror's window\n\nEvery reading the drain was decided on.\n",
+    name: WRAPPING_DOCUMENT,
   });
-  return { issueKey: issue.key, target: { key: target.key, title: target.title } };
+  const reference = `dispatch://${await project()}/artifact/${readings.artifact.slug}`;
+  const issue = await newIssue("The cutover's prose, which names another issue in its line", {
+    spec: [
+      "# Cutover",
+      "",
+      `The drain runs before dispatch://${target.key} ${WORDS_AFTER_REFERENCE}`,
+      "",
+      `Every reading stands in ${reference} ${WORDS_AFTER_REFERENCE}`,
+      "",
+    ].join("\n"),
+  });
+  const spec = issue.primary_artifact_id;
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { summary: "The cutover's prose." }, asker)
+  );
+  await expectWaitsOnReader(opened.ask.id);
+  return {
+    askId: opened.ask.id,
+    document: { name: WRAPPING_DOCUMENT, reference },
+    issueKey: issue.key,
+    specId: spec,
+    target: { key: target.key, title: target.title },
+  };
 }
 
 /** One of row 34's issues: the state its primary document's approval is in, what the sidebar's

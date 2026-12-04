@@ -143,8 +143,11 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
       ? `${waiting.length} ${APPROVAL_REQUEST_WORDS.await_you}`
       : `${stripName(only.document.name)} v${only.document.version}`;
   return (
+    // The pill gives way before the issue the strip names does: its words are cut after their
+    // first letters where the strip is short of room, and the whole of them stays its title
+    // and its accessible name (the triage's item 3).
     <span
-      className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}
+      className={`${approvalPillClassName("awaiting", "compact")} min-w-0 truncate`}
       data-request-awaits=""
       title={only === undefined ? shown : `${shown} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
@@ -197,11 +200,15 @@ export function ApprovalState({
   const named = (document: AskApprovalDocument, version: number) => `${document.name} v${version}`;
   // The two colours a document's version and state draw in, on `main`'s surface and the page's.
   const quiet = tooltips ? textMutedOnCanvas : ON_PAGE.quiet;
-  // The chip carries the two actions only once every document of the request has been read:
-  // while a read is out no document is known to wait, and a chip that drew them then had the
-  // reader's Approve beside the question for a moment and under the thread after it (row 26).
+  // The chip carries the two actions only on an open request whose every document has been
+  // read: while a read is out no document is known to wait, and a chip that drew them then had
+  // the reader's Approve beside the question for a moment and under the thread after it
+  // (row 26). A settled request draws neither: its record stands in place of the controls (the
+  // design's 9.2 row 12 and 9.6 rows 2 and 5), where an answered approval drew "Awaiting
+  // approval" with a live Approve and Request changes under a head reading "Answered" (the
+  // triage's item 17).
   const readWhole = documents.every(({ approved }) => approved !== undefined);
-  const showActions = ask.state !== "open" || (readWhole && !awaitsReview(documents));
+  const showActions = ask.state === "open" && readWhole && !awaitsReview(documents);
   // The state stands once (the design's Part 2, 9.6 row 2; step 9's review, fix 21, the
   // architect's ruling of 2026-12-03): the chip says the request's own state, and the line
   // beneath names each document and the version the request covers, with a state of its own

@@ -121,11 +121,17 @@ type ReferenceChange =
 
 const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-decorations");
 
-/** The class that hides a resolved candidate's stored text, which keeps the box it was drawn in
- *  while its title stands over it (lib.css). */
+/** The class that takes a resolved candidate's stored text out of the flow, where its title
+ *  stands in its place (lib.css). */
 const HIDDEN_TEXT_CLASS = "dispatch-reference-text";
 /** The class of the drawn title. */
 const TITLE_CLASS = "dispatch-reference";
+/** The class of the mark and the key a title begins with, which keep one line (lib.css). */
+const TITLE_KEY_CLASS = "dispatch-reference-key";
+/** An issue key or a repository's pull request number, the first word of a title that names
+ *  one: a word a line never breaks inside, although it holds a hyphen or a slash the browser
+ *  would break after (the design's 22.4 fault 3). */
+const KEY_WORD = /^(?:[A-Za-z][A-Za-z0-9]*-\d+|\S+#\d+)$/;
 /** Stands in for the characters of a link's text and an inline node other than a hard break: no
  *  reference can start right after it or run through it, and a key right before it ends there, as
  *  the `[` or `)` of the link's stored Markdown would. */
@@ -405,9 +411,15 @@ function revealedRanges(
   return ranges.sort().join(" ");
 }
 
-/** The title drawn over a resolved candidate: a link carrying its target's address, or, for a
- *  target that opens no page, the same words as no link; after the mark of the status the target
- *  names (`statusMark`), on the title's one line, and named by its `label` where it has one. */
+/** The title drawn in a resolved candidate's place: a link carrying its target's address, or, for
+ *  a target that opens no page, the same words as no link; after the mark of the status the
+ *  target names (`statusMark`), and named by its `label` where it has one.
+ *
+ *  The title stands in the document's flow, so a title longer than the line has room for wraps
+ *  between its words. The mark and a first word that is a key are drawn in one span the line
+ *  never breaks inside, so no line ends in "INFRA-" and no mark is left on the line above its
+ *  key (the design's 22.4 fault 3). The element's own text is the whole title either way, which
+ *  is what a screen reader reads and what the hover card shows. */
 function titleWidget(
   target: ReferenceTarget,
   statusMark: EditorReferences["statusMark"]
@@ -424,10 +436,22 @@ function titleWidget(
     if (label !== undefined) {
       drawn.setAttribute("aria-label", label);
     }
+    const space = title.indexOf(" ");
+    const key = space === -1 ? title : title.slice(0, space);
+    const head = document.createElement("span");
+    head.className = TITLE_KEY_CLASS;
     if (status !== undefined) {
-      drawn.append(statusMark(document, status), " ");
+      head.append(statusMark(document, status), " ");
     }
-    drawn.append(title);
+    if (KEY_WORD.test(key)) {
+      head.append(key);
+      drawn.append(head, title.slice(key.length));
+    } else {
+      // No key to hold together: the mark alone keeps the line of the word after it, which the
+      // rest of the title follows.
+      head.append(title.slice(0, space === -1 ? title.length : space + 1));
+      drawn.append(head, space === -1 ? "" : title.slice(space + 1));
+    }
     // A press on the title neither moves the caret nor focuses the editor, so the title stays
     // drawn until the click lands and the host follows it.
     drawn.addEventListener("mousedown", (event) => event.preventDefault());
@@ -502,58 +526,6 @@ function sameReferences(left: EditorReferences, right: EditorReferences): boolea
   );
 }
 
-/**
- * Places each drawn title over the first box of the stored text it stands for, and holds it to
- * that box's width. The title is out of the flow (lib.css), so nothing it does moves a line;
- * its static place is where the stored text's run begins, which is the end of the line above
- * when an unbroken `dispatch://` address is pushed to the next line, and a title left there is
- * drawn over the words after it and past the column's edge
- * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A title with nothing to
- * measure - a document drawn where nothing is laid out, as a unit test's is - keeps the place
- * and the cap the stylesheet gives it.
- *
- * Every box is read before any is written, so a document of hundreds of references costs one
- * layout rather than one for each.
- */
-function fitTitles(view: EditorView): void {
-  const titles = [...view.dom.querySelectorAll<HTMLElement>(`.${TITLE_CLASS}`)];
-  const places = titles.map((title) => {
-    const stored = title.closest(`.${HIDDEN_TEXT_CLASS}`) ?? title.nextElementSibling;
-    // The first line of the run: a reference broken over two lines keeps its title on the first
-    // of them, rather than taking the width of both. A run that begins at the end of a line it
-    // draws nothing on - the line its text was pushed off - has an empty box there first, and
-    // the line the words are drawn on is the one after it.
-    // `Element`'s own method, not `instanceof HTMLElement`: the editor's window need not be the
-    // global one (a unit test draws it in a window of its own).
-    const boxes = stored === null ? [] : [...stored.getClientRects()];
-    const box = boxes.find((rect) => rect.width > 0) ?? boxes[0];
-    // Where the title is placed from: the padding box of its `offsetParent`, which is the
-    // containing block an absolutely positioned element is laid out in - the editor's own box
-    // (`.milkdown`, lib.css). The cell rule of `offsetParent` holds for a statically positioned
-    // element alone, so a title in a table cell is placed from that same box as well. A window
-    // that lays nothing out has no such box, and happy-dom defines no `offsetParent` at all.
-    const frame = title.offsetParent ?? undefined;
-    if (box === undefined || frame === undefined) return undefined;
-    const around = frame.getBoundingClientRect();
-    // The title's own box is a line box, as tall as the line height; the stored text's box is
-    // the run's own, as tall as the font. Placing the two on one centre puts the title's
-    // baseline on the line's, which is where `vertical-align: bottom` held it while its static
-    // place stood.
-    const line = title.getBoundingClientRect();
-    return {
-      left: box.left - around.left - frame.clientLeft,
-      top: box.top - around.top - frame.clientTop - (line.height - box.height) / 2,
-      width: box.width,
-    };
-  });
-  for (const [index, title] of titles.entries()) {
-    const place = places[index];
-    title.style.left = place === undefined ? "" : `${place.left}px`;
-    title.style.top = place === undefined ? "" : `${place.top}px`;
-    title.style.maxWidth = place !== undefined && place.width > 0 ? `${place.width}px` : "";
-  }
-}
-
 function dispatchReferenceChange(view: EditorView, change: ReferenceChange): void {
   if (view.isDestroyed) return;
   view.dispatch(view.state.tr.setMeta(referencesKey, change).setMeta("addToHistory", false));
@@ -618,32 +590,12 @@ export const referenceDecorationsPlugin = $prose(
       },
       view(view) {
         let keys = referencesKey.getState(view.state)?.keys ?? [];
-        // The titles are held to their references' boxes after every drawing of the view, and
-        // again whenever the editor's own box changes width, since each box is a run of the
-        // text and a narrower column makes every one of them narrower.
-        fitTitles(view);
-        const watching =
-          typeof ResizeObserver === "undefined"
-            ? undefined
-            : new ResizeObserver(() => fitTitles(view));
-        watching?.observe(view.dom);
         return {
-          update(updated, previous) {
-            // Only a new drawing of the references can change a title or its box's run: a
-            // keystroke elsewhere reads no layout.
-            if (
-              referencesKey.getState(updated.state)?.decorations !==
-              referencesKey.getState(previous)?.decorations
-            ) {
-              fitTitles(updated);
-            }
+          update(updated) {
             const state = referencesKey.getState(updated.state);
             if (state === undefined || state.keys === keys) return;
             keys = state.keys;
             state.references?.onKeys(keys);
-          },
-          destroy() {
-            watching?.disconnect();
           },
         };
       },

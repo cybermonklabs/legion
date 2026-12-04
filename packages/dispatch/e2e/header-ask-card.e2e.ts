@@ -34,6 +34,7 @@ import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { documentEditor } from "./editor";
 import { nextFrames, settledScrollTop } from "./frames";
 import {
   AGENT_TITLES,
@@ -90,9 +91,11 @@ import {
   seedLongIssueTitle,
   seedLongParentTitle,
   seedLongRealDocument,
+  seedMarginCards,
   seedNamedAgents,
   seedOpenAsk,
   seedR1Shapes,
+  seedReferenceInProse,
   seedReviewStates,
   seedRootIssue,
   seedRootWithLinks,
@@ -103,7 +106,9 @@ import {
   seedThreadRows,
   seedThreeOpenQuestions,
   seedWideKeyParent,
+  seedWideStripApproval,
   TALL_DOCUMENT_STEPS,
+  WORDS_AFTER_REFERENCE,
 } from "./header-ask-card-seed";
 import {
   dragDividerTo,
@@ -7438,11 +7443,10 @@ async function firstPictureLoaded(page: Page): Promise<boolean> {
 }
 
 /**
- * Every reference title the pane draws, read against the stored text it stands for: the
- * title's own box and centre, the first box of that text, and where the words before that text
- * end, which is the title's own place while nothing moves it. With the pane's scroller: its
- * content box, how much more it holds across than that box shows, and what stands past its
- * right edge, which is what such an overflow is made of.
+ * Every reference title the pane draws: the title's own box, the boxes of its lines, where the
+ * words before it end and where the words after it begin, and whether its own box cuts its
+ * words. With the pane's scroller: its content box, how much more it holds across than that box
+ * shows, and what stands past its right edge, which is what such an overflow is made of.
  */
 async function referenceTitlesOf(page: Page) {
   return page.evaluate(() => {
@@ -7477,15 +7481,12 @@ async function referenceTitlesOf(page: Page) {
         const box = title.getBoundingClientRect();
         // A title in a part of the page that draws nothing has no place to read.
         if (box.width === 0 && box.height === 0) return [];
-        const stored = title.closest(".dispatch-reference-text") ?? title.nextElementSibling;
-        // The box the run's words are drawn in: a run that begins at the end of the line its
-        // text was pushed off has an empty box there first, and `fitTitles` passes it by too.
-        const boxes = stored === null ? [] : [...stored.getClientRects()];
-        const first = boxes.find((rect) => rect.width > 0) ?? boxes[0];
-        // Where the words before the stored text end, which is where the title stands while
-        // nothing moves it. A title drawn as the stored text's own sibling rather than inside it
-        // stands between the two, and it is the words before that one that say where the line
-        // above ended.
+        const held = title.closest(".dispatch-reference-text") ?? title.nextElementSibling;
+        const stored = held?.classList.contains("dispatch-reference-text") === true ? held : null;
+        // Where the words before the stored text end, which says whether the title was pushed
+        // onto a line of its own. A title drawn as the stored text's own sibling rather than
+        // inside it stands between the two, and it is the words before that one that say where
+        // the line above ended.
         let words = stored === null ? null : stored.previousSibling;
         while (
           words !== null &&
@@ -7494,20 +7495,19 @@ async function referenceTitlesOf(page: Page) {
         ) {
           words = words.previousSibling;
         }
+        const lastBoxOf = (node: Node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return [...range.getClientRects()].filter((rect) => rect.width > 0);
+        };
         let before: { right: number; top: number } | null = null;
         if (words !== null) {
-          const range = document.createRange();
-          range.selectNodeContents(words);
-          const ends = [...range.getClientRects()].at(-1);
+          const ends = lastBoxOf(words).at(-1);
           if (ends !== undefined) before = { right: round(ends.right), top: round(ends.top) };
         }
-        // Where every line of the block the stored text is drawn in begins. A run drawn there
-        // was pushed off the line above, which is the reading the row holds: the words before it
-        // end on that line, so the title's own static place is up there. The left edge is read
-        // rather than the end of the words before it, since a line broken at the space between
-        // two addresses leaves that space a box of its own on the line below, where the words
-        // before and the address pushed down read as one line.
-        const block = stored === null ? null : stored.parentElement;
+        // Where every line of the block the reference is drawn in begins: a title drawn there
+        // was pushed off the line above, which is the reach the row holds.
+        const block = stored === null ? title.parentElement : stored.parentElement;
         let lineStart: number | null = null;
         let blockWidth = -1;
         let inBlock = -1;
@@ -7523,25 +7523,19 @@ async function referenceTitlesOf(page: Page) {
           {
             before,
             blockWidth,
+            // How much of the title's words its own box holds back: a box that cuts its words
+            // holds more across than it shows. An inline box cuts nothing and reports both as
+            // 0, which is the drawing the design asks for; the box that cut "INFRA-6…" was an
+            // inline block with `overflow: hidden` (`proof-editor`'s lib.css).
+            cut: round(title.scrollWidth - title.clientWidth),
             down: round(box.top + box.height / 2),
-            // Whether `fitTitles` has placed this title over its stored text yet: it writes the
-            // place as the element's own style, and a title drawn by an editor that has just
-            // mounted carries none until the measure after it (`proof-editor`).
-            fitted: title.style.left !== "",
             inBlock,
             left: round(box.left),
             lineStart,
             right: round(box.right),
-            stored:
-              first === undefined
-                ? null
-                : {
-                    down: round(first.top + first.height / 2),
-                    left: round(first.left),
-                    top: round(first.top),
-                  },
             text: (stored?.textContent ?? "").slice(0, 48),
             top: round(box.top),
+            words: (title.textContent ?? "").slice(0, 48),
           },
         ];
       }
@@ -7634,28 +7628,29 @@ async function referenceTitlesOf(page: Page) {
 }
 
 /**
- * Each reference title of the pane stands over the first box of its own stored text, inside the
- * pane, and the pane's scroller holds no more across than its box shows: a title left at its
- * static place stood past the pane's edge and made the scroller 105 to 250 px wider than its
- * box (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). The seed's own
- * reach is read with them: at least one stored address starts a line below the words before it,
- * which is where the title would stand with nothing to move it, so the reading is of the fault
- * and not of a document in which no address wrapped.
+ * Each reference title of the pane is drawn whole, in the document's own flow, inside the pane,
+ * and the pane's scroller holds no more across than its box shows: a title left at its static
+ * place stood past the pane's edge and made the scroller 105 to 250 px wider than its box
+ * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775), and a title laid over
+ * the stored address was cut inside its key and left a blank where it was the shorter of the
+ * two (the triage's item 1). So: no title's own box holds back any of its words, and the words
+ * after a title begin where the title's last line ends.
  *
- * The reach is read by the line a stored address is drawn at the start of, and not by comparing
- * its box with the box of the words before it. Read the second way at 1022 px, the row failed
- * on its reach in one run of five with every box the same as in the four that passed
+ * The seed's own reach is read with them: at least one title starts a line below the words
+ * before it, which is the line the stored address was pushed onto, so the reading is of the
+ * fault and not of a document in which nothing wrapped.
+ *
+ * The reach is read by the line a title is drawn at the start of, and not by comparing its box
+ * with the box of the words before it. Read the second way at 1022 px, the row failed on its
+ * reach in one run of five with every box the same as in the four that passed
  * (`logs/infra-6758-e2e-rwhole-mx4tk.log`, `logs/infra-6758-e2e-t-r26-vbsmw.log`): where the
- * line breaks at the space between two addresses, that space is drawn as a box of its own on
- * the line below, so the words before and the address pushed down read as one line, and only
- * the paragraph's first address - whose words before are a sentence - could ever be counted,
- * on whether that sentence left 286 px of room.
+ * line breaks at the space between two references, that space is drawn as a box of its own on
+ * the line below, so the words before and the reference pushed down read as one line.
  *
  * The layout is read once it has settled all the same: a window change lays the document out
- * again at the new width and places every title over its stored text once more (`fitTitles`),
- * over more frames than the two a viewport change is followed by, and a webfont that lands
- * later moves the same lines. `settledValue` answers the reading two reads a poll apart agree
- * on, so the assertions below are of the settled layout and no weaker for it.
+ * again at the new width, over more frames than the two a viewport change is followed by, and a
+ * webfont that lands later moves the same lines. `settledValue` answers the reading two reads a
+ * poll apart agree on, so the assertions below are of the settled layout and no weaker for it.
  */
 async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -7673,28 +7668,28 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
     read.overflow,
     `${named}: the pane's scroller holds ${read.overflow} px more across than its box shows, with ${JSON.stringify(read.past)} past its edge`
   ).toBeLessThanOrEqual(1);
-  // Over the box, not at its top: the title's own box is a line box and the stored text's is
-  // the run's, so the two share a centre and the title's baseline is the line's.
   expect(
-    read.titles.filter(
-      (title) =>
-        title.stored !== null &&
-        (Math.abs(title.left - title.stored.left) > 1 ||
-          Math.abs(title.down - title.stored.down) > 1)
-    ),
-    `${named}: each title stands over the first box of its stored text`
+    read.titles.filter((title) => title.cut > 1).map((title) => `${title.words} cut ${title.cut}`),
+    `${named}: each title's own box draws the whole of its words`
   ).toEqual([]);
+  // The blank a title out of the flow left before the words after it is row 68's reading, on
+  // a document whose references are the row's own: a reference whose title stands for fewer
+  // characters than the candidate holds keeps the rest drawn as stored text
+  // (`ReferenceTarget.length`), and in this document a comment's address keeps 169 px of its
+  // id after the title, which is drawn and no blank at all.
   expect(
     read.titles.filter(
       (title) => title.left < read.column.left - 1 || title.right > read.column.right + 1
     ),
     `${named}: each title stands inside the pane`
   ).toEqual([]);
-  /** Whether this stored address is drawn at the start of a line of its own block. */
+  /** Whether this title is drawn at the start of a line of its own block. */
   const startsLine = (title: (typeof read.titles)[number]) =>
-    title.stored !== null && title.lineStart !== null && title.stored.left - title.lineStart <= 2;
-  const wrapped = read.titles.filter((title) => title.before !== null && startsLine(title));
-  // The seed's own run of addresses, which is the block that holds the most of them
+    title.lineStart !== null && title.left - title.lineStart <= 2;
+  const wrapped = read.titles.filter(
+    (title) => title.before !== null && title.before.top < title.top - 2 && startsLine(title)
+  );
+  // The seed's own run of references, which is the block that holds the most of them
   // (`wrappingReferences`): where each is drawn, where its block's lines begin and how wide
   // that block stands, with the drawing of the panel they were read in. A reading in which
   // none of these starts a line says which of the two it was: a document drawn in a narrower
@@ -7705,17 +7700,17 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
   }
   const crowded = [...inBlocks.values()].sort((left, right) => right.length - left.length)[0] ?? [];
   const run = crowded.map((title) => ({
-    at: title.stored?.left ?? -1,
+    at: title.left,
     block: title.blockWidth,
     lineStart: title.lineStart,
     text: title.text.slice(0, 24),
     titleWidth: Math.round((title.right - title.left) * 10) / 10,
-    top: title.stored?.top ?? -1,
+    top: title.top,
   }));
   const starting = read.titles.filter(startsLine).length;
   expect(
     wrapped.length,
-    `${named}: at least one stored address starts a line below the words before it, of ${read.titles.length} titles read in a column of ${read.column.right - read.column.left} px, ${starting} of them at the start of a line; the panel was ${JSON.stringify(read.panel)}, that block holds ${JSON.stringify(read.runWords)} with stored runs of ${JSON.stringify(read.runSpans)} characters, its own lines ran ${JSON.stringify(read.runLines)} and its ${run.length} addresses stood ${JSON.stringify(run)}`
+    `${named}: at least one title starts a line below the words before it, of ${read.titles.length} titles read in a column of ${read.column.right - read.column.left} px, ${starting} of them at the start of a line; the panel was ${JSON.stringify(read.panel)}, that block holds ${JSON.stringify(read.runWords)} with stored runs of ${JSON.stringify(read.runSpans)} characters, its own lines ran ${JSON.stringify(read.runLines)} and its ${run.length} titles stood ${JSON.stringify(run)}`
   ).toBeGreaterThan(0);
 }
 
@@ -7817,10 +7812,21 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         pane.locator(".dispatch-reference").first(),
         `${named}: the document draws its references as their titles`
       ).toBeVisible({ timeout: INBOX_READ_WAIT });
-      await expect(
-        pane.locator(`.dispatch-reference:text-matches("^${seed.cited.issueKey}")`).first(),
-        `${named}: the issue the steps sit under reads as its key and its title`
-      ).toBeAttached();
+      // The title's own words, read off the element: the mark and the key stand in a span of
+      // the title's own (`proof-editor`'s `titleWidget`), so a text selector would answer that
+      // span rather than the title it is part of.
+      await expect
+        .poll(
+          async () =>
+            (await pane.locator(".dispatch-reference").allTextContents()).some((words) =>
+              words.trim().startsWith(seed.cited.issueKey)
+            ),
+          {
+            message: `${named}: the issue the steps sit under reads as its key and its title`,
+            timeout: INBOX_READ_WAIT,
+          }
+        )
+        .toBe(true);
       await page.waitForLoadState("networkidle");
       await nextFrames(page);
       const documentIs = Math.round((await boxOf(document, `${named}: the document`)).height);
@@ -10415,7 +10421,7 @@ test("row 65: at 1440 px today's issue page draws its tab bar on one row", async
 test("row 66: at 390 px the margin's card and its controls stand inside the window @phone", async ({
   page,
 }) => {
-  const seed = await seedAnchoredAsk();
+  const seed = await seedMarginCards();
   await at(page, 390);
   await page.goto(`/issues/${seed.issueKey}/spec`);
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
@@ -10426,22 +10432,41 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
   if ((await opener.count()) > 0) await opener.first().click();
   const card = page.locator(`[data-margin-item="${seed.askId}"]`).first();
   await expect(card, "the margin's card").toBeVisible();
+  // The settled card stands under it, as the picture's margin holds two.
+  await expect(
+    page.locator(`[data-margin-item="${seed.decidedAskId}"]`).first(),
+    "the margin's settled card"
+  ).toBeAttached();
+  await page.waitForLoadState("networkidle");
   await nextFrames(page);
 
   const read = await card.evaluate((node) => {
     const window = document.documentElement.clientWidth;
+    const named = (part: Element) =>
+      `${part.tagName.toLowerCase()}.${(part.className || "").toString().slice(0, 40)}`;
     const past: string[] = [];
+    // The sheet the card stands in and how much more it holds across than it shows: a sheet
+    // that scrolls sideways is the fault, whether or not the card's own box runs past the
+    // window (the triage's item 14).
+    const sheet = node.closest('[data-testid="margin-sheet"]');
+    const widest: string[] = [];
+    if (sheet !== null && sheet.scrollWidth - sheet.clientWidth > 1) {
+      for (const part of sheet.querySelectorAll("*")) {
+        const over = Math.round(part.getBoundingClientRect().right) - window;
+        if (over > 1) widest.push(`${named(part)} ends ${over} px past the window`);
+      }
+    }
     for (const part of [node, ...node.querySelectorAll("*")]) {
       const box = part.getBoundingClientRect();
       if (box.width > 0 && Math.round(box.right) > window + 1) {
-        past.push(
-          `${part.tagName.toLowerCase()}.${(part.className || "").toString().slice(0, 40)} ends at ${Math.round(box.right)}`
-        );
+        past.push(`${named(part)} ends at ${Math.round(box.right)}`);
       }
     }
     return {
       cardRight: Math.round(node.getBoundingClientRect().right),
       past: past.slice(0, 6),
+      sheetOver: sheet === null ? -1 : sheet.scrollWidth - sheet.clientWidth,
+      widest: widest.slice(0, 8),
       window,
     };
   });
@@ -10449,7 +10474,16 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
     read.cardRight,
     `the card ends at ${read.cardRight} px against the window's ${read.window} px`
   ).toBeLessThanOrEqual(read.window);
-  expect(read.past, "what the card draws past the window's edge").toEqual([]);
+  expect(
+    read.past,
+    `what the card draws past the window's edge, with ${JSON.stringify(read.widest)} in a sheet holding ${read.sheetOver} px more across than it shows`
+  ).toEqual([]);
+  // The sheet holds no more across than it shows: a reader never scrolls a page sideways
+  // (21.2 rule 10).
+  expect(
+    read.sheetOver,
+    `the sheet holds ${read.sheetOver} px more across than it shows, with ${JSON.stringify(read.widest)} past the window`
+  ).toBeLessThanOrEqual(1);
 
   // The acts the overflow pushed out of reach stand inside the window.
   for (const [what, control] of [
@@ -10501,4 +10535,237 @@ test("row 67: a closed issue's settled block names its session by the card's wor
       `${named}: nothing in the block names a session by its address`
     ).not.toMatch(/session:[0-9a-z-]/i);
   }
+});
+
+// The triage's item 1 (VIA 1, VI 11, CI 11, VDM 3 and 4; BLOCKING, and a loss against `main`):
+// "Inline issue/file links on today's Spec page collide with text, leave 45-250 px phantom
+// gaps, and clip at edges", "◐ INFRA-6…", "✓ LIN…", "◐ I…". The title was laid over the stored
+// address out of the flow and held to that address's width, so a title longer than the address
+// was cut inside its key, a shorter one left the rest of the address blank, and a box measured
+// before the line rewrapped stood over the words after it. The design's 21.2 rules 4, 5 and 10
+// and 22.4 fault 3 ("A key … never break[s]"). The title stands in the document's own flow now
+// (`proof-editor`'s `lib.css` and `reference-decorations.ts`), so the row reads it where a
+// reader sees it, on both surfaces a document is read on.
+test("row 68: a document's reference stands in its own box and covers no other word @phone", async ({
+  page,
+}) => {
+  const seed = await seedReferenceInProse();
+  const surfaces = [
+    {
+      address: `/issues/${seed.issueKey}/spec`,
+      name: "today's Spec view",
+      root: () => documentEditor(page),
+    },
+    {
+      address: `/?item=${seed.askId}&assignee=everyone`,
+      name: "the approval's document in the Inbox",
+      root: () => inboxPane(page).locator("[data-approval-panel]").first(),
+    },
+  ] as const;
+  // The widths of this run: the project's own name decides them, never the page. 1024 px draws
+  // the same document in the same editor as 1440 px, so the two ends of the scale are read.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    await at(page, width);
+    for (const surface of surfaces) {
+      const named = `${surface.name} at ${width} px`;
+      await page.goto(surface.address);
+      const root = surface.root();
+      await expect(root, `${named}: the document's words`).toContainText(WORDS_AFTER_REFERENCE, {
+        timeout: INBOX_READ_WAIT,
+      });
+      // Both references are drawn as their targets' titles: the issue's, whose title is far
+      // longer than the address stored for it, and the project document's, whose title is far
+      // shorter than its own.
+      for (const words of [seed.target.key, seed.document.name]) {
+        await expect(
+          root.locator(".dispatch-reference").filter({ hasText: words }).first(),
+          `${named}: the reference drawn as ${words}`
+        ).toBeVisible({ timeout: INBOX_READ_WAIT });
+      }
+      await page.waitForLoadState("networkidle");
+      await nextFrames(page);
+      const read = await root.evaluate((node) => {
+        const round = (value: number) => Math.round(value * 10) / 10;
+        const boxesOf = (target: Node) => {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          return [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+        };
+        const column = node.getBoundingClientRect();
+        const cut: string[] = [];
+        const gaps: string[] = [];
+        const outside: string[] = [];
+        const over: string[] = [];
+        const drawn: string[] = [];
+        for (const title of node.querySelectorAll<HTMLElement>(".dispatch-reference")) {
+          const own = [...title.getClientRects()].filter((rect) => rect.width > 0);
+          if (own.length === 0) continue;
+          const words = (title.textContent ?? "").trim();
+          drawn.push(words);
+          // A box that holds more across than it shows cuts its own words, which is how
+          // "◐ INFRA-6…" was drawn. An inline box cuts nothing and reports both as 0.
+          const held = title.scrollWidth - title.clientWidth;
+          if (held > 1) cut.push(`${words} holds ${round(held)} px its box does not show`);
+          // The stored address, which the document keeps and draws nowhere.
+          const beside = title.nextElementSibling;
+          const stored =
+            title.closest(".dispatch-reference-text") ??
+            (beside?.classList.contains("dispatch-reference-text") === true ? beside : null);
+          const block = (stored ?? title).parentElement;
+          // Every word of the block the title is drawn in that is neither the title's own nor
+          // the stored address: no box of the title stands over any of them.
+          if (block !== null) {
+            const walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+            for (let text = walk.nextNode(); text !== null; text = walk.nextNode()) {
+              const parent = text.parentElement;
+              if (parent === null) continue;
+              if (parent.closest(".dispatch-reference") === title) continue;
+              if (parent.closest(".dispatch-reference-text") !== null) continue;
+              for (const other of boxesOf(text)) {
+                for (const mine of own) {
+                  const across =
+                    Math.min(mine.right, other.right) - Math.max(mine.left, other.left);
+                  const down = Math.min(mine.bottom, other.bottom) - Math.max(mine.top, other.top);
+                  if (across > 1 && down > 1) {
+                    over.push(
+                      `${words} is drawn over ${JSON.stringify((text.textContent ?? "").slice(0, 24))}`
+                    );
+                  }
+                }
+              }
+            }
+          }
+          // The words after the reference begin where the title's own line ends: the space
+          // between them is drawn with those words, so a title in the flow leaves no room of
+          // its own, and a title laid over its address left the rest of that address blank.
+          const next = (stored ?? title).nextSibling;
+          const starts = next === null ? undefined : boxesOf(next)[0];
+          const line =
+            starts === undefined
+              ? undefined
+              : own.find((rect) => Math.abs(rect.top - starts.top) <= 2);
+          if (starts !== undefined && line !== undefined && starts.left - line.right > 8) {
+            gaps.push(`${words} leaves ${round(starts.left - line.right)} px before the words`);
+          }
+          for (const mine of own) {
+            if (mine.right > column.right + 1 || mine.left < column.left - 1) {
+              outside.push(`${words} is drawn from ${round(mine.left)} to ${round(mine.right)}`);
+            }
+          }
+        }
+        return {
+          column: { left: round(column.left), right: round(column.right) },
+          cut,
+          drawn,
+          gaps,
+          outside,
+          over,
+        };
+      });
+      expect(
+        read.drawn.length,
+        `${named}: the references the document draws as titles, ${JSON.stringify(read.drawn)}`
+      ).toBeGreaterThanOrEqual(2);
+      expect(read.cut, `${named}: each title's own box draws the whole of its words`).toEqual([]);
+      expect(read.over, `${named}: no title is drawn over another word`).toEqual([]);
+      expect(
+        read.gaps,
+        `${named}: the words after each reference begin where its title ends`
+      ).toEqual([]);
+      expect(
+        read.outside,
+        `${named}: each title stands inside the document's column, ${JSON.stringify(read.column)}`
+      ).toEqual([]);
+    }
+  }
+});
+
+// The triage's item 3 (CDM 5, CI 1, VDM 6, VI 8; BLOCKING, and a loss against `main`): "the
+// issue stands only in the strip, squeezed into a column about 55 px wide … Neither the key
+// nor the title can be read", and "the card's head takes two rows … the body starts about
+// 146 px down, against the 92 px bound" (`menu-reading-view-more-390x844-menu.png`: "Ph…" /
+// "IN…" / "◐" in a column beside the "Map-ci-scripts-docs v1" pill; head row 1 "Approval
+// request High P1", row 2 the clock and "⋯" alone). c-fixes rows 1, 15 and 16, and
+// `root-differences.md`'s "root R42": no third line stands above the card's body.
+//
+// The strip's own room is the reading: the issue's key is drawn whole, on one line, with the
+// marks beside it giving way first; and the card's head keeps the one line that rows 1 and 15
+// hold it to. Read on the item the pictures read - a project key as wide as theirs, a long
+// title, a P1 priority and a document whose name fills the strip's pill.
+test("row 69: at 390 px the reading view's strip draws the issue's key whole and the card's head keeps one line @phone", async ({
+  page,
+}) => {
+  const seed = await seedWideStripApproval();
+  await at(page, 390);
+  const card = page.locator("[data-ask-body]").first();
+  await openInboxAt(page, seed.askId, card);
+  await expect(card, "the card").toBeVisible({ timeout: INBOX_READ_WAIT });
+  await expect(
+    page.locator("[data-request-awaits]").first(),
+    "the request's state in the strip"
+  ).toBeVisible({ timeout: INBOX_READ_WAIT });
+  await page.waitForLoadState("networkidle");
+  await nextFrames(page);
+  const read = await page.evaluate(() => {
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const boxOf = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return `${Math.round(box.x)}..${Math.round(box.right)} by ${Math.round(box.height)}`;
+    };
+    const strip = document.querySelector("[data-inbox-reading-bar]");
+    const head = document.querySelector("[data-ask-card-head]");
+    const unit = document.querySelector<HTMLElement>("[data-issue-unit]");
+    // Every run of words the unit draws: the status's own, the key's and the title's. The key
+    // stands whole among them, or not at all.
+    const runs = [...(unit?.querySelectorAll("span") ?? [])].map((part) =>
+      (part.textContent ?? "").trim()
+    );
+    return {
+      head:
+        head === null
+          ? null
+          : {
+              box: boxOf(head),
+              rows: [
+                ...new Set(
+                  [...head.children]
+                    .filter((part) => part.getBoundingClientRect().width > 0)
+                    .map((part) => Math.round(part.getBoundingClientRect().top))
+                ),
+              ],
+              what: [...head.children].map(
+                (part) => `${(part.textContent ?? "").trim().slice(0, 20) || "·"} ${boxOf(part)}`
+              ),
+            },
+      strip:
+        strip === null
+          ? null
+          : {
+              box: boxOf(strip),
+              what: [...strip.children].map(
+                (part) => `${(part.textContent ?? "").trim().slice(0, 20) || "·"} ${boxOf(part)}`
+              ),
+            },
+      unit:
+        unit === null
+          ? null
+          : {
+              box: boxOf(unit),
+              // The runs of words the unit draws, the key's among them.
+              runs,
+              // One box a line: the unit's parts never stack into a column of their own.
+              lines: [...new Set([...unit.getClientRects()].map((box) => Math.round(box.top)))]
+                .length,
+              width: round(unit.getBoundingClientRect().width),
+            },
+      window: document.documentElement.clientWidth,
+    };
+  });
+  const drawn = `the strip drew ${JSON.stringify(read.strip)} and the head ${JSON.stringify(read.head)}`;
+  expect(read.unit, `the strip draws the open item's issue; ${drawn}`).not.toBeNull();
+  expect(read.unit?.runs, `the strip draws the issue's key whole; ${drawn}`).toContain(
+    seed.issueKey
+  );
+  expect(read.unit?.lines, `the issue stands on one line of the strip; ${drawn}`).toBe(1);
+  expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
 });

@@ -9,7 +9,15 @@
  */
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -27,6 +35,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /**
  * How long the column waits after the last change of the selected question before it opens
@@ -158,6 +167,11 @@ export function PaneFrame({
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
+  // In the phone's reading view the card takes the window's width, so the column adds no inset
+  // of its own: the card's own 12 px padding is the content edge there (the triage's item 3).
+  // A flow that draws the section bar keeps the inset at every width, since the bar stands in
+  // that room.
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   return (
     <section
       aria-label={label}
@@ -191,7 +205,10 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          <div
+            className={inReadingView && sectionBar === undefined ? undefined : "pl-3"}
+            ref={content}
+          >
             {children}
           </div>
         </div>

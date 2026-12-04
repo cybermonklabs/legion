@@ -57,8 +57,13 @@ export function isProjectRoot(issue: { parent: string | null; project: string })
  * - and the project's published steps are the second, for a read that carries no gate of its
  * own, where the document is the issue's role document for the step and no step holds. It is
  * empty - which leaves the header its one chip for the issue's primary document - until the
- * issue is read, for an issue in no gate whose project gates nothing, and for an issue that is
- * not a root of its project (`isProjectRoot`), since only a root issue stands in the gate.
+ * issue is read, and for an issue in no gate whose project gates nothing.
+ *
+ * An issue that carries gates of its own draws them wherever it stands in the tree: INFRA-481
+ * is a child and is gated, and its Review named no gated document and never said "The tree
+ * waits on its approval" while only a project's root drew any (the triage's item 10; the
+ * design's 11.2, Review). The project's published steps are the root's alone: they say what a
+ * tree is gated on, and a child that stands in none of them is in no gate.
  *
  * A step word this build does not know is left out rather than drawn without a name: a Dispatch
  * newer than this build may gate a fourth step, and the page draws the steps it knows.
@@ -67,7 +72,7 @@ export function gatedStepEntries(
   project: Project | undefined,
   issue: IssueDetails | undefined
 ): StepEntry[] {
-  if (issue === undefined || !isProjectRoot(issue)) {
+  if (issue === undefined) {
     return [];
   }
   // The issue read's own gates, where it carries any: each names the step, the document that
@@ -90,7 +95,9 @@ export function gatedStepEntries(
         }))
     );
   }
-  const steps = project?.gated_steps;
+  // The project's published steps say what a tree is gated on, so they are the root's: a child
+  // that carries no gate of its own stands in none of them.
+  const steps = isProjectRoot(issue) ? project?.gated_steps : undefined;
   if (steps === undefined || steps === null || steps.length === 0) {
     return [];
   }

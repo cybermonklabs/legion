@@ -14,7 +14,7 @@ import {
 } from "react";
 
 import { issueQuery } from "../../api/queries";
-import { StripTitle, stripFloor, stripTitleWidth } from "../../components/strip-text";
+import { StripTitle, stripTitleWidth } from "../../components/strip-text";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { canvasText, card } from "../../theme/shell-classes";
@@ -61,7 +61,11 @@ function StripIssue({
 }): ReactNode {
   const read = useQuery({ ...issueQuery(issue.key), enabled: status === undefined });
   return (
-    <StripTitle floor={stripFloor(issue.key)}>
+    // The floor is the issue's whole key: the strip never squeezes it below the key, and the
+    // mark beside it gives way first (the triage's item 3). `stripFloor`'s three letters and
+    // an ellipsis left the issue about 55 px, where the key, the title and the mark each
+    // wrapped onto a line of their own.
+    <StripTitle floor={issue.key}>
       <IssueUnit
         className={stripTitleWidth}
         issueKey={issue.key}
@@ -91,7 +95,15 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   const issue = owner?.issue;
   if (issue !== undefined) {
     return (
-      <div className="flex min-w-0 flex-1 items-center overflow-hidden" data-inbox-reading-title="">
+      // `shrink-0 grow`, not `flex-1`: the cell's own basis is the issue's key
+      // (`StripTitle`'s floor), so the strip's line asks for more room than it has and the
+      // marks beside it give way, rather than the issue taking whatever the marks leave. With
+      // `flex-1` the basis was nothing, the line always fitted, nothing ever shrank, and an
+      // approval's "Map-ci-scripts-docs v1" pill left the issue 34 px (the triage's item 3).
+      <div
+        className="flex min-w-0 shrink-0 grow items-center overflow-hidden"
+        data-inbox-reading-title=""
+      >
         <StripIssue issue={issue} status={row.kind === "ask" ? row.ask.issue?.status : undefined} />
       </div>
     );
@@ -313,8 +325,16 @@ export function PhoneReadingView({
     // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
     // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
     // are positioned over the body, so only the body takes the grid's cell.
+    //
+    // `-mx-5` gives the open item the window's own width: the Inbox's phone layout insets
+    // `<main>` by 20 px for the room a list row's checkbox square reaches into (`app.tsx`'s
+    // `mainInset`), and the reading view draws no list. The card's head needs every pixel of
+    // the window at 390 px - the kind, the urgency, the priority, Snooze and "⋯" stand in
+    // 352 px, and in 312 px they took two rows (the triage's item 3) - and the card's own
+    // 12 px padding is the content edge there. The strip takes the 20 px back below, so its
+    // controls and their press squares stand where they stood.
     <div
-      className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+      className="relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
       data-inbox-reading-row={id}
       data-testid="inbox-reading-view"
       ref={viewRef}
@@ -330,9 +350,12 @@ export function PhoneReadingView({
           The strip's own controls fill its 44 px, so the card's head cannot start higher than
           47 px: the two press squares would overlap (step 9's review, fix 4, read in the rows
           file's row 15 - the item's first words are the strip's, within 56 px of the window's
-          top, and the card's body within 92 px). */}
+          top, and the card's body within 92 px).
+
+          `px-5` is the page's own inset, which the view gives back to the strip alone: the
+          card under it takes the window's width (above). */}
       <div
-        className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+        className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
         data-inbox-reading-bar=""
         data-inbox-strip-hidden={stripHidden ? "" : undefined}
       >
@@ -345,7 +368,11 @@ export function PhoneReadingView({
         >
           <PhoneShape shape="back" />
         </button>
-        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+        {/* The marks give way before the issue does: an approval's "Verification v2" pill is
+            as wide as its document's name, and the issue the strip is there to name must read
+            whole beside it (the triage's item 3). Each mark holds its own whole words as its
+            title and in its accessible name. */}
+        <span className="flex min-w-0 shrink items-center gap-1 empty:hidden" ref={setMark} />
         <ReadingViewTitle row={row} />
         <button
           aria-label="Previous item"
