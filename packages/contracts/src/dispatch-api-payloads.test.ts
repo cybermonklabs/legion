@@ -366,7 +366,7 @@ describe("a client already deployed reads an answered event that names its parti
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
-  // `scope_artifact_id` is on every `ask.*` payload a build carrying INFRA-7292 writes, and on none
+  // `scope_artifact_id` is on every `ask.*` payload a build that has the field writes, and on none
   // an earlier build wrote: each reader, the written schemas and the bus readers alike, reads a
   // payload with it and keeps it, and reads one without it as it read it before.
   const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";

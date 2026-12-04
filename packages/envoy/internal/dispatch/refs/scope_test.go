@@ -582,8 +582,8 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	}
 }
 
-// walkedCommentScope is the base's iterative walk of a comment's chain of parents, kept here as
-// the oracle the single recursive scope statement must agree with on every shape (Part D5).
+// walkedCommentScope is an iterative walk of a comment's chain of parents, kept here as
+// the oracle the single recursive scope statement must agree with on every shape.
 func walkedCommentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
@@ -628,13 +628,13 @@ func walkedCommentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id 
 	return own, parent, spec, nil
 }
 
-// The recursive scope statement and the base's iterative walk answer the same document (or none)
+// The recursive scope statement and the iterative walk answer the same document (or none)
 // for both alice and bob across every reply-chain shape: depths 1, 5 and 50 with no earlier own
 // scope; a document named at depth 3; a reply to an ask at the root; a reply to an ask naming no
 // document on an issue with no spec, below a comment that names a document; a middle comment and
 // an own document reserved for alice (where a hidden own document must stop the walk as none
 // rather than falling through to a visible ancestor); a cycle; a missing parent; an issue with no
-// spec; and the cross-owner shapes of Part D3 (a middle comment on another issue, and a reply to
+// spec; and cross-owner chains (a middle comment on another issue, and a reply to
 // an ask of another issue), where the statement also reports that the walk left the source's
 // owner. Each call sends exactly one statement.
 func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
@@ -749,7 +749,7 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	nospecPlainRoot := insertComment("NOSPEC-1", nil, nil, nil)
 	nospecPlainReply := insertComment("NOSPEC-1", nil, nil, &nospecPlainRoot)
 
-	// 10. Cross-owner chains (Part D3):
+	// 10. Cross-owner chains:
 	// (a) middle comment given another issue (BETA-1), root on ACME-1 anchored to notes.
 	crossMidRoot := insertComment("ACME-1", &notes, nil, nil)
 	crossMid := insertComment("BETA-1", nil, nil, &crossMidRoot)

@@ -1,8 +1,8 @@
 package textversions
 
-// ask_scope_payload_test.go holds R3 of dispatch://INFRA-7292/spec for the search history's reader
-// and fill: an ask.opened, ask.edited or ask.answered payload carrying scope_artifact_id decodes to
-// the same version as the same payload without it (askVersion), and a fill over those events under
+// ask_scope_payload_test.go verifies the search history's reader and fill against scoped ask
+// payloads: an ask.opened, ask.edited or ask.answered payload carrying scope_artifact_id decodes
+// to the same version as the same payload without it (askVersion), and a fill over those events under
 // a byte budget that splits the scoped payloads onto more batches than the unscoped ones writes the
 // same rows to search_text_versions.
 

@@ -27,7 +27,7 @@ import (
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
 // pool, and a wire-level SentStatements recorder so each question-map poll records its exact
-// statements and verifies K1/K2 invariants.
+// statements and verifies the revision-table and conditional-read invariants.
 type conditionalQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
@@ -140,7 +140,7 @@ func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement,
 	for _, m := range matches {
 		tbl := strings.ToLower(m[1])
 		if !allowed[tbl] {
-			t.Fatalf("%s: 304 SQL named table %q outside K1's three revision tables: %s", what, tbl, stmts[0].SQL)
+			t.Fatalf("%s: 304 SQL named table %q outside the three revision tables: %s", what, tbl, stmts[0].SQL)
 		}
 	}
 }
@@ -315,8 +315,8 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 	return docID
 }
 
-// TestAQuestionMapPollAnswers304UntilAnInputChanges is the state table of c-conditional v6:
-// every source shape answers 304 from one statement touching K1's three revision tables alone,
+// TestAQuestionMapPollAnswers304UntilAnInputChanges verifies the conditional-read state table:
+// every source shape answers 304 from one statement touching the three revision tables alone,
 // every input change invalidates to match a tagless read, every non-input write stays 304,
 // and every ineligible shape answers 200 (or 404) with no ETag.
 func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
@@ -619,7 +619,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("build-v1 tag on build-v2 server: status=%d body=%s, want 200", resBuild2.Code, resBuild2.Body.String())
 		}
 
-		// 2t. Part B route-driven rows: answering a block ask whose stored anchor artifact_id is
+		// 2t. Route-driven rows: answering a block ask whose stored anchor artifact_id is
 		// "not-a-uuid" or JSON number 5 through POST /api/v1/asks/{id}/answer, and removing an
 		// untouched document through DELETE /api/v1/artifacts/{id}.
 		for _, tc := range []struct {
@@ -689,7 +689,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		msgStayB := uuid.NewString()
 		seedExec(t, db, "msgStayB", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'b')`, msgStayB, issueStayB.Key)
 
-		// 3a. c-conditional's three writes:
+		// 3a. Non-input writes that leave the map's revisions unchanged:
 		// (i) new version of another document of same issue with no copy in map
 		tagSpecA, _ := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other doc version")
 		qmInsertVersion(t, db, otherDocA, "# Other\n\nUpdated.")

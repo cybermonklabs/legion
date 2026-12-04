@@ -265,10 +265,10 @@ export const AskFollowerSchema = z
 /** `scope_artifact_id` is the document whose question map the event changes: the ask's scope at
  *  the write, the document its block is on, else the one its anchor names, else the one that owns
  *  it, else its issue's spec. It is one id, the ask's own document, not every map that holds a
- *  copy of the ask. Every `ask.*` event a build of Dispatch carrying INFRA-7292 writes holds it,
- *  and so does every `/api/v2` ask answer; an event written before that build, or during a
- *  rollout by a process of the release before, holds none, and neither does an event of an ask on
- *  no document (an issue's ask whose issue holds no spec), so every reader takes it as optional.
+ *  copy of the ask. Every `ask.*` event that a build with this field writes holds it, and so does
+ *  every `/api/v2` ask answer; an event written before it, or during a rollout by a process of the
+ *  release before, holds none, and neither does an event of an ask on no document (an issue's ask
+ *  whose issue holds no spec), so every reader takes it as optional.
  *  `/api/v1`'s ask answers never carry it. */
 export const askScopeFields = {
   scope_artifact_id: z.string().optional(),

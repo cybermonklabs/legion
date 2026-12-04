@@ -1,10 +1,10 @@
 package api
 
-// ask_event_scope_test.go holds R3 of dispatch://INFRA-7292/spec: each ask.* event a build of this
-// change writes names, as scope_artifact_id, the document whose question map the event changes -
-// the ask's scope as refs reads it for no reader (refs.AskScopeColumn): the document its block is
-// on, else the one its anchor names, else the one that owns it, else its issue's spec - and each
-// /api/v2 ask answer carries the same id. An ask on no document carries none.
+// ask_event_scope_test.go checks that each ask.* event a write appends names, as
+// scope_artifact_id, the document whose question map the event changes - the ask's scope as refs
+// reads it for no reader (refs.AskScopeColumn): the document its block is on, else the one its
+// anchor names, else the one that owns it, else its issue's spec - and each /api/v2 ask answer
+// carries the same id. An ask on no document carries none.
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The five ask shapes of Part E3 of the plan, by their letters there.
+// The five ask shapes, by their letters below.
 const (
 	scopeShapeBlock      = 'a' // an ask on a block, with no anchor
 	scopeShapeAnchored   = 'b' // an ask anchored to a document, on no block
@@ -531,8 +531,7 @@ type askScopeCell struct {
 func driven(scenarios ...string) askScopeCell { return askScopeCell{yes: scenarios} }
 func excluded(line string) askScopeCell       { return askScopeCell{no: line} }
 
-// askScopeTable is the table of Part E3, read at 5273c550: for each ask.* type, the cell of each
-// shape (a) to (e).
+// askScopeTable is the table of every ask.* type against each ask shape (a) to (e).
 var askScopeTable = map[string][5]askScopeCell{
 	"ask.opened": {
 		driven("settlement opens a new block ask"),
@@ -705,11 +704,11 @@ func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what
 	}
 }
 
-// TestEveryAskEventNamesItsQuestionMapDocument is the inventory of c-ask-events: every ask.* type
-// of the text-version rules has a row, each row is the line of Part E3's table over the five ask
-// shapes, each "yes" cell is driven through the producer the table names and its stored payload
-// read as raw JSON, and each "no" cell names the line that keeps every producer from writing it and
-// is held to no event of the test's asks of that shape. The ask's /api/v2 reads and writes carry
+// TestEveryAskEventNamesItsQuestionMapDocument checks every ask.* type of the text-version rules
+// across the five ask shapes: each row of askScopeTable covers shapes (a) to (e), each "yes" cell
+// is driven through the producer the table names and its stored payload read as raw JSON, and each
+// "no" cell names the line that keeps every producer from writing it and is held to no event of
+// the test's asks of that shape. The ask's /api/v2 reads and writes carry
 // the same id, and a keyed repeat answers the bytes it kept.
 func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Parallel()
@@ -904,7 +903,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		members := decodeBody[map[string]json.RawMessage](t, first)
 		requireScopeID(t, members, f.spec, "the keyed open's answer")
-		// The answer a write made before this change kept: the same bytes with no
+		// The answer a write made before the field existed kept: the same bytes with no
 		// scope_artifact_id, written into the key's row.
 		var kept []byte
 		if err := f.database.Pool.QueryRow(context.Background(), `select response from request_keys where idempotency_key = $1`, key).Scan(&kept); err != nil {

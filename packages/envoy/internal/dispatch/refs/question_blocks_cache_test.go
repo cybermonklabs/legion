@@ -37,7 +37,7 @@ func makeLargeSpec(blocks ...string) string {
 }
 
 // TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown verifies every rule of the parsed-blocks
-// cache (Part D1, D2, D5): an unchanged version sends no markdown on the wire (under 1 KiB of rows
+// cache: an unchanged version sends no markdown on the wire (under 1 KiB of rows
 // for a 45,793-byte spec) and scans no line; every write that can change a slot's markdown (insert,
 // delete + reuse of the number, raw markdown update, renumber/swap, move across documents) parses
 // once and agrees with a cold cache; every write that leaves the slot's markdown alone (summary,

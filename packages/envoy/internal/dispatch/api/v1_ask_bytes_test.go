@@ -1,10 +1,9 @@
 package api
 
-// v1_ask_bytes_test.go holds the backward-compatibility half of R3 of dispatch://INFRA-7292/spec:
-// every /api/v1 ask read, every /api/v1 ask write answer and GET /api/v1/references/questions with
-// no tag keep the bytes the base wrote. The goldens under testdata/v1-ask-bytes/ were written by
-// this same test file at the base commit (5273c550) with -update; putting scope_artifact_id on
-// model.Ask fails it, naming each route whose bytes moved.
+// v1_ask_bytes_test.go verifies that every /api/v1 ask read, every /api/v1 ask write answer and
+// GET /api/v1/references/questions with no tag keep their wire bytes. The goldens under
+// testdata/v1-ask-bytes/ were written by this test at the base commit of the change with -update;
+// putting scope_artifact_id on model.Ask fails it, naming each route whose bytes moved.
 
 import (
 	"bytes"

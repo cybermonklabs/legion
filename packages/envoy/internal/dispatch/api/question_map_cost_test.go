@@ -123,9 +123,9 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 		{"a document with no question block", "artifact", plain, 1, plain, nil, nil},
 		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 		// A document source sends its map statement alone first; only when it sees a copy does it
-		// open a RepeatableRead transaction and re-read map + copy in one snapshot (K2, Part C1).
+		// open a RepeatableRead transaction and re-read map + copy in one snapshot.
 		{"a document with a copied block", "artifact", copied, 3, copied, []questionMapEntry{ask("q2")}, nil},
-		// Non-artifact sources run scope + map inside a RepeatableRead read-only transaction (K2).
+		// Non-artifact sources run scope + map inside a RepeatableRead read-only transaction.
 		{"a comment that names its document", "comment", comment, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -387,10 +387,7 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 // (productionSpec), read twice through the route. Both reads answer the same three questions, and
 // the rows the second read's statements answer are under 1 KiB in all, where the markdown alone is
 // 45,793 bytes. The test reads only the statements the server ran, with the bytes of their rows,
-// and the route's answers, so a copy of it runs at an earlier commit, where every read answers the
-// whole markdown (c-map-cost's negative control), once the copy takes this tree's
-// store/storetest/sent.go with it: SentStatement.ResultBytes, the bytes of a statement's rows, is
-// this change's, and the earlier commit's storetest has no such field.
+// and the route's answers.
 func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)

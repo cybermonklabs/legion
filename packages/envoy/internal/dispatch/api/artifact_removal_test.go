@@ -210,13 +210,13 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 // the boot's fill reads that one row every time and the keyset goes on from an id whether or not
 // a document still has it (dispatch://INFRA-4018).
 //
-// The three revision tables of the question map (migration 20261203165018) hold the document's
-// key as it stood: question_document_revisions and question_version_revisions each carry the
-// document, and question_owner_revisions the document that owns the asks and comments of no issue.
-// They carry no foreign key and no row of them is deleted but by a fold, so a key's revision never
-// falls and a key taken again keeps rising from where it stood (INFRA-7292, K1). The removal itself
-// moves the document and its versions' stamps, so each leaves a row for it by design, which no
-// reader reads as a record of the document.
+// The three revision tables of the question map hold the document's key as it stood:
+// question_document_revisions and question_version_revisions each carry the document, and
+// question_owner_revisions carries the document that owns the asks and comments of no issue. They
+// carry no foreign key and no row is deleted but by a fold, so a key's revision never falls and a
+// key taken again keeps rising from where it stood. The removal itself moves the document and its
+// versions' stamps, so each leaves a row for it by design, which no reader reads as a record of
+// the document.
 var censusExempt = []artifactColumn{
 	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},

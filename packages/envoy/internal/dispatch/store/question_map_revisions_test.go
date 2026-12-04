@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// K1's three revision tables and its version stamp.
+// The three question-map revision tables and the version stamp table.
 var questionMapRevisionTables = []string{
 	"question_document_revisions",
 	"question_owner_revisions",
@@ -34,7 +34,7 @@ var questionMapRevisionTables = []string{
 }
 
 // questionMapAccessOnlyTables are the two tables whose triggers maintain the project-access
-// revision key even though no map or scope statement names them today (spec v4, plan v34).
+// revision key even though no map or scope statement names them today.
 var questionMapAccessOnlyTables = []string{
 	"project_access",
 	"projects",
@@ -238,7 +238,7 @@ func assertDelta(t *testing.T, ctx context.Context, pool revQueryer, rise, stay 
 	}
 }
 
-// TestEveryWriteOfAQuestionMapInputMovesItsKeys checks every line of K1's trigger table, both
+// TestEveryWriteOfAQuestionMapInputMovesItsKeys checks every question-map revision trigger, both
 // positive rows (each expected key rises by exactly one while unrelated document, owner and
 // project keys stay unchanged) and negative WHEN rows (no key rises).
 func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
@@ -959,7 +959,7 @@ func sqlTables(t *testing.T, sql string) []string {
 // TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch records every statement of a 200
 // map read (including a copy block) and of a scope read of every source kind (artifact, ask,
 // comment with reply chain + ask reply, message) and verifies that every table they name is
-// either in K1's revision-table list or carries a trigger installed by this migration, and that
+// either in the revision-table list or carries a trigger installed by this migration, and that
 // this migration installs triggers on no other table besides projects and project_access.
 func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) {
 	t.Parallel()
@@ -1546,7 +1546,7 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	db := store.OpenLatestMigratedTestStore(t)
 	pool := db.Pool
 
-	// The storage parameters of every revision table are K1's.
+	// Every revision table carries the expected autovacuum storage parameters.
 	wantReloptions := []string{
 		"autovacuum_vacuum_cost_delay=0",
 		"autovacuum_vacuum_insert_threshold=1000",
