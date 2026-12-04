@@ -6,6 +6,7 @@
 import type { LiveServerFrame, LiveView } from "@legion/contracts/dispatch-api";
 
 import type { AnswerBody, AnswerMethodsOf, AnswerRoute, HttpMethod } from "./contract";
+import { type CheckTextTrees, type DeepReadonly, normalizeTextTrees } from "./trees";
 
 const stubAnswerBrand: unique symbol = Symbol("StubAnswer");
 
@@ -74,6 +75,7 @@ export interface StubDocAnswer {
   readonly artifactId: string;
   readonly markdown: string;
   readonly blockIds: readonly string[];
+  readonly scope: "read-write" | "readonly";
 }
 
 export type StubAnswer = StubHttpAnswer | StubLiveAnswer | StubDocAnswer;
@@ -100,6 +102,17 @@ export type AnswerBuilder<
       overrides?: AnswerOverrides<AnswerBody<R, M, S>>
     ) => StubJsonAnswer<R, M, S, AnswerBody<R, M, S>>;
 
+export type TextAnswerBuilder<
+  R extends AnswerRoute,
+  M extends AnswerMethodsOf<R>,
+  S extends number,
+> = S extends 204
+  ? () => StubEmptyAnswer<R, M, 204>
+  : <const O extends DeepReadonly<AnswerOverrides<AnswerBody<R, M, S>>> = never>(
+      overrides?: [O] extends [never]
+        ? undefined
+        : O & CheckTextTrees<NonNullable<AnswerBody<R, M, S>>, O>
+    ) => StubJsonAnswer<R, M, S, AnswerBody<R, M, S>>;
 export interface BuilderRouteSpec<
   R extends AnswerRoute,
   M extends AnswerMethodsOf<R>,
@@ -136,9 +149,8 @@ function mergeBody<Body>(defaults: Body, overrides: AnswerOverrides<Body> | unde
       merged[key] = value;
     }
   }
-  return merged as Body;
+  return normalizeTextTrees(merged as Body, overrides);
 }
-
 function decodeBase64(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -183,6 +195,23 @@ export function defineBuilder<
   return jsonFn as AnswerBuilder<R, M, S>;
 }
 
+/** Defines a typed text-bearing HTTP JSON builder whose type enforces Go's display-tree rule
+ *  (plan D10): every non-empty text field must carry a `NonEmptyDisplayTree` beside it, and every
+ *  empty text field must omit its tree, on both defaults and overrides. */
+export function defineTextBuilder<
+  const R extends AnswerRoute,
+  const M extends AnswerMethodsOf<R>,
+  const S extends number,
+  const D extends NoInfer<DeepReadonly<AnswerBody<R, M, S>>>,
+>(
+  spec: BuilderRouteSpec<R, M, S>,
+  defaults: D & CheckTextTrees<NonNullable<AnswerBody<R, M, S>>, D>
+): TextAnswerBuilder<R, M, S> {
+  return defineBuilder(
+    spec,
+    defaults as unknown as NoInfer<AnswerBody<R, M, S>>
+  ) as unknown as TextAnswerBuilder<R, M, S>;
+}
 export interface BytesPayload {
   readonly contentType: string;
   readonly base64: string;
@@ -236,6 +265,7 @@ export interface DocPayload {
   readonly artifactId: string;
   readonly markdown: string;
   readonly blockIds: readonly string[];
+  readonly scope?: "read-write" | "readonly";
 }
 
 /** Defines a typed `/ws/doc/{artifact}` answer builder. */
@@ -251,9 +281,9 @@ export function defineDocBuilder(
     artifactId: overrides?.artifactId ?? defaults.artifactId,
     markdown: overrides?.markdown ?? defaults.markdown,
     blockIds: overrides?.blockIds ?? defaults.blockIds,
+    scope: overrides?.scope ?? defaults.scope ?? "read-write",
   });
 }
-
 /** Runtime check that `value` was produced by a builder in `answer.ts`. */
 export function isStubAnswer(value: unknown): value is StubAnswer {
   return typeof value === "object" && value !== null && stubAnswerBrand in value;

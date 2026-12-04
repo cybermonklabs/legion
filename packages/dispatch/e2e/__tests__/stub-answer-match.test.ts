@@ -3,12 +3,19 @@
  *  does, or that the row leaves it unanswered on purpose.
  *
  *  Each row builds its own row list, inventory and state, and hands them to the matcher, so no
- *  row depends on which families the registries hold. Row M8, the live frames of two views, waits
- *  for the live builders of plan D10. */
+ *  row depends on which families the registries hold. */
 import { describe, expect, test } from "bun:test";
 
 import { defineBuilder } from "../stub/answers/answer";
 import { meReplies } from "../stub/answers/builders/inbox";
+import {
+  agentReplayFrame,
+  agentResponderFrame,
+  eventsStartFrame,
+  liveAgent,
+  liveEventFrame,
+  liveEvents,
+} from "../stub/answers/builders/live";
 import {
   createRowMatcher,
   createRowServer,
@@ -17,9 +24,11 @@ import {
 } from "../stub/answers/match";
 import { createReadbackGuard } from "../stub/answers/readback";
 import { rowKey } from "../stub/answers/rows";
+import { answerLiveFrame, answerSocketFrame } from "../stub/answers/sockets";
 import type { RegisteredState } from "../stub/answers/states";
 import {
   defineHttpEntry,
+  defineLiveEntry,
   defineState,
   type FixtureRowAnswers,
   type InventoryEntry,
@@ -316,12 +325,167 @@ describe("the fixture's matcher (plan section 5)", () => {
     });
   });
 
-  test.todo("M8: live entries for two views answer a subscribe to each with that view's frames in order, under the page's subscription id", () => {
-    throw new Error(
-      "M8 waits for plan D10's live builders and the function that answers a socket frame, which answers/ does not hold yet"
-    );
-  });
+  test("M8: live entries for two views answer a subscribe to each with that view's frames in order, under the page's subscription id", async () => {
+    const sessionId = "019a5200-0008-7a00-8000-000000000008";
+    const liveState = defineState({
+      id: "matcher-live",
+      fixed: { person: "alice", sessionId },
+      scene: (ids) => ({ person: ids.person, sessionId: ids.sessionId }),
+      make: async () => ({ person: "alice", sessionId }),
+    });
 
+    const agentEntry = defineLiveEntry(liveState, {
+      id: "live-agent-view",
+      answer: (ids) =>
+        liveAgent([
+          agentResponderFrame({ v: 1, responding: true }),
+          agentReplayFrame({
+            v: 1,
+            session_id: ids.sessionId,
+            frames: [
+              {
+                v: 1,
+                seq: 1,
+                kind: "message",
+                message: {
+                  id: "u1",
+                  role: "user",
+                  at: 1000,
+                  streaming: false,
+                  parts: [{ type: "text", text: "Status?" }],
+                },
+              },
+            ],
+          }),
+        ]),
+      compare: [
+        { kind: "value", pointer: "/0/event" },
+        { kind: "value", pointer: "/1/event" },
+      ],
+      minted: ["/0/sub", "/1/sub"],
+      request: (ids) => ({
+        subscribe: {
+          type: "subscribe",
+          sub: "agent-default",
+          view: { kind: "agent", session_id: ids.sessionId },
+        },
+        principal: { kind: "user", login: ids.person },
+      }),
+    });
+
+    const eventsEntry = defineLiveEntry(liveState, {
+      id: "live-events-view",
+      answer: () =>
+        liveEvents([
+          eventsStartFrame({ since: "192", replay_complete: true }),
+          liveEventFrame({
+            id: "193",
+            event: {
+              id: 193,
+              issue_key: "CORE-1",
+              artifact_id: null,
+              project: "CORE",
+              seq: 1,
+              type: "user_state.updated",
+              actor: { kind: "user", id: "alice" },
+              notify: false,
+              created_at: "2026-10-14T09:30:00Z",
+              payload: { login: "alice", changed: ["last_read_seq"] },
+            },
+          }),
+        ]),
+      compare: [
+        { kind: "value", pointer: "/0/type" },
+        { kind: "value", pointer: "/1/id" },
+      ],
+      minted: ["/0/sub", "/1/sub"],
+      request: (ids) => ({
+        subscribe: {
+          type: "subscribe",
+          sub: "events-default",
+          view: { kind: "events" },
+        },
+        principal: { kind: "user", login: ids.person },
+      }),
+    });
+
+    const liveStates = new Map<string, RegisteredState>([[liveState.id, liveState]]);
+    const liveInventory = new Map<string, InventoryEntry>([
+      [agentEntry.id, agentEntry],
+      [eventsEntry.id, eventsEntry],
+    ]);
+    const liveRows = new Map<string, RowSpec>([
+      [
+        rowKey(FILE, TITLE),
+        { file: FILE, title: TITLE, state: liveState.id, entries: [agentEntry.id, eventsEntry.id] },
+      ],
+    ]);
+
+    // The HTTP matcher accepts both live entries with no failures.
+    const matcher = createRowMatcher({
+      file: FILE,
+      title: TITLE,
+      rows: liveRows,
+      inventory: liveInventory,
+      states: liveStates,
+    });
+    expect(matcher.failures()).toEqual([]);
+
+    const served: FixtureRowAnswers = { entries: [agentEntry, eventsEntry] };
+
+    // Subscribe to the agent view under the page's subscription id "page-agent-9".
+    const agentReply = answerLiveFrame(
+      served,
+      {
+        type: "subscribe",
+        sub: "page-agent-9",
+        view: { kind: "agent", session_id: sessionId },
+      },
+      { states: liveStates }
+    );
+    expect(agentReply.map((frame) => frame.type)).toEqual(["agent", "agent"]);
+    expect(agentReply).toEqual([
+      { type: "agent", sub: "page-agent-9", event: "responder", data: { v: 1, responding: true } },
+      {
+        type: "agent",
+        sub: "page-agent-9",
+        event: "replay",
+        data: {
+          v: 1,
+          session_id: sessionId,
+          frames: [
+            {
+              v: 1,
+              seq: 1,
+              kind: "message",
+              message: {
+                id: "u1",
+                role: "user",
+                at: 1000,
+                streaming: false,
+                parts: [{ type: "text", text: "Status?" }],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    // Subscribe to the events view under the page's subscription id "page-events-4".
+    const eventsRaw = await answerSocketFrame(
+      served,
+      { kind: "live" },
+      JSON.stringify({ type: "subscribe", sub: "page-events-4", view: { kind: "events" } }),
+      { states: liveStates }
+    );
+    const eventsReply = eventsRaw.map((frame) => JSON.parse(frame as string));
+    expect(eventsReply.map((frame) => [frame.type, frame.sub])).toEqual([
+      ["events_start", "page-events-4"],
+      ["event", "page-events-4"],
+    ]);
+    expect(eventsReply[0].since).toBe("192");
+    expect(eventsReply[1].id).toBe("193");
+  });
   test("M9: a request the row leaves unanswered is not answered, fails nothing, and a write so left records nothing for the guard", () => {
     const route: UnansweredRoute = "PUT /api/v1/me/issues/{key}/state";
     const write = {

@@ -186,15 +186,16 @@ jobs:
       - name: Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)
         run: bunx tsc --noEmit -p internal/dispatch/pmdoc/gen
         working-directory: packages/envoy
-      # The fixture the web app's view tests draw (pmdoc/web_fixtures_test.go): a corpus text
-      # whose display reading changed and a fixture nobody regenerated fails here rather than
-      # leaving a view's test asserting against a stale tree. This is the one run of that test,
-      # TestWebDisplayFixture, and of TestTheWebFixtureFindsItsFilesFromAnyDirectory, which stats
-      # the same file: without `--check` the first writes the fixture instead of checking it, so
-      # envoy-go's unit step skips both by the same names, both texts built from
-      # WEB_FIXTURE_TESTS in .github/scripts/ci_job_reads.py.
+      # The display-tree fixtures Go writes (pmdoc/web_fixtures_test.go and
+      # pmdoc/stub_trees_test.go): a corpus or stub text whose display reading changed and a
+      # fixture nobody regenerated fails here rather than leaving a view's or stub's test
+      # asserting against a stale tree. This is the one run of TestWebDisplayFixture,
+      # TestTheWebFixtureFindsItsFilesFromAnyDirectory and TestStubDisplayTrees: without `--check`
+      # the generator tests write their fixtures instead of checking them, so envoy-go's unit step
+      # skips them by the same names, built from WEB_FIXTURE_TESTS in
+      # .github/scripts/ci_job_reads.py.
       - name: Check the web app's display-tree fixture is up to date
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/web-display-fixture.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestWebDisplayFixture)$' ./internal/dispatch/pmdoc/ -args --check
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/web-display-fixture.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestStubDisplayTrees|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestWebDisplayFixture)$' ./internal/dispatch/pmdoc/ -args --check
         working-directory: packages/envoy
       # pmdoc's readers on tables in a build made without inlining, the mode of every debugger
       # build: the table tests read through the block reader, and the display fixture test reads
