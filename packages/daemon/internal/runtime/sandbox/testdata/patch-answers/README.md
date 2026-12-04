@@ -57,6 +57,6 @@ What the captured answers show, which the daemon's writer must read rightly:
 
 - API Priority and Fairness's 429 is no Kubernetes `Status`: its body is the text `Too many requests, please try again later.` with `Content-Type: text/plain; charset=utf-8` and `Retry-After: 1`.
 
-- `stored-template.json`'s pod template is the input's byte for byte once both are sorted (`jq -S .spec.podTemplate`): the API server adds no default to a Sandbox's template.
+- `stored-template.json`'s pod template is the input's byte for byte once both are sorted (`jq -S .spec.podTemplate root-marked-sandbox.json` and `jq -S .body.spec.podTemplate stored-template.json` print the same text, since an answer holds the Sandbox under `body`): the API server adds no default to a Sandbox's template.
 
 To refresh them, run the script again, copy the input and the nine answers of its evidence directory over these files, and name the run above.
