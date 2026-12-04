@@ -3,11 +3,16 @@ body: |-
   A new issue commits its spec text and first version without waiting for the spec's block
   index, references, excerpts and block graph. Those are written after the commit, and the
   commit wakes the writer at once. Until then a reference into the new spec's blocks answers
-  404, and the spec's links are missing from the reference and backlink reads. `issue.created`
-  no longer names the spec's references in `references_changed`. A new event,
-  `artifact.references_indexed` on the issue, names them once they are written. An edit
-  that commits before they are written keeps its own index and stamps; the superseded first
-  version has no block index. `/metrics` carries
+  404, and the spec's links are missing from the reference and backlink reads. A document
+  upload whose block pointer names one of those blocks is taken in that time, as it is once
+  they are written. `issue.created` no longer names the spec's references in
+  `references_changed`. A new quiet event, `artifact.references_indexed`, names them once they
+  are written: on the issue for an issue's document, on the document for a project's. Any
+  version that is indexed after its commit appends it, such as one of more than 2,000 blocks.
+  The mentions that index writes take the event's id as their `source_seq`, so
+  `GET /api/v1/references?since=` and `GET /api/v2/references?after=` miss none of them. An
+  edit that commits before they are written keeps its own index and stamps; the superseded
+  first version has no block index. `/metrics` carries
   `envoy_dispatch_created_spec_index_lag_seconds`, the time from a create's commit to its
   spec's index.
 time: 2026-12-03T23:09:57Z
