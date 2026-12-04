@@ -1933,6 +1933,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/clitest$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/requestseed$
