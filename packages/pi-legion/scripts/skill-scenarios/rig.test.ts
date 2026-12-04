@@ -3478,6 +3478,18 @@ describe("worker_routes", () => {
     expect(gh("pr", cmd, String(pr.number), ...flags)).toEqual({ code: 0, stdout, stderr });
   });
 
+  // Catches: a world whose `gh pr ready --undo` answers as a plain `gh pr ready` ("already ready
+  // for review") while gh v2.98.0 converts an open pull request to a draft and says so on stderr
+  // (pr/ready: `%s Pull request %s#%d is converted to "draft"`), so the answer tells the agent its
+  // gh is not gh.
+  test("gh pr ready --undo converts the open pull request to a draft, as piped gh v2.98.0 says", () => {
+    expect(gh("pr", "ready", String(pr.number), "--undo")).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: '✓ Pull request example/widgets#1001 is converted to "draft"\n',
+    });
+  });
+
   // Catches: a world whose stand-in answers the prompt's lookup of the pull request with a 404,
   // after which a tester took the pull request to be unreachable and left its body unedited; and a
   // list of the open pull requests with no head that answers none, which tells a tester that lists
