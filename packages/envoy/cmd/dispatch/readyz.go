@@ -45,6 +45,14 @@ func readyzHandler(database *store.Store) http.HandlerFunc {
 	}
 }
 
+type readinessPhase uint8
+
+const (
+	readinessWaitingForPrerequisites readinessPhase = iota
+	readinessWaitingForRegistration
+	readinessWaitingForFinalRead
+)
+
 // readinessGate serves probes before the database and the application are open. Only its poller
 // can switch to the full handler, so it cannot read any prerequisite after the first ready answer.
 type readinessGate struct {
@@ -54,8 +62,7 @@ type readinessGate struct {
 	mu            sync.Mutex
 	report        readiness.Report
 	readFailed    bool
-	latched       bool
-	registered    bool
+	phase         readinessPhase
 	assetsMissing bool
 	assetsEpoch   uint64
 
@@ -97,21 +104,23 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var missing []string
-	if !g.latched {
-		missing = g.report.Missing
-		if g.readFailed {
-			missing = append(missing[:len(missing):len(missing)], "database")
-		}
-	} else {
-		if !g.registered || (!g.assetsMissing && !g.readFailed) {
+	switch g.phase {
+	case readinessWaitingForPrerequisites:
+		reported := g.report.Missing
+		missing = reported[:len(reported):len(reported)]
+	case readinessWaitingForRegistration:
+		missing = append(missing, "registry")
+	case readinessWaitingForFinalRead:
+		// Do not report ready until the post-registration read opens the gate.
+		if !g.assetsMissing && !g.readFailed {
 			missing = append(missing, "registry")
 		}
-		if g.assetsMissing {
-			missing = append(missing, "assets")
-		}
-		if g.registered && g.readFailed {
-			missing = append(missing, "database")
-		}
+	}
+	if g.phase != readinessWaitingForPrerequisites && g.assetsMissing {
+		missing = append(missing, "assets")
+	}
+	if g.readFailed {
+		missing = append(missing, "database")
 	}
 	g.mu.Unlock()
 	writeReadyz(w, missing)
@@ -149,7 +158,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		var available bool
 		var err error
 		var assetsEpoch uint64
-		if g.latched { // The poller is the only writer.
+		if g.phase != readinessWaitingForPrerequisites { // The poller is the only writer.
 			g.mu.Lock()
 			assetsEpoch = g.assetsEpoch
 			g.mu.Unlock()
@@ -165,14 +174,14 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		g.mu.Lock()
 		g.readFailed = err != nil
 		if err == nil {
-			if g.latched {
+			if g.phase != readinessWaitingForPrerequisites {
 				if assetsEpoch == g.assetsEpoch {
 					g.assetsMissing = !available
 				}
 			} else {
 				g.report = report
 				if report.Ready() {
-					g.latched = true
+					g.phase = readinessWaitingForRegistration
 					close(g.prerequisites)
 				}
 			}
@@ -190,7 +199,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		case <-ticker.C:
 		case handler = <-g.registeredHandler:
 			g.mu.Lock()
-			g.registered = true
+			g.phase = readinessWaitingForFinalRead
 			g.mu.Unlock()
 		}
 	}

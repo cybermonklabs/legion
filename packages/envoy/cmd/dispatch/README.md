@@ -2321,7 +2321,8 @@ The five boot repairs do not block the listener.
 With `DISPATCH_MIGRATE_STEP=on`, the process registers before starting background loops, and `decisionStep.Run` and the leased repairs wait until the serving gate opens.
 With the step off, the leased repairs start after the listener binds and the process registers.
 The first four run in order on one lease-pool connection and take separate leases: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and `rename-repositories`.
-A process retries an unfinished job after a minute (with jitter) if the pass failed or another process held its lease.
+If a pass fails or another process holds its lease, this process keeps retrying the unfinished job.
+The wait between rounds starts at one minute and doubles up to 64 minutes, with up to another tenth added as jitter each time.
 Committed changes to tokens, ask wordings, review hashes (in batches of 500) and repository renames stay written, so a surviving process starts from what remains.
 Reviews without stored version text do not keep the job running.
 If a process dies between revoking a token and clearing its row, the replacement repeats the issuer call; RFC 7009 revocation is idempotent.

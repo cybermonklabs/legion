@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// bootRepairRetry keeps takeover near a minute without repeatedly scanning legacy rows or
-// calling an unavailable sign-in issuer. Jitter keeps processes from retrying in step.
+// bootRepairRetry is the first wait between rounds of unfinished boot repairs.
 const bootRepairRetry = time.Minute
+
+// bootRepairRetryMaxMultiplier caps the base wait between one-shot repair rounds, before jitter.
+const bootRepairRetryMaxMultiplier = 64
 
 // bootRepairPassTimeout bounds each one-shot attempt so a blocked repair gives back its lease
 // and the other repairs get a turn. Committed units survive a timeout.
@@ -74,23 +76,27 @@ func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.
 			workers.Go(func() { job.run(ctx, deps) })
 		}
 	}
-	workers.Go(func() { runBootRepairs(ctx, leases, deps) })
+	workers.Go(func() {
+		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {
+			return tryBootRepair(ctx, leases, job, deps)
+		})
+	})
 }
 
 // runBootRepairs gives each unfinished one-shot an attempt in order, then retries only the
 // unfinished jobs. A skipped lease or failed pass cannot keep the other jobs from running.
-func runBootRepairs(ctx context.Context, leases duty.Leases, deps *bootRepairDeps) {
+func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bool) {
 	var finished [len(bootRepairJobs)]bool
-	for ctx.Err() == nil {
+	for multiplier := 1; ctx.Err() == nil; multiplier = min(multiplier*2, bootRepairRetryMaxMultiplier) {
 		allDone := true
 		for i, job := range bootRepairJobs[:] {
 			if job.periodic || finished[i] || ctx.Err() != nil {
 				continue
 			}
-			finished[i] = tryBootRepair(ctx, leases, job, deps)
+			finished[i] = try(job)
 			allDone = allDone && finished[i]
 		}
-		if allDone || clock.Real().Sleep(ctx, duty.Jittered(deps.retry)) != nil {
+		if allDone || clk.Sleep(ctx, duty.Jittered(time.Duration(multiplier)*retry)) != nil {
 			return
 		}
 	}

@@ -201,6 +201,25 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	})
 }
 
+func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	unlock := holdServingRegistry(t, db)
+	var blocked atomic.Bool
+	stepPostgresProxy(t, env, &blocked)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
+
+	blocked.Store(true)
+	waitReadyz(t, p, "registry", "database")
+	blocked.Store(false)
+	waitReadyz(t, p, "registry")
+	unlock()
+	waitReadyz(t, p)
+}
+
 func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
