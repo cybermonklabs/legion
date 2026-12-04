@@ -442,7 +442,7 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 		return 0, false, errUnclassifiedRepair
 	}
 	if window.shadow != nil && window.provisional(cursor, repair.seq) {
-		return repair.seq, window.shadow.measure(room, repair, window.repairs, nil), nil
+		return repair.seq, window.shadow.measure(room, repair, window.repairs), nil
 	}
 	return repair.seq, repair.contentChanged, nil
 }

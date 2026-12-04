@@ -1033,14 +1033,19 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.logAgentEdit(write)
 	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
 	defer s.closeShadow(write)
+	// Registered after closeShadow, so it runs before it: every class of the shadow's window
+	// the flushes have not measured is measured here, once the drain of the write's last
+	// update has closed that window, and the write's prefix goes with the last of them
+	// (measureWindow).
+	defer s.measureWindow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
 	}
-	// Committed, the write has no more use for its fork, so the fork goes before the publish. The
+	// Committed, the write has no more use for its rendering, so it goes before the publish. The
 	// publish loads no room: where no room holds the document, it schedules the settlement of the
-	// write's updates and returns (coldFork). The room's shadow keeps the fork (newShadow) and
-	// applies the room's later commits to it as it measures them, so from the commit on the fork is
-	// the shadow's and describes no state of the write's.
+	// write's updates and returns (coldFork). The room's shadow keeps the write's prefix
+	// (newShadow) and rebuilds the state the write was made on from it as it measures the room's
+	// later commits, so from the commit on that prefix is the shadow's.
 	write.releaseFork()
 	if !s.roomHeld(write.artifactID) {
 		if len(write.updates) > 0 {

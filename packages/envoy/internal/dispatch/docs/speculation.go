@@ -240,11 +240,16 @@ func (c *liveWriteCounts) countStoredStatePath(held *liveWriteRegistration) {
 // fork answers). touched is the top-level block ids the operation changed, inserted or deleted,
 // and children whether it changed the fragment's own children.
 //
-// It runs for an operation on the stored state alone: one on the room's own document ran on the
-// state every commit left.
+// It runs for a later operation on the stored state alone: one on the room's own document ran
+// on the state every commit left, and a write that has recorded no update of its own is running
+// its first, on the read point itself, which is the fork the base copied there and which the
+// base releases for no commit since (forkLive reads it afresh while the transaction has
+// appended nothing, and only rebuildFork releases a write). The condition is the write's
+// recorded updates, not how many operations it has opened, as the base's is: an operation that
+// changed nothing records none, and the base reads the room again for the one after it.
 func (s *Service) refuseStoredStateConflict(write *liveWrite, touched map[string]struct{}, children bool) error {
 	held := write.registration
-	if write.storedState == nil || held == nil {
+	if write.storedState == nil || held == nil || len(write.updates) == 0 {
 		return nil
 	}
 	for id := range touched {

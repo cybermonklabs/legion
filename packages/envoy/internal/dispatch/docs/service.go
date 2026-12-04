@@ -431,10 +431,12 @@ type Service struct {
 	// holder takes - the window the commit's cursors must already stand at the head for
 	// (Ledger.takeRoomCursors).
 	afterLiveCommit func(room string)
-	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
-	// is to store under the state's lock and released that lock, and before it measures them on
-	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
-	// and release the shadow in that window.
+	// beforeFlushMeasure runs once a measure of a room's shadow window has copied that window
+	// and the classes it is to measure under the state's lock and released that lock, and
+	// before it measures them on the shadow: a flush's, before it stores them
+	// (Service.flushThrough, storedClasses), and the publish's of whatever is left of the
+	// window (measureWindow). Nil outside tests; tests use it to drop and release the shadow in
+	// that window.
 	beforeFlushMeasure func(room string)
 	// afterBackfillRead runs after the block-id backfill has read a document that needs stamping
 	// and before it stamps it. Nil outside tests; tests use it to edit the room in that window.
@@ -603,6 +605,10 @@ type Service struct {
 	// since their read point: the stored-state paths they took and the releases they met
 	// (liveWriteCounts).
 	liveWrites liveWriteCounts
+	// shadowMeasures counts the window classes the shadows' measures stored as their rooms'
+	// observers recorded them, by the cause each measure took that path for
+	// (shadowMeasureCounts, ShadowMeasureCausesForTest).
+	shadowMeasures shadowMeasureCounts
 	// instances lists, for each resident room document, what that instance records about the
 	// durable history behind it (*roomInstance): the updates whose writes can have recorded a
 	// pending author, and the durable version the instance stands at, keyed by a weak pointer to
