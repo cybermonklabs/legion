@@ -8,10 +8,10 @@
 // .github/scripts/postgres-service-settings.sh and every Postgres service's command: line with
 // it. packages/daemon/docker/legion-testpg starts a pod's test server at that size, as a literal
 // that testlimits_test.go holds to ServerConnections. And every start of a Dispatch process in
-// cmd/dispatch's tests takes one of MaxProcessesAtOnce slots first and is checked against the
-// server it meets (cmd/dispatch/process_slots_test.go and connection_ceiling_test.go), so a server
-// sized below the suite fails there by name rather than as a 53300 refusal inside a room, a lease
-// or a socket.
+// cmd/dispatch's tests takes one of at most MaxProcessesAtOnce slots first and is checked against
+// the server it meets (cmd/dispatch/process_slots_test.go and connection_ceiling_test.go), so a
+// server sized below the suite fails there by name rather than as a 53300 refusal inside a room,
+// a lease or a socket.
 package testlimits
 
 import "github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,9 +19,12 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: one `go test` binary is what one lane's
 // server serves, and parallel root tests in it share that server. A process counts from its start
-// until it exits, which is what it holds connections for. Every start takes one of this many slots
-// first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
-// more at once is refused by name.
+// until it exits, which is what it holds connections for. Every start takes one of at most this
+// many slots first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that
+// asks for more at once is refused by name. It is also what cmd/dispatch's binary asks of the
+// server's test connection budget beside its tests (storetest.RunProcesses), one budget slot a
+// process (testdb.SlotConnections); where the binary takes fewer slots than it asks, it runs fewer
+// processes at once, and no fewer than FewestProcesses.
 //
 // Eight, so that cmd/dispatch's parallel tests do not queue for a slot. At 4, its tests waited
 // 201 s and 216 s for slots in two runs, all starts summed, and a test whose own work was 0.3 s
@@ -33,11 +36,30 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
 //
-// The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
-// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
-// basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs.
+// The most one test of cmd/dispatch holds at once, in each build: 3 with multiprocess
+// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables and
+// TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart, each reserve(t, 3)) and with twobuild
+// (TestTwoBuildsKeepThePriorityMembersEqualToTheWalk, a serial test that runs three processes at
+// once); 2 in the plain build and with basebuild, memory and e2e. A test that comes to need more
+// than MaxProcessesAtOnce is refused by name, and MaxProcessesAtOnce is raised to what it runs.
+// FewestProcesses is the largest of these peaks plus the slots of the tests that pause at
+// t.Parallel holding processes.
 const MaxProcessesAtOnce = 8
+
+// FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
+// any of its builds, can run: the floor below which the binary's take of the test connection
+// budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest). It
+// counts the slots the tests paused at t.Parallel hold together plus the most any other test holds
+// at once, because a test that runs while the paused tests still hold theirs gets only the rest
+// (slotPool.take, takeFree). The paused tests hold one:
+// TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce keeps its successor running
+// across the pause (dispatchSlots.parallelHoldingItsProcesses), so the claim lapse and sweep
+// interval it waits out pass while the serial tests run. Any other test holds three at most (the
+// three that hold three are named in MaxProcessesAtOnce's comment), so the floor is 1 + 3. A
+// reservation the lowered pool cannot give is refused by name (processSlots.reserve): naming this
+// constant where the reservation beside the paused slots fits in MaxProcessesAtOnce, and naming
+// MaxProcessesAtOnce where it does not.
+const FewestProcesses = 4
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
@@ -46,10 +68,13 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
 // copy of itself that a test starts included, holds one connection for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
-// that no guard refused first needs more.
+// templateConn). Nothing counts these against ServerConnections at run time; the test connection
+// budget (testdb.TakeSlots) counts them only as each binary's one harness slot. A lane whose
+// Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is what a test server must allow beyond its superuser reserve
-// (superuser_reserved_connections).
+// (superuser_reserved_connections): the largest binary's need, cmd/dispatch's MaxProcessesAtOnce
+// processes at production's pool sizes and the headroom. testdb.TakeSlots holds the budget that
+// every Dispatch test binary on a machine shares.
 const ServerConnections = RequiredConnections + SuiteHeadroom

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,9 +12,12 @@ import (
 
 // dispatchSlots are the slots of the lane's Postgres that this test binary's Dispatch processes
 // hold, one each from its start until it exits: at most testlimits.MaxProcessesAtOnce, the most
-// every lane's server is sized to serve at once. startDispatchProcessWith and the memory harness
-// take a process's slot with take; reserve and parallelHoldingItsProcesses are the two other ways
-// a test holds slots.
+// every lane's server is sized to serve at once, and fewer where the binary's take of the test
+// connection budget took fewer slots than it asked (storetest.RunProcesses, which TestMain runs),
+// but never fewer than testlimits.FewestProcesses, the fewest at which every test can run. TestMain
+// makes the pool at that size before m.Run, so no test reads it before then.
+// startDispatchProcessWith and the memory harness take a process's slot with take; reserve and
+// parallelHoldingItsProcesses are the two other ways a test holds slots.
 //
 // No test waits for a slot while it holds one, and that is what ends every wait. A test counts the
 // slots of the tests above it as its own (processSlots):
@@ -33,7 +37,7 @@ import (
 // So each wait is for slots that a running test gives back without waiting for any, and the oldest
 // waiter gets its slots as soon as enough are back: the queue drains whatever the number of tests
 // and whatever -parallel is.
-var dispatchSlots = newProcessSlots(testlimits.MaxProcessesAtOnce)
+var dispatchSlots *processSlots
 
 // processSlots is a slotPool and the slots each test holds of it, by test name. A test counts the
 // slots of the tests above it as its own: a subtest that waited for a slot while its parent's
@@ -136,8 +140,9 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	}
 	if !s.pool.takeFree(1) {
 		return fmt.Errorf("it starts its process number %d at once, and no process slot is free: tests paused at "+
-			"t.Parallel hold %d of the %d (testlimits.MaxProcessesAtOnce), and they come back only after the "+
-			"serial tests", running+1, s.pool.pausedNow(), s.pool.size)
+			"t.Parallel hold %d of the %d this binary may run at once (testlimits.MaxProcessesAtOnce, or fewer, "+
+			"no fewer than testlimits.FewestProcesses, where its take of the test connection budget lowered it), "+
+			"and they come back only after the serial tests", running+1, s.pool.pausedNow(), s.pool.size)
 	}
 	return nil
 }
@@ -166,10 +171,6 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
-	if n > s.pool.size {
-		t.Fatalf("%s runs %d Dispatch processes at once, and testlimits.MaxProcessesAtOnce is %d. Every CI "+
-			"lane's Postgres is sized from that constant: raise it, so the lanes grow with it", name, n, s.pool.size)
-	}
 	s.mu.Lock()
 	line := s.lineOf(name)
 	holding := 0
@@ -182,7 +183,19 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"first Dispatch start", name, holding)
 	}
 	if err := s.pool.take(n); err != nil {
-		t.Fatalf("%s cannot reserve %d process slots: %v", name, n, err)
+		var refused takeRefusal
+		if errors.As(err, &refused) && n+refused.paused > testlimits.MaxProcessesAtOnce {
+			t.Fatalf("%s cannot reserve %d process slots: %v. These %d beside the %d that paused tests hold are "+
+				"more than testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
+				"constant: raise it, so the lanes grow with it", name, n, err, n, refused.paused,
+				testlimits.MaxProcessesAtOnce)
+		}
+		// These n beside the paused slots are more than the pool (take) and no more than
+		// MaxProcessesAtOnce, so the pool is below that constant: the take of the budget lowered it.
+		t.Fatalf("%s cannot reserve %d process slots: %v. This binary's take of the test connection budget "+
+			"lowered testlimits.MaxProcessesAtOnce's %d to %d, no fewer than testlimits.FewestProcesses: "+
+			"FewestProcesses must cover the slots of the tests that pause at t.Parallel holding processes "+
+			"plus these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
 	own := line[0]
 	s.mu.Lock()
@@ -269,13 +282,12 @@ type slotTaker struct {
 }
 
 // take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the slots no paused test holds.
+// at once why it cannot: n is more than the slots no paused test holds (takeRefusal).
 func (p *slotPool) take(n int) error {
 	p.mu.Lock()
 	if n > p.size-p.paused {
 		defer p.mu.Unlock()
-		return fmt.Errorf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
-			"the serial tests have run, so it could wait on a test that waits on it", n, p.size, p.paused)
+		return takeRefusal{n: n, size: p.size, paused: p.paused}
 	}
 	if len(p.queue) == 0 && p.free >= n {
 		p.free -= n
@@ -287,6 +299,25 @@ func (p *slotPool) take(n int) error {
 	p.mu.Unlock()
 	<-taker.ready
 	return nil
+}
+
+// takeRefusal is take's answer to a take of n slots that the pool cannot give without waiting on a
+// slot no take gives back in time: more than the pool's size, or more than the slots no paused test
+// holds.
+type takeRefusal struct{ n, size, paused int }
+
+func (r takeRefusal) Error() string {
+	if r.paused == 0 {
+		return fmt.Sprintf("it needs %d process slots at once, more than the %d this binary may "+
+			"run at once", r.n, r.size)
+	}
+	if r.n > r.size {
+		return fmt.Sprintf("it needs %d process slots at once, more than the %d this binary may "+
+			"run at once, and tests paused at t.Parallel hold %d of those until the serial "+
+			"tests have run", r.n, r.size, r.paused)
+	}
+	return fmt.Sprintf("it needs %d of the %d process slots while tests paused at t.Parallel hold %d until "+
+		"the serial tests have run, so it could wait on a test that waits on it", r.n, r.size, r.paused)
 }
 
 // takeFree takes n slots now if n are free, and answers whether it did. It neither queues nor waits
