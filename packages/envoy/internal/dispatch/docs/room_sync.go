@@ -339,7 +339,10 @@ const (
 	roomSyncPayloadLimit = 7_900
 	// roomSyncSendTimeout bounds one batch's or one answer's sends, so a sender that cannot reach
 	// Postgres holds neither the goroutine sending them, nor the lane answering, nor Shutdown for
-	// longer.
+	// longer. An answer to a room query is bounded by the room queries' wait instead where that
+	// wait is longer (roomQueries.send), so its send is not cut before a query stops waiting for
+	// it: production's wait is 500 ms, which leaves this bound, and only a test sets a longer one
+	// (Deps.RoomQueryWait).
 	roomSyncSendTimeout = 2 * time.Second
 )
 

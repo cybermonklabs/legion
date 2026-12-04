@@ -126,11 +126,11 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 // A share is answered at once, appending nothing, with the updates the other process's room holds
 // and the store does not - here bob's paragraph, whose append is under way and held at the gate -
 // and an answer that large crosses in several notifications and is put back together whole. Both
-// processes run on a fake clock nothing moves, so neither task B's 2 s bound on its answer's sends
-// (roomSyncSendTimeout) nor task A's wait for the answer can run out on a loaded machine: the
-// answer the share returns came whole. The share is asked on the shared wait's context
-// (testwait.Context), so an answer that never comes whole fails the test by name at the shared
-// wait's give-up.
+// processes run on a fake clock nothing moves, so neither task B's bound on its answer's sends,
+// the larger of roomSyncSendTimeout and the room queries' wait (roomQueries.send), here
+// roomWait(t), nor task A's wait for the answer can run out on a loaded machine: the answer the
+// share returns came whole. The share is asked on the shared wait's context (testwait.Context),
+// so an answer that never comes whole fails the test by name at the shared wait's give-up.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcessesOnClock(t, nil, clocktest.New(time.Now()))

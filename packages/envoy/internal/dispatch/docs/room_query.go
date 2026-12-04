@@ -109,11 +109,15 @@ type roomQueries struct {
 	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production; New
 	// copies Deps.RoomQueryWait into it. A test of what an answer holds sets a bound of its own:
 	// roomQueryWait is a latency budget, and on a loaded machine an answer can take longer than
-	// that to cross Postgres twice.
+	// that to cross Postgres twice. The two bounds of the exchange that run longer than the wait
+	// in production, each answer's send (roomSyncSendTimeout, send) and a published write's loss
+	// check around its flush (publishedLossTimeout, recordPublishedLoss), take answerWait in
+	// their place where it is longer, so a test's bound is the whole exchange's.
 	wait time.Duration
 	// waitEach, where a test sets it, answers answerWait's bound in place of wait each time it is
-	// read - at each ask, and at each flush this process answers: a bound read then, such as what
-	// is left of the test's own deadline. Nil, as in production, leaves the bound to wait.
+	// read - at each ask, at each flush this process answers and each answer's send, and at each
+	// published write's loss check: a bound read then, such as what is left of the test's own
+	// deadline. Nil, as in production, leaves the bound to wait.
 	waitEach func() time.Duration
 	mu       sync.Mutex
 	pending  map[string]*pendingRoomQuery
@@ -381,8 +385,11 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 }
 
 // send sends answer, to query, with actors and updates, in as many parts as their size takes
-// (roomAnswerPayloads), within roomSyncSendTimeout on the service's clock: the real clock in
-// production, and in a test a fake the test moves, so a send it holds ends only where it moves it.
+// (roomAnswerPayloads), within roomSyncSendTimeout or, where it is longer, answerWait: a query
+// waits answerWait for its answers, so the send of one is not cut before that wait ends.
+// Production's wait is 500 ms, which leaves the bound at 2 s; only a test sets a longer one
+// (Deps.RoomQueryWait). The bound runs on the service's clock: the real clock in production, and
+// in a test a fake the test moves, so a send it holds ends only where it moves it.
 func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnswerPart, actors []model.Actor, updates []byte) {
 	answer.ID, answer.Process = query.ID, r.service.processID
 	payloads, err := roomAnswerPayloads(r.service.logger, answer, actors, base64.StdEncoding.EncodeToString(updates))
@@ -390,7 +397,7 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 		r.service.log().Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
 		return
 	}
-	sending, cancel := r.service.clock.WithTimeout(ctx, roomSyncSendTimeout)
+	sending, cancel := r.service.clock.WithTimeout(ctx, max(roomSyncSendTimeout, r.answerWait()))
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.service.roomSyncSender.Notify(sending, documentAnswerChannel, payload); err != nil {

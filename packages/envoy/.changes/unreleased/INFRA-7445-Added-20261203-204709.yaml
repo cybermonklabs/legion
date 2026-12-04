@@ -3,8 +3,11 @@ body: |-
   A setting a test process can set under `DISPATCH_TEST_HOOKS=1`:
   `DISPATCH_TEST_ROOM_QUERY_WAIT` (how long a document room query waits for the other processes'
   answers, and how long a flush the process answers for another process waits for its own room's
-  updates to be stored, default 500ms). A test whose verdict reads what another process stored
-  sets it past any run, so it waits for that process's answer and not for the latency budget.
+  updates to be stored, default 500ms). Set past 2s, it also lifts the 2s bound on the send of each
+  answer the process gives to the wait, and set past 10s, the 10s bound on a published write's
+  lost-edit check, the flush it asks included, so neither ends the exchange before the wait does.
+  A test whose verdict reads what another process stored sets it past any run, so it waits for
+  that process's answer and not for the latency budget.
 time: 2026-12-03T20:47:09Z
 custom:
     Issue: INFRA-7445

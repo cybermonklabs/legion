@@ -6700,10 +6700,13 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	// Each process's room queries wait for the other's answers, and each flush it answers waits
 	// for its room's appends, for what the test has left before its own waits give up (giveUpIn),
-	// not production's 500 ms latency budget (roomQueryWait). The first and the last
-	// case judge A's write on what B stored by the time it answered A's flush, and B stores bob's
-	// delete only once its held append is let go: on a loaded machine that append and B's answer
-	// can take longer than 500 ms to cross Postgres, and A would then judge without the delete.
+	// not production's 500 ms latency budget (roomQueryWait). The same span bounds the rest of
+	// that exchange, where it is longer than their own 2 s and 10 s: the send of each answer
+	// (roomSyncSendTimeout) and A's whole check of its published write, the flush it asks
+	// included (publishedLossTimeout). The first and the last case judge A's write on what B
+	// stored by the time it answered A's flush, and B stores bob's delete only once its held
+	// append is let go: on a loaded machine that append and B's answer can take longer than
+	// 500 ms to cross Postgres, and A would then judge without the delete.
 	pair := startPair(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_WAIT": giveUpIn(t).String()})
 	project := uniqueProjectKey(t, "AGNT")
 	pair.b.createProject(t, project, "Agent writes across processes")

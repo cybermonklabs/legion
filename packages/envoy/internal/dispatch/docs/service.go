@@ -108,10 +108,14 @@ type Deps struct {
 	MaxDocConnections int
 	// RoomQueryWait is how long a room query waits for the other processes' answers, and how long
 	// a flush this process answers waits for its room's updates to be stored (roomQueries.wait,
-	// answerWait); zero means roomQueryWait, 500 ms, and a deployment leaves it zero. Only a test
-	// sets another (cmd/dispatch's DISPATCH_TEST_ROOM_QUERY_WAIT): one whose verdict reads what
-	// another process stored hands what is left of its own deadline, since roomQueryWait is a
-	// latency budget a loaded machine overruns.
+	// answerWait); zero means roomQueryWait, 500 ms, and a deployment leaves it zero. Where it is
+	// longer than the exchange's other bounds, it takes their place too: the send of each answer
+	// this process gives (roomQueries.send, roomSyncSendTimeout's 2 s) and a published write's
+	// whole loss check, the flush it asks included (recordPublishedLoss, publishedLossTimeout's
+	// 10 s), so neither ends the exchange before the query's own wait does. Only a test sets
+	// another (cmd/dispatch's DISPATCH_TEST_ROOM_QUERY_WAIT): one whose verdict reads what another
+	// process stored hands what is left of its own deadline, since roomQueryWait is a latency
+	// budget a loaded machine overruns.
 	RoomQueryWait time.Duration
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
