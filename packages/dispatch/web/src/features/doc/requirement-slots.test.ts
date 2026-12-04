@@ -128,7 +128,7 @@ function nextTurn(): Promise<void> {
   return promise;
 }
 
-// S1: the inventory of the node views a document's blocks take. Only a requirement takes the
+// The inventory of the node views a document's blocks take. Only a requirement takes the
 // slots, and only where its editor asks for them; every other editor draws a requirement as it
 // draws it today.
 test("only a requirement draws slots, and only with the slots asked for; without them it draws as the typed block's own view does", () => {
@@ -158,7 +158,6 @@ test("only a requirement draws slots, and only with the slots asked for; without
   );
 });
 
-// S2
 test("a requirement draws its words in the content hole, its marks slot last in its header and its references slot after the hole, and publishes one host", async () => {
   const { construct, published } = install(true);
   const node = block("requirement", "r1", "Every requirement is drawn once.");
@@ -194,7 +193,6 @@ test("a requirement draws its words in the content hole, its marks slot last in 
   expect(published).toEqual([[{ blockId: "r1", key: expect.any(Number), marks, references }]]);
 });
 
-// S3
 test("a mutation inside either slot is ignored, and one inside the content hole is not", () => {
   const view = install(true).construct(block("requirement", "r1", "Words."));
   const dom = view.dom as HTMLElement;
@@ -215,7 +213,6 @@ test("a mutation inside either slot is ignored, and one inside the content hole 
   ).toBe(false);
 });
 
-// S4
 test("an event whose target is inside a slot is stopped, and one inside the content hole is not", () => {
   const view = install(true).construct(block("requirement", "r1", "Words."));
   const dom = view.dom as HTMLElement;
@@ -230,7 +227,6 @@ test("an event whose target is inside a slot is stopped, and one inside the cont
   expect(view.stopEvent?.({ target: view.contentDOM } as never)).toBe(false);
 });
 
-// S5
 test("an update with the same markup keeps the view and publishes nothing, and another block id is refused", async () => {
   const { construct, published } = install(true);
   const view = construct(block("requirement", "r1", "Words."));
@@ -247,7 +243,6 @@ test("an update with the same markup keeps the view and publishes nothing, and a
   expect(published).toHaveLength(1);
 });
 
-// S6
 test("two requirements publish their hosts in document order, and the destroy of one withdraws its host and keeps the other", async () => {
   const { construct, published } = install(true);
   // A live edit can put a requirement before one already drawn: the view of `r2` mounts first,

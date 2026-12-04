@@ -973,9 +973,8 @@ test("the opened component's details being brought into view is the page's own m
 // The pane's address, `?component=` and `?view=`, and what it leaves in the history. A move to
 // another component is navigation and pushes one entry, so Back goes up to the level the reader
 // came from; a change of the view alone is a filter and replaces the page's own entry, so Back
-// leaves the page (spec decision 3, and the rule at the head of `lib/page-address.ts`). Each row
-// starts on the page over the `SENTINEL` entry; a row's id is its line in the plan's table
-// "Architecture address".
+// leaves the page (the rule at the head of `lib/page-address.ts`). Each row starts on the page
+// over the `SENTINEL` entry.
 
 /** Where the probe says the page stands. */
 function standing(): { navigation: string | null; pathname: string | null; search: string | null } {
@@ -1063,7 +1062,7 @@ async function controlClickFollows(user: UserEvent, link: HTMLElement): Promise<
   return followed.length === 1 && followed[0] === true;
 }
 
-test("A1: ?component=legion&view=retired opens on the level of legion with the retired list", async () => {
+test("?component=legion&view=retired opens on the level of legion with the retired list", async () => {
   const pane = renderPane(fixture(), "?component=legion&view=retired");
   try {
     await screen.findByTestId("retired-list");
@@ -1083,7 +1082,7 @@ test.each([
   ["retired", "retired-list", "Pointing at retired components"],
   ["unassigned", "unassigned-list", "Unassigned"],
 ])(
-  "A2: ?view=%s opens on that list and leaves the address as it came",
+  "?view=%s opens on that side list and leaves the address as it came",
   async (view, list, words) => {
     const pane = renderPane(fixture(), `?view=${view}`);
     try {
@@ -1099,7 +1098,7 @@ test.each([
   }
 );
 
-test("A2: ?view=no-work opens on the no-tracked-work filter and leaves the address as it came", async () => {
+test("?view=no-work opens on the no-tracked-work filter and leaves the address as it came", async () => {
   const pane = renderPane(fixture(), "?view=no-work");
   try {
     await screen.findByRole("list", { name: "Components" });
@@ -1113,7 +1112,7 @@ test("A2: ?view=no-work opens on the no-tracked-work filter and leaves the addre
   }
 });
 
-test("A3: ?view=bogus opens on the default view and leaves the address as it came", async () => {
+test("?view=bogus opens on the default view and leaves the address as it came", async () => {
   const pane = renderPane(fixture(), "?view=bogus");
   try {
     await screen.findByRole("list", { name: "Components" });
@@ -1130,7 +1129,7 @@ test("A3: ?view=bogus opens on the default view and leaves the address as it cam
   }
 });
 
-test("A4: a click on the chevron of legion pushes one entry naming the component alone, and Back returns to the address before", async () => {
+test("a click on the chevron of legion pushes one entry naming the component alone, and Back returns to the address before", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?x=1&x=2");
   try {
@@ -1144,7 +1143,7 @@ test("A4: a click on the chevron of legion pushes one entry naming the component
   }
 });
 
-test("A5: l on the row of legion pushes one entry that keeps the other parameters, and Back returns to the address before", async () => {
+test("l on the row of legion pushes one entry that keeps the other parameters, and Back returns to the address before", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?x=1&x=2");
   try {
@@ -1160,7 +1159,7 @@ test("A5: l on the row of legion pushes one entry that keeps the other parameter
   }
 });
 
-test("A6: h pushes one entry up a level that keeps the other parameters and drops the view, and Back returns to the address before", async () => {
+test("h pushes one entry up a level that keeps the other parameters and drops the view, and Back returns to the address before", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?x=1&x=2&component=legion&view=unassigned");
   try {
@@ -1175,7 +1174,7 @@ test("A6: h pushes one entry up a level that keeps the other parameters and drop
   }
 });
 
-test("A7: a click on the crumb All components pushes one entry with no query, and Back returns to the component", async () => {
+test("a click on the crumb All components pushes one entry with no query, and Back returns to the component", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=legion");
   try {
@@ -1193,7 +1192,7 @@ test("A7: a click on the crumb All components pushes one entry with no query, an
   }
 });
 
-test("A8: turning Unassigned on replaces the entry, so Back leaves the page", async () => {
+test("turning Unassigned on replaces the entry, so Back leaves the page", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=legion");
   try {
@@ -1207,7 +1206,7 @@ test("A8: turning Unassigned on replaces the entry, so Back leaves the page", as
   }
 });
 
-test("A9: turning Unassigned off replaces the entry, so Back leaves the page", async () => {
+test("turning Unassigned off replaces the entry, so Back leaves the page", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=legion&view=unassigned");
   try {
@@ -1221,7 +1220,7 @@ test("A9: turning Unassigned off replaces the entry, so Back leaves the page", a
   }
 });
 
-test("A10: Clear filter replaces the entry, so Back leaves the page", async () => {
+test("Clear filter replaces the entry, so Back leaves the page", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?view=no-work");
   try {
@@ -1235,7 +1234,7 @@ test("A10: Clear filter replaces the entry, so Back leaves the page", async () =
   }
 });
 
-test("A11: Forward after the chevron's Back returns to the component", async () => {
+test("Forward after the chevron's Back returns to the component", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?x=1&x=2");
   try {
@@ -1250,7 +1249,7 @@ test("A11: Forward after the chevron's Back returns to the component", async () 
   }
 });
 
-test("A12a: the crumbs and a row's title link to the address of their component alone", async () => {
+test("the crumbs and a row's title link to the address of their component alone", async () => {
   const pane = renderPane(fixture(), "?component=dispatch");
   try {
     const rows = await screen.findByRole("list", { name: "Components" });
@@ -1272,7 +1271,7 @@ test("A12a: the crumbs and a row's title link to the address of their component 
   }
 });
 
-test("A12b: a chevron links to the address of its component alone", async () => {
+test("a chevron links to the address of its component alone", async () => {
   const pane = renderPane(fixture());
   try {
     await screen.findByRole("list", { name: "Components" });
@@ -1285,7 +1284,7 @@ test("A12b: a chevron links to the address of its component alone", async () => 
   }
 });
 
-test("A12c: a dependency in the details links to the address of its component alone", async () => {
+test("a dependency in the details links to the address of its component alone", async () => {
   const pane = renderPane(fixture(), "?component=web&x=1");
   try {
     const details = await screen.findByTestId("component-details");
@@ -1298,7 +1297,7 @@ test("A12c: a dependency in the details links to the address of its component al
   }
 });
 
-test("A12d: a child counted elsewhere links to the address of its component alone", async () => {
+test("a child counted elsewhere links to the address of its component alone", async () => {
   const user = userEvent.setup();
   const pane = renderServerChild("?component=web");
   try {
@@ -1345,7 +1344,7 @@ test.each<
     `${ARCHITECTURE}?component=server`,
   ],
 ])(
-  "A13: a click with Control held on %s is left to the browser, and the address stays as it was",
+  "a click with Control held on %s is left to the browser, and the address stays as it was",
   async (_kind, search, open, find, href) => {
     const user = userEvent.setup();
     const pane = open(search);
@@ -1360,7 +1359,7 @@ test.each<
   }
 );
 
-test("A14: a click on a dependency pushes one entry naming that component alone, and Back returns to the address before", async () => {
+test("a click on a dependency pushes one entry naming that component alone, and Back returns to the address before", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web&x=1");
   try {
@@ -1374,7 +1373,7 @@ test("A14: a click on a dependency pushes one entry naming that component alone,
   }
 });
 
-test("A15: a click on a child counted elsewhere pushes one entry naming that component, and Back returns to the address before", async () => {
+test("a click on a child counted elsewhere pushes one entry naming that component, and Back returns to the address before", async () => {
   const user = userEvent.setup();
   const pane = renderServerChild("?component=web");
   try {
@@ -1389,7 +1388,7 @@ test("A15: a click on a child counted elsewhere pushes one entry naming that com
   }
 });
 
-test("A16: a click on the title of the selected leaf while a view is on changes only the view, and replaces the entry", async () => {
+test("a click on the title of the selected leaf while a view is on changes only the view, and replaces the entry", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web&view=unassigned");
   try {
@@ -1407,7 +1406,7 @@ test("A16: a click on the title of the selected leaf while a view is on changes 
   }
 });
 
-test("A17: l on the row of the component the address names changes only the view, and replaces the entry", async () => {
+test("l on the row of the component the address names changes only the view, and replaces the entry", async () => {
   const user = userEvent.setup();
   const base = fixture();
   const pane = renderPane(

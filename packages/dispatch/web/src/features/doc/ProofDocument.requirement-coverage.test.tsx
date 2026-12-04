@@ -35,7 +35,7 @@ import { DocumentRuntime } from "./runtime";
 // `references`. The page's own `ProofDocument` stands here with a fake room
 // (`fakeDocumentRuntime`), whose editor draws a block where a row asks it to, as ProseMirror
 // draws one: the block's node view, its words in the view's content hole, and the block in the
-// editor's root. The rows are the table "Spec tab coverage" of INFRA-7676's plan, C1 to C11.
+// editor's root.
 
 // The Referenced by panel draws through the shared renderer, whose Markdown engine loads lazily,
 // and the rows run in random order, so the file loads the engine before its first row.
@@ -166,7 +166,7 @@ function chrome(container: HTMLElement) {
   };
 }
 
-test("C1: while the coverage read is out, each requirement draws its words, and no mark and no toggle", async () => {
+test("while the coverage read is out, each requirement draws its words, and no mark and no toggle", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { requirements: undefined });
   try {
@@ -188,7 +188,7 @@ test("C1: while the coverage read is out, each requirement draws its words, and 
   }
 });
 
-test("C2: a read that answers marks each block with its own gaps, in the read's order, and a closed toggle, and reads no references", async () => {
+test("a read that answers marks each block with its own gaps, in the read's order, and a closed toggle, and reads no references", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { redraw, view } = renderSpec(fake, { requirements: undefined });
   try {
@@ -233,7 +233,7 @@ test("C2: a read that answers marks each block with its own gaps, in the read's 
   }
 });
 
-test("C3: a read answered before the editor draws marks each block as it mounts", async () => {
+test("a read answered before the editor draws marks each block as it mounts", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { requirements: ANSWERED });
   try {
@@ -253,7 +253,7 @@ test("C3: a read answered before the editor draws marks each block as it mounts"
   }
 });
 
-test("C4: a new read redraws the marks it changes, leaves the others, and builds no new editor", async () => {
+test("a new read redraws the marks it changes, leaves the others, and builds no new editor", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { redraw, view } = renderSpec(fake, { requirements: ANSWERED });
   try {
@@ -274,7 +274,7 @@ test("C4: a new read redraws the marks it changes, leaves the others, and builds
   }
 });
 
-test("C5: a requirement a live edit adds is marked once it mounts", async () => {
+test("a requirement a live edit adds is marked once it mounts", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, {
     requirements: [...ANSWERED, row("r3", ["has no check"])],
@@ -298,7 +298,7 @@ test("C5: a requirement a live edit adds is marked once it mounts", async () => 
   }
 });
 
-test("C6: a requirement a live edit removes leaves no mark of its own, and the others stand", async () => {
+test("a requirement a live edit removes leaves no mark of its own, and the others stand", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { requirements: ANSWERED });
   try {
@@ -322,7 +322,7 @@ test("C6: a requirement a live edit removes leaves no mark of its own, and the o
   }
 });
 
-test("C7: a block drawn again under another id carries the marks of that id", async () => {
+test("a block drawn again under another id carries the marks of that id", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, {
     requirements: [row("r2", ["has no check", "has no plan task"]), row("r3", ["has no check"])],
@@ -358,7 +358,7 @@ test("C7: a block drawn again under another id carries the marks of that id", as
   }
 });
 
-test("C8: a row of the read for a block the document does not hold draws nothing", async () => {
+test("a row of the read for a block the document does not hold draws nothing", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, {
     requirements: [row("r1", ["has no check"]), row("r9", ["has no plan task"])],
@@ -374,7 +374,7 @@ test("C8: a row of the read for a block the document does not hold draws nothing
   }
 });
 
-test("C9: a second editor of the same mount draws each mark once", async () => {
+test("a second editor of the same mount draws each mark once", async () => {
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { requirements: ANSWERED });
   try {
@@ -406,7 +406,7 @@ test("C9: a second editor of the same mount draws each mark once", async () => {
   }
 });
 
-test("C10: on a closed issue the marks are drawn, and the toggle opens its list", async () => {
+test("on a closed issue the marks are drawn, and the toggle opens its list", async () => {
   const user = userEvent.setup();
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { isClosed: true, requirements: ANSWERED });
@@ -429,7 +429,7 @@ test("C10: on a closed issue the marks are drawn, and the toggle opens its list"
   }
 });
 
-test("C11: opening a block's toggle reads what references that block alone, and lists it in the block", async () => {
+test("opening a block's toggle reads what references that block alone, and lists it in the block", async () => {
   const user = userEvent.setup();
   const fake = fakeDocumentRuntime({ text: "The live spec" });
   const { view } = renderSpec(fake, { requirements: ANSWERED });

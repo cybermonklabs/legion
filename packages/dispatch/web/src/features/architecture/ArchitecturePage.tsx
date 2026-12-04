@@ -104,7 +104,7 @@ interface PaneState {
 /**
  * The pane's address (`PANE_ADDRESS`), read and moved through `lib/page-address.ts`. A change of
  * the view alone is a filter, so `setView` replaces the history entry, as every write of that
- * module does. A move to another component is navigation (spec decision 3): it pushes one entry
+ * module does. A move to another component is navigation: it pushes one entry
  * through `useAddressNavigate`, so Back goes up to the level the reader came from, as the
  * breadcrumb does. `go` decides it once for a key's move and a link's click alike: a move to the
  * component the address names already changes only the view, and replaces the entry.

@@ -1,9 +1,8 @@
 // The Spec tab draws each requirement of the spec once, in the document, and the coverage read
 // (`GET /api/v1/issues/{key}/coverage`) marks each requirement on its own block: what it lacks,
 // last in the block's header, and its Referenced by toggle, after its words
-// (web/src/features/doc/requirement-marks.tsx). These are the rows E1-E5 of the table "Browser
-// rows" of INFRA-7676's plan. Each row opens the issue's own address in a new context of alice,
-// so no page choice is stored and the page is the one a reader lands on.
+// (web/src/features/doc/requirement-marks.tsx). Each row opens the issue's own address in a new
+// context of alice, so no page choice is stored and the page is the one a reader lands on.
 import type { Locator, Page } from "@playwright/test";
 
 import {

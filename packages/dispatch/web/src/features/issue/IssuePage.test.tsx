@@ -1810,10 +1810,9 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
 });
 
 // The Spec panel's coverage read (`GET /api/v1/issues/{key}/coverage`): each requirement block of
-// the live spec carries its marks in the slots of its own node view, and the panel draws one line
-// under the document when the read failed or found no requirement. These are the rows C1p and C12
-// to C14c of the table "Spec tab coverage" in INFRA-7676's plan, and the one read that a mount of
-// the panel makes. The page's room is the fake one (`fakeDocumentRuntime`), whose editor draws a
+// the live spec carries its marks in the slots of its own node view, the panel draws one line
+// under the document when the read failed or found no requirement, and a mount of the panel makes
+// one read. The page's room is the fake one (`fakeDocumentRuntime`), whose editor draws a
 // requirement where a row asks it to, as ProseMirror draws one (`drawRequirements`). The marks'
 // own rows are in `features/doc/ProofDocument.requirement-coverage.test.tsx`.
 
@@ -1967,7 +1966,7 @@ test("one mount of the Spec panel reads the issue's coverage once", async () => 
   }
 });
 
-test("C1p: while the coverage read is out, the Spec panel draws the spec and no line under it", async () => {
+test("while the coverage read is out, the Spec panel draws the spec and no line under it", async () => {
   const restore = stubIssuePage(issue);
   const held = Promise.withResolvers<IssueCoverage | 500>();
   const reads = answerCoverageReads(held.promise);
@@ -1988,7 +1987,7 @@ test("C1p: while the coverage read is out, the Spec panel draws the spec and no 
   }
 });
 
-test("C12: a coverage read that fails leaves the spec drawn, says so once under it, and marks nothing", async () => {
+test("a coverage read that fails leaves the spec drawn, says so once under it, and marks nothing", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(500);
   const view = renderIssuePage("/issues/CORE-1");
@@ -2009,7 +2008,7 @@ test("C12: a coverage read that fails leaves the spec drawn, says so once under 
 
 // `?v=1` on the issue's own address names no version: `parseIssuePath` reads it as the issue's
 // route, and the panel draws the live spec there.
-test("C12d: at the issue's own address with a `?v=1`, a coverage read that fails is said once under the live spec", async () => {
+test("at the issue's own address with a `?v=1`, a coverage read that fails is said once under the live spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(500);
   const view = renderIssuePage("/issues/CORE-1?v=1");
@@ -2028,7 +2027,7 @@ test("C12d: at the issue's own address with a `?v=1`, a coverage read that fails
   }
 });
 
-test("C12b: a coverage read that answers after one that failed takes the failure line away and marks the blocks", async () => {
+test("a coverage read that answers after one that failed takes the failure line away and marks the blocks", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(500, ANSWERED);
   const queryClient = createQueryClient();
@@ -2053,7 +2052,7 @@ test("C12b: a coverage read that answers after one that failed takes the failure
 
 // TanStack Query keeps the data of the last answer when a refetch fails, so the marks follow the
 // state of the read as well as its data.
-test("C12c: a refetch keeps the marks while it is out, and once it fails every mark goes and the failure is said once", async () => {
+test("a refetch keeps the marks while it is out, and once it fails every mark goes and the failure is said once", async () => {
   const restore = stubIssuePage(issue);
   const refetch = Promise.withResolvers<IssueCoverage | 500>();
   const reads = answerCoverageReads(ANSWERED, refetch.promise);
@@ -2085,7 +2084,7 @@ test("C12c: a refetch keeps the marks while it is out, and once it fails every m
   }
 });
 
-test("C13: a coverage read that finds no requirement says so once under the spec", async () => {
+test("a coverage read that finds no requirement says so once under the spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(coverageAnswer([]));
   const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
@@ -2163,15 +2162,15 @@ async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Prom
   }
 }
 
-test("C14a: at a past version of the spec, a coverage read with gaps draws no gap mark and no toggle anywhere in the Spec panel", async () => {
+test("at a past version of the spec, a coverage read with gaps draws no gap mark and no toggle anywhere in the Spec panel", async () => {
   await expectNothingDrawnAtTheFirstVersion(ANSWERED);
 });
 
-test("C14b: at a past version of the spec, a coverage read that fails draws no failure line, no gap mark and no toggle anywhere in the Spec panel", async () => {
+test("at a past version of the spec, a coverage read that fails draws no failure line, no gap mark and no toggle anywhere in the Spec panel", async () => {
   await expectNothingDrawnAtTheFirstVersion(500);
 });
 
-test("C14c: at a past version of the spec, a coverage read that finds no requirement draws no empty state anywhere in the Spec panel", async () => {
+test("at a past version of the spec, a coverage read that finds no requirement draws no empty state anywhere in the Spec panel", async () => {
   await expectNothingDrawnAtTheFirstVersion(coverageAnswer([]));
 });
 
