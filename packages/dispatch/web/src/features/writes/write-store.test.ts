@@ -21,6 +21,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -1557,8 +1558,10 @@ test("writes to one target go in press order, and a refused one does not hold th
 });
 
 // A write the reader never sees - a read mark - is tried and kept like any other, its refusal is
-// never shown, and it is let go once five minutes pass without Dispatch confirming it.
-test("a quiet write is never shown refused and is let go after five minutes", async () => {
+// never shown, and it is let go once the resume window ends without Dispatch confirming it.
+test("a quiet write is never shown refused and is let go when its resume window ends", async () => {
+  const resumeMs = 237;
+  setPeriodForTests("keptSendResume", resumeMs);
   await onFakeClock(async () => {
     const { tab, writes } = storeOf();
     const quiet = (answer: () => Promise<unknown>) =>
@@ -1581,10 +1584,12 @@ test("a quiet write is never shown refused and is let go after five minutes", as
     await settle();
     const key = row(writes)?.key ?? "";
     expect(tab.kept(key)).toMatchObject({ presentation: "quiet" });
-    await tick(KEPT_SEND_RESUME_MS + 1_000);
-    expect(await unconfirmed).toBeInstanceOf(SendStoppedError);
+    await tick(resumeMs - 1);
+    expect(tab.kept(key)).toMatchObject({ presentation: "quiet" });
+    await tick(1);
     expect(writes.rows()).toEqual([]);
     expect(tab.kept(key)).toBeUndefined();
+    expect(await unconfirmed).toBeInstanceOf(SendStoppedError);
   });
 });
 

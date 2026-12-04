@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -523,6 +523,41 @@ test("ProofDocument shows content this build cannot show yet without a replace d
     getArtifactText.mockRestore();
     realClock();
   }
+});
+
+test("newer content is read again at the reload deadline after the refusal schedule ends", async () => {
+  const reloadMs = 337;
+  setPeriodForTests("schemaRefusalDelays", []);
+  setPeriodForTests("newerContentReload", reloadMs);
+  await onFakeClock(async () => {
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValueOnce(
+      new ApiError(409, { code: "DOC_NEWER_CONTENT", error: "a newer build wrote this document" })
+    );
+    getArtifactText.mockResolvedValue({
+      markdown: "The live document",
+      token: "sha256:live-document",
+      unsettled: false,
+      version: 1,
+    });
+    const { connections, view } = renderProofDocument();
+    try {
+      await onRealTurns(
+        () => screen.queryByText(/This document holds content this version/) !== null,
+        "the newer-content refusal to be shown"
+      );
+      await jump(reloadMs - 2);
+      expect(getArtifactText).toHaveBeenCalledTimes(1);
+      expect(connections).toHaveLength(0);
+
+      await jump(0);
+      await onRealTurns(() => connections.length === 1, "the reloaded document to connect");
+      expect(getArtifactText).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/This document holds content this version/)).toBeNull();
+    } finally {
+      view.unmount();
+      getArtifactText.mockRestore();
+    }
+  });
 });
 
 // A reading column (the Inbox's) is not the document's page: it offers no repair and no rebuild,

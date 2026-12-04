@@ -11,6 +11,7 @@ import {
   MEANING_PAUSE_MS,
   useTieredSearch,
 } from "../features/search/useTieredSearch";
+import { setPeriodForTests } from "../lib/periods";
 import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
@@ -52,6 +53,10 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
 });
 
 test("enabling search starts both waits even when the words have not changed", async () => {
+  const keystrokeMs = 117;
+  const pauseMs = 313;
+  setPeriodForTests("keystrokeDebounce", keystrokeMs);
+  setPeriodForTests("meaningPause", pauseMs);
   await onFakeClock(async () => {
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -63,14 +68,16 @@ test("enabling search starts both waits even when the words have not changed", a
       { initialProps: { enabled: false }, wrapper }
     );
     try {
-      await tick(MEANING_PAUSE_MS);
+      await tick(pauseMs);
       expect(search).not.toHaveBeenCalled();
       hook.rerender({ enabled: true });
-      await tick(0);
+      await tick(keystrokeMs - 2);
       expect(search).not.toHaveBeenCalled();
-      await tick(KEYSTROKE_DEBOUNCE_MS);
+      await tick(0);
       expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
-      await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+      await tick(pauseMs - keystrokeMs - 2);
+      expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
+      await tick(0);
       expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true, undefined]);
     } finally {
       hook.unmount();

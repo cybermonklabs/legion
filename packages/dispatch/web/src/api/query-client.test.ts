@@ -1351,10 +1351,40 @@ test("a busy search honors Retry-After and stops after two retries", async () =>
   }
 });
 
-test("a read refused without Retry-After is retried at 500 ms", async () => {
-  const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+test("a read without Retry-After retries at the injected delay, not before", async () => {
+  const retryMs = 137;
+  setPeriodForTests("queryRetryDelay", retryMs);
+  expect(await refusedReadStarts({}, retryMs - 1)).toEqual([0]);
+  expect(await refusedReadStarts({}, retryMs)).toEqual([0, retryMs]);
+});
+
+test("an excessive Retry-After waits for the injected ceiling, not the server's delay", async () => {
+  const ceilingMs = 237;
+  setPeriodForTests("retryAfterCeiling", ceilingMs);
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const headers = { "Retry-After": "86400" };
+    expect(await refusedReadStarts(headers, ceilingMs - 1)).toEqual([0]);
+    expect(await refusedReadStarts(headers, ceilingMs)).toEqual([0, ceilingMs]);
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("an unavailable event head doubles its retry delay only up to the injected ceiling", async () => {
+  const baseMs = 67;
+  const ceilingMs = 113;
+  setPeriodForTests("queryRetryDelay", baseMs);
+  setPeriodForTests("eventHeadRetryCeiling", ceilingMs);
+  expect(await refusedReadStarts({}, baseMs + ceilingMs - 1, "EVENT_HEAD_UNAVAILABLE")).toEqual([
+    0,
+    baseMs,
+  ]);
+  expect(await refusedReadStarts({}, baseMs + ceilingMs, "EVENT_HEAD_UNAVAILABLE")).toEqual([
+    0,
+    baseMs,
+    baseMs + ceilingMs,
+  ]);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {

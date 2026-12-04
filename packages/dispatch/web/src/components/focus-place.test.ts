@@ -23,6 +23,7 @@ import { useReadBound } from "../api/read-bound";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { setPeriodForTests } from "../lib/periods";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
@@ -798,6 +799,34 @@ function landing(): string | null {
 
 /** The labels every line below starts with. */
 const LINE = ["One", "Two", "Three"] as const;
+
+test("an armed press expires at the fallback when no frame arrives", async () => {
+  const frameMs = 137;
+  setPeriodForTests("frameWait", frameMs);
+  jest.useFakeTimers();
+  const frame = spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+  try {
+    await inMain([], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      try {
+        clickPress(line.button("Two"));
+        expect(pressArmed()).toBe(true);
+        await tick(frameMs - 2);
+        expect(pressArmed()).toBe(true);
+        // The fallback expires after a task following the missing frame.
+        await tick(0);
+        expect(pressArmed()).toBe(true);
+        await tick(0);
+        expect(pressArmed()).toBe(false);
+      } finally {
+        line.remove();
+      }
+    });
+  } finally {
+    frame.mockRestore();
+    realClock();
+  }
+});
 
 // (de) Armed by a control's own press, the commit of that press takes the focused control away:
 // the focus goes to the control now at its place, which is in sight, and nothing scrolls.

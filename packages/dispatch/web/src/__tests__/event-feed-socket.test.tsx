@@ -21,7 +21,8 @@ import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { setPeriodForTests } from "../lib/periods";
 import { quietConsoleError } from "./act-warnings";
-import { jump, onFakeClock, realClock, tick } from "./fake-clock";
+import { inABrowser } from "./app-query-client";
+import { jump, onFakeClock, onRealTurns, realClock, tick } from "./fake-clock";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -476,6 +477,66 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
     wholeCache.restore();
     realClock();
   }
+});
+
+test("a second incomplete replay refreshes the cache after the refresh window and batch", async () => {
+  const refreshMs = 337;
+  const batchMs = 37;
+  setPeriodForTests("wholeCacheRefresh", refreshMs);
+  setPeriodForTests("eventBatchWindow", batchMs);
+  await onFakeClock(async () => {
+    const start = Date.now();
+    const monotonic = spyOn(performance, "now").mockImplementation(() => Date.now() - start);
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const wholeCache = countWholeCacheRefreshes(queryClient);
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const reopen = () => {
+      act(() => {
+        sockets.latest().restart();
+        window.dispatchEvent(new Event("online"));
+      });
+      openFeed();
+    };
+    try {
+      openFeed();
+      reopen();
+      await jump(0);
+      await jump(batchMs - 1);
+      expect(wholeCache.count()).toBe(1);
+
+      reopen();
+      await jump(refreshMs - 2);
+      expect(wholeCache.count()).toBe(1);
+      await jump(0);
+      expect(wholeCache.count()).toBe(2);
+    } finally {
+      hook.unmount();
+      wholeCache.restore();
+      monotonic.mockRestore();
+    }
+  });
+});
+
+test("a credential list from a configured broker is polled at the injected interval", async () => {
+  const pollMs = 337;
+  setPeriodForTests("credentialPoll", pollMs);
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const read = spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] });
+      const observer = new QueryObserver(newClient(), credentialPendingQuery());
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        await onRealTurns(() => observer.getCurrentResult().isSuccess, "the credential list");
+        await jump(pollMs - 2);
+        expect(read).toHaveBeenCalledTimes(1);
+        await jump(0);
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {
+        unsubscribe();
+        read.mockRestore();
+      }
+    })
+  );
 });
 
 test("the credential list held null is asked again after a gap", async () => {

@@ -1,9 +1,10 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { render, waitFor } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { realClock } from "../__tests__/fake-clock";
+import { jump, realClock } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
+import { setPeriodForTests } from "../lib/periods";
 import { CopyButton } from "./CopyButton";
 
 function withClipboard(
@@ -18,22 +19,28 @@ function withClipboard(
 }
 
 test("CopyButton writes its value, confirms briefly, and returns to idle", async () => {
-  // The confirmation clears itself on the product's own 1.5 s timer (`CopyButton.tsx`), which the
-  // wait below crosses on the fake clock rather than in real time.
+  const feedbackMs = 237;
+  setPeriodForTests("copyFeedback", feedbackMs);
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const writeText = spyOn({ writeText: async () => undefined }, "writeText");
+  const written = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => written.promise }, "writeText");
   await withClipboard({ writeText }, async () => {
     const view = render(<CopyButton value="LEGION-2" what="issue key" />);
     try {
       const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
       expect(button).toHaveAttribute("title", "Copy issue key LEGION-2");
       await user.click(button);
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
-      expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
-      await waitFor(() =>
-        expect(view.queryByText("Copied", { exact: true })).not.toBeInTheDocument()
-      );
+      expect(writeText).toHaveBeenCalledWith("LEGION-2");
+      await act(async () => {
+        written.resolve();
+        await written.promise;
+      });
+      expect(view.getByText("Copied", { exact: true })).toBeTruthy();
+      await jump(feedbackMs - 2);
+      expect(view.getByText("Copied", { exact: true })).toBeInTheDocument();
+      await jump(0);
+      expect(view.queryByText("Copied", { exact: true })).not.toBeInTheDocument();
     } finally {
       realClock();
       view.unmount();

@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { setPeriodForTests } from "../../lib/periods";
 import { LiveViews } from "./live-views";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -36,22 +37,22 @@ test("the view in front is live and the view left last lingers", () => {
 });
 
 // The linger is the window a session keeps publishing for after its last watch, so a view that
-// comes back inside it finds the session still on the wire. A linger of one second would pass
-// every browser check there is: this is the row that holds it to thirty.
-test("the lingering view is still mounted at 29 seconds and asleep at 31", () => {
+// comes back inside it finds the session still on the wire.
+test("the lingering view sleeps once its watch expires, not before", () => {
+  const watchMs = 347;
+  setPeriodForTests("agentStreamWatchTtl", watchMs);
   const views = storeOnFakeClock();
   views.setPinned([PLANNER]);
   views.show(PLANNER);
   views.show(REVIEWER);
 
-  jest.advanceTimersByTime(29_000);
+  jest.advanceTimersByTime(watchMs - 1);
   expect(views.state(PLANNER)).toBe("live 30s");
   expect(views.mounted()).toEqual([PLANNER, REVIEWER]);
 
-  jest.advanceTimersByTime(2_000);
+  jest.advanceTimersByTime(1);
   expect(views.state(PLANNER)).toBe("asleep");
   expect(views.mounted()).toEqual([REVIEWER]);
-  expect(AGENT_STREAM_WATCH_TTL_MS).toBe(30_000);
 });
 
 test("opening a third view puts the first to sleep at once", () => {

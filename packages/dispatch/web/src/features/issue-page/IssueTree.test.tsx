@@ -8580,6 +8580,8 @@ test("a landing made while the outline was not drawn moves no focus when the out
 // only while the focus is still the page's to place: a key, a press, a wheel or a touch after
 // the landing is the reader going somewhere of their own, and the fallback leaves them there.
 test("a landing's late fallback leaves the focus where the reader moved it", async () => {
+  const landingMs = 337;
+  setPeriodForTests("landingWait", landingMs);
   setViewport(1440);
   const root = node({
     children: [
@@ -8596,10 +8598,14 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
   try {
     const user = userOnFakeClock();
     // A reply under the first comment, whose node no read draws.
+    const started = Date.now();
     await tree.land("comment-1");
     await user.keyboard("j");
     expect(focusedRow(container)).toBe("comment-2");
-    await jump(LANDING_WAIT_MS);
+    await jump(landingMs - (Date.now() - started) - 2);
+    expect(tree.writer()?.landing).toBeDefined();
+    expect(focusedRow(container)).toBe("comment-2");
+    await jump(0);
     expect(focusedRow(container)).toBe("comment-2");
     expect(tree.writer()?.landing).toBeUndefined();
   } finally {

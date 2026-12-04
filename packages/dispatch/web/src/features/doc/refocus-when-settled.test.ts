@@ -191,6 +191,27 @@ test("a document that grows under the target focuses it again, once", async () =
   }
 });
 
+test("growth can refocus the target until the watch's deadline", async () => {
+  const limitMs = 137;
+  setPeriodForTests("refocusLimit", limitMs);
+  const drawn = drawnRoot();
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+  try {
+    await jump(limitMs - 2);
+    drawn.grow(300);
+    await frames.run();
+    expect(focused).toBe(1);
+
+    await jump(0);
+    drawn.grow(500);
+    await frames.run();
+    expect(focused).toBe(1);
+  } finally {
+    stop();
+  }
+});
+
 test("a document that keeps its height leaves the target where the focus put it", async () => {
   const drawn = drawnRoot();
   let focused = 0;

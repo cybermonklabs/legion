@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 
+import { realClock } from "../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   appKeymap,
   createKeymap,
@@ -14,39 +16,20 @@ import {
   useKeymap,
 } from "./keymap";
 
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(realClock);
+
 interface Harness {
-  advance: (ms: number) => void;
   keymap: Keymap;
   /** Dispatches a keydown on `target` (default: body) and reports whether a binding claimed it. */
   press: (key: string, init?: KeyboardEventInit & { target?: Element }) => boolean;
 }
 
 function harness(isMac = false): Harness {
-  const timers: { at: number; callback: () => void; handle: number }[] = [];
-  let now = 0;
-  let nextHandle = 1;
-  const keymap = createKeymap({
-    clearTimeout: (handle) => {
-      const index = timers.findIndex((timer) => timer.handle === handle);
-      if (index !== -1) timers.splice(index, 1);
-    },
-    isMac,
-    setTimeout: (callback, ms) => {
-      const handle = nextHandle++;
-      timers.push({ at: now + ms, callback, handle });
-      return handle;
-    },
-    strict: true,
-  });
+  const keymap = createKeymap({ isMac, strict: true });
   return {
-    advance: (ms) => {
-      now += ms;
-      const due = timers.filter((timer) => timer.at <= now);
-      for (const timer of due) {
-        timers.splice(timers.indexOf(timer), 1);
-        timer.callback();
-      }
-    },
     keymap,
     press: (key, { target = document.body, ...init } = {}) => {
       const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
@@ -162,20 +145,24 @@ test("a combo without Alt matches by the character alone, so a layout that moves
   expect(p0.fired()).toBe(1);
 });
 
-test("a chord fires within the timeout, shows its pending prefix, and expires after 1000 ms", () => {
-  const { advance, keymap, press } = harness();
+test("a chord fires within the timeout, shows its pending prefix, and expires at the deadline", () => {
+  const chordMs = 237;
+  setPeriodForTests("chordTimeout", chordMs);
+  const { keymap, press } = harness();
   const inbox = binding("go-inbox", "g i");
   keymap.register("global", [inbox.definition]);
 
   expect(press("g")).toBe(true);
   expect(keymap.pending()).toBe("g");
-  advance(999);
+  jest.advanceTimersByTime(chordMs - 1);
   press("i");
   expect(inbox.fired()).toBe(1);
   expect(keymap.pending()).toBe("");
 
   press("g");
-  advance(1000);
+  jest.advanceTimersByTime(chordMs - 1);
+  expect(keymap.pending()).toBe("g");
+  jest.advanceTimersByTime(1);
   expect(keymap.pending()).toBe("");
   expect(press("i")).toBe(false);
   expect(inbox.fired()).toBe(1);

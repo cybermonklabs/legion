@@ -14,6 +14,7 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
+import { setPeriodForTests } from "../lib/periods";
 import { ApiError, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
@@ -287,6 +288,12 @@ test("a query collected before its observer subscribed still gets its snapshot",
 });
 
 test("a drop reconnects with backoff and resumes with seq and revs", async () => {
+  const spreadMs = 344;
+  const baseMs = 152;
+  const capMs = 400;
+  setPeriodForTests("reconnectSpread", spreadMs);
+  setPeriodForTests("reconnectBase", baseMs);
+  setPeriodForTests("reconnectMax", capMs);
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.25);
   const { unsubscribe } = observe();
@@ -300,9 +307,8 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
     socket.drop(1006);
     expect(live.state().state).toBe("reconnecting");
     expect(sockets.sockets).toHaveLength(1);
-    // The first attempt waits its draw of the 2 s spread (0.25 of it here), then opens a new
-    // socket.
-    jest.advanceTimersByTime(499);
+    // The first attempt waits its draw of the spread, then opens a new socket.
+    jest.advanceTimersByTime(spreadMs / 4 - 1);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1);
     expect(sockets.sockets).toHaveLength(2);
@@ -323,13 +329,19 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
       },
     });
 
-    // A second drop before anything arrived backs off: half of 2 s plus its draw of the other
-    // half, 1,250 ms.
+    // The next ceiling is twice the base. The draw adds a quarter of the second half.
     again.drop(1006);
-    jest.advanceTimersByTime(1_249);
+    jest.advanceTimersByTime((baseMs * 5) / 4 - 1);
     expect(sockets.sockets).toHaveLength(2);
     jest.advanceTimersByTime(1);
     expect(sockets.sockets).toHaveLength(3);
+
+    // The third attempt would quadruple the base, but hits the cap first.
+    sockets.latest().fail();
+    jest.advanceTimersByTime((capMs * 5) / 8 - 1);
+    expect(sockets.sockets).toHaveLength(3);
+    jest.advanceTimersByTime(1);
+    expect(sockets.sockets).toHaveLength(4);
   } finally {
     random.mockRestore();
     unsubscribe();
@@ -495,7 +507,9 @@ test("the last observer leaving unsubscribes", async () => {
   expect(socket.closedWith).toBe(1000);
 });
 
-test("a socket silent past three heartbeats is replaced when the tab becomes visible", async () => {
+test("a socket still silent past the deadline is replaced when the tab becomes visible", async () => {
+  const silentMs = 347;
+  setPeriodForTests("liveSocketSilent", silentMs);
   jest.useFakeTimers();
   const start = Date.now();
   jest.setSystemTime(start);
@@ -504,12 +518,16 @@ test("a socket silent past three heartbeats is replaced when the tab becomes vis
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
 
-    jest.setSystemTime(start + 44_000);
+    jest.setSystemTime(start + silentMs - 1);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(sockets.sockets).toHaveLength(1);
     expect(socket.closedWith).toBeUndefined();
 
-    jest.setSystemTime(start + 46_000);
+    jest.setSystemTime(start + silentMs);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(socket.closedWith).toBeUndefined();
+
+    jest.setSystemTime(start + silentMs + 1);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(socket.closedWith).toBe(4000);
     jest.advanceTimersByTime(0);
@@ -1191,6 +1209,37 @@ test("a failed handshake invalidates whoami at most every 30 s", () => {
   }
 });
 
+test("failed handshakes check sign-in again only once the injected interval has passed", () => {
+  const intervalMs = 137;
+  setPeriodForTests("signInCheckInterval", intervalMs);
+  setPeriodForTests("reconnectSpread", 2 * (intervalMs - 1));
+  setPeriodForTests("reconnectBase", 1);
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValue(0);
+  const whoami = ["whoami"];
+  const person = { kind: "user", login: "alice" };
+  queryClient.setQueryData(whoami, person);
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  try {
+    sockets.latest().fail();
+    expect(queryClient.getQueryState(whoami)?.isInvalidated).toBe(true);
+    queryClient.setQueryData(whoami, person);
+
+    jest.advanceTimersByTime(intervalMs - 1);
+    expect(sockets.sockets).toHaveLength(2);
+    sockets.latest().fail();
+    expect(queryClient.getQueryState(whoami)?.isInvalidated).toBe(false);
+
+    jest.advanceTimersByTime(1);
+    expect(sockets.sockets).toHaveLength(3);
+    sockets.latest().fail();
+    expect(queryClient.getQueryState(whoami)?.isInvalidated).toBe(true);
+  } finally {
+    random.mockRestore();
+    stop();
+  }
+});
+
 test("a 1008 invalidates whoami and reconnects with backoff", () => {
   jest.useFakeTimers();
   const whoami = ["whoami"];
@@ -1242,7 +1291,11 @@ test("a socket silent for 45 s while open is replaced", () => {
   }
 });
 
-test("two minutes of failed reconnects read as stuck, and the next open clears it", () => {
+test("reconnecting reads as stuck once the deadline passes, and the next open clears it", () => {
+  const stuckMs = 937;
+  setPeriodForTests("reconnectSpread", 800);
+  setPeriodForTests("reconnectBase", 200);
+  setPeriodForTests("liveSocketStuck", stuckMs);
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   const stop = live.subscribeEvents(eventFeed().handlers);
@@ -1252,15 +1305,15 @@ test("two minutes of failed reconnects read as stuck, and the next open clears i
     sockets.latest().drop(1006);
     expect(live.state()).toMatchObject({ state: "reconnecting", since: lostAt, stuck: false });
 
-    refuseEveryOpen(119_500);
+    refuseEveryOpen(700, 100);
+    jest.advanceTimersByTime(stuckMs - 700 - 1);
     expect(live.state()).toMatchObject({ state: "reconnecting", since: lostAt, stuck: false });
-    refuseEveryOpen(500);
+    jest.advanceTimersByTime(1);
     expect(live.state()).toMatchObject({ state: "reconnecting", since: lostAt, stuck: true });
 
-    // The page keeps trying underneath: with every draw at half, the retries open at 113.5 s and
-    // 136 s (each waits 22.5 s once the backoff is capped), and the second opens.
+    // The first two retries fail at 400 and 700 ms. The next opens at 1,300 ms.
     const attempts = sockets.sockets.length;
-    jest.advanceTimersByTime(16_000);
+    jest.advanceTimersByTime(1_300 - stuckMs);
     expect(sockets.sockets).toHaveLength(attempts + 1);
     sockets.latest().open();
     expect(live.state()).toMatchObject({ state: "open", since: null, stuck: false });
@@ -1408,15 +1461,18 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
   }
 });
 
-test("a handshake that never finishes is replaced after 45 s, and the event feed hears of the gap", () => {
+test("a handshake that never finishes is replaced on the silence check, and the event feed hears of the gap", () => {
+  const checkMs = 137;
+  setPeriodForTests("silenceCheck", checkMs);
+  setPeriodForTests("liveSocketSilent", 37);
   jest.useFakeTimers();
   const feed = eventFeed();
   const stop = live.subscribeEvents(feed.handlers);
   try {
     const first = sockets.latest();
-    jest.advanceTimersByTime(45_000);
+    jest.advanceTimersByTime(checkMs - 1);
     expect(first.closedWith).toBeUndefined();
-    jest.advanceTimersByTime(15_000);
+    jest.advanceTimersByTime(1);
     expect(first.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
     expect(sockets.sockets).toHaveLength(2);
@@ -1645,7 +1701,11 @@ test("an error frame for the event feed resubscribes it after the socket's backo
 // a second after it is sent. An end that follows a start is sent again at once; ends with no start
 // since the last send wait out the same doubling backoff a refusal does. The gap is reported once,
 // when the feed starts again, not at every send.
-test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next start reports the gap once", () => {
+test("ended frames with no events_start back off up to the cap and the next start reports the gap once", () => {
+  const baseMs = 117;
+  const capMs = 347;
+  setPeriodForTests("resubscribeBase", baseMs);
+  setPeriodForTests("resubscribeMax", capMs);
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   const feed = eventFeed();
@@ -1662,7 +1722,7 @@ test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next star
     socket.receive(ended(sub));
     expect(socket.subscribes()).toHaveLength(2);
 
-    for (const [index, wait] of [1_000, 2_000, 4_000].entries()) {
+    for (const [index, wait] of [baseMs, baseMs * 2, capMs].entries()) {
       socket.receive(ended(sub));
       jest.advanceTimersByTime(wait - 1);
       expect(socket.subscribes()).toHaveLength(2 + index);
