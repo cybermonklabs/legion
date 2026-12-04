@@ -230,3 +230,64 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 	})
 	return blockID, nil
 }
+
+// RangeBlock is where one range stands in a tree: the block id BlockIDForRange gives it, whether
+// a read of that id resolves to the block the id came from, and whether a block of the tree holds
+// the whole range.
+type RangeBlock struct {
+	// ID is the id of the deepest block holding the range, empty where no block holding it carries
+	// one.
+	ID string
+	// FirstHolder is whether the block ID came from is the first holder of ID in document order,
+	// the block every read of the id answers with (BlockPathOf, EnsureBlockIDsCount's rule for a
+	// repeat). A second holder's range therefore names a block no read of the id reaches, and a
+	// range with no id is no holder at all: false.
+	FirstHolder bool
+	// InsideBlock is whether a block holds the whole range. It tells the two ranges BlockIDForRange
+	// gives no id for apart: a range inside a block that carries no id yet, as a peer's new
+	// paragraph is until the settlement stamps it, and a range across top-level blocks, which no
+	// block holds.
+	InsideBlock bool
+}
+
+// BlockIDsForRanges is BlockIDForRange for many ranges in one walk, with the set of block ids the
+// tree holds. Each range gets the id BlockIDForRange gives it, with what the one walk reads
+// besides: whether a read of that id reaches the range's own block, and whether a block holds the
+// range at all. A write refreshes every open anchor's block from the range of its mark, and a walk
+// per anchor would make that refresh quadratic in a document carrying many of them.
+//
+// The ids are the set an anchor's block is looked up in: a row whose mark the tree no longer holds
+// keeps its block id only while a block of the tree carries it.
+func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
+	if tree == nil || tree.Type != "doc" {
+		return nil, nil, ErrTargetNotFound
+	}
+	blocks := make([]RangeBlock, len(ranges))
+	ids := make(map[string]struct{})
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
+		}
+		id, carried := storedBlockID(node)
+		first := false
+		if carried {
+			if _, held := ids[id]; !held {
+				first = true
+				ids[id] = struct{}{}
+			}
+		}
+		for index := range ranges {
+			if ranges[index].From < pos || ranges[index].To > end {
+				continue
+			}
+			blocks[index].InsideBlock = true
+			if carried {
+				// The walk is in document order, so the deepest block holding the range is the
+				// last one to write here.
+				blocks[index].ID, blocks[index].FirstHolder = id, first
+			}
+		}
+		return true
+	})
+	return blocks, ids, nil
+}

@@ -279,6 +279,10 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The document writes of the delete - the reject of a pending suggestion, the mark write -
+	// refreshed this row's anchor, so comment.deleted names the anchor they left
+	// (anchorAsTheWriteLeftIt).
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

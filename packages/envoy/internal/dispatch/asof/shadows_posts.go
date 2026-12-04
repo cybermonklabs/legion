@@ -106,6 +106,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 		and jsonb_typeof(s.anchor) = 'object' and not coalesce((s.anchor->>'orphaned')::boolean, false)
 		and case
 			when n.type is null then coalesce((c.anchor->>'orphaned')::boolean, false)
+			when n.type = 'comment.anchor_refreshed' and n.orphaned_before is not null then n.orphaned_before
 			when n.type = 'comment.anchor_refreshed' then not coalesce((n.anchor->>'orphaned')::boolean, false)
 				and n.anchor->>'quote' is not distinct from s.anchor->>'quote'
 			else coalesce((n.anchor->>'orphaned')::boolean, false)
@@ -118,13 +119,22 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // none, an anchor written before anchors named their block, and appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
-// backfill writes a block id only where the anchor names none, and no write clears one, so the
-// record decides it by n, the item's first state event after the cut, which carries the item as
-// its write read the row, or, with no n, by the present row:
+// backfill writes a block id only where the anchor names none, so the record decides it by n, the
+// item's first state event after the cut, which carries the item as its write read the row, or,
+// with no n, by the present row:
 //   - where that anchor names a block, the backfill wrote it at a time between s and n that the
 //     records do not give, and the answer leaves the block id out;
 //   - where it names none, the anchor named none at the cut either, so the answer keeps the
 //     unpinned anchor from s, though the backfill may have written the row after n.
+//
+// An anchor refresh also takes a block id off a row whose block the document no longer holds, and
+// records the id it took on its own event (docs' refreshAnchors, cleared_block_id). That makes s
+// name no block for an orphan whose block is gone, so a later event naming a block again - the
+// refresh that found its mark - would read as the backfill's undated write. Where a clear is
+// recorded (c), the answer keeps s as it is: the backfill takes no row that holds the key, so no
+// undated write can have pinned the row between the clear and that event. And where n is the
+// refresh that cleared the block id, the anchor named that block just before n, so n's
+// cleared_block_id is the block id n gives.
 //
 // A block id that s names is given as s holds it, and no id is read from the row as the anchor's
 // at the cut. A delivery receipt and a follow are no state event, and carry no anchor. The
@@ -138,7 +148,10 @@ var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", comm
 // events name it by its id in their payload), through the partial index of its state types
 // (types, an sqlList):
 //   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
-//   - n, the type and the anchor of its first state event after the cut, null where none is.
+//   - n, the type and the anchor of its first state event after the cut, null where none is, with
+//     what a refresh event of this release records of the write it made: the block id it took off
+//     the anchor (cleared) and the orphaned flag it read on the row (orphaned_before). Both are
+//     null on an event an earlier release wrote, which cleared no block id and recorded no flag.
 func anchorsAroundTheCut(item, types string) string {
 	return `cross join lateral (
 		select e.payload->'anchor' as anchor from public.events e
@@ -147,11 +160,29 @@ func anchorsAroundTheCut(item, types string) string {
 		order by e.id desc limit 1
 	) s
 	left join lateral (
-		select e.type, e.payload->'anchor' as anchor from public.events e
+		select e.type, e.payload->'anchor' as anchor,
+			nullif(e.payload->>'cleared_block_id', '') as cleared,
+			(e.payload->>'orphaned_before')::boolean as orphaned_before
+		from public.events e
 		where e.payload->>'id' = ` + item + `.id::text and e.type in ` + types + `
 			and e.created_at > $2::timestamptz
 		order by e.id limit 1
 	) n on true`
+}
+
+// clearRecordedAtTheCut is the lateral read that says whether a refresh had taken the item's block
+// id off its anchor by the cut $2 (timestamptz) and nothing had named a block since: the newest
+// state event at the cut that either records such a clear (cleared_block_id) or names a block,
+// read through the same index as s. Its cleared is the id that clear took, and null where that
+// event named a block or where the item has no such event.
+func clearRecordedAtTheCut(item, types string) string {
+	return `left join lateral (
+		select nullif(e.payload->>'cleared_block_id', '') as cleared from public.events e
+		where e.payload->>'id' = ` + item + `.id::text and e.type in ` + types + `
+			and e.created_at <= $2::timestamptz
+			and (e.payload ? 'cleared_block_id' or nullif(e.payload->'anchor'->>'block_id', '') is not null)
+		order by e.id desc limit 1
+	) c on true`
 }
 
 // anchorBlocksNotGiven is the statement of CommentAnchorBlocksNotGivenStatement over the items of
@@ -159,9 +190,11 @@ func anchorsAroundTheCut(item, types string) string {
 func anchorBlocksNotGiven(table, types string) string {
 	return `select x.id::text from public.` + table + ` x
 	` + anchorsAroundTheCut("x", types) + `
+	` + clearRecordedAtTheCut("x", types) + `
 	where x.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and nullif(s.anchor->>'block_id', '') is null
-		and nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '') is not null`
+		and c.cleared is null
+		and coalesce(n.cleared, nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '')) is not null`
 }
 
 // CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of

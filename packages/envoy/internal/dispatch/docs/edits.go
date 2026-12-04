@@ -723,6 +723,10 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
+	// removedMarks is where each anchored mark the batch took out of the tree stood when the
+	// operation that removed it ran (recordRemovedMarkBlocks), which finishBatch records on the
+	// write for the anchor refresh that follows it.
+	removedMarks map[pmdoc.MarkRef]string
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -1125,6 +1129,13 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
+	// Where an operation takes an anchored mark out of the tree, the block that held the mark
+	// when it did is what the anchor's refresh reads (refreshAnchors): operation by operation,
+	// since an operation can split the marked block, which moves the mark into a block of a new
+	// id, before a later one deletes that block. A document holding no anchored mark pays one
+	// walk of the tree it starts from and no more.
+	markedBefore := anchoredMarkSet(tree.node)
+	var removedMarks map[pmdoc.MarkRef]string
 	for index, op := range ops {
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
@@ -1156,6 +1167,13 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		if tellOperationsApart {
 			written[index].ids, blockText = pmdoc.BlocksGainingText(blockText, next)
 		}
+		if len(markedBefore) > 0 {
+			markedAfter := anchoredMarkSet(next)
+			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+			markedBefore = markedAfter
+		}
 		for _, blockID := range removedIDs {
 			removed[blockID] = batchRemoval{
 				operation: index,
@@ -1166,12 +1184,13 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		tree = newBatchTree(next)
 	}
 	return editBatch{
-		tree:       tree.node,
-		beforeTree: beforeTree,
-		before:     before,
-		unchanged:  unchanged,
-		operations: len(ops),
-		written:    written,
+		tree:         tree.node,
+		beforeTree:   beforeTree,
+		before:       before,
+		unchanged:    unchanged,
+		operations:   len(ops),
+		written:      written,
+		removedMarks: removedMarks,
 	}, nil
 }
 

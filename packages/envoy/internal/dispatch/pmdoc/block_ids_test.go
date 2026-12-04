@@ -98,6 +98,92 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 	}
 }
 
+// markedText is a text node carrying one comment mark of each id, which gives the test a range
+// for each case without counting positions: FindMarks reads the range the mark covers.
+func markedText(text string, ids ...string) *Node {
+	node := &Node{Type: "text", Text: text}
+	for _, id := range ids {
+		node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: Attrs{"id": id}})
+	}
+	return node
+}
+
+// A batch of ranges gets the block id each range gets alone (BlockIDForRange), and the one walk
+// reads beside it what tells a second holder's range from the first holder's and a range no block
+// holds from one in a block that carries no id.
+func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
+	t.Parallel()
+	// Two top-level paragraphs hold one id, as a peer's split leaves them until the settlement
+	// repairs it; the list item carries an id its paragraphs do not; the last paragraph carries
+	// none, as a peer's new paragraph does until the settlement stamps it.
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "b"}, Children: []*Node{markedText("Alpha", "alpha", "across")}},
+		{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "b"}, Children: []*Node{markedText("Beta", "beta", "across")}},
+		{Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "list"}, Children: []*Node{{
+			Type: "list_item", Attrs: Attrs{BlockIDAttr: "item"}, Children: []*Node{
+				{Type: "paragraph", Children: []*Node{markedText("Gamma", "gamma", "nested")}},
+				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "delta"}, Children: []*Node{markedText("Delta", "nested")}},
+			},
+		}}},
+		{Type: "paragraph", Children: []*Node{markedText("Epsilon", "epsilon")}},
+	}}
+	tests := []struct {
+		mark        string
+		id          string
+		firstHolder bool
+		insideBlock bool
+	}{
+		{mark: "alpha", id: "b", firstHolder: true, insideBlock: true},
+		{mark: "beta", id: "b", firstHolder: false, insideBlock: true},
+		{mark: "across", id: "", firstHolder: false, insideBlock: false},
+		{mark: "gamma", id: "item", firstHolder: true, insideBlock: true},
+		{mark: "nested", id: "item", firstHolder: true, insideBlock: true},
+		{mark: "epsilon", id: "", firstHolder: false, insideBlock: true},
+	}
+	keys := make([]MarkRef, len(tests))
+	for index, test := range tests {
+		keys[index] = MarkRef{Type: "proofComment", ID: test.mark}
+	}
+	found := FindMarks(tree, keys)
+	ranges := make([]Range, len(tests))
+	for index, key := range keys {
+		hit, ok := found[key]
+		if !ok {
+			t.Fatalf("the mark %s is not in the tree", key.ID)
+		}
+		ranges[index] = hit.Range
+	}
+
+	blocks, ids, err := BlockIDsForRanges(tree, ranges)
+	if err != nil {
+		t.Fatalf("BlockIDsForRanges: %v", err)
+	}
+	if want := map[string]struct{}{"b": {}, "list": {}, "item": {}, "delta": {}}; !reflect.DeepEqual(ids, want) {
+		t.Errorf("the tree's block ids = %v, want %v", ids, want)
+	}
+	for index, test := range tests {
+		alone, err := BlockIDForRange(tree, ranges[index])
+		if err != nil {
+			t.Fatalf("BlockIDForRange of %s: %v", test.mark, err)
+		}
+		if alone != test.id {
+			t.Errorf("BlockIDForRange of %s = %q, want %q", test.mark, alone, test.id)
+		}
+		got := blocks[index]
+		if got.ID != alone {
+			t.Errorf("the batch gives %s the block %q, want %q, the id it gets alone", test.mark, got.ID, alone)
+		}
+		if got.FirstHolder != test.firstHolder || got.InsideBlock != test.insideBlock {
+			t.Errorf("the batch reads %s as first holder %t inside a block %t, want %t and %t",
+				test.mark, got.FirstHolder, got.InsideBlock, test.firstHolder, test.insideBlock)
+		}
+	}
+
+	if _, _, err := BlockIDsForRanges(nil, ranges); !errors.Is(err, ErrTargetNotFound) {
+		t.Errorf("BlockIDsForRanges of no document = %v, want %v, the refusal BlockIDForRange gives", err, ErrTargetNotFound)
+	}
+}
+
 func TestEnsureBlockIDsStampsNestedStructuralBlocks(t *testing.T) {
 	tree := &Node{Type: "doc", Children: []*Node{{
 		Type: "bullet_list", Children: []*Node{{

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -168,6 +169,66 @@ func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// closedAnchorReadArguments are the parameters the one closed read takes and the literals a plan
+// of it is executed with: the document, the rows the running transaction closes, and the rows it
+// reopens, each an empty list, as a write that closes no row and reopens none binds them.
+func closedAnchorReadArguments() (parameters, literals []string) {
+	return []string{"text", "uuid[]", "uuid[]"},
+		[]string{"'00000000-0000-4000-8000-00000000000a'", "'{}'", "'{}'"}
+}
+
+// closedAnchorReadPlan is the generic plan of the one read of a document's closed anchored rows,
+// which every anchor refresh runs (closedAnchoredMarks). Sequential scans are off, as they are
+// for the open reads: on a small table a generic plan still falls back to a scan of every comment
+// or ask of the instance when no index matches the branch's expression, which is the failure both
+// tests below are about.
+func closedAnchorReadPlan(t *testing.T, name string) json.RawMessage {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plan: %v", err)
+	}
+	t.Cleanup(connection.Release)
+	parameters, literals := closedAnchorReadArguments()
+	return explaintest.GenericPlan(t, ctx, connection, name, closedAnchoredMarksQuery(),
+		parameters, literals, "set local enable_seqscan = off")
+}
+
+// The one read of a document's closed anchored rows reaches each table through that table's own
+// anchor index, under an index condition on the document: the branch over comments through
+// comments_anchor_artifact and the branch over asks through asks_anchor_artifact_id, as the open
+// reads of the same tables do.
+func TestTheClosedAnchorReadUsesItsIndexes(t *testing.T) {
+	t.Parallel()
+	plan := closedAnchorReadPlan(t, "closed_anchor_read_indexes")
+	searched := map[string]bool{}
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		if scan.Cond != "" {
+			searched[scan.Index] = true
+		}
+	}
+	for _, index := range []string{commentsAnchorTarget.index, asksAnchorTarget.index} {
+		if !searched[index] {
+			t.Errorf("the closed anchor read searches no %s under an index condition:\n%s", index, plan)
+		}
+	}
+}
+
+// The read that hands the refresh its closed rows - the rows whose block id a clear takes off,
+// and the rows a found mark gives one - reads no relation an index condition does not key. A
+// refresh runs it on every write of every document, so a branch that stopped matching its index
+// would read every comment or every ask of the instance for each one.
+func TestTheClearOfClosedAnchorsReadsTheirBlockIDIndexes(t *testing.T) {
+	t.Parallel()
+	plan := closedAnchorReadPlan(t, "closed_anchor_read_keys")
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("the closed anchor read reads %s, which no index condition keys:\n%s",
+			strings.Join(unkeyed, ", "), plan)
 	}
 }
 

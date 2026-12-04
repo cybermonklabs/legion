@@ -74,6 +74,8 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenAskEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -993,6 +995,80 @@ test("models full orphaned anchor refresh events without a notification", () => 
     "ask.anchor_refreshed",
     "comment.anchor_refreshed",
   ]);
+});
+
+test("reads the block an anchor refresh cleared and the orphaned flag it found", () => {
+  const anchor: Anchor = {
+    artifact_id: "artifact-1",
+    block_id: null,
+    mark_id: "mark-1",
+    orphaned: true,
+    quote: "Removed text",
+    version: 3,
+  };
+  const ask = {
+    anchor,
+    artifact_id: null,
+    block_id: null,
+    answer: null,
+    author: { id: "session-1", kind: "session" } as const,
+    created_at: "2026-09-18T00:00:00Z",
+    edited_at: null,
+    id: "ask-1",
+    issue_key: "CORE-1",
+    kind: "question" as const,
+    multiple: false,
+    opened_event_id: 7,
+    options: [{ label: "Review the revised plan" }],
+    question: "Where does this anchor stand?",
+    state: "open" as const,
+    urgency: "med" as const,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+  } satisfies Ask;
+  // The refresh took block-1 off the anchor, and read the row as not orphaned before it wrote.
+  const refreshed = { cleared_block_id: "block-1", orphaned_before: false };
+  expect(WrittenAskEventPayloadSchema.parse({ ...ask, ...refreshed })).toMatchObject(refreshed);
+  // A refresh that cleared no block names none and still says the flag it read.
+  const moved = WrittenAskEventPayloadSchema.parse({ ...ask, orphaned_before: true });
+  expect(moved.cleared_block_id).toBeUndefined();
+  expect(moved.orphaned_before).toBe(true);
+  // An event of a release before the fields carries neither, and reads as it always did.
+  expect(WrittenAskEventPayloadSchema.parse(ask).orphaned_before).toBeUndefined();
+
+  const comment = {
+    anchor,
+    answers: null,
+    artifact_id: null,
+    artifact_name: "spec.md",
+    reply_block: null,
+    author: { id: "session-1", kind: "session" } as const,
+    body: "This suggestion is now stale.",
+    created_at: "2026-09-18T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: "comment-1",
+    issue_key: "CORE-1",
+    mentions: [],
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: { accepted: null, replace_with: "Replacement" },
+    ask_id: null,
+    turn: null,
+  };
+  expect(WrittenCommentEventPayloadSchema.parse({ ...comment, ...refreshed })).toMatchObject(
+    refreshed
+  );
+  expect(WrittenCommentEventPayloadSchema.parse(comment).cleared_block_id).toBeUndefined();
+  // Both are optional on the written payload, which refuses a field it does not declare.
+  expect(
+    WrittenCommentEventPayloadSchema.safeParse({ ...comment, cleared_block: "block-1" }).success
+  ).toBe(false);
 });
 
 test("accepts an artifact-owned ask edit event", () => {

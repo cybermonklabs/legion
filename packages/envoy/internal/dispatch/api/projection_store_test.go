@@ -124,9 +124,10 @@ func literalAlternation(words []string) string {
 var projectedColumns = censustest.ProjectedColumns
 
 // anchorKeysOutsideTheTuple are the keys of a comment's anchor that its anchored_to tuple does
-// not state: where in the artifact the anchor sits and whether it still finds its text. A
-// jsonb_set of these alone sets no projected column.
-var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
+// not state: where in the artifact the anchor sits, whether it still finds its text, and the
+// block id a refresh took off it (docs' refreshAnchors). A jsonb_set of these alone sets no
+// projected column.
+var anchorKeysOutsideTheTuple = []string{"block_id", "cleared_block_id", "orphaned", "quote"}
 
 // updateSet matches what follows an update's table up to its assignments: the alias the
 // statement may give the table, and set.
@@ -507,10 +508,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/docs/anchor_blocks.go#docs.*Service.backfillAnchorBlock: update table": {
 		tables: []string{"comments"}, sets: []string{"the anchor's block_id key"},
 	},
-	// A version's refresh of the anchors on its document, over asks and comments: the anchor's
-	// quote and orphaned keys alone, which keep its artifact.
+	// A write's refresh of the anchors on its document, over asks and comments: the anchor's
+	// quote, orphaned and block_id keys, and the block id it cleared, which keep its artifact.
 	"packages/envoy/internal/dispatch/docs/anchor_refresh.go#docs.*Service.refreshAnchors: update update.table": {
-		tables: []string{"comments"}, sets: []string{"the anchor's orphaned and quote keys"},
+		tables: []string{"comments"},
+		sets:   []string{"the anchor's block_id and cleared_block_id and orphaned and quote keys"},
 	},
 	// The block index of a comment, a message and an ask, over the item's own tables (refs'
 	// itemTables): its block state, blocks, block texts and block links, none of them projected.

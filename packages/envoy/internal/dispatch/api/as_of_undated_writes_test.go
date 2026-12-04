@@ -465,10 +465,9 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		documentService.SettleNow(spec)
 		awaitSettled(t, database, spec)
 	}
-	// legacy writes a comment and an ask anchored on quotes of their own, whose creates pin each
-	// quote's block, and takes the block id off each row and out of every event of the two: an
-	// anchor that a release before block ids wrote, which the backfill exists for.
-	legacy := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
+	// anchored writes a comment and an ask anchored on quotes of their own, whose creates pin
+	// each quote's block, and settles what they left.
+	anchored := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
 		t.Helper()
 		comment := createThreadComment(t, handler, issue.Key, map[string]any{
 			"body": "On this passage.", "anchor": map[string]any{"artifact": "spec", "quote": commentQuote},
@@ -483,7 +482,15 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		world.settle(t)
 		settleSpec(t)
-		for _, item := range []struct{ table, id string }{{"comments", comment.ID}, {"asks", ask.ID}} {
+		return comment, ask
+	}
+	// makeLegacy takes the block id off each row and out of every event of the two: the anchors a
+	// release before block ids wrote, which the backfill exists for. It is run after the last
+	// write of the document that reads these rows, since every such write refreshes their anchors
+	// and a refresh gives a row the block its mark lies in.
+	makeLegacy := func(t *testing.T, commentID, askID string) {
+		t.Helper()
+		for _, item := range []struct{ table, id string }{{"comments", commentID}, {"asks", askID}} {
 			if _, err := database.Pool.Exec(context.Background(),
 				`update `+item.table+` set anchor = anchor - 'block_id' where id = $1`, item.id); err != nil {
 				t.Fatalf("take the block id off the %s row: %v", item.table, err)
@@ -495,7 +502,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 				t.Fatalf("take the block id out of the events of the %s row: %v", item.table, err)
 			}
 		}
-		return comment, ask
 	}
 	// backfill runs the backfill of anchor blocks, which pins the one comment and the one ask
 	// whose block ids the test took off, and holds it to appending no event.
@@ -631,7 +637,8 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	}
 
-	comment, ask := legacy(t, "Alpha passage", "Bravo passage")
+	comment, ask := anchored(t, "Alpha passage", "Bravo passage")
+	makeLegacy(t, comment.ID, ask.ID)
 	beforeThePin := takeCut()
 	backfill(t)
 	commentAnchor := presentAnchor(t, "/api/v1/comments/"+comment.ID, "comment")
@@ -693,10 +700,16 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	})
 
-	second, secondAsk := legacy(t, "Charlie passage", "Delta passage")
+	second, secondAsk := anchored(t, "Charlie passage", "Delta passage")
 	beforeTheResolves := takeCut()
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+second.ID+"/resolve", map[string]any{}, "alice")
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+secondAsk.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	// The resolves are the last writes of the document that read these rows, so the two are left
+	// as a release before block ids left them only now: each resolve refreshes the anchors of the
+	// document it writes, and a refresh gives a row the block its mark lies in.
+	settleSpec(t)
+	world.settle(t)
+	makeLegacy(t, second.ID, secondAsk.ID)
 	eventBlockID(t, second.ID, "comment.resolved", "")
 	eventBlockID(t, secondAsk.ID, "ask.resolved", "")
 	backfill(t)

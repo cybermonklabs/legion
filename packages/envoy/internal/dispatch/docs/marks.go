@@ -61,6 +61,20 @@ var (
 
 type skippedAnchorRefreshKey struct{}
 
+// skippedAnchorRow is the one anchored row an anchor refresh under the context leaves alone: the
+// table it lives in and its row id.
+type skippedAnchorRow struct{ table, id string }
+
+// SkipAnchorRefreshOfComment marks ctx as the document call of a route that decides the comment
+// row id in the same transaction - the accept or the reject of its suggestion, which resolves it
+// and builds its state event itself - so that the anchor refreshes of that call leave this one
+// row as the route leaves it. Only this row is left alone: a browser-made suggestion's mark id is
+// not its row id (api's anchors tests), so another comment or an ask can share the mark, and each
+// refresh gives every such row the block id of its own mark.
+func SkipAnchorRefreshOfComment(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, skippedAnchorRefreshKey{}, skippedAnchorRow{table: "comments", id: id})
+}
+
 // ActorRef returns the Proof actor reference for an actor.
 func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
@@ -289,15 +303,19 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark.
+// AcceptSuggestion applies the replacement for a suggestion mark. The row whose suggestion this
+// accepts is left to its route, which decides it in the same transaction and names it on the
+// context (SkipAnchorRefreshOfComment); every other row anchored to the same mark id is
+// refreshed here, as a refresh refreshes every row.
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+	_, err := s.applySuggestion(ctx, artifactID, id, replaceWith, actor, true)
 	return err
 }
 
-// RejectSuggestion removes a suggestion mark and its inserted text when necessary.
+// RejectSuggestion removes a suggestion mark and its inserted text when necessary. Its route
+// names the row it decides, as the accept's does (AcceptSuggestion).
 func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	_, err := s.applySuggestion(ctx, artifactID, id, "", actor, false)
 	return err
 }
 
@@ -320,7 +338,7 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 // text, which an accept would replace and a reject leaves. So only an insert's anchor quote, the
 // text its mark wrapped, is a copy of the comment's own text.
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
-	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	return s.applySuggestion(commentMarkOperation(ctx), artifactID, id, "", actor, false)
 }
 
 // applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark

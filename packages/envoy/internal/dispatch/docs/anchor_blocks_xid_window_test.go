@@ -37,6 +37,16 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	quote := quotes[len(quotes)/2]
 	askID := insertAnchoredAsk(t, service, artifactID, quote)
 	commentID := insertAnchoredComment(t, service, artifactID, quote)
+	// Both rows are legacy ones, as a release before anchors named their block left them: the
+	// last live write above is the comment's own mark, whose refresh gives the ask row - which
+	// stood before it - the block its mark lies in, and the window this measures is the
+	// backfill's pin.
+	for _, row := range []struct{ table, id string }{{"asks", askID}, {"comments", commentID}} {
+		if _, err := database.Pool.Exec(context.Background(),
+			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
+			t.Fatalf("leave the %s row with no block id: %v", row.table, err)
+		}
+	}
 	t.Logf("xid fixture: an ask and a comment anchored to a quote of a document of %d bytes, neither pinned to a block", len(spec))
 
 	var backfill AnchorBlockBackfill

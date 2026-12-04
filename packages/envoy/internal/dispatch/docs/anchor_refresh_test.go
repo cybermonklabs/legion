@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,7 +57,12 @@ const anchorRefreshMarks = 20
 // anchoredRow is one open ask or comment anchored on a mark of the test's document.
 type anchoredRow struct {
 	id, quote string
-	ask       bool
+	// block is the block the mark lies in, which a create records on the anchor
+	// (docs.Anchored.BlockID): the rows here count the round trips a refresh spends and not the
+	// block ids it writes, so each is seeded with the block its mark gives it and the refresh
+	// leaves that alone.
+	block string
+	ask   bool
 }
 
 func (row anchoredRow) table() string {
@@ -100,14 +106,16 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 		fmt.Fprintf(&text, "Paragraph %s here.\n\n", rows[index].quote)
 	}
 	seedServiceText(t, service, artifactID, text.String())
-	for _, row := range rows {
+	for index, row := range rows {
 		kind := MarkComment
 		if row.ask {
 			kind = MarkAsk
 		}
-		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
+		anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil)
+		if err != nil {
 			t.Fatalf("mark %q: %v", row.quote, err)
 		}
+		rows[index].block = anchored.BlockID
 	}
 
 	tx, err := traced.Pool.Begin(ctx)
@@ -116,7 +124,9 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	}
 	defer tx.Rollback(ctx)
 	for index, row := range rows {
-		stored := model.Anchor{ArtifactID: artifactID, MarkID: row.id, Version: 1, Quote: row.quote}
+		stored := model.Anchor{
+			ArtifactID: artifactID, MarkID: row.id, Version: 1, Quote: row.quote, BlockID: &rows[index].block,
+		}
 		if index < changed {
 			stored.Quote = "stale " + row.quote
 		}
@@ -261,5 +271,101 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 	if all > two {
 		t.Errorf("a version with %d changed anchors made %d round trips holding its owner's row lock, against %d with two changed anchors: want no more",
 			anchorRefreshMarks, all, two)
+	}
+}
+
+// anchorBlockAndClear is the block id a row's anchor names and the block id a refresh took off
+// it (cleared_block_id), each as the stored anchor holds it: "" for a key the anchor does not
+// hold or holds as null.
+func anchorBlockAndClear(t *testing.T, service *Service, table, id string) (string, string) {
+	t.Helper()
+	var block, cleared string
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(anchor->>'block_id', ''), coalesce(anchor->>'cleared_block_id', '')
+		from `+table+` where id = $1
+	`, id).Scan(&block, &cleared); err != nil {
+		t.Fatalf("read the block of the %s row %s: %v", table, id, err)
+	}
+	return block, cleared
+}
+
+// A refresh that takes a row's block id off writes the id it took on the row itself, under
+// cleared_block_id, which the block-id backfill and the reads at a cut take and no answer
+// serves. The key stays where a later refresh gives the row a block again: it dates no write,
+// and the backfill passes a row holding it by.
+func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+	const commentID = "00000000-0000-4000-8000-0000000000c1"
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, "beta", nil)
+	if err != nil {
+		t.Fatalf("mark the comment's quote: %v", err)
+	}
+	held := anchored.BlockID
+	if held == "" {
+		t.Fatal("the mark's create recorded no block id")
+	}
+	anchor, err := json.Marshal(model.Anchor{
+		ArtifactID: artifactID, MarkID: commentID, Version: 1, Quote: "beta", BlockID: &held,
+	})
+	if err != nil {
+		t.Fatalf("encode the comment's anchor: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+	`, commentID, anchor); err != nil {
+		t.Fatalf("insert the anchored comment: %v", err)
+	}
+
+	// The block the mark lies in is deleted, so the refresh of that write orphans the row and
+	// takes its block id off.
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+		Op: "delete", Block: held,
+	}}, alice, nil); err != nil {
+		t.Fatalf("delete the anchored block: %v", err)
+	}
+	if row := loadCommentAnchor(t, service, commentID); !row.Orphaned {
+		t.Errorf("the comment reads orphaned %t after its block was deleted, want true", row.Orphaned)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != "":
+		t.Errorf("the cleared row names the block %q, want none", block)
+	case cleared != held:
+		t.Errorf("the cleared row records cleared_block_id %q, want %q, the block it named", cleared, held)
+	}
+
+	// The mark is written again, over the text that stands now: the refresh of that write gives
+	// the row the block the restored mark lies in, and the record of the clear stays.
+	restored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, "Outro.", nil)
+	if err != nil {
+		t.Fatalf("restore the comment's mark: %v", err)
+	}
+	if restored.BlockID == "" || restored.BlockID == held {
+		t.Fatalf("the restored mark lies in the block %q, want a block of its own", restored.BlockID)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != restored.BlockID:
+		t.Errorf("the restored row names the block %q, want %q, the block its mark lies in", block, restored.BlockID)
+	case cleared != held:
+		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
+	}
+
+	// The backfill pins a row with no block id, and this row holds one, so it passes the row by.
+	report, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("run the anchor block backfill: %v", err)
+	}
+	if report.Comments != 0 {
+		t.Errorf("the backfill pinned %d comments, want none: the row holds a block of its own", report.Comments)
+	}
+	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
+	case block != restored.BlockID:
+		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
+	case cleared != held:
+		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
 	}
 }

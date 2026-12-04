@@ -584,11 +584,21 @@ func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 	return nil
 }
 
+// AnchorRefresh is what one anchor refresh leaves on one row: the anchor it writes, the block id
+// it took off that anchor (empty where it took none) and the orphaned flag it read on the row
+// before it wrote. The row's refresh event carries the last two beside the anchor
+// (cleared_block_id, orphaned_before), which a read at a cut takes for what the refresh changed.
+type AnchorRefresh struct {
+	Anchor         model.Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
 // PendingAnchor is an anchored ask or comment row the transaction writes in its queue - a row it
 // creates, or one whose anchor or open state it changes - as the row will stand once written. The
 // table holds none of that until Commit, so the transaction's anchor refreshes, which read the
-// open anchors of a document (openAnchoredMarks), take it from here instead
-// (RegisterPendingAnchor).
+// open and the closed anchors of a document (openAnchoredMarks, closedAnchoredMarks), take it
+// from here instead (RegisterPendingAnchor).
 type PendingAnchor struct {
 	// ID is the row's id, and Kind the mark it anchors: MarkAsk for an ask, MarkComment or
 	// MarkSuggestion for a comment.
@@ -601,11 +611,11 @@ type PendingAnchor struct {
 	// Event prepares the row's anchor-refresh event (ask.anchor_refreshed,
 	// comment.anchor_refreshed). A refresh that moves the row's anchor calls it in the read phase,
 	// in tx, to read what the event needs, and calls the builder it returns while the write phase
-	// builds its batch, with the anchor refreshed to. That is before any queued statement has run,
-	// so the builder uses only what the read phase read and does only the light work of a step.
-	// Nil reads the row from the table in the read phase, as the refresh reads a stored row, which
-	// only a row the table already holds can be.
-	Event func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	// builds its batch, with what the refresh left (AnchorRefresh). That is before any queued
+	// statement has run, so the builder uses only what the read phase read and does only the
+	// light work of a step. Nil reads the row from the table in the read phase, as the refresh
+	// reads a stored row, which only a row the table already holds can be.
+	Event func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
 }
 
 // RegisterPendingAnchor records row, an anchored ask or comment row the caller has queued a write
@@ -625,6 +635,21 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 		}
 	}
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
+}
+
+// RefreshedAnchor is the anchor the transaction's writes leave on the anchored row id of
+// artifactID, and whether a write of this transaction registered it (RegisterPendingAnchor): its
+// own write of the row, and then every anchor refresh that moved it. A route that reads a row,
+// writes the document and then builds the row's state event takes the anchor from here, so the
+// event carries the anchor the write left - the anchor a read at a cut after that event answers
+// with (asof.CommentStateTypes, asof.AskStateTypes).
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
 }
 
 // pendingAnchorsOf is the anchored rows registered on ctx's ledger for artifactID

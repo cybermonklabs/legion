@@ -422,6 +422,18 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
 	}
+	// Where this operation took an anchored mark out of the tree, the block that held the mark is
+	// what the anchor's refresh reads, not the block id its row carries (refreshAnchors). An
+	// operation of a batch that removed a mark recorded where it stood as it ran (finishBatch),
+	// and that record stands: this reads the write as one step, which a batch's later operation
+	// would otherwise answer for.
+	if was := anchoredMarkSet(before.Node()); len(was) > 0 {
+		removed, err := recordRemovedMarkBlocks(write.removedMarkBlocks, before.Node(), was, anchoredMarkSet(tree.Node()))
+		if err != nil {
+			return err
+		}
+		write.removedMarkBlocks = removed
+	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
 	}}); err != nil {
@@ -2054,6 +2066,12 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int) (EditOutcome, pmdoc.ValidDocument, error) {
 	next := batch.tree
 	pmdoc.EnsureBlockIDs(next)
+	// Where an operation of the batch took an anchored mark out of the tree, it recorded the
+	// block the mark stood in when it did (editBatch.removedMarks), which the anchor refresh
+	// of this write reads for that row.
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.recordRemovedMarks(batch.removedMarks)
+	}
 	if err := validateEditedAskBlocks(tree, next); err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, &ErrInvalidAskBlock{Reason: err}
 	}

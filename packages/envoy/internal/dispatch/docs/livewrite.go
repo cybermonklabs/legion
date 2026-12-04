@@ -143,6 +143,14 @@ type liveWrite struct {
 	// anchorsTree is the tree the transaction's anchors were last refreshed against, so the
 	// version write does not refresh the same tree's anchors a second time.
 	anchorsTree *pmdoc.Node
+	// removedMarkBlocks is where each anchored mark this write took out of the tree stood when it
+	// did (recordRemovedMarkBlocks): the block it lay in, operation by operation, since an
+	// operation of the write can move a mark into a block another operation then deletes. A
+	// refresh reads it for an anchor whose mark the tree no longer holds, in place of the block
+	// id the row carries, which a peer's unsettled split can have left on a block the mark had
+	// already left. It holds the first record of each mark: the operation that removed it is the
+	// one that says where it stood.
+	removedMarkBlocks map[pmdoc.MarkRef]string
 	// credits are the authors of the transaction's content changes no version the transaction
 	// wrote lists (Ledger.recordVersion takes out each author a version lists), and creditedBy the
 	// append that recorded each one's latest change, which its pending row names; actor made the
@@ -259,6 +267,23 @@ type publishedRendering struct {
 	forkReadMark
 	rendered  *replicaRendering
 	askBlocks map[string]struct{}
+}
+
+// recordRemovedMarks keeps where each mark of removed stood when this write took it out of the
+// tree, for every mark the write has no record of yet (liveWrite.removedMarkBlocks): the first
+// record is the operation's that removed the mark.
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]string) {
+	if len(removed) == 0 {
+		return
+	}
+	if w.removedMarkBlocks == nil {
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]string, len(removed))
+	}
+	for ref, stood := range removed {
+		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
+			w.removedMarkBlocks[ref] = stood
+		}
+	}
 }
 
 // joinedLiveWrite is the calling transaction's open write to artifactID, if it has one.

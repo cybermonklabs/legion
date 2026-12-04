@@ -108,16 +108,31 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-// anchorQueryCounter counts the statement openAnchoredMarks runs, which is one per anchor
-// refresh pass per table. It is how a second refresh of the same tree in one transaction is
+// anchorQueryCounter counts the statements an anchor refresh runs, each by the marker it
+// carries: the open read openAnchoredMarks runs over each table, and the one read of the
+// document's closed rows. It is how a second refresh of the same tree in one transaction is
 // visible from outside the package under test.
-type anchorQueryCounter struct{ count atomic.Int64 }
+type anchorQueryCounter struct{ open, closed atomic.Int64 }
 
 func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "anchor->>'artifact_id' = $1") {
-		c.count.Add(1)
+	if !strings.Contains(data.SQL, "anchor->>'artifact_id' = $1") {
+		return ctx
+	}
+	switch {
+	case strings.Contains(data.SQL, openAnchorsMarker):
+		c.open.Add(1)
+	case strings.Contains(data.SQL, closedAnchorsMarker):
+		c.closed.Add(1)
 	}
 	return ctx
+}
+
+// reads is how many open and closed anchor reads the counter has seen since it was last reset.
+func (c *anchorQueryCounter) reads() (int64, int64) { return c.open.Load(), c.closed.Load() }
+
+func (c *anchorQueryCounter) reset() {
+	c.open.Store(0)
+	c.closed.Store(0)
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -149,17 +164,20 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 }
 
 // seedAnchoredAsk marks quote in the document and commits an open ask anchored to that mark,
-// carrying storedQuote as the quote its row remembers.
+// carrying storedQuote as the quote its row remembers and the block the mark lies in, as a
+// create records it (Anchored.BlockID): these tests count the round trips a refresh spends and
+// not the blocks it writes, so the refresh finds the row's block already its own.
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkAsk, ID: askID, By: alice,
-	}, quote, nil); err != nil {
+	}, quote, nil)
+	if err != nil {
 		t.Fatalf("mark the ask's quote: %v", err)
 	}
 	anchor, err := json.Marshal(model.Anchor{
-		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote,
+		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote, BlockID: &anchored.BlockID,
 	})
 	if err != nil {
 		t.Fatalf("encode ask anchor: %v", err)
@@ -189,9 +207,13 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 	}
 }
 
-// anchorRefreshPasses is how many refresh passes count anchor reads represent: openAnchoredMarks
-// reads asks and comments, so one pass is two statements.
-const anchorRefreshPasses = 2
+// openAnchorReadsPerRefresh and closedAnchorReadsPerRefresh are the statements one refresh pass
+// runs: openAnchoredMarks reads the open rows of asks and of comments, two statements, and the
+// document's closed rows come from one read of both tables (closedAnchoredMarks).
+const (
+	openAnchorReadsPerRefresh   = 2
+	closedAnchorReadsPerRefresh = 1
+)
 
 // One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot
 // refresh anchors from the same tree; refreshing twice is a whole extra pass over every open
@@ -214,7 +236,7 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "BEFORE",
 	}}, alice, nil); err != nil {
@@ -223,8 +245,9 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: one refresh pass per edit", passes, anchorRefreshPasses)
+	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
+		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: one refresh pass per edit",
+			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 	// The refresh's events are appended in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
@@ -311,12 +334,13 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	// The browser rewrites the document, dropping the marked text. Nothing else refreshes the
 	// ask's anchor: the named version's own pass is it.
 	browserReplaceText(t, service, artifactID, "the quote is gone", alice)
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: a named version refreshes anchors", passes, anchorRefreshPasses)
+	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
+		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: a named version refreshes anchors",
+			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 
 	var encoded []byte

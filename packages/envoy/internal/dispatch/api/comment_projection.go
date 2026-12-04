@@ -217,35 +217,56 @@ func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment mod
 // that write - ProjectMark's - read the open anchors from the table, which holds the write only
 // once Commit has run it, so they take this row from the ledger, as they would have read it after
 // the write. An unresolved row is refreshed, and a refresh that moves its anchor prepares its
-// event (commentAnchorRefreshEvent); a resolved one no longer is. A comment without an anchor has
-// nothing to register. stored says the table already holds the row (an update rather than a new
-// comment's insert).
+// event (commentAnchorRefreshEvent); a resolved one is refreshed as a closed row, which takes its
+// mark's block alone. A comment without an anchor has nothing to register. stored says the table
+// already holds the row (an update rather than a new comment's insert).
+//
+// The row is registered with the anchor the transaction's document writes have left on it
+// (anchorAsTheWriteLeftIt), so a registration made after a write that refreshed does not put the
+// anchor the route read back in front of the refreshes that follow it.
 func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {
 	if comment.Anchor == nil {
 		return
 	}
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	kind := docs.MarkComment
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
 	}
 	row := docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved}
 	if row.Open {
-		row.Event = func(ctx context.Context, tx pgx.Tx) (func(model.Anchor) (model.Event, error), error) {
+		row.Event = func(ctx context.Context, tx pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
 			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
 		}
 	}
 	ledger.RegisterPendingAnchor(row)
 }
 
+// anchorAsTheWriteLeftIt gives comment the anchor this transaction's document writes left on its
+// row, where one of them moved it (docs.Ledger.RefreshedAnchor). A route reads the comment before
+// it writes the document, and the write's own anchor refresh is what decides the row's quote, its
+// orphaned flag and its block; a read at a cut answers with the anchor of the newest state event
+// (asof.CommentStateTypes), so the event the route builds afterwards carries the anchor the write
+// left rather than the one the route read.
+func anchorAsTheWriteLeftIt(ledger *docs.Ledger, comment *model.Comment) {
+	if comment.Anchor == nil {
+		return
+	}
+	if refreshed, moved := ledger.RefreshedAnchor(comment.Anchor.ArtifactID, comment.ID); moved {
+		comment.Anchor = &refreshed
+	}
+}
+
 // commentAnchorRefreshEvent builds comment's comment.anchor_refreshed event for a refresh that
 // moves its anchor (docs.PendingAnchor.Event): the row as the route's write leaves it, with the
-// quote and orphaned flag the refresh writes, as the refresh reads a stored row back. What it
-// reads - the anchor document's name and key, and a stored row's mention and delivery rows - it
-// reads here, in the read phase, once the refresh has found the anchor moved; a new comment's
-// mention rows are inserted after its projection, so the refresh read none. The body is bounded
-// as every comment event's is (model.EventBody), as the docs refresh of a stored comment bounds
-// it (docs.anchorRefreshEvent). The builder only assembles the event.
-func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(model.Anchor) (model.Event, error), error) {
+// anchor the refresh writes, the block id the refresh took off it and the orphaned flag it read
+// before it, as the refresh of a stored row carries them. What it reads - the anchor document's
+// name and key, and a stored row's mention and delivery rows - it reads here, in the read phase,
+// once the refresh has found the anchor moved; a new comment's mention rows are inserted after
+// its projection, so the refresh read none. The body is bounded as every comment event's is
+// (model.EventBody), as the docs refresh of a stored comment bounds it (docs.anchorRefreshEvent).
+// The builder only assembles the event.
+func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(docs.AnchorRefresh) (model.Event, error), error) {
 	row := comment
 	row.Mentions, row.Deliveries = []model.Mention{}, []model.CommentDelivery{}
 	if stored {
@@ -263,13 +284,15 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 	`, anchor.ArtifactID).Scan(&payload.ArtifactName, &payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return nil, fmt.Errorf("load refreshed comment %q artifact: %w", comment.ID, err)
 	}
-	return func(refreshed model.Anchor) (model.Event, error) {
-		moved := anchor
-		moved.Quote, moved.Orphaned = refreshed.Quote, refreshed.Orphaned
+	return func(refreshed docs.AnchorRefresh) (model.Event, error) {
+		moved := refreshed.Anchor
 		payload := payload
 		payload.Comment = row
 		payload.Comment.Anchor = &moved
 		payload.Body, payload.BodyTruncated = model.EventBody(row.Body)
+		payload.ClearedBlockID = refreshed.ClearedBlockID
+		orphanedBefore := refreshed.OrphanedBefore
+		payload.OrphanedBefore = &orphanedBefore
 		return model.Event{
 			IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
 			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,

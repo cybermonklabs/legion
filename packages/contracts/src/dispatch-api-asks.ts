@@ -276,6 +276,16 @@ export const askEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
+  /** Carried by `ask.anchor_refreshed` alone: the block id the refresh took off the ask's anchor,
+   *  because the document no longer holds that block, and absent where it took none. The same
+   *  event's `anchor.block_id` is then null; this names the block the anchor named before it.
+   *  `restored`, beside it, means the settlement's restored decision block. Absent from a
+   *  Dispatch older than the field. */
+  cleared_block_id: z.string().optional(),
+  /** Carried by `ask.anchor_refreshed` alone: the ask's `anchor.orphaned` as the refresh read it,
+   *  before the write this event records, always given there, true or false. Absent from a
+   *  Dispatch older than the field. */
+  orphaned_before: z.boolean().optional(),
 };
 
 export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields).readonly();

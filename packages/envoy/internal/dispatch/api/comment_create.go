@@ -1169,6 +1169,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		events = append(events, snapshotEvent)
 	}
 	if reopenedRoot != nil {
+		// The mark write of the reopen refreshed the root's anchor, so its state event names the
+		// anchor the write left (anchorAsTheWriteLeftIt).
+		anchorAsTheWriteLeftIt(ledger, reopenedRoot)
 		payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
 			s.writeHandlerError(w, r, err)

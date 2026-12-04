@@ -24,7 +24,7 @@ import (
 
 func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
 	comment := decodeBody[struct {
@@ -111,7 +111,9 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 
 	// The block leaves the document (its row is deleted once nothing open anchors there): the
-	// position leaves the read with it; the anchor row keeps its stale block_id.
+	// position leaves the read with it, and the refresh of the edit that deletes the row takes
+	// the resolved comment's block id off its anchor and records the id it took, as the clear of
+	// a closed row does.
 	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]string{"text": "Today."}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -129,8 +131,17 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 	if staleRead := decodeBody[struct {
 		Comment model.Comment `json:"comment"`
-	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID == nil || *staleRead.Comment.Anchor.BlockID != *comment.Anchor.BlockID {
-		t.Fatalf("the deleted row's comment anchor = %#v, want it to keep block_id %q", staleRead.Comment.Anchor, *comment.Anchor.BlockID)
+	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID != nil {
+		t.Fatalf("the deleted row's comment anchor = %#v, want it to name no block", staleRead.Comment.Anchor)
+	}
+	var cleared *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select anchor->>'cleared_block_id' from comments where id = $1`, comment.ID).Scan(&cleared); err != nil {
+		t.Fatalf("read the cleared block id of the comment: %v", err)
+	}
+	if cleared == nil || *cleared != *comment.Anchor.BlockID {
+		t.Fatalf("the deleted row's comment records cleared_block_id %v, want %q, the cell it named",
+			cleared, *comment.Anchor.BlockID)
 	}
 }
 

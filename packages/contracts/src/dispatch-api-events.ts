@@ -234,6 +234,11 @@ export type DispatchEvent =
       readonly payload: ArtifactReviewEventPayload;
     })
   | (DispatchEventBase & { readonly type: "ask.opened"; readonly payload: AskEventPayload })
+  /** A write of the document moved where the ask's anchor stands: the payload is the ask with the
+   *  anchor the write left - its quote, its `orphaned` flag and its `block_id`, the block its mark
+   *  lies in. `cleared_block_id` names the block id the refresh took off the anchor, where the
+   *  document no longer holds that block, and `orphaned_before` the flag the refresh read before
+   *  it wrote. */
   | (DispatchEventBase & {
       readonly type: "ask.anchor_refreshed";
       readonly payload: AskEventPayload;
@@ -294,6 +299,11 @@ export type DispatchEvent =
       readonly type: "comment.created";
       readonly payload: CommentEventPayload;
     })
+  /** A write of the document moved where the comment's anchor stands: the payload is the comment
+   *  with the anchor the write left - its quote, its `orphaned` flag and its `block_id`, the block
+   *  its mark lies in. `cleared_block_id` names the block id the refresh took off the anchor,
+   *  where the document no longer holds that block, and `orphaned_before` the flag the refresh
+   *  read before it wrote. */
   | (DispatchEventBase & {
       readonly type: "comment.anchor_refreshed";
       readonly payload: CommentEventPayload;

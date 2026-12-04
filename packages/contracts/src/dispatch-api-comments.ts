@@ -181,6 +181,15 @@ export const commentEventPayloadFields = {
     })
     .readonly()
     .optional(),
+  /** Carried by `comment.anchor_refreshed` alone: the block id the refresh took off the comment's
+   *  anchor, because the document no longer holds that block, and absent where it took none. The
+   *  same event's `anchor.block_id` is then null; this names the block the anchor named before
+   *  it. Absent from a Dispatch older than the field. */
+  cleared_block_id: z.string().optional(),
+  /** Carried by `comment.anchor_refreshed` alone: the comment's `anchor.orphaned` as the refresh
+   *  read it, before the write this event records, always given there, true or false. Absent from
+   *  a Dispatch older than the field. */
+  orphaned_before: z.boolean().optional(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   ...carriedBodyFields,
