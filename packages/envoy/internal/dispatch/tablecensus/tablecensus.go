@@ -76,10 +76,10 @@
 //
 // A reader takes, for each day, the first pass whose total line exists, and counts its table lines
 // against its tables. One day can hold the table lines of more than one pass. A pass whose total
-// read fails, or that shutdown cuts short, writes table lines and no total line, and a later tick
-// logs the day's set. And when the record of a day a pass served fails to write, duty logs the
-// failure and the day stays unserved, so a later tick of that day logs a second whole set, total
-// line and all.
+// read fails, or that shutdown cuts short, writes no total line, though it may have written table
+// lines, and a later tick logs the day's set. And when the record of a day a pass served fails to
+// write, duty logs the failure and the day stays unserved, so a later tick of that day logs a
+// second whole set, total line and all.
 //
 // # Reading one day's lines
 //

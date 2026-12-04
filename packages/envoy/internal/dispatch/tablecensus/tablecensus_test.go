@@ -1047,8 +1047,8 @@ func TestTheCensusBoundsEachReadAndOnlyItsOwnTransaction(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
-	// The spec's bounds, as Postgres shows them, written out rather than read from the package's
-	// constants, so a change of a constant fails here.
+	// The census's bounds, as Postgres shows them, written out rather than read from the
+	// package's constants (lockTimeout, statementTimeout), so a change of a constant fails here.
 	census := censusstore.Bounds{LockTimeout: "1s", StatementTimeout: "1min"}
 	var before censusstore.Bounds
 	if err := database.Pool.QueryRow(ctx, showBounds).Scan(&before.LockTimeout, &before.StatementTimeout); err != nil {

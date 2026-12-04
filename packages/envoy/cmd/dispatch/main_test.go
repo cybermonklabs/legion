@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -3112,7 +3111,6 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
-	started := time.Now()
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
@@ -3120,7 +3118,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
-	awaitTheTableCensus(t, database.Pool, started)
+	awaitTheTableCensus(t, process)
 	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral and its table census served its day")
 }
 
@@ -3258,28 +3256,15 @@ func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispat
 	})
 }
 
-// awaitTheTableCensus waits, through the shared wait, until the table census's boot pass has
-// served its day on db's database (duty.PeriodServed of tablecensus.Lease at tablecensus.Period),
-// and so has ended. That pass reads the size of every table, each read waiting up to its
-// lock_timeout of 1 s for its table's lock, so while it runs it can be a waiter behind a table lock
-// a test holds in ACCESS EXCLUSIVE mode. A test that counts the waiters behind such a lock awaits
-// this first, so that a waiter it then counts is the server's own. started is a moment before the
-// process started: the boot pass's tick is due between started and the read, so the day it served
-// is started's UTC day or the read's, which differ in a run across a UTC midnight, and the wait
-// reads both.
-func awaitTheTableCensus(t *testing.T, db duty.LeaseReader, started time.Time) {
+// awaitTheTableCensus waits, through the shared wait, until process logs its table census's total
+// line (tablecensus.TotalMsg). The census's boot pass reads the size of every table, each read
+// waiting up to its lock_timeout of 1 s for its table's lock, so while it runs it can be a waiter
+// behind a table lock a test holds in ACCESS EXCLUSIVE mode. The pass writes the total line after
+// its last table read and its total read, and the census's only statements after that line are
+// duty's record of the day in duty_passes and the advisory unlock of its lease, which lock no
+// table these tests hold. A test that counts the waiters behind such a lock awaits this first, so
+// that a waiter it then counts is not the census's.
+func awaitTheTableCensus(t *testing.T, process *dispatchProcess) {
 	t.Helper()
-	testwait.Until(t, "the table census's boot pass to serve its day", func() (string, bool) {
-		now := time.Now()
-		for _, due := range []time.Time{started, now} {
-			served, err := duty.PeriodServed(context.Background(), db, tablecensus.Lease, due, tablecensus.Period)
-			if err != nil {
-				t.Fatalf("read the table census's record of its day: %v", err)
-			}
-			if served {
-				return "served", true
-			}
-		}
-		return fmt.Sprintf("no census pass has served the UTC day %s or %s", started.UTC().Format(time.DateOnly), now.UTC().Format(time.DateOnly)), false
-	})
+	process.awaitLog(t, `"msg":"`+tablecensus.TotalMsg+`"`)
 }
