@@ -101,3 +101,43 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
 	}
 }
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a, PhaseHolder answers impl-b's
+// claim for impl-b's step (StepAgentClaim) and impl-a's claim for impl-a's step, never the role's
+// row's claim for impl-b.
+//
+// The fault it catches is PhaseHolder finding the step by its agent and then answering WorkerClaim
+// from the role's phases row (its control: removing the StepAgentClaim branch in PhaseHolder, under
+// which impl-b is answered a's impl-a).
+func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-802"
+	implA, err := claim.AgentToken("legion", issue, "impl-a")
+	must(t, err)
+	implB, err := claim.AgentToken("legion", issue, "impl-b")
+	must(t, err)
+	member := Issue{
+		Key: issue, Project: "LEGION", Phase: phase.Implementing,
+		Running: []RunningStep{
+			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", ClaimsByTask: true},
+			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true},
+		},
+	}
+	phases := phaseRowsStore{rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", Entry: 2},
+	}}
+	claims := NewNewsClaims(member, nil)
+	for _, want := range []struct {
+		agent claim.Agent
+		token claim.Token
+	}{{"impl-a", implA}, {"impl-b", implB}} {
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, phases, member, want.agent)
+		if err != nil {
+			t.Fatalf("PhaseHolder(%s): %v", want.agent, err)
+		}
+		if !held || holder.Role != claim.RoleImplementer || holder.Token != want.token {
+			t.Fatalf("PhaseHolder(%s) = %+v (held %t), want role %s token %s", want.agent, holder, held, claim.RoleImplementer, want.token)
+		}
+	}
+}
