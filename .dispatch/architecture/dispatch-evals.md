@@ -1,7 +1,7 @@
 ---
 title: Eval registry
 parent: dispatch-server
-depends_on: [dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-events, dispatch-legion, dispatch-model, dispatch-pmdoc, dispatch-refs, dispatch-store]
+depends_on: [dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-events, dispatch-legion, dispatch-model, dispatch-pmdoc, dispatch-refs, dispatch-store, dispatch-textversions]
 paths: [packages/envoy/internal/dispatch/evals]
 ---
 The eval registry: an eval is a number of a project, with its definition, its series and its readings (`evals.go`, migration `20261117100005_eval_registry`).
