@@ -88,6 +88,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the live events view's read of the unbroken ids of a log reset beneath the relay: a position in the whole log, where an event the viewer may not read is no missing id (plan D11)"},
 	"live_events.go server.feedEvents System#1":                   {apiSystemWork, "an events subscription's read of the log's newest id and of the relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
 	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "a dropped events subscription's read of the log's newest id and of the new relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
+	"priority_queries.go server.priorityMembersFilled System#1":   {apiSystemWork, "the priorities read's check of the fill of priority_members (store.PriorityMembersFillDone): the deployment's machinery and no content of the caller's, read as the server's own work on the system store"},
 
 	// The reads that must run under a viewer: those of D11 on a context taken from a lifetime, and a
 	// hedged search's two reads beside the request that made it.
@@ -203,6 +204,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"embedding_project_key_fill.go RunEmbeddingProjectKeyFill WithSystemWork#1": {apiSystemWork, whyMarkedEntry},
 	"search_items.go RunSearchItemsWorker WithSystemWork#1":                     {apiSystemWork, whyMarkedEntry},
 	"search_items.go RunSearchItemsFill WithSystemWork#1":                       {apiSystemWork, whyMarkedEntry},
+	"priority_members_fill.go RunPriorityMembersFill WithSystemWork#1":          {apiSystemWork, whyMarkedEntry},
 	"issue_ask_repair.go RepairIssueAsks WithSystemWork#1":                      {apiSystemWork, "the boot's pass of the ask repair (cmd/dispatch repairIssueAsks): " + whyMarkedEntry},
 	"issue_ask_repair.go RunIssueAskRepair WithSystemWork#1":                    {apiSystemWork, whyMarkedEntry},
 	"parent_status_fix.go RunParentStatusFixAtBoot WithSystemWork#1":            {apiSystemWork, whyMarkedEntry},

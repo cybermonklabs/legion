@@ -82,7 +82,7 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		RowSecurityGraphNodes, RowSecurityGraphTuples, RowSecurityReferences, RowSecurityWorkflow, RowSecurityPriorities,
 		RowSecurityGoingRequests, RowSecurityCheckResults, RowSecurityEmbeddings, RowSecurityBroadcasts, RowSecuritySessions,
 		RowSecurityListenerAnswer, RowSecurityRepositories, RowSecurityProjectCounters, RowSecuritySearchRecords,
-		RowSecurityThroughSearchRecord, RowSecurityNoPrivilege, RowSecurityNone,
+		RowSecurityThroughSearchRecord, RowSecurityFastPath, RowSecurityNoPrivilege, RowSecurityNone,
 	} {
 		known[class] = true
 	}
@@ -505,6 +505,14 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
+
+	// main's stored priority membership (20261203101732, 20261203101733), whose writer
+	// 20261203101735 replaces: priority_members_lock takes an advisory transaction lock alone, and
+	// the two trigger functions only call priority_members_recompute, so each runs as its invoker.
+	"issues_priority_members_recompute":          invoker,
+	"priority_members_lock":                      invoker,
+	"priority_members_recompute":                 definer("the deferred constraint triggers on issues (issues_priority_members_insert, issues_priority_members_parent) and on priority_tuples (priority_tuples_priority_members) call it at the commit of each write, a request's among them, and as its invoker its walk and its climb along issues.parent_key read issues, and its seeds priority_tuples, under row security, so for a writer who does not see an ancestor issue it rewrote the target's rows without the membership that ancestor gives; it reads every issue and tuple as the owner (20261203101735), writes only priority_members and returns nothing"),
+	"priority_tuples_priority_members_recompute": invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.

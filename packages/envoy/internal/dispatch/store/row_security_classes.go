@@ -80,6 +80,9 @@ const (
 	RowSecuritySearchRecords RowSecurityClass = "SR"
 	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
+	// RowSecurityFastPath (FP): the fast path alone: an open viewer while no project is private;
+	// any other request role statement reads and writes no row.
+	RowSecurityFastPath RowSecurityClass = "FP"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
 	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
 	// tables of every project's rows that only the system pool touches in this release.
@@ -331,6 +334,12 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	// SH: through a search record.
 	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},
 
+	// FP: the fast path alone.
+	"priority_members": {RowSecurityFastPath, "the stored `advances` membership, computed as the owner over every issue (priority_members_recompute): " +
+		"a visible issue that takes a priority only through an issue above it the viewer does not see is no member in the walk that viewer reads, " +
+		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
+		"the priorities read reads it only on the fast path (api's readPriorities, model.Viewer.ReadsEveryRow) and walks the issues otherwise"},
+
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},
 	"access_groups":                   {RowSecurityNone, reasonMachinery},
@@ -378,6 +387,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"parent_status_fix":               {RowSecurityNone, reasonMachinery},
 	"document_search_backfill":        {RowSecurityNone, reasonMachinery},
 	"search_text_versions_fill":       {RowSecurityNone, reasonMachinery},
+	"priority_members_fill":           {RowSecurityNone, reasonMachinery},
 	"search_items_fill":               {RowSecurityNone, reasonMachinery},
 	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
 	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},

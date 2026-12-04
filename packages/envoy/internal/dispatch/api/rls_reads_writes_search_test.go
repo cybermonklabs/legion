@@ -1620,6 +1620,33 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("priority_members_passes_no_request_while_hush_is_private_and_passes_every_row_when_every_project_is_public", func(t *testing.T) {
+		// priority_members (class FP) passes every role but dispatch_app, and dispatch_app on the
+		// fast path alone (an open viewer while no project is private): with HUSH private, neither
+		// bob, alice nor lena reads a row of it; with every project public (AnyPrivate false), an
+		// open viewer reads all of its rows. The rows name a priority no priority node holds, so no
+		// read of the priorities counts them.
+		seed(t, `insert into priority_members (priority_id, issue_key, own, inherited) values
+			('prio-rls-fp', $1, true, false), ('prio-rls-fp', $2, false, true)`, hush.issue, open.issue)
+		const members = `select count(*) from priority_members where priority_id = 'prio-rls-fp'`
+		for _, viewer := range []struct {
+			who    string
+			viewer model.Viewer
+		}{
+			{"bob, an unlisted open viewer while HUSH is private", bobSees},
+			{"alice, who sees every project while HUSH is private", aliceSees},
+			{"lena, a limited member HUSH lists", personViewer(t, w.database, rlsGrouped)},
+		} {
+			if read := countAs(t, viewer.viewer, members); read != 0 {
+				t.Errorf("%s, reads %d priority_members rows, want none", viewer.who, read)
+			}
+		}
+		allPublic := model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsHush, rlsList, rlsOpen, rlsVeil}, AnyPrivate: false}
+		if read := countAs(t, allPublic, members); read != 2 {
+			t.Errorf("bob, an open viewer with every project public, reads %d priority_members rows, want all 2", read)
+		}
+	})
+
 	t.Run("a_row_of_githubs_reads_of_a_pull_request_is_read_by_its_repository_or_the_issue_it_is_of", func(t *testing.T) {
 		// The four tables of GitHub's reads of a pull request (class R-repo). HUSH's default
 		// repository is acme/widgets, and no issue or project names acme/elsewhere, which every

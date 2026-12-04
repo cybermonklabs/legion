@@ -92,7 +92,11 @@ type prioritiesReadServer struct {
 // (withJITOff), and stops the test unless its connection does and runs plan's mode. The request
 // store's connection takes its settings from the system store's config, so the system store's
 // connection answers for both; requirePlansRun holds the request connection to plan's mode by the
-// plans it ran.
+// plans it ran. The corpus ran the fill of priority_members (buildPrioritiesReadCorpus), so the
+// server reads the stored membership: it reads the fill's record once and keeps the answer
+// (priorityMembersFilled), which a deployment's first read after it starts pays, and this reads it
+// here, before the first counted read, so every read counted and timed is the steady state's. It
+// stops the test unless the server reads the fill done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -104,7 +108,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, deps, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, deps, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -113,6 +117,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
+	requirePriorityMembersRead(t, server, true, "the corpus under "+plan.called)
 	return prioritiesReadServer{
 		plan: plan, handler: handler, requests: deps.Store,
 		viewed: store.WithViewer(context.Background(), personViewer(t, served, "alice")), trace: trace,
@@ -220,10 +225,12 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 // and the plan.
 //
 // The walk is priorityMemberTerms' descent from the relations down the parent links: the plan
-// of the CTE members_spread, which each form's one statement holds. Its node's time and buffers
-// count every node below it; the children term the walk steps through
-// (priorityMemberChildrenCTE) is a CTE beside it, so its one scan of issues is counted in the
-// walk's share only where the walk's own scan of the term ran it first.
+// of the CTE members_spread, which each form's walking statement holds (priorityReadWalkQuery,
+// prioritySummaryWalkQuery) and the statement over the stored membership does not, so a reading
+// of the latter says it holds no walk. Its node's time and buffers count every node below it; the
+// children term the walk steps through (priorityMemberChildrenCTE) is a CTE beside it, so its one
+// scan of issues is counted in the walk's share only where the walk's own scan of the term ran it
+// first.
 //
 // The parts are every subplan of the statement, each CTE and each subquery the select list runs
 // once (InitPlan), with its time and shared buffers. A node's counts take in every node below it,
