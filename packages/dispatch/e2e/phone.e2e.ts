@@ -27,7 +27,6 @@ import { openIssueDetails } from "./issue-details";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
-import { insertExternalLink } from "./seed";
 import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -902,7 +901,7 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     { question: "Does this runbook cover it?" },
     longTitledSession
   );
-  await insertExternalLink(issue.key, longUrl);
+  await patchIssue(issue.key, { external_links: [{ kind: "url", url: longUrl }] });
   await editArtifact(
     issue.primary_artifact_id,
     {

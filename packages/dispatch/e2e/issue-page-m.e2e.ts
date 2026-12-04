@@ -63,6 +63,7 @@ import {
   resolveAsk,
   resolveComment,
   reviewArtifact,
+  seedTimestamps,
   setGatedSteps,
   syncArchitectureSource,
   uploadIssueFile,
@@ -175,9 +176,8 @@ import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
+import { setCreatedAt, setEventCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import {
   type Browser,
@@ -8124,9 +8124,7 @@ interface AddressSeed {
 /** Dates handoff `id` of issue `key`, and the `handoff.recorded` event of its write, at `at`: the
  *  server stamps both with the moment of the write. */
 async function dateHandoff(key: string, id: string, at: string): Promise<void> {
-  await sql(
-    `UPDATE handoffs SET created_at = ${sqlLiteral(at)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`
-  );
+  await seedTimestamps({ handoff: { created_at: at, id } });
   const recorded = (await allEvents(key)).find(
     (event) => event.type === "handoff.recorded" && event.payload.handoff_id === id
   );

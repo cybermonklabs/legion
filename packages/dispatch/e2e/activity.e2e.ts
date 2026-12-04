@@ -13,10 +13,10 @@ import {
   putIssueState,
   resolveAsk,
   resolveComment,
+  seedIssueMetadata,
 } from "./api";
 import { expectNoneOf } from "./none-of";
-import { sql } from "./psql";
-import { setEventCreatedAt, sqlLiteral } from "./seed";
+import { setEventCreatedAt } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -98,20 +98,14 @@ test("an Activity row for issue.pull_request_closed links the pull request and g
     comment_id: 123,
     comment_url: `${url}#issuecomment-123`,
   };
-  const inserted = await sql(`
-    WITH bumped AS (
-      UPDATE issues SET last_seq = last_seq + 1, last_event_at = now()
-      WHERE key = ${sqlLiteral(issue.key)}
-      RETURNING key, last_seq
-    ), logged AS (
-      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
-      SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
-             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
-      RETURNING type
-    )
-    SELECT type FROM logged
-  `);
-  expect(inserted).toBe("issue.pull_request_closed");
+  await seedIssueMetadata({
+    event: {
+      actor,
+      issue_key: issue.key,
+      payload,
+      type: "issue.pull_request_closed",
+    },
+  });
 
   const alice = await asUser(browser, "alice");
   try {

@@ -1464,6 +1464,33 @@ export function resetTestDatabase(options: ApiOptions = {}) {
 }
 
 /**
+ * `POST /api/v1/_test/seed/timestamps`: moves `created_at` (and, for an issue, `updated_at`,
+ * `last_event_at` and every event of it) on one event, issue, comment, message, ask or handoff row.
+ * Product routes always stamp `now()`, so backdated rows or microsecond tie-breakers can only be
+ * fixtured through this test hook.
+ */
+export function seedTimestamps(
+  body: HookBody<"/api/v1/_test/seed/timestamps", "post">,
+  options: ApiOptions = {}
+) {
+  return postHook("/api/v1/_test/seed/timestamps", { body }, databaseHookOptions(options));
+}
+
+/**
+ * `POST /api/v1/_test/seed/issue-metadata`: writes legacy, future-build or non-route issue
+ * metadata that no product route writes — `projects.next_number`, clearing `issues.created_by` to
+ * `null`, stamping `comments.author.service`, inserting an unsafe `issue_external_links` row
+ * bypassing URL validation, inserting an unknown-kind `refs` edge, or appending a non-route event
+ * (`issue.pull_request_closed` or backdated session-origin `message.created`).
+ */
+export function seedIssueMetadata(
+  body: HookBody<"/api/v1/_test/seed/issue-metadata", "post">,
+  options: ApiOptions = {}
+) {
+  return postHook("/api/v1/_test/seed/issue-metadata", { body }, databaseHookOptions(options));
+}
+
+/**
  * Forces every open live socket on the server closed, as if it had restarted.
  * A test hook, which dispatchd-test serves (run-server.sh builds it), that proves the page
  * resumes every subscription after an unplanned gap, on demand.

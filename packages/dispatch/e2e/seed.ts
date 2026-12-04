@@ -1,5 +1,5 @@
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, resetTestDatabase } from "./api";
+import { forgetSessions, resetTestDatabase, seedIssueMetadata, seedTimestamps } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
@@ -13,23 +13,17 @@ export function sqlLiteral(value: string): string {
 }
 
 export async function insertExternalLink(issueKey: string, url: string): Promise<void> {
-  await sql(
-    `INSERT INTO issue_external_links (issue_key, url, kind) VALUES (${sqlLiteral(issueKey)}, ${sqlLiteral(url)}, 'url')`
-  );
+  await seedIssueMetadata({ external_link: { issue_key: issueKey, url } });
 }
 
 export async function setEventCreatedAt(eventId: number, iso: string): Promise<void> {
-  await sql(
-    `UPDATE events SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${Number(eventId)}`
-  );
+  await seedTimestamps({ event: { created_at: iso, id: eventId } });
 }
 
 /** Makes `number` the number the next issue created in `project` takes. The server numbers an
  *  issue from its project's counter and takes no number from a create. */
 export async function setNextIssueNumber(project: string, number: number): Promise<void> {
-  await sql(
-    `UPDATE projects SET next_number = ${Number(number)} WHERE key = ${sqlLiteral(project)}`
-  );
+  await seedIssueMetadata({ next_issue_number: { next_number: number, project } });
 }
 
 /** Dates an issue and every event of it back by `interval`, a Postgres interval such as
@@ -40,11 +34,7 @@ export async function setNextIssueNumber(project: string, number: number): Promi
  *  priority - takes it and never reads the events, so dating the events alone changes nothing
  *  there. */
 export async function dateIssueBack(key: string, interval: string): Promise<void> {
-  const by = `interval ${sqlLiteral(interval)}`;
-  await sql(
-    `UPDATE events SET created_at = created_at - ${by} WHERE issue_key = ${sqlLiteral(key)}`,
-    `UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}`
-  );
+  await seedTimestamps({ issue: { interval, key } });
 }
 
 /** Dates a seeded comment or message: the server stamps `created_at` itself, so two rows in one
@@ -54,23 +44,23 @@ export async function setCreatedAt(
   id: string,
   iso: string
 ): Promise<void> {
-  await sql(
-    `UPDATE ${table} SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`
-  );
+  if (table === "comments") {
+    await seedTimestamps({ comment: { created_at: iso, id } });
+  } else {
+    await seedTimestamps({ message: { created_at: iso, id } });
+  }
 }
 
 /** Stamps a verified service token's subject on a seeded comment's author. The API seeder posts
  *  its actor under the shared token and the server drops a body-supplied `service`, so the only
  *  way to fixture a service-authored write is the `comments.author` jsonb itself. */
 export async function setCommentAuthorService(commentId: string, service: string): Promise<void> {
-  await sql(
-    `UPDATE comments SET author = author || jsonb_build_object('service', ${sqlLiteral(service)}) WHERE id = ${sqlLiteral(commentId)}::uuid`
-  );
+  await seedIssueMetadata({ comment_author_service: { comment_id: commentId, service } });
 }
 
 /** Marks a newly created fixture issue as pre-creator metadata. */
 export async function clearIssueCreator(issueKey: string): Promise<void> {
-  await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
+  await seedIssueMetadata({ clear_issue_creator: { issue_key: issueKey } });
 }
 
 /** The table `retireTheServedBuild` keeps the served build's own dashboard_builds values in until

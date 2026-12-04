@@ -431,6 +431,48 @@ func requireBlockIndexCursorsAtZero(t *testing.T, database *store.Store) {
 	}
 }
 
+// canonicalSeedControlOp strips /api/v1 or /api/v2 from a hook operation name ("METHOD /api/...")
+// and reports whether it is one of the seed or control operations under /_test/seed/,
+// /_test/dashboard/builds or /_test/faults that after_every_seed_kind must cover.
+func canonicalSeedControlOp(operation string) (string, bool) {
+	method, path, ok := strings.Cut(operation, " ")
+	if !ok {
+		return "", false
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		if rest, cut := strings.CutPrefix(path, prefix); cut {
+			if strings.HasPrefix(rest, "/_test/seed/") ||
+				rest == "/_test/dashboard/builds" ||
+				strings.HasPrefix(rest, "/_test/dashboard/builds/") ||
+				rest == "/_test/faults" ||
+				strings.HasPrefix(rest, "/_test/faults/") {
+				return method + " " + rest, true
+			}
+		}
+	}
+	return "", false
+}
+
+// requireResetMatchesBaseline compares database against a baseline's reduced table rows and
+// sequence states, as migrated_state_parity and sequences_restarted do.
+func requireResetMatchesBaseline(t *testing.T, database *store.Store, wantTables map[string][]string, wantSeqs map[string]sequenceState) {
+	t.Helper()
+	for _, difference := range tableDifferences(tableRows(t, database, true), wantTables, "block_index_event_cursors") {
+		t.Error(difference)
+	}
+	requireBlockIndexCursorsAtZero(t, database)
+	gotSeqs := sequenceStates(t, database)
+	if names, wanted := slices.Sorted(maps.Keys(gotSeqs)), slices.Sorted(maps.Keys(wantSeqs)); !slices.Equal(names, wanted) {
+		t.Errorf("the sequences of public are %q, want the fresh database's %q", names, wanted)
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(wantSeqs)) {
+		if gotSeqs[name] != wantSeqs[name] {
+			t.Errorf("%s reads %s after the reset, want %s as a fresh database holds it", name, gotSeqs[name], wantSeqs[name])
+		}
+	}
+}
+
 // keptTables are the tables a reset never empties nor writes: the boot's, and those of live
 // processes and of state outside the database.
 var keptTables = []string{
@@ -764,6 +806,170 @@ func TestResetHookRestoresMigratedStateAndResetsEventReaders(t *testing.T) {
 				return len(rows), len(rows) == 0
 			})
 		})
+	})
+	// After writes of each kind the browser rows seed (each writing hook under /_test/seed/,
+	// /_test/dashboard/builds or /_test/faults, and each product route onto which former harness
+	// SQL writes moved), a reset brings every table and every sequence back to the migrated
+	// baseline. The completeness check holds the cases against the hooks' OpenAPI document so a
+	// seed or control hook added without a case fails here naming the operation.
+	t.Run("after_every_seed_kind", func(t *testing.T) {
+		type seedResetCase struct {
+			name   string
+			hookOp string
+			seed   func(t *testing.T, rig resetRig)
+		}
+		cases := []seedResetCase{
+			{
+				name:   "seed_timestamps",
+				hookOp: "POST /_test/seed/timestamps",
+				seed: func(t *testing.T, rig resetRig) {
+					issue := createInteractionIssue(t, rig.handler, "TIME", "Seed timestamps reset", "# Spec\n")
+					comment := decodeBody[model.Comment](t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+						"body": "Timestamped comment",
+					}, "alice"))
+					msg := createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "Timestamped message"}, "alice")
+					askID := createIssueAsk(t, rig.handler, issue.Key, "Timestamped ask?")
+					handoff := decodeBody[model.HandoffSummary](t, postHandoff(t, rig.handler, issue.Key, "plan", `{"summary":"Planned"}`))
+					evs := decodeBody[[]model.Event](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"))
+					if len(evs) == 0 {
+						t.Fatal("issue wrote no event")
+					}
+					for _, body := range []map[string]any{
+						{"event": map[string]any{"id": evs[0].ID, "created_at": "2026-01-02T03:04:05Z"}},
+						{"issue": map[string]any{"key": issue.Key, "interval": "12 minutes"}},
+						{"comment": map[string]any{"id": comment.ID, "created_at": "2026-01-02T03:04:05.123456Z"}},
+						{"message": map[string]any{"id": msg.ID, "created_at": "2026-01-02T03:04:05.1235Z"}},
+						{"ask": map[string]any{"id": askID, "back_by": "45 minutes"}},
+						{"handoff": map[string]any{"id": handoff.ID, "created_at": "2026-01-02T03:04:05Z"}},
+					} {
+						requireHookOK(t, "POST /api/v1/_test/seed/timestamps", postSeedHook(t, rig.handler, "/api/v1/_test/seed/timestamps", body))
+					}
+					var counts [6]int
+					if err := rig.database.Pool.QueryRow(context.Background(), `
+						select (select count(*) from events where issue_key = $1),
+							(select count(*) from issues where key = $1),
+							(select count(*) from comments where id = $2::uuid),
+							(select count(*) from messages where id = $3::uuid),
+							(select count(*) from asks where id = $4::uuid),
+							(select count(*) from handoffs where id = $5::uuid)
+					`, issue.Key, comment.ID, msg.ID, askID, handoff.ID).Scan(
+						&counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5]); err != nil {
+						t.Fatalf("count seeded timestamp rows: %v", err)
+					}
+					for i, n := range counts {
+						if n == 0 {
+							t.Fatalf("seeded timestamp row group %d is missing before reset (counts=%v)", i, counts)
+						}
+					}
+				},
+			},
+			{
+				name:   "seed_issue_metadata",
+				hookOp: "POST /_test/seed/issue-metadata",
+				seed: func(t *testing.T, rig resetRig) {
+					issue := createInteractionIssue(t, rig.handler, "META", "Seed issue metadata reset", "# Spec\n")
+					comment := decodeBody[model.Comment](t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+						"body": "Service comment",
+					}, "alice"))
+					for _, body := range []map[string]any{
+						{"next_issue_number": map[string]any{"project": "META", "next_number": 1042}},
+						{"clear_issue_creator": map[string]any{"issue_key": issue.Key}},
+						{"comment_author_service": map[string]any{"comment_id": comment.ID, "service": "system:serviceaccount:legion:legion-worker"}},
+						{"external_link": map[string]any{"issue_key": issue.Key, "url": "javascript:alert(document.domain)"}},
+						{"ref": map[string]any{"from_kind": "future", "from_id": "x#y", "to_kind": "issue", "to_id": issue.Key}},
+						{"event": map[string]any{
+							"issue_key": issue.Key,
+							"type":      "issue.pull_request_closed",
+							"actor":     map[string]any{"kind": "system", "id": "pull-request-close"},
+							"payload": map[string]any{
+								"repo": "acme/widgets", "number": 42, "url": "https://github.com/acme/widgets/pull/42",
+								"rule": "done", "status": "done", "since": "2026-09-10T12:00:00Z",
+								"comment_id": 123, "comment_url": "https://github.com/acme/widgets/pull/42#issuecomment-123",
+							},
+						}},
+						{"event": map[string]any{
+							"issue_key": issue.Key,
+							"type":      "message.created",
+							"actor": map[string]any{
+								"kind": "session", "id": "e2e-planner-1",
+								"origin": map[string]any{"session_title": "Planner, first run"},
+							},
+							"payload": map[string]any{},
+							"back_by": "4 days",
+						}},
+					} {
+						requireHookOK(t, "POST /api/v1/_test/seed/issue-metadata", postSeedHook(t, rig.handler, "/api/v1/_test/seed/issue-metadata", body))
+					}
+					var links, futureRefs, prClosed, titles int
+					if err := rig.database.Pool.QueryRow(context.Background(), `
+						select (select count(*) from issue_external_links where issue_key = $1),
+							(select count(*) from refs where from_kind = 'future' and to_id = $1),
+							(select count(*) from events where issue_key = $1 and type = 'issue.pull_request_closed'),
+							(select count(*) from session_titles where session_id = 'e2e-planner-1')
+					`, issue.Key).Scan(&links, &futureRefs, &prClosed, &titles); err != nil {
+						t.Fatalf("count seeded issue-metadata rows: %v", err)
+					}
+					if links != 1 || futureRefs != 1 || prClosed != 1 || titles != 1 {
+						t.Fatalf("seeded issue-metadata counts = links:%d refs:%d prClosed:%d titles:%d, want 1 each",
+							links, futureRefs, prClosed, titles)
+					}
+				},
+			},
+			{
+				name: "product_patch_issue_external_links",
+				seed: func(t *testing.T, rig resetRig) {
+					issue := createInteractionIssue(t, rig.handler, "LINK", "Patched external link", "# Spec\n")
+					if patched := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+						"external_links": []map[string]any{{"kind": "url", "url": "https://docs.example.com/runbooks/stage-4b"}},
+					}, "alice"); patched.Code != http.StatusOK {
+						t.Fatalf("patch issue external_links: status=%d body=%s", patched.Code, patched.Body.String())
+					}
+					var links int
+					if err := rig.database.Pool.QueryRow(context.Background(),
+						`select count(*) from issue_external_links where issue_key = $1`, issue.Key).Scan(&links); err != nil || links != 1 {
+						t.Fatalf("patched external links count = %d (%v), want 1", links, err)
+					}
+				},
+			},
+		}
+
+		// Completeness check against the test hooks' OpenAPI document: every operation under
+		// /_test/seed/, /_test/dashboard/builds or /_test/faults (in either /api/v1 or /api/v2
+		// alias) must be named by a case above.
+		document := readOpenAPIHooks(t)
+		required := map[string]bool{}
+		for op := range document.described {
+			if canonical, needed := canonicalSeedControlOp(op); needed {
+				required[canonical] = true
+			}
+		}
+		covered := map[string]bool{}
+		for _, tc := range cases {
+			if tc.hookOp != "" {
+				covered[tc.hookOp] = true
+				if !required[tc.hookOp] {
+					t.Errorf("after_every_seed_kind names %s, which is not a seed or control operation in %s", tc.hookOp, OpenAPITestHooksDocumentPath)
+				}
+			}
+		}
+		for _, op := range slices.Sorted(maps.Keys(required)) {
+			if !covered[op] {
+				t.Errorf("%s declares %s, which after_every_seed_kind has no case for", OpenAPITestHooksDocumentPath, op)
+			}
+		}
+
+		baseline := resetBaseline(t)
+		wantTables := tableRows(t, baseline, true)
+		wantSeqs := sequenceStates(t, baseline)
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := newResetRig(t, testServerOptions{})
+				tc.seed(t, rig)
+				rig.reset(t, nil)
+				requireResetMatchesBaseline(t, rig.database, wantTables, wantSeqs)
+			})
+		}
 	})
 }
 

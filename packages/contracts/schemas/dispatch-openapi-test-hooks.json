@@ -57,6 +57,108 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/_test/seed/issue-metadata": {
+      "post": {
+        "description": "Test hook: writes one piece of legacy, future-build or non-route issue metadata that no product route writes: projects.next_number, clearing issues.created_by to null, stamping comments.author.service, inserting an external link bypassing URL validation, inserting an unknown-kind refs edge, or appending a non-route event (issue.pull_request_closed or backdated session-origin message.created). Exactly one member must be set.",
+        "operationId": "postApiV1TestSeedIssueMetadata",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedIssueMetadataInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/seed/timestamps": {
+      "post": {
+        "description": "Test hook: moves created_at (and, for an issue, updated_at, last_event_at and every event of it) on one event, issue, comment, message, ask or handoff row, which every product write stamps with now(). Exactly one member of {event, issue, comment, message, ask, handoff} must be set.",
+        "operationId": "postApiV1TestSeedTimestamps",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedTimestampsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/agents/{session_id}/stream/_test/publish": {
       "post": {
         "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
@@ -1552,6 +1654,108 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/_test/seed/issue-metadata": {
+      "post": {
+        "description": "Test hook: writes one piece of legacy, future-build or non-route issue metadata that no product route writes: projects.next_number, clearing issues.created_by to null, stamping comments.author.service, inserting an external link bypassing URL validation, inserting an unknown-kind refs edge, or appending a non-route event (issue.pull_request_closed or backdated session-origin message.created). Exactly one member must be set.",
+        "operationId": "postApiV2TestSeedIssueMetadata",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedIssueMetadataInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/_test/seed/timestamps": {
+      "post": {
+        "description": "Test hook: moves created_at (and, for an issue, updated_at, last_event_at and every event of it) on one event, issue, comment, message, ask or handoff row, which every product write stamps with now(). Exactly one member of {event, issue, comment, message, ask, handoff} must be set.",
+        "operationId": "postApiV2TestSeedTimestamps",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedTimestampsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/settings/new-issue": {
       "post": {
         "description": "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
@@ -1657,6 +1861,81 @@
   },
   "components": {
     "schemas": {
+      "Actor": {
+        "properties": {
+          "act": {
+            "$ref": "#/components/schemas/ActorAct"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ActorOrigin"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "proven": {
+            "type": "boolean"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ActorAct": {
+        "properties": {
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "session_proven": {
+            "type": "boolean"
+          },
+          "token_id": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ActorOrigin": {
+        "properties": {
+          "cwd": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "pane": {
+            "type": "string"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "tmux": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ErrorBody": {
         "additionalProperties": false,
         "properties": {
@@ -1954,6 +2233,215 @@
               "array",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      },
+      "TestSeedClearIssueCreator": {
+        "properties": {
+          "issue_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key"
+        ],
+        "type": "object"
+      },
+      "TestSeedCommentAuthorService": {
+        "properties": {
+          "comment_id": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment_id",
+          "service"
+        ],
+        "type": "object"
+      },
+      "TestSeedEvent": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "back_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "issue.pull_request_closed",
+              "message.created"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "type",
+          "actor"
+        ],
+        "type": "object"
+      },
+      "TestSeedEventTimestamp": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "TestSeedExternalLink": {
+        "properties": {
+          "issue_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "url"
+        ],
+        "type": "object"
+      },
+      "TestSeedIssueBackdate": {
+        "properties": {
+          "interval": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "TestSeedIssueMetadataInput": {
+        "properties": {
+          "clear_issue_creator": {
+            "$ref": "#/components/schemas/TestSeedClearIssueCreator"
+          },
+          "comment_author_service": {
+            "$ref": "#/components/schemas/TestSeedCommentAuthorService"
+          },
+          "event": {
+            "$ref": "#/components/schemas/TestSeedEvent"
+          },
+          "external_link": {
+            "$ref": "#/components/schemas/TestSeedExternalLink"
+          },
+          "next_issue_number": {
+            "$ref": "#/components/schemas/TestSeedNextIssueNumber"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/TestSeedRef"
+          }
+        },
+        "type": "object"
+      },
+      "TestSeedNextIssueNumber": {
+        "properties": {
+          "next_number": {
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "next_number"
+        ],
+        "type": "object"
+      },
+      "TestSeedRecordTimestamp": {
+        "properties": {
+          "back_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "TestSeedRef": {
+        "properties": {
+          "from_id": {
+            "type": "string"
+          },
+          "from_kind": {
+            "type": "string"
+          },
+          "to_id": {
+            "type": "string"
+          },
+          "to_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_kind",
+          "from_id",
+          "to_kind",
+          "to_id"
+        ],
+        "type": "object"
+      },
+      "TestSeedTimestampsInput": {
+        "properties": {
+          "ask": {
+            "$ref": "#/components/schemas/TestSeedRecordTimestamp"
+          },
+          "comment": {
+            "$ref": "#/components/schemas/TestSeedRecordTimestamp"
+          },
+          "event": {
+            "$ref": "#/components/schemas/TestSeedEventTimestamp"
+          },
+          "handoff": {
+            "$ref": "#/components/schemas/TestSeedRecordTimestamp"
+          },
+          "issue": {
+            "$ref": "#/components/schemas/TestSeedIssueBackdate"
+          },
+          "message": {
+            "$ref": "#/components/schemas/TestSeedRecordTimestamp"
           }
         },
         "type": "object"

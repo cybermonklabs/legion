@@ -29,6 +29,7 @@ import {
   mintAgentToken,
   patchIssue,
   resolveAsk,
+  seedTimestamps,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import {
@@ -60,7 +61,6 @@ import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor"
 import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
-import { sql } from "./psql";
 import { asUser } from "./users";
 
 /**
@@ -563,7 +563,7 @@ test("the margin card's header from its width at a 1280 px window up, for an age
       asker
     );
     if (interval !== null) {
-      await sql(`update asks set created_at = now() - interval '${interval}' where id = '${id}'`);
+      await seedTimestamps({ ask: { back_by: interval, id } });
     }
     const { ask } = await getAsk(id);
     asks.push({ age, ask });
@@ -726,12 +726,12 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await seedTimestamps({ ask: { back_by: "23 hours", id: agent.id } });
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await seedTimestamps({ ask: { back_by: "45 minutes", id: person.id } });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -907,12 +907,12 @@ test("the margin card's header while its copy control says Copied keeps its line
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await seedTimestamps({ ask: { back_by: "23 hours", id: agent.id } });
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await seedTimestamps({ ask: { back_by: "45 minutes", id: person.id } });
   const alice = await asUser(browser, "alice", {
     permissions: ["clipboard-read", "clipboard-write"],
   });
@@ -1389,7 +1389,7 @@ test("in German the margin card's header, as the reader narrows its column to 28
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await seedTimestamps({ ask: { back_by: "23 hours", id: agent.id } });
   // The time follows the reader's locale, as `main`'s `Timestamp` does, and German's short form
   // ("vor 23 Std.") is wider than English's: where it does not fit beside the name it moves under
   // it, as with "Answered", and the label and the copy control stay on the kind's line.

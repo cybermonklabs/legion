@@ -11,11 +11,11 @@ import {
   editAsk,
   editComment,
   getIssue,
+  seedIssueMetadata,
 } from "./api";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
-import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
@@ -405,9 +405,9 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   const target = await createIssue({ project: "CORE", title: "Cited by two builds" });
   const source = await createIssue({ project: "OPS", title: "Citing issue" });
   await createMessage(source.key, { body: `Waiting on dispatch://${target.key} to land.` });
-  await sql(
-    `insert into refs (from_kind, from_id, to_kind, to_id) values ('future', 'x#y', 'issue', '${target.key}')`
-  );
+  await seedIssueMetadata({
+    ref: { from_id: "x#y", from_kind: "future", to_id: target.key, to_kind: "issue" },
+  });
 
   await page.goto(`/issues/${target.key}`);
   // What references the issue is a row of the header's Details (dispatch://INFRA-5200).

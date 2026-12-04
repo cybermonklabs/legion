@@ -101,16 +101,16 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	}
 }
 
-// The test hooks' document, which dispatchd-test renders, holds each of the 34 hook routes
-// (baseHookRoutes), each of the base's 16 hooks and of the test reset hook at its /api/v1 path and
+// The test hooks' document, which dispatchd-test renders, holds each of the 38 hook routes
+// (baseHookRoutes), each of the base's 16 hooks and of this issue's 3 hooks at its /api/v1 path and
 // at its /api/v2/_test path, named one by one, so a document that loses a hook and gains another
 // fails naming both where a count of its operations would pass. Its components.x-refusal-codes
 // lists each code only a test hook answers (apicode.HookCodes) by its /api/v2 name at its status,
 // and no other code.
 func TestTheHooksDocumentHoldsEveryHook(t *testing.T) {
 	t.Parallel()
-	if len(baseHookRoutes) != 34 {
-		t.Fatalf("baseHookRoutes holds %d hook routes, want 34: the base's 32 and the test reset hook's 2", len(baseHookRoutes))
+	if len(baseHookRoutes) != 38 {
+		t.Fatalf("baseHookRoutes holds %d hook routes, want 38: the base's 32 and this issue's 6", len(baseHookRoutes))
 	}
 	document := readOpenAPIHooks(t)
 	requireRouteNames(t, "the operations of "+OpenAPITestHooksDocumentPath, document.described, baseHookRoutes)

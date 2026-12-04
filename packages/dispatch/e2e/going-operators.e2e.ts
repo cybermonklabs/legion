@@ -1,7 +1,6 @@
-import { createComment, createIssue, createProject, patchIssue } from "./api";
+import { createComment, createIssue, createProject, patchIssue, seedTimestamps } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
 import { usesFakeEmbedder } from "./harness-embedder";
-import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -136,7 +135,7 @@ test("each chip narrows the same list and reads back in the words the person cho
   await createComment(started.key, { body: "This astrolabe is retired." });
   await createComment(kept.key, { body: "I polished the astrolabe mirror." }, { login: "bob" });
   const older = await createComment(kept.key, { body: "The astrolabe arrived last week." });
-  await sql(`update comments set created_at = now() - interval '10 days' where id = '${older.id}'`);
+  await seedTimestamps({ comment: { back_by: "10 days", id: older.id } });
   // The chip's words are the reader's own: this context reads dates as `3 November`.
   const context = await asUser(browser, "alice", { locale: "en-GB", timezoneId: "UTC" });
   const since = threeDaysBack();
