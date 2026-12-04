@@ -90,8 +90,7 @@ jobs:
       - run: go test ./...
 `
 
-// ciResultsCaller is ci-results-push.yaml at ciResultsHead in rule 27 (p)'s shape, with job as its
-// one job's body.
+// ciResultsCaller is ci-results-push.yaml at ciResultsHead, with job as the body of ci-results.
 func ciResultsCaller(job string) string {
 	return `name: CI results push
 on:
@@ -574,9 +573,6 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 		{"a caller with a second job", func(_ *testing.T, g *ciResultsGitHub) {
 			g.workflows[ciResultsHead][CIResultsPushPath] = ciResultsCaller(ciResultsCall + "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make lint\n")
 		}, "CALLER_SHAPE_REFUSED", `holds 2 jobs ("ci-results", "lint")`},
-		{"a caller with a second key", func(_ *testing.T, g *ciResultsGitHub) {
-			g.workflows[ciResultsHead][CIResultsPushPath] = ciResultsCaller(ciResultsCall + "    with:\n      depth: deep\n")
-		}, "CALLER_SHAPE_REFUSED", `whose keys are "permissions", "uses", "with"`},
 		{"a caller with another uses:", func(_ *testing.T, g *ciResultsGitHub) {
 			g.workflows[ciResultsHead][CIResultsPushPath] = ciResultsCaller(strings.Replace(ciResultsCall, "@main", "@topic", 1))
 		}, "CALLER_SHAPE_REFUSED", `whose uses is "acme/widgets/.github/workflows/ci-results.yaml@topic"`},
@@ -634,6 +630,79 @@ func TestEachRunThatFailsAConditionGivesNoResultAndRecordsItsReason(t *testing.T
 				t.Fatalf("the record of the read = %+v, %v; want refused %s with the read's words", stored, found, row.code)
 			}
 		})
+	}
+}
+
+// TestCIResultsReadChecksCallerDepth holds a probe push run fixed and varies only its caller's
+// job. The two allowed depths give the report's results. Other shapes record only a refusal.
+func TestCIResultsReadChecksCallerDepth(t *testing.T) {
+	t.Parallel()
+	const withDeep = "    with:\n      depth: deep\n"
+	for _, row := range []struct {
+		name  string
+		job   string
+		words string // Empty for an admitted caller.
+	}{
+		{"depth ci before required keys", "    with: {depth: ci}\n" + ciResultsCall, ""},
+		{"depth deep", ciResultsCall + withDeep, ""},
+		{"depth fast", ciResultsCall + "    with:\n      depth: fast\n", `whose with.depth is "fast"`},
+		{"with is a scalar", ciResultsCall + "    with: deep\n", `whose with is "deep"`},
+		{"with is a list", ciResultsCall + "    with: [deep]\n", "whose with is a list"},
+		{"with is empty", ciResultsCall + "    with: {}\n", "whose with is an empty mapping"},
+		{"with has an extra key", ciResultsCall + "    with: {depth: deep, other: ci}\n", `whose with has keys "depth", "other"`},
+		{"with has only another key", ciResultsCall + "    with: {other: deep}\n", `whose with has keys "other"`},
+		{"with has a non-string key", ciResultsCall + "    with: {1: deep}\n", `whose with has keys "1" (YAML type "!!int")`},
+		{"depth is repeated", ciResultsCall + "    with: {depth: deep, depth: ci}\n", `whose with has keys "depth", "depth"`},
+		{"depth has no value", ciResultsCall + "    with:\n      depth:\n", "whose with.depth is empty (YAML null)"},
+		{"depth is an empty string", ciResultsCall + "    with: {depth: ''}\n", `whose with.depth is ""`},
+		{"depth is an integer", ciResultsCall + "    with: {depth: 1}\n", `whose with.depth is "1" (YAML type "!!int")`},
+		{"depth is a boolean", ciResultsCall + "    with: {depth: true}\n", `whose with.depth is "true" (YAML type "!!bool")`},
+		{"depth is a list", ciResultsCall + "    with: {depth: [deep]}\n", "whose with.depth is a list"},
+		{"depth is a mapping", ciResultsCall + "    with: {depth: {deep: true}}\n", "whose with.depth is a mapping"},
+		{"with is repeated", ciResultsCall + withDeep + withDeep, `whose keys are "permissions", "uses", "with", "with"`},
+		{"job has a fourth key", ciResultsCall + withDeep + "    secrets: inherit\n", `whose keys are "permissions", "uses", "with", "secrets"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIResultsRig(t)
+			rig.github.change(func(g *ciResultsGitHub) {
+				g.run["head_branch"] = "probe/ci-results-depth"
+				g.workflows[ciResultsHead][CIResultsPushPath] = ciResultsCaller(row.job)
+			})
+			read := rig.read(t)
+			results := rig.results(t)
+			if row.words == "" {
+				if read.Outcome != specresults.ReadRecorded || read.Results != 2 {
+					t.Fatalf("Read = %+v, want recorded with 2 results", read)
+				}
+				byCheck := resultsByCheck(results)
+				if len(results) != 2 || byCheck["widget-passes"].Verdict != "pass" || byCheck["gadget-holds"].Verdict != "fail" {
+					t.Fatalf("results = %+v, want widget-passes pass and gadget-holds fail alone", byCheck)
+				}
+			} else {
+				if read.Outcome != specresults.ReadRefused || read.Code != "CALLER_SHAPE_REFUSED" || read.Results != 0 ||
+					!strings.Contains(read.Words, row.words) || !strings.Contains(read.Words, "optionally with: {depth: ci | deep}") {
+					t.Fatalf("Read = %+v, want refused CALLER_SHAPE_REFUSED with words that hold %q and the allowed shape", read, row.words)
+				}
+				if len(results) != 0 {
+					t.Fatalf("the refused run gave %d results, want none", len(results))
+				}
+			}
+			stored, found := rig.recorded(t)
+			if !found || stored.Outcome != read.Outcome || stored.Code != read.Code || stored.Words != read.Words || stored.Results != read.Results {
+				t.Fatalf("the record of the read = %+v, %v; want a record that matches %+v", stored, found, read)
+			}
+		})
+	}
+}
+
+func TestCallerShapeResolvesWithAndDepthAliases(t *testing.T) {
+	t.Parallel()
+	content := `caller-depth: &depth deep
+caller-inputs: &inputs {depth: *depth}
+` + ciResultsCaller(ciResultsCall+"    with: *inputs\n")
+	if job, why := callerShape([]byte(content), deliveryRepo); job != "ci-results" || why != "" {
+		t.Fatalf("callerShape = (%q, %q), want the admitted job ci-results", job, why)
 	}
 }
 

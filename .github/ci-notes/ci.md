@@ -4758,8 +4758,10 @@ cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so the steps that r
 upload the report are main's, run on the pushed commit. A local path would run the branch's own
 copy, and a call pinned to a commit SHA would name that SHA and not main. A pusher can still edit
 the caller on the branch, so Dispatch reads the caller at the run's commit and takes the run only
-where its one job has exactly the shape rule 27 (p) of .github/scripts/check-ci-filters.sh holds:
-the permission contents: read and the call, with no secrets:, with:, name: or if:. ci-results.yaml
+where its one job has the permission contents: read, the call and at most `with: {depth: ci |
+deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
+.github/scripts/check-ci-filters.sh holds main's own caller to that shape with no with:, so main's
+caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 
