@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The heads of this test: H1 and H2 of #70 and #71 in the issue's repository, and H3 of #9 of
@@ -28,26 +32,32 @@ const (
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
 
-// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline from both sides and with no
-// allowance: the bound starts inside the call, so its deadline is ciReadDeadline after a moment
-// between the clock read before the call and the one after it. A bound of another length passes
-// it only where the call itself took as long as the difference, nine seconds for a bound of a
-// second and ten for GitHub's twenty seconds, and a bound with no deadline never does.
+// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline on the clock it is handed, the
+// server's (s.clock()), with no allowance: on a fake that stands still, the one deadline the bound
+// arms is ciReadDeadline after the fake's moment, exactly; the bound is still open a nanosecond
+// before that deadline, and ends with context.DeadlineExceeded once the fake reaches it. The fake's
+// deadline context keeps its deadline to itself (its Deadline reports the parent's, so no library
+// compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
+// bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
+// deadline each fail it.
 func TestCIReadBoundHasDeadline(t *testing.T) {
 	t.Parallel()
-	before := time.Now()
-	bound, cancel := ciReadBound(context.Background())
-	after := time.Now()
+	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	deadline := fake.Now().Add(ciReadDeadline)
+	bound, cancel := ciReadBound(context.Background(), fake)
 	defer cancel()
-	deadline, ok := bound.Deadline()
-	if !ok {
-		t.Fatal("ciReadBound gives a context with no deadline")
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
+		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s, %s later",
+			armed, fake.Now(), deadline, ciReadDeadline)
 	}
-	if earliest := before.Add(ciReadDeadline); deadline.Before(earliest) {
-		t.Fatalf("ciReadBound deadline %s is earlier than %s, %s after the call started", deadline, earliest, ciReadDeadline)
+	fake.Set(deadline.Add(-time.Nanosecond))
+	if err := bound.Err(); err != nil {
+		t.Fatalf("ciReadBound ended with %v at %s, a nanosecond before its deadline %s", err, fake.Now(), deadline)
 	}
-	if latest := after.Add(ciReadDeadline); deadline.After(latest) {
-		t.Fatalf("ciReadBound deadline %s is later than %s, %s after the call returned", deadline, latest, ciReadDeadline)
+	fake.Set(deadline)
+	testwait.Receive(t, "ciReadBound to end once the server's clock reaches its deadline", bound.Done())
+	if err := bound.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ciReadBound ended at its deadline with %v, want %v", err, context.DeadlineExceeded)
 	}
 }
 
@@ -222,6 +232,8 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	t.Run("a read that does not end", func(t *testing.T) {
 		bounds := holdCIReadBounds(t)
 		// GitHub's client timeout must outlast the row's wait, so only ciReadBound can end H2's read.
+		// githubapp.RequestTimeout is a package variable every results read of the test binary
+		// reads, which keeps this test serial too.
 		savedTimeout := githubapp.RequestTimeout
 		githubapp.RequestTimeout = 24 * time.Hour
 		t.Cleanup(func() { githubapp.RequestTimeout = savedTimeout })
@@ -272,10 +284,10 @@ func (h *ciHeldRead) wait(r *http.Request) {
 }
 
 // ciReadBounds stands in for ciReadBound for one test, so no bound of a read of GitHub ends on a
-// clock. The first bound made outside another of its own is the bound of the reads of every head
-// (readCIHeads): it ends with context.DeadlineExceeded when expire is called, as ciReadDeadline
-// would end it. A bound made inside one is the bound of one head's read (readCIRuns), and it says on
-// ended when its read has returned and cancelled it.
+// clock: it ignores the server's clock it is handed. The first bound made outside another of its
+// own is the bound of the reads of every head (readCIHeads): it ends with context.DeadlineExceeded
+// when expire is called, as ciReadDeadline would end it. A bound made inside one is the bound of
+// one head's read (readCIRuns), and it says on ended when its read has returned and cancelled it.
 type ciReadBounds struct {
 	mu    sync.Mutex
 	outer *ciEndedBound
@@ -292,7 +304,7 @@ func holdCIReadBounds(t *testing.T) *ciReadBounds {
 	return bounds
 }
 
-func (b *ciReadBounds) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+func (b *ciReadBounds) bound(ctx context.Context, _ clock.Clock) (context.Context, context.CancelFunc) {
 	inner := ctx.Value(ciEndedBoundKey{}) != nil
 	bound := &ciEndedBound{parent: ctx, done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { bound.end(ctx.Err()) })
@@ -362,21 +374,10 @@ func (c *ciEndedBound) Value(key any) any {
 	return c.parent.Value(key)
 }
 
-// ciAwait waits for done, which an event of the test closes or sends on, with no bound of its own:
-// only the test binary's deadline, less a minute, stops the wait, so a fault that never sends
-// fails the test naming what it waited for, rather than hanging it until the binary panics.
+// ciAwait waits for done, which an event of the test closes or sends on, through the wait the
+// tests share (testwait.Receive), so a fault that never sends fails the test naming what it waited
+// for, rather than hanging it until the binary panics.
 func ciAwait[T any](t *testing.T, what string, done <-chan T) T {
 	t.Helper()
-	var guard <-chan time.Time
-	if deadline, set := t.Deadline(); set {
-		guard = time.After(time.Until(deadline) - time.Minute)
-	}
-	select {
-	case value := <-done:
-		return value
-	case <-guard:
-		t.Fatalf("waited until a minute before the test binary's deadline for %s", what)
-	}
-	var none T
-	return none
+	return testwait.Receive(t, what, done)
 }

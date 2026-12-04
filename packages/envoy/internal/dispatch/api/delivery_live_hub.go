@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -288,10 +289,10 @@ type hubGeneration struct {
 	known bool
 }
 
-// hubClock is the hub's clock: what time it is, and a timer that calls f once the clock reaches
-// at, at once when it already has. The timer names a moment rather than a wait, so a clock that
-// moves between the hub's read of it and the arm (a test's, which moves forward without waiting)
-// fires the timer all the same.
+// hubClock is the hub's clock: what time it is, and a timer At arms, which waits from the clock's
+// present, as At reads it, to at and then calls f, at once when the clock has already reached at.
+// A clock that moves between At's read of it and the arm moves the timer on by as much, so a test
+// moves its fake only once the timer is armed.
 type hubClock interface {
 	Now() time.Time
 	At(at time.Time, f func()) hubTimer
@@ -299,13 +300,15 @@ type hubClock interface {
 
 type hubTimer interface{ Stop() bool }
 
-// deliveryHubClock is the real clock.
-type deliveryHubClock struct{}
+// hubClockOf is a clock.Clock as the hub's clock: Now in UTC, where the hub counts its days and
+// their midnights, and At an AfterFunc of at less Now. Register builds the server's hub on the
+// server's clock (Deps.Clock) through it.
+type hubClockOf struct{ clock clock.Clock }
 
-func (deliveryHubClock) Now() time.Time { return time.Now().UTC() }
+func (c hubClockOf) Now() time.Time { return c.clock.Now().UTC() }
 
-func (deliveryHubClock) At(at time.Time, f func()) hubTimer {
-	return time.AfterFunc(time.Until(at), f)
+func (c hubClockOf) At(at time.Time, f func()) hubTimer {
+	return c.clock.AfterFunc(at.Sub(c.clock.Now()), f)
 }
 
 // deliveryView is one view the open pages show, shared by every sub that names it.
@@ -408,7 +411,7 @@ type deliveryFreshnessVerdict struct {
 
 // deliveryHubNote is one thing the hub did, for a test's observe.
 type deliveryHubNote struct {
-	what  string // "recompute begin", "recompute position", "recompute read", "recompute end", "connected", "feed ready", "events seeded", "event", "feed closed"
+	what  string // "recompute begin", "recompute position", "recompute read", "recompute end", "connected", "feed ready", "events seeded", "event", "feed closed", "notified"
 	view  string // the view's key
 	cause string
 	sent  int
@@ -418,6 +421,8 @@ type deliveryHubNote struct {
 	// eventID is the event an "event" note applied, or the head a "feed ready" or "events seeded"
 	// note's feed began at.
 	eventID int64
+	// channel and payload are the notification a "notified" note's onNotify routed.
+	channel, payload string
 }
 
 const (
@@ -539,7 +544,9 @@ func (h *deliveryHub) note(n deliveryHubNote) {
 // onNotify routes one notification to g, on the listener's goroutine: a change wakes the intake's
 // catch-up of the change log, a freshness row is applied at once, reading nothing, a read of a
 // Legion daemon or a write of its setting marks that project's Legion views, and a write of a run
-// marks the legion_issue views of its issue.
+// marks the legion_issue views of its issue. Once it has, it notes the notification ("notified")
+// for a test's observe, with no lock held; the note does nothing in production, where observe is
+// nil. A Legion notification's marks are made by then; a change's are the intake's to make later.
 func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 	switch channel {
 	case delivery.ChangesChannel:
@@ -551,6 +558,7 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 	case workflowstore.RunsChannel:
 		h.dirtyLegionIssue(g, payload)
 	}
+	h.note(deliveryHubNote{what: "notified", channel: channel, payload: payload})
 }
 
 // dirtyLegionProject marks every Legion view of the project whose Legion daemon Dispatch just

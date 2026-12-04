@@ -13,10 +13,10 @@ import (
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
-// in every stored repository field of Dispatch. The boot runs it once before it serves
-// (cmd/dispatch/main.go). Writers that use refs.Renames store the new name from then on.
-// Delivery intake and reconcile can still use the old name until the pass rewrites their
-// settings. A previous release can also write an old name during a roll.
+// in every stored repository field of Dispatch but those it never writes (below). The boot runs
+// it once before it serves (cmd/dispatch/main.go). Writers that use refs.Renames store the new
+// name from then on. Delivery intake and reconcile can still use the old name until the pass
+// rewrites their settings. A previous release can also write an old name during a roll.
 //
 // The fields are the lines of repoRenameLines, read from the schema, and the pass writes them in
 // that order. Each line is one transaction, so a line that fails leaves the lines before it
@@ -31,27 +31,37 @@ import (
 //     searchProgressScope and runsProgressScope write a repository into a scope.
 //
 // Beside those fields the pass writes only the stale marks of the eval figures' cuts a rename
-// moves (markRenamedCuts). It writes no other column, updated_at included, and appends no event.
-// It never writes repo_projects, the event log, the text of documents, comments, asks and
+// moves (markRenamedCuts). It writes no other column, updated_at included, but the generation and
+// due time of a read owed the merge window that it folds into another (below), and appends no
+// event. It never writes repo_projects, the event log, the text of documents, comments, asks and
 // messages, the reference tables read from that text (refs, block_refs, graph_edges),
 // architecture_snapshots.files, a daemon's own readings (legion_current, legion_observations), the
-// results of spec checks (spec_check_results) or github_rate_limits, whose scope names no
-// repository. A row of spec_check_results is the record of one CI run, with its repository as the
-// run's results token named it, which the row's in-toto statement holds too: nothing updates or
-// deletes such a row, and no read selects or compares by its repository column. Nor does it write
-// the eval registry's rows built from the fields it writes: the repositories and deploy
-// repositories of the day rows, their members and the stored figures (eval_days,
-// eval_day_members, eval_range_figures and eval_day_figures, repo and deploy_repo), the settings
-// the rows stand built under (eval_days_settings) and a rebuild's staged rows, which the refresher
-// builds again from the renamed fields once their changes wake it; nor the eval readings'
-// attributes (eval_readings), which hold what their writers sent, and the logged evals' day rows
-// kept from them.
+// results of spec checks (spec_check_results), github_rate_limits, whose scope names no
+// repository, or the head repository and the cited issues of a pull request's texts
+// (pull_request_texts.head_repo and .cited_issues). A row of spec_check_results is the record of
+// one CI run, with its repository as the run's results token named it, which the row's in-toto
+// statement holds too: nothing updates or deletes such a row, and no read selects or compares by
+// its repository column. The record of Dispatch's own read of a CI-results run
+// (spec_check_run_reads) is written, since its repository is its key (its line, below). No
+// statement of the server writes a pull_request_texts row, and the table's trigger
+// (pull_request_texts_keys) sets cited_issues from the row's body again at each insert and update,
+// so a write of that column would not hold. A texts row's repo follows its head row's new name
+// through its foreign key (on update cascade). Nor does it write the eval registry's rows built
+// from the fields it writes: the repositories and deploy repositories of the day rows, their
+// members and the stored figures (eval_days, eval_day_members, eval_range_figures and
+// eval_day_figures, repo and deploy_repo), the settings the rows stand built under
+// (eval_days_settings) and a rebuild's staged rows, which the refresher builds again from the
+// renamed fields once their changes wake it; nor the eval readings' attributes (eval_readings),
+// which hold what their writers sent, and the logged evals' day rows kept from them.
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
 // The row under the new name stays, and the pass deletes the row under the old name and logs its
 // key. Where two rows under the old name meet, the row whose repository sorts first stays and is
-// then written.
+// then written. A read owed the merge window (pull_request_link_reads) is the one exception: the
+// pass folds the row under the old name into the row under the new name, which stays with a new
+// generation and the sooner due time of the two, and counts the row among those it wrote, not
+// those it deleted.
 
 // repoRenameLockNamespace is the first key of the transaction advisory lock each line of the pass
 // takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
@@ -80,9 +90,7 @@ const repoRenameLockTimeout = `set local lock_timeout = '5s'`
 // count is one statement over the pass's tables.
 const repoRenamesLeftTimeout = 10 * time.Second
 
-// RepoRenamePass is what one run of RewriteRenamedRepositories did.
 type RepoRenamePass struct {
-	// Pairs is the number of rename pairs the pass was given.
 	Pairs int
 	// Rows is the number of field values the pass wrote: the sum of the rows of each field's
 	// INFO line. Deleted is the number of rows it deleted because the new name already had a
@@ -103,7 +111,6 @@ type RepoRenamesLeft struct {
 	Counted bool
 }
 
-// LogValue is the count, or `unknown` where it is not known.
 func (l RepoRenamesLeft) LogValue() slog.Value {
 	if !l.Counted {
 		return slog.StringValue("unknown")
@@ -111,18 +118,14 @@ func (l RepoRenamesLeft) LogValue() slog.Value {
 	return slog.Int64Value(l.Rows)
 }
 
-// none is true where the count ran and found no row.
 func (l RepoRenamesLeft) none() bool {
 	return l.Counted && l.Rows == 0
 }
 
-// LogArgs are the counts as slog key-value pairs. left is `unknown` where it is not known.
 func (p RepoRenamePass) LogArgs() []any {
 	return []any{"pairs", p.Pairs, "rows", p.Rows, "deleted", p.Deleted, "failures", p.Failures, "left", p.Left}
 }
 
-// Err is nil when the pass failed nowhere and is known to have left no old name, else an error
-// that says how much is left for the next boot.
 func (p RepoRenamePass) Err() error {
 	if p.Failures == 0 && p.Left.none() {
 		return nil
@@ -176,8 +179,6 @@ func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRen
 	return pass
 }
 
-// countRepoRenamesLeftBounded is countRepoRenamesLeft under repoRenamesLeftTimeout, a bound of
-// its own that the end of ctx does not end.
 func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
 	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoRenamesLeftTimeout)
 	defer cancel()
@@ -348,7 +349,6 @@ func returnedKeys(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]st
 // step's table is left where it meets the step's where. A row counts once for its line and pair,
 // however many of that line's steps it meets.
 func countRepoRenamesLeft(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
-	// tableRows is one table of a line, with the where of each of the line's steps on it.
 	type tableRows struct {
 		table  string
 		wheres []string
@@ -522,7 +522,6 @@ func nameWrite(r repoRename, table, column string) repoRenameStep {
 	}
 }
 
-// urlWrite rewrites column of table, a URL, wherever it names the old name.
 func urlWrite(r repoRename, table, column string) repoRenameStep {
 	where := r.urlNamed(column)
 	return repoRenameStep{
@@ -539,21 +538,38 @@ func urlWrite(r repoRename, table, column string) repoRenameStep {
 // subquery reads the table as the statement began, so of two rows under the old name the one that
 // sorts first stays for the write after this.
 func collisions(r repoRename, table string, keys ...string) repoRenameStep {
+	return collisionsIn(r, table, "repo", keys...)
+}
+
+// collisionsIn is collisions for a table whose repository column is repository rather than repo.
+func collisionsIn(r repoRename, table, repository string, keys ...string) repoRenameStep {
+	return collisionsOn(r, table, repository, keys, nil)
+}
+
+// collisionsOn is collisionsIn that also compares nullable key columns, as a UNIQUE NULLS NOT
+// DISTINCT constraint does.
+func collisionsOn(r repoRename, table, repository string, keys, nullableKeys []string) repoRenameStep {
 	same := ""
-	key := `'repo', d.repo`
-	for _, column := range keys {
-		same += ` and t.` + column + ` = d.` + column
+	key := `'` + repository + `', d.` + repository
+	addColumn := func(column, comparison string) {
+		same += ` and t.` + column + comparison + `d.` + column
 		key += `, '` + column + `', d.` + column
+	}
+	for _, column := range keys {
+		addColumn(column, ` = `)
+	}
+	for _, column := range nullableKeys {
+		addColumn(column, ` is not distinct from `)
 	}
 	return repoRenameStep{
 		table:   table,
-		where:   r.named("repo"),
+		where:   r.named(repository),
 		deletes: true,
 		sql: `delete from ` + table + ` d
-			where ` + r.named("d.repo") + `
+			where ` + r.named("d."+repository) + `
 			  and exists (
 				select 1 from ` + table + ` t
-				where (lower(t.repo) = ` + r.to() + ` or (` + r.named("t.repo") + ` and t.repo < d.repo))` + same + `)
+				where (lower(t.` + repository + `) = ` + r.to() + ` or (` + r.named("t."+repository) + ` and t.` + repository + ` < d.` + repository + `))` + same + `)
 			returning jsonb_build_object(` + key + `)::text`,
 	}
 }
@@ -931,12 +947,81 @@ var repoRenameLines = []repoRenameLine{
 		},
 	},
 	{
+		// pull_request_texts names its pull request by a foreign key on (repo, number) with
+		// on update cascade and on delete cascade (20261130131125_pull_request_texts), so each
+		// texts row follows its head row's new name, and goes with a head row this line deletes.
 		fields: "pull_request_heads.repo, .url",
 		steps: func(r repoRename) []repoRenameStep {
 			return []repoRenameStep{
 				collisions(r, "pull_request_heads", "number"),
 				nameWrite(r, "pull_request_heads", "repo"),
 				urlWrite(r, "pull_request_heads", "url"),
+			}
+		},
+	},
+	{
+		fields: "pull_request_closes.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisionsOn(r, "pull_request_closes", "repo", []string{"number", "issue_key", "rule"}, []string{"entry_event", "idle_since"}),
+				nameWrite(r, "pull_request_closes", "repo"),
+			}
+		},
+	},
+	{
+		// A read owed under an old name is owed under the new one, as the head row it reads for
+		// is stored under the new one.
+		fields: "pull_request_reads_owed.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_reads_owed", "number"),
+				nameWrite(r, "pull_request_reads_owed", "repo"),
+			}
+		},
+	},
+	{
+		// The merge window selects the reads that issue links owe it by the repository's name in
+		// lower case (delivery's WindowReconcile.readLinkedHeads), so it never makes a read owed
+		// under the old name. One statement moves each such read under the new name, with its
+		// generation and due time. A read the new name owes already is not dropped for it, as
+		// collisions would drop it: it takes a new generation, as each write of an owed read takes
+		// one (delivery's Attributor.QueueLinkedReads), so no read in flight that selected either
+		// row's generation ends what the other owed, and the sooner due time of the two, so no
+		// retry waits longer than either row asked. Rows under the old name in two spellings, which
+		// no writer stores, are one read: the newest generation and the soonest due time. A read
+		// the window ends meanwhile, under either name, ends only the row it selected: it ends that
+		// row before the statement takes it, or it then finds the row moved, or holding a
+		// generation it did not select, and ends nothing.
+		fields: "pull_request_link_reads.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			where := r.named("repo")
+			return []repoRenameStep{{table: "pull_request_link_reads", where: where, write: "repo", sql: `
+				with moved as (
+					delete from pull_request_link_reads where ` + where + `
+					returning number, generation, due_at
+				)
+				insert into pull_request_link_reads (repo, number, generation, due_at)
+				select ` + r.to() + `, number, max(generation), min(due_at) from moved group by number order by number
+				on conflict (repo, number) do update set
+					generation = nextval('pull_request_link_read_generations'),
+					due_at = least(pull_request_link_reads.due_at, excluded.due_at)`}}
+		},
+	},
+	{
+		fields: "pull_request_attribution_moves.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "pull_request_attribution_moves", "number"),
+				nameWrite(r, "pull_request_attribution_moves", "repo"),
+			}
+		},
+	},
+	{
+		fields: "commit_pull_reads.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "commit_pull_reads", "sha"),
+				nameWrite(r, "commit_pull_reads", "repo"),
 			}
 		},
 	},
@@ -1104,4 +1189,18 @@ var repoRenameLines = []repoRenameLine{
 		},
 	},
 	nameLine("ci_reconcile_passes", "cursor_repository"),
+	{
+		// A read of a CI-results run is recorded once under the run's repository, its id and its
+		// attempt (specresults.RecordRead), and a run is listed again under the name its repository
+		// is called now. A read recorded under the old name is the read of the run under the new
+		// one, so the record follows the rename, or the run would be read again and its results
+		// written twice. The table keeps the repository in lower case, as both names of a pair are.
+		fields: "spec_check_run_reads.repository",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisionsIn(r, "spec_check_run_reads", "repository", "run_id", "attempt"),
+				nameWrite(r, "spec_check_run_reads", "repository"),
+			}
+		},
+	},
 }

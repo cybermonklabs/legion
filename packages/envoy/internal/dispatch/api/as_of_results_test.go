@@ -21,14 +21,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pastResultsGitHub is the GitHub of TestPastTimeResultsWriteNothingAndAskGitHubNothing. The App
@@ -426,17 +430,27 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	requireLeftOut(t, "once the block index holds a later version")
 }
 
+// indexedAfterTheCutBlockBound is the block bound of the server of
+// TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut (Deps.DeferBlockIndexBlocks):
+// well above the blocks of pastResultsChecks, so its first upload is indexed by its own write. A
+// bullet list of as many items is one block more than the bound, the list and each item's
+// paragraph, so a version that adds that list holds more blocks than the bound.
+const indexedAfterTheCutBlockBound = 20
+
 // TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut: a version of the Verification
-// document that holds more blocks than a write indexes in its own request is saved with its block
-// index owed (docs' deferBlockIndexBlocks), and the block-index reconciliation indexes it later.
-// No record gives the time of that index. A read of the results at a cut taken while the version
-// is owed its index leaves out each check's version and sha256 and whether the words of the pass
-// moved, and names each in Dispatch-As-Of-Absent, before the reconciliation and after it: it gives
-// no value from the index that the reconciliation wrote after the cut.
+// document that holds more blocks than the server's bound, which the test sets low
+// (Deps.DeferBlockIndexBlocks) so the write defers with a short list, is saved with its block
+// index owed, and the block-index reconciliation indexes it later. No record gives the time of
+// that index. A read of the results at a cut taken while the version is owed its index leaves out
+// each check's version and sha256 and whether the words of the pass moved, and names each in
+// Dispatch-As-Of-Absent, before the reconciliation and after it: it gives no value from the index
+// that the reconciliation wrote after the cut.
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", pastResultsChecks).Artifact.ID
@@ -447,12 +461,12 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	}
 	pass := decodeBody[recordedResult](t, recorded).Result
 
-	// Version N rewords k1, and its list takes it past the block bound, so its write leaves its
-	// block index owed to the reconciliation.
+	// Version N rewords k1, and its list takes it past the server's block bound, so its write
+	// leaves its block index owed to the reconciliation.
 	reworded := strings.Replace(pastResultsChecks, "The server records a result against a check.",
 		"The server records a result against a check, reworded.", 1)
 	number := uploadDocument(t, handler, owner, "verification.md",
-		reworded+"\n"+strings.Repeat("- x\n", itemsOverTheBlockBound)).Version.Number
+		reworded+"\n"+strings.Repeat("- x\n", indexedAfterTheCutBlockBound)).Version.Number
 	if indexed := blockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("the write of version %d indexed its blocks at version %d, want them owed to the reconciliation", number, *indexed)
 	}
@@ -552,13 +566,50 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 	}
 }
 
-// settledResultsCut waits for the database's document and background writes to settle, reads a cut
-// from the database and pauses past it so a later write stands strictly after the cut.
+// settlePendingDocuments triggers every settlement the database still owes through the document
+// service's SettleNow hook and waits until doc_settlements_pending holds no row.
+func settlePendingDocuments(t *testing.T, database *store.Store, served *server) {
+	t.Helper()
+	documents, ok := served.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("document service is %T, want *docs.Service", served.deps.Docs)
+	}
+	owed := pendingSettlementIDs(t, database)
+	for _, id := range owed {
+		documents.SettleNow(id)
+	}
+	if len(owed) == 0 {
+		return
+	}
+	testwait.Until(t, "pending document settlements to commit (artifact ids still owed)", func() ([]string, bool) {
+		remaining := pendingSettlementIDs(t, database)
+		return remaining, len(remaining) == 0
+	})
+}
+
+// pendingSettlementIDs returns the artifact ids currently listed in doc_settlements_pending.
+func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text from doc_settlements_pending order by artifact_id`)
+	if err != nil {
+		t.Fatalf("read pending document settlements: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect pending document settlements: %v", err)
+	}
+	return ids
+}
+
+// settledResultsCut triggers any pending document settlements and waits for them to commit, waits
+// for the server's detached work and the event horizon (settleServed), reads a cut from the
+// database and waits until the database's clock has passed it so a later write stands strictly
+// after the cut.
 func settledResultsCut(t *testing.T, database *store.Store, served *server) asof.Cut {
 	t.Helper()
-	awaitSettledDocuments(t, database)
+	settlePendingDocuments(t, database, served)
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	return cut
 }

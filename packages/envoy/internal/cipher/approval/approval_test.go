@@ -721,7 +721,7 @@ func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 // the failure still answers, and at them the provider is read afresh.
 func TestASignInWhoseProviderCannotBeReached(t *testing.T) {
 	spacing := clocktest.New(time.Now())
-	r := newRig(t, withSignInClock(spacing))
+	r := newRig(t, withPageClock(spacing))
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 	r.issuer.FailDiscovery(http.StatusInternalServerError)

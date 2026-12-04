@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -225,6 +226,41 @@ func TestNewWithKeysForRefusesAnEmptyList(t *testing.T) {
 	for _, audiences := range [][]string{nil, {}} {
 		if verifier, err := NewWithKeysFor(issuer.URL(), audiences, keys); err == nil || verifier != nil {
 			t.Errorf("NewWithKeysFor(%#v) = %v, %v, want no verifier and an error", audiences, verifier, err)
+		}
+	}
+}
+
+// A verifier built on a clock (NewWithKeysOn) judges a token's exp against that clock's present, in
+// go-oidc's check of a token whose signature holds and in classify's reading of one refused for
+// another reason, so a row names the moment a token is judged at rather than waiting for the wall
+// clock to pass its exp. The token's exp is an hour behind the wall clock, so only a verifier that
+// reads its own clock takes it a second before that exp, and calls the same claims under a key the
+// issuer does not publish a signature failure rather than expired; a second after the exp, on the
+// verifier's clock, both are expired.
+func TestAVerifierOnAClockJudgesTheExpAtItsClocksPresent(t *testing.T) {
+	issuer := oidctest.New(t)
+	keys, signing := keysFor(t, issuer, "signing-key")
+	// Same key id as the published key, different key material: the key set resolves, only the
+	// signature fails.
+	foreign := oidctest.NewKey(t, signing.KeyID())
+	exp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	fake := clocktest.New(exp.Add(-time.Second))
+	verifier := NewWithKeysOn(issuer.URL(), testAudience, keys, fake)
+	claims := issuer.Claims(testSubject, testAudience)
+	claims["iat"] = exp.Add(-time.Hour).Unix()
+	claims["exp"] = exp.Unix()
+	sound, forged := issuer.Mint(t, signing, claims), issuer.Mint(t, foreign, claims)
+
+	if _, err := verifier.Verify(context.Background(), sound); err != nil {
+		t.Fatalf("a second before its exp, on the verifier's clock: err = %v, want the token taken", err)
+	}
+	if _, err := verifier.Verify(context.Background(), forged); !errors.Is(err, ErrSignature) {
+		t.Fatalf("the same claims under a key the issuer does not publish, a second before their exp on the verifier's clock: err = %v, want %v", err, ErrSignature)
+	}
+	fake.Advance(2 * time.Second)
+	for _, token := range []struct{ name, raw string }{{"the token", sound}, {"the same claims under a key the issuer does not publish", forged}} {
+		if _, err := verifier.Verify(context.Background(), token.raw); !errors.Is(err, ErrExpired) {
+			t.Fatalf("%s a second after its exp, on the verifier's clock: err = %v, want %v", token.name, err, ErrExpired)
 		}
 	}
 }

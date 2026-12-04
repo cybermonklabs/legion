@@ -527,10 +527,12 @@ func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 // TestTheLostMergesReadProbesTheMergedFactsIndex: the read of the stored rows a pull request's
 // change left with a merge no pull request backs (lostMergesQuery), which every page of changes
 // holding a pull request's makes, reaches issue_facts through issue_facts_merged (migration
-// 20261117100000), a probe a merge, and the pull requests through delivery_pull_requests_merged_at
-// (migration 0080), and scans neither table, with the values and under the generic plan pgx's
-// cached statement settles on, each with the planner's settings as the pass runs it. The store
-// holds five projects of 4,000 stored rows each, nine in ten merged, each merge one pull request's,
+// 20261117100000), a probe a merge, and the pull requests through an index keyed on the stored
+// row it probes for: delivery_pull_requests_issue by its issue (migration 20261130131125) or
+// delivery_pull_requests_merged_at by its merge (migration 0080), whichever the planner prices
+// lower. It scans neither table, with the values and under the generic plan pgx's cached
+// statement settles on, each with the planner's settings as the pass runs it. The store holds
+// five projects of 4,000 stored rows each, nine in ten merged, each merge one pull request's,
 // analyzed. Of the two merges read, one is still its issue's pull request's and the other's pull
 // request names no issue any more, and the read answers that one alone.
 func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
@@ -594,10 +596,14 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 			}
 		}
 		scans := explaintest.IndexScans(t, plan)
-		for _, index := range []string{"issue_facts_merged", "delivery_pull_requests_merged_at"} {
-			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == index }) {
-				t.Errorf("%s, the lost merges read reads %v; want %s:\n%s", how, scans, index, plan)
-			}
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == "issue_facts_merged" }) {
+			t.Errorf("%s, the lost merges read reads %v; want issue_facts_merged:\n%s", how, scans, plan)
+		}
+		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
+			return scan.Index == "delivery_pull_requests_issue" && strings.Contains(scan.Cond, "issue_key") ||
+				scan.Index == "delivery_pull_requests_merged_at" && strings.Contains(scan.Cond, "merged_at")
+		}) {
+			t.Errorf("%s, the lost merges read reads %v; want delivery_pull_requests_issue keyed on the issue or delivery_pull_requests_merged_at keyed on the merge:\n%s", how, scans, plan)
 		}
 		t.Logf("%s, of 20,000 stored rows of five projects and 18,000 merged pull requests, the read of two merges answered %v through %v", how, left, scans)
 	}

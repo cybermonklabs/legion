@@ -20,9 +20,9 @@ import (
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
-// index to the block-index reconciliation instead of paying for it in the request. Not every
-// document defers: one of this many blocks or fewer is indexed by its own write, as every
-// document was.
+// index to the block-index reconciliation instead of paying for it in the request, unless
+// Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
+// blocks or fewer is indexed by its own write, as every document was.
 //
 // The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
 // writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
@@ -81,15 +81,15 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	// Above deferBlockIndexBlocks the write indexes this version's references alone: migration
-	// 0122's trigger marked the document owed a block index (document_block_versions.version
-	// null) when the version's row was inserted, indexDocument adds this build's own mark
-	// (oweDocumentIndex), and nothing here settles either, so the block-index reconciliation
-	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
-	// request.
-	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > deferBlockIndexBlocks {
+	// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
+	// another) the write indexes this version's references alone: migration 0122's trigger marked
+	// the document owed a block index (document_block_versions.version null) when the version's
+	// row was inserted, indexDocument adds this build's own mark (oweDocumentIndex), and nothing
+	// here settles either, so the block-index reconciliation (RunBlockIndexReconciliation)
+	// indexes the blocks and the mentions they hold out of the request.
+	if blocks := len(rendered.offsets); rendered.tree != nil && blocks > s.blockIndexBound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", blocks, "bound", deferBlockIndexBlocks)
+			"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)
 		rendered = renderedTree{}
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered)

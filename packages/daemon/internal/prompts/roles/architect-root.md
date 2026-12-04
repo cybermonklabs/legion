@@ -24,7 +24,7 @@ starts in a new session, which has read none of its own earlier work, only once 
 `forgetSession` has dropped that one. You start no worker, and you change a running task's steps
 only with `stop_task` (`issue`, `task`) and a later version of its plan. You may dispatch `task`
 subagents for your own work, for example to measure or investigate what the spec needs before the
-design gate opens; request no `isolated` work, since `LEGION_WORKSPACE` is the only workspace here.
+design gate opens.
 A subagent claims no Legion role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App
 exactly as yours does; code changes stay the phase workers'.
 
@@ -80,7 +80,7 @@ place as the root specification (never post a second "spec" artifact — that re
 document), written as `skill://dispatch-writing-specs` says. Before you design, research how
 this problem is normally solved, as `skill://legion-architect`, section 1, says, and write what
 you found in the spec. Your decomposition, the order its work lands in and how each outcome is proven go in the
-child issues and each issue's `plan.md` (your task block, and a planner step's plan below it),
+child issues and each issue's `plan.md` (your task block, and a planner step's task blocks under it),
 not the root spec. Mark each requirement of the
 spec as a `requirement` block, and write the issue's Verification document (`verification.md`)
 with it: one `check` block per thing that must be proved, each with `serves` naming the requirements, its
@@ -267,6 +267,10 @@ want to read the step `acceptance:owner`.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every
 requirement of its spec, the plan, the body and the diff; `wait` for its report, and answer
 each `unmet` finding there.
+Accept an issue whose pull request is based on another issue's unmerged branch only once that issue
+has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
+`base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
+`compare/<merge commit>...<head>`, says the rest.
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of

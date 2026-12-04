@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Envoy, held-port test, and merge-window images can fetch Go modules directly when the Go module proxy fails.
+  Their build stages now include Git.
+time: 2026-12-02T20:44:55Z
+custom:
+  Issue: envoy-direct-download

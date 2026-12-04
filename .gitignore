@@ -135,8 +135,8 @@ web_modules/
 
 # Output of 'npm pack'
 *.tgz
-# The nats chart gcp:ClusteredNatsHub's live test renders, vendored at the version the component pins.
-!packages/envoy/infra/gcp/testdata/nats-2.15.1.tgz
+# The upstream Helm archive the envoy-infra provider embeds for the NATS hub.
+!packages/envoy/infra/internal/natschart/nats-*.tgz
 # The nats chart packages/envoy/loadtest/cluster/render-nats.sh renders manifests/nats.yaml from,
 # vendored at the version it pins so that no render downloads it.
 !packages/envoy/loadtest/cluster/nats-*.tgz
