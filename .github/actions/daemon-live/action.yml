@@ -63,6 +63,8 @@ runs:
     # The go test below runs under .github/scripts/go-test.sh.
     - name: Install gotestsum
       uses: ./.github/actions/install-gotestsum
+    - name: Install bpftrace
+      uses: ./.github/actions/install-bpftrace
 
     # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain, agent-harness and
     # pi-legion: the step below compiles the internal/daemon test binary the plugin-pack job's step

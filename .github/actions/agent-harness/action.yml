@@ -87,6 +87,9 @@ runs:
     - name: Install gotestsum
       if: inputs.leg == 'pane-drivers'
       uses: ./.github/actions/install-gotestsum
+    - name: Install bpftrace
+      if: inputs.leg == 'pane-drivers'
+      uses: ./.github/actions/install-bpftrace
 
     # The three tests, by name, under gotestsum (.github/scripts/go-test.sh), on a line of its own:
     # .github/ci-gates/agent-harness.py pins it as ci_job_reads.py's AGENT_HARNESS_PANE_SCRIPT builds

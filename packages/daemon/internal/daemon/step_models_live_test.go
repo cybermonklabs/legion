@@ -41,6 +41,8 @@ package daemon
 //ci:reads package.json TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads bun.lock TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads patches/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads .bun-version TestStepModelsLive's installProofPlugins packs the plugins under bun, which reads the pinned bun version from the repository root
+//ci:reads scripts/e2e/lib/tsconfig.json TestStepModelsLive's installProofPlugins runs scripts/e2e/lib/pack-plugin.sh, whose bun resolves the tsconfig beside it
 //ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
 //ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
 //ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues

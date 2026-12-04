@@ -22,6 +22,8 @@
 // launches and the driver plays.
 package daemon
 
+//ci:reads scripts/e2e/plan-ratings-read.sh TestPlanRatingsLive's readScript runs it with bash to prove the read script reads back the ratings
+
 import (
 	"bytes"
 	"crypto/sha256"
