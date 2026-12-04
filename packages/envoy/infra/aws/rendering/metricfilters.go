@@ -171,15 +171,31 @@ var ListenerLogSignals = []LogSignal{
 		// A copied KV bucket a listener found missing (cmd/listener/missing_buckets.go): the ERROR
 		// it logs at each check, every 30 s while the bucket stays missing, from the start's wait
 		// and from the self-health monitor alike, so the alarm stays raised until the bucket is back.
+		//
+		// The known-session bucket is the one a listener serves without, so the listener logs that
+		// bucket missing at WARN, once per start, and the alarm raises on that line too. Missing at
+		// the start, the line is the known-session store's own WARN at its open
+		// (internal/session/known_open.go), whose `error` says the bucket is missing; the same line
+		// for a grant that does not yet cover the bucket carries the server's refusal and raises
+		// nothing. Lost later, it is the listener's WARN `listener KV bucket is missing; the
+		// listener serves without it ...` (optionalBucketMissingLine). A line logged once keeps the
+		// alarm raised for its five-minute period only, and it clears while that bucket stays missing.
 		alarm:  "bucket-missing",
 		metric: "BucketsMissing",
 		filters: []struct{ name, pattern string }{
-			{"bucket-missing-filter", `{ $.level = "ERROR" && $.msg = "listener KV bucket is missing" }`},
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ` +
+				`($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ` +
+				`($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
 		},
 		description: "An Envoy listener found a KV bucket it copies missing (`listener KV bucket is missing`, " +
-			"the line's `bucket` names it): no listener creates one, since a bucket created again under a " +
-			"running listener loses every write the deleted bucket acknowledged. Until it is back, " +
-			"every write that needs it answers 503, and `/healthz` answers 200 `degraded` with `missing_buckets`; " +
+			"the line's `bucket` names it, at ERROR; for `envoy_known_sessions`, which a listener serves without, " +
+			"the WARN `listener KV bucket is missing; the listener serves without it ...` or the known-session " +
+			"store's WARN `the known-session bucket is not open ...` whose `error` says the bucket is missing, " +
+			"each logged once per start, so the alarm for that bucket clears after its period while the bucket is " +
+			"still missing: read the log group and `/healthz`'s `missing_buckets`). No listener creates a bucket, " +
+			"since a bucket created again under a running listener loses every write the deleted bucket " +
+			"acknowledged. Until it is back, every write that needs a bucket other than `envoy_known_sessions` " +
+			"answers 503, and `/healthz` answers 200 `degraded` with `missing_buckets`; " +
 			"a start waits at its gate, serving no route, and its `/healthz` answers 503 `waiting`, which the " +
 			"container health check reads as unhealthy. Make it with `envoy-infra buckets create`, with `--break-glass` " +
 			"until the auth service's cutover, which needs no listener stopped, by the runbook " +

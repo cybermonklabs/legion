@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -183,9 +184,9 @@ var listenerSignals = []struct {
 	{
 		alarm: "bucket-missing", metric: "BucketsMissing",
 		filters: [][2]string{
-			{"bucket-missing-filter", `{ $.level = "ERROR" && $.msg = "listener KV bucket is missing" }`},
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
 		},
-		description: "An Envoy listener found a KV bucket it copies missing (`listener KV bucket is missing`, the line's `bucket` names it): no listener creates one, since a bucket created again under a running listener loses every write the deleted bucket acknowledged. Until it is back, every write that needs it answers 503, and `/healthz` answers 200 `degraded` with `missing_buckets`; a start waits at its gate, serving no route, and its `/healthz` answers 503 `waiting`, which the container health check reads as unhealthy. Make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, which needs no listener stopped, by the runbook (cybermonklabs/legion packages/envoy/infra/README.md#envoy-infra-buckets). Read /ecs/envoy-listener for the bucket.",
+		description: "An Envoy listener found a KV bucket it copies missing (`listener KV bucket is missing`, the line's `bucket` names it, at ERROR; for `envoy_known_sessions`, which a listener serves without, the WARN `listener KV bucket is missing; the listener serves without it ...` or the known-session store's WARN `the known-session bucket is not open ...` whose `error` says the bucket is missing, each logged once per start, so the alarm for that bucket clears after its period while the bucket is still missing: read the log group and `/healthz`'s `missing_buckets`). No listener creates a bucket, since a bucket created again under a running listener loses every write the deleted bucket acknowledged. Until it is back, every write that needs a bucket other than `envoy_known_sessions` answers 503, and `/healthz` answers 200 `degraded` with `missing_buckets`; a start waits at its gate, serving no route, and its `/healthz` answers 503 `waiting`, which the container health check reads as unhealthy. Make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, which needs no listener stopped, by the runbook (cybermonklabs/legion packages/envoy/infra/README.md#envoy-infra-buckets). Read /ecs/envoy-listener for the bucket.",
 	},
 }
 
@@ -865,4 +866,126 @@ func TestWebhookListenerConstructRefusesAPlainFieldFromAnotherResource(t *testin
 	m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
 	require.ErrorContains(t, err, "image")
 	require.Empty(t, m.Types())
+}
+
+// The AWS bucket-missing alarm raises on the ERROR line of a missing required copied bucket and
+// also on the WARN a listener logs when envoy_known_sessions is missing — lost under a running
+// listener (optionalBucketMissingLine) or missing at start (the store's open WARN carrying
+// bus.ErrBucketMissing) — without raising on a lagging NATS grant or an INFO line.
+func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.T) {
+	m, _, err := runListener(t, exampleListenerArgs(), true)
+	require.NoError(t, err)
+
+	children := childrenOf(t, m)
+	alarm, ok := children["example-listener-bucket-missing"]
+	require.True(t, ok, "bucket-missing alarm registered")
+	require.Equal(t, metricAlarmType, alarm.Type)
+	require.Equal(t, "BucketsMissing", alarm.Inputs["metricName"].StringValue())
+	require.Equal(t, float64(1), alarm.Inputs["threshold"].NumberValue())
+
+	filter, ok := children["example-listener-bucket-missing-filter"]
+	require.True(t, ok, "bucket-missing-filter registered")
+	require.Equal(t, metricFilterType, filter.Type)
+	transformation := filter.Inputs["metricTransformation"].ObjectValue()
+	require.Equal(t, "BucketsMissing", transformation["name"].StringValue())
+	pattern := filter.Inputs["pattern"].StringValue()
+
+	// Evaluate the registered CloudWatch Logs JSON filter pattern (a disjunction of parenthesised
+	// conjunctions of `$.field = "literal-with-*-wildcards"`) against concrete JSON log records.
+	matches := func(record map[string]string) bool {
+		body := strings.TrimSpace(pattern)
+		require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
+		body = strings.TrimSpace(body[1 : len(body)-1])
+		for branch := range strings.SplitSeq(body, "||") {
+			branch = strings.TrimSpace(branch)
+			if strings.HasPrefix(branch, "(") && strings.HasSuffix(branch, ")") {
+				branch = strings.TrimSpace(branch[1 : len(branch)-1])
+			}
+			branchMatched := true
+			for clause := range strings.SplitSeq(branch, "&&") {
+				parts := strings.SplitN(strings.TrimSpace(clause), "=", 2)
+				require.Len(t, parts, 2, "equality clause %q", clause)
+				field := strings.TrimPrefix(strings.TrimSpace(parts[0]), "$.")
+				want := strings.Trim(strings.TrimSpace(parts[1]), `"`)
+				if !cloudWatchWildcardMatch(want, record[field]) {
+					branchMatched = false
+					break
+				}
+			}
+			if branchMatched {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, row := range []struct {
+		name   string
+		record map[string]string
+		want   bool
+	}{
+		{
+			name:   "required copied bucket missing at ERROR",
+			record: map[string]string{"level": "ERROR", "msg": "listener KV bucket is missing", "bucket": bus.SessionBucket},
+			want:   true,
+		},
+		{
+			name: "known-session bucket lost under running listener at WARN",
+			record: map[string]string{
+				"level":  "WARN",
+				"msg":    "listener KV bucket is missing; the listener serves without it, and its store answers no record and writes none until the bucket is there",
+				"bucket": bus.KnownSessionBucket,
+			},
+			want: true,
+		},
+		{
+			name: "known-session bucket missing at start at WARN",
+			record: map[string]string{
+				"level":  "WARN",
+				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
+				"bucket": bus.KnownSessionBucket,
+				"error":  fmt.Sprintf("bus: KV_%s STREAM.INFO: %v", bus.KnownSessionBucket, bus.ErrBucketMissing),
+			},
+			want: true,
+		},
+		{
+			name: "control: known-session bucket denied by lagging NATS grant does not alarm bucket-missing",
+			record: map[string]string{
+				"level":  "WARN",
+				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
+				"bucket": bus.KnownSessionBucket,
+				"error":  `bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_known_sessions": nats: permissions violation`,
+			},
+			want: false,
+		},
+		{
+			name:   "control: INFO line quoting the phrase does not alarm",
+			record: map[string]string{"level": "INFO", "msg": "listener KV bucket is missing"},
+			want:   false,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.want, matches(row.record), "pattern %s against %v", pattern, row.record)
+		})
+	}
+}
+
+// cloudWatchWildcardMatch matches CloudWatch Logs' `*` string wildcard (zero or more of any byte).
+func cloudWatchWildcardMatch(pattern, value string) bool {
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return value == pattern
+	}
+	if !strings.HasPrefix(value, parts[0]) {
+		return false
+	}
+	rest := value[len(parts[0]):]
+	for _, mid := range parts[1 : len(parts)-1] {
+		idx := strings.Index(rest, mid)
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+len(mid):]
+	}
+	return strings.HasSuffix(rest, parts[len(parts)-1])
 }

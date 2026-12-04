@@ -49,10 +49,10 @@ serves without (the last bullet):
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
   delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
   `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
-  above, and the known-session store answers no 30-day record and writes none, so a registration
-  is answered, a publish carries no recipient count, and a send to a session with no registry entry
-  answers 404. The store opens the bucket within a check of the operator creating it, with no
-  restart.
+  above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
+  store answers no 30-day record and writes none, so a registration is answered, a publish carries
+  no recipient count, and a send to a session with no registry entry answers 404. The store opens
+  the bucket within a check of the operator creating it, with no restart.
 
 A deployment's buckets therefore come from the operator. **The command's proof is best effort**
 until the coming server-side hold lands: it checks only the Kubernetes contexts, hosts and
