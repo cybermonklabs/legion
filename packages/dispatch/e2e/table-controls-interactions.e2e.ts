@@ -2053,45 +2053,53 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
 // No engine tag: the rule reads the element the key is pressed on, which is the focused element in
 // every engine, and the row reads that the focus is on the menu's radio before it presses `j`, so
 // another engine would repeat what Chromium shows (`playwright.config.ts`, the comment above
-// `tagged`).
+// `tagged`). Each page's display menu is read by the name the page gives it: Group by on the
+// priority pages (INFRA-3221's spec, R13), View on the Inbox.
 test("a page's single-key shortcuts do not act from inside an open panel", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   // Written one after another, since each takes the last place of the one order.
   for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
     await createPriority({ owner: "alice", title });
   }
-  const menu = page.getByRole("dialog", { name: "View" });
-  /** Opens the View menu from its trigger with the keyboard, and checks the focus went to one of
-   *  its radios. */
-  const openFromKeyboard = async (trigger: Locator) => {
+  /** Opens the display menu named `name` from its trigger with the keyboard, checks the focus
+   *  went to one of its radios, and returns the menu. */
+  const openFromKeyboard = async (trigger: Locator, name: "Group by" | "View") => {
+    const menu = page.getByRole("dialog", { name });
     await trigger.focus();
     await page.keyboard.press("Enter");
     await expect(menu).toHaveCount(1);
     await expect(menu.getByRole("radio").first()).toBeFocused();
+    return menu;
   };
-  /** Presses `j` and reads, two frames later, whether the focus is still in the View menu and
-   *  whether it is in a row `rows` names. */
-  const pressJ = async (rows: string) => {
+  /** Presses `j` and reads, two frames later, whether the focus is still in the display menu
+   *  named `name` and whether it is in a row `rows` names. */
+  const pressJ = async (name: "Group by" | "View", rows: string) => {
     await page.keyboard.press("j");
     await nextFrames(page);
     return page.evaluate(
-      (selector) => ({
-        inPanel: document.activeElement?.closest('[role="dialog"][aria-label="View"]') != null,
+      ({ panel, selector }) => ({
+        inPanel: document.activeElement?.closest(`[role="dialog"][aria-label="${panel}"]`) != null,
         inRow: document.activeElement?.closest(selector) != null,
       }),
-      rows
+      { panel: name, selector: rows }
     );
   };
 
   await page.goto("/priorities");
   const priorities = page.locator('section[aria-label="Priorities"]');
   await expect(priorities.locator("[data-priority-row]")).toHaveCount(3);
-  await openFromKeyboard(control(controlRow(priorities), CONTROL.displayMenu));
-  expect(await pressJ("[data-priority-row]"), "Priorities: j on the View menu's radio").toEqual({
+  const groupBy = await openFromKeyboard(
+    control(controlRow(priorities), CONTROL.displayMenu),
+    "Group by"
+  );
+  expect(
+    await pressJ("Group by", "[data-priority-row]"),
+    "Priorities: j on the Group by menu's radio"
+  ).toEqual({
     inPanel: true,
     inRow: false,
   });
-  await expect(menu, "Priorities: j closed the View menu").toHaveCount(1);
+  await expect(groupBy, "Priorities: j closed the Group by menu").toHaveCount(1);
 
   const { issueKey } = await seedAsk("Which lease holds?");
   await createAsk(issueKey, { question: "Which mirror replays first?" }, asSession());
@@ -2103,8 +2111,8 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
   if (top === null) throw new Error("the Inbox's first row carries no id");
   await selectRow(page, top);
   const main = page.getByTestId("main-content");
-  await openFromKeyboard(control(controlRow(main), CONTROL.displayMenu));
-  expect(await pressJ("[data-inbox-row]"), "Inbox: j on the View menu's radio").toEqual({
+  const view = await openFromKeyboard(control(controlRow(main), CONTROL.displayMenu), "View");
+  expect(await pressJ("View", "[data-inbox-row]"), "Inbox: j on the View menu's radio").toEqual({
     inPanel: true,
     inRow: false,
   });
@@ -2112,7 +2120,7 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
     "data-inbox-row",
     top
   );
-  await expect(menu, "Inbox: j closed the View menu").toHaveCount(1);
+  await expect(view, "Inbox: j closed the View menu").toHaveCount(1);
 });
 
 /** What a text box is, in the count R3 reads inside a list's own panel: each kind of field a
