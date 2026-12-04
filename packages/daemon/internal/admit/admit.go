@@ -1089,9 +1089,9 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 
 // phaseWorker is one candidate of a repair over phase workers: the issue, the root of its tree
 // as the live records hold it, the role that works the issue's phase, the claim of the agent
-// that works that role's step (record.StepAgentClaim, else record.WorkerClaimOf) and that step
-// (workflow.OpenStepsOf), whose own phases row and task the entry repair weighs and starts it on
-// (owedOf, resumeSlottedWorkers). The entry repair holds a root's own architect in the same shape
+// that works that role's step (record.StepWorkerClaimOf) and that step (workflow.OpenStepsOf),
+// whose own phases row and task the entry repair weighs and starts it on (owedOf,
+// resumeSlottedWorkers). The entry repair holds a root's own architect in the same shape
 // (rootArchitectOf), with no step.
 type phaseWorker struct {
 	issue record.Issue
@@ -1148,17 +1148,8 @@ func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map
 	}
 	var workers []phaseWorker
 	for _, step := range steps {
-		token, ok, err := record.StepAgentClaim(project, issue.Key, step)
-		if err != nil {
-			continue
-		}
-		if !ok {
-			token, err = record.WorkerClaimOf(project, issue.Key, step.Role, entries)
-			if err != nil {
-				continue
-			}
-		}
-		if slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+		token, _, err := record.StepWorkerClaimOf(project, issue.Key, step, entries)
+		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
 			continue
 		}
 		at := workflow.IssueAtStep(issue, step)
@@ -4939,11 +4930,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	if len(kept) == 0 {
 		return finished, nil
 	}
-	// The claim each kept row would start is the claim of its role's worker
-	// (record.WorkerClaimOf), read from the rows' phases rows in one statement: a keyed agent on a
-	// step of another role is that step's worker. A row whose issue and role yield no claim token
-	// has no run to read, as the slot repair's holders have none (resumeSlottedWorkers): it stays
-	// owed and the rule passes over it rather than failing the whole fact.
+	// The claim each kept row would start is the claim of its worker (owedStartClaim), read from
+	// the rows' phases rows in one statement: a keyed agent on a step of another role is that step's
+	// worker. A row whose issue and role yield no claim token has no run to read, as the slot
+	// repair's holders have none (resumeSlottedWorkers): it stays owed and the rule passes over it
+	// rather than failing the whole fact.
 	owedIssues := make([]string, 0, len(kept))
 	for _, keptRow := range kept {
 		owedIssues = append(owedIssues, keptRow.owed.Issue)
@@ -4955,15 +4946,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	weighed := kept[:0]
 	tokens := make([]claim.Token, 0, len(kept))
 	for _, keptRow := range kept {
-		token, ok, err := owedStartClaim(project, byKey[keptRow.owed.Issue], keptRow.owed)
+		token, err := owedStartClaim(project, byKey[keptRow.owed.Issue], keptRow.owed, entries)
 		if err != nil {
 			continue
-		}
-		if !ok {
-			token, err = record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
-			if err != nil {
-				continue
-			}
 		}
 		keptRow.token = token
 		weighed = append(weighed, keptRow)
@@ -4994,24 +4979,24 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-// owedStartClaim is the claim token a held start row owed targets where the row or its task's
-// running step names it: owed.Claim where the start named its claim directly, else
-// record.StepAgentClaim of the running step matching owed.PlanTask and owed.Role on a plan of
-// several tasks. ok is false where finishFencedStarts falls back to record.WorkerClaimOf over the
-// role's phases row.
-func owedStartClaim(project string, issue record.Issue, owed record.OwedStart) (claim.Token, bool, error) {
+// owedStartClaim is the claim token a held start row owed targets: owed.Claim where the start named
+// its claim directly, else the worker of the running step matching owed.PlanTask and owed.Role
+// (record.StepWorkerClaimOf: on a plan of several tasks the agent the plan names for that step),
+// and otherwise the claim of the role's worker (record.WorkerClaimOf), each over entries, the
+// rows' phases rows.
+func owedStartClaim(project string, issue record.Issue, owed record.OwedStart, entries map[record.PhaseRole]record.PhaseEntry) (claim.Token, error) {
 	if owed.Claim != "" {
-		return owed.Claim, true, nil
+		return owed.Claim, nil
 	}
-	if owed.PlanTask == "" {
-		return "", false, nil
-	}
-	for _, step := range issue.Running {
-		if step.Task == owed.PlanTask && step.Role == owed.Role {
-			return record.StepAgentClaim(project, owed.Issue, step)
+	if owed.PlanTask != "" {
+		for _, step := range issue.Running {
+			if step.Task == owed.PlanTask && step.Role == owed.Role {
+				token, _, err := record.StepWorkerClaimOf(project, owed.Issue, step, entries)
+				return token, err
+			}
 		}
 	}
-	return "", false, nil
+	return record.WorkerClaimOf(project, owed.Issue, owed.Role, entries)
 }
 
 // stopOutlivedStart says whether owed is a start the stop of its worker outlived, and so a row

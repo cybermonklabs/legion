@@ -15,14 +15,14 @@ import (
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, outbox.pausedCancel's
-// OpenWorkers returns the claim of each open step's own agent (record.StepAgentClaim) and never
+// OpenWorkers returns the claim of each open step's own agent (record.StepWorkerClaim) and never
 // reads the role's phases row:
 //   - when both tasks run, both impl-a and impl-b are answered;
 //   - when task a is held so only task b is open, impl-b alone is answered and a's impl-a is not.
 //
 // The fault it catches is pausedCancel reading workflow.OpenWorkers and record.WorkerClaim alone
-// (its control: removing the StepAgentClaim branch in pausedCancel, under which subtest 1 returns
-// impl-a alone and subtest 2 returns impl-a instead of impl-b).
+// (its control: pausedCancel reading record.WorkerClaim in place of record.StepWorkerClaim, under
+// which subtest 1 returns impl-a alone and subtest 2 returns impl-a instead of impl-b).
 func TestPausedCancelReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = pauseIssue

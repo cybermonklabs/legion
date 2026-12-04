@@ -9,13 +9,6 @@ The older daemon ignores the column.
 The way back drops only the task ID; it keeps the saved phase, generation, claim, and any pending delivery.
 
 Stop all daemons that share the database.
-Run the last paragraph of `20261204140411_claim_start_plan_task.up.sql` in one `psql` session before older migration blocks.
+Run the way back in the header of `20261204140411_claim_start_plan_task.up.sql`, the last paragraph of that header, in one `psql` session before older migration blocks.
 Rolling forward adds the column again with blank task IDs.
 It does not recover IDs removed by a rollback.
-
-```sql
-begin;
-alter table claims drop column if exists start_plan_task;
-delete from schema_version where version = 20261204140411;
-commit;
-```

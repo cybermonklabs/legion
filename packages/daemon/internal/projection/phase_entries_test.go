@@ -356,11 +356,11 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a and task b is the running step
 // at implementing (task a having moved to testing), Project reads the given entry and handshake
-// off task b's agent impl-b (record.StepAgentClaim) and never off a's impl-a on the role's row.
+// off task b's agent impl-b (record.StepWorkerClaim) and never off a's impl-a on the role's row.
 //
 // The fault it catches is Project reading record.WorkerClaim over rows alone (its control:
-// removing the StepAgentClaim branch in Project's workerEntry, under which LEGION-20 shows
-// impl-a's given entry 2 and handshake times instead of impl-b's 5).
+// Project's workerEntry reading record.WorkerClaim in place of record.StepWorkerClaim, under which
+// LEGION-20 shows impl-a's given entry 2 and handshake times instead of impl-b's 5).
 func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 	const project = "LEGION"
 	oldQueued, oldConfirmed := projectedAt.Add(-20*time.Minute), projectedAt.Add(-19*time.Minute)

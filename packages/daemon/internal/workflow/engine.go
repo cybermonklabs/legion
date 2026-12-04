@@ -4163,56 +4163,6 @@ func claimNamed(issue record.Issue, role claim.Role, token claim.Token) (claim.T
 	return record.SuperviseClaimNamed(project, issue.Key, role, token)
 }
 
-// stepWorker is the claim of the worker on role's step. An issue whose key names no claim
-// (recordsSteps) has no worker. Where issue is the copy read for one task of stored, the plan of its
-// run, and claims go by task (claimsByTask: a plan of several tasks), the worker is the agent the
-// plan names for that task's step of role (taskWorker). Otherwise, and for a task whose step of
-// role names no agent, read the worker from workers if the caller already read the issue's phases
-// rows in this fact, or from the record in tx otherwise (workerClaim). A caller that reads the
-// worker of the issue's role and of no task's step passes no plan.
-func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role,
-	workers *stepWorkers) (claim.Token, error) {
-	if !recordsSteps(issue) {
-		return "", nil
-	}
-	if token, ok, err := taskWorker(issue, stored, role); err != nil || ok {
-		return token, err
-	}
-	if workers != nil {
-		return workers.of(role)
-	}
-	return e.workerClaim(ctx, tx, issue, role)
-}
-
-// workerNamed is the claim a supervise row for the worker on role's step of issue names
-// (claimNamed of stepWorker, on stored, the plan of issue's run where the caller holds the copy of
-// issue read for one task): none for the role's own token, or if the issue has no worker.
-func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role,
-	workers *stepWorkers) (claim.Token, error) {
-	worker, err := e.stepWorker(ctx, tx, issue, stored, role, workers)
-	if err != nil {
-		return "", err
-	}
-	return claimNamed(issue, role, worker)
-}
-
-// viewWorker is the claim of the worker on role's step of the task issue is a copy of
-// (record.Issue.ViewTask): stepWorker on the plan of issue's run, read here where issue is read for
-// a task, so for a plan of several tasks the agent the plan names for that task's step, else the
-// claim role's phases row names. Its readers hold the copy of a task and no plan: the reviewer's
-// claim a review-App review is judged by (reviewersClaim) and the reviewer told a round is stuck
-// (tellStuckReview, tellStuckMergeState).
-func (e *Engine) viewWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	var stored *record.StoredPlan
-	if issue.ViewTask != "" && recordsSteps(issue) {
-		var err error
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return "", err
-		}
-	}
-	return e.stepWorker(ctx, tx, issue, stored, role, nil)
-}
-
 // claimOf is the claim a row or fact of role on issue that names named stands for: named, or the
 // role's own token where it names none (record.ClaimOrOwn under issue's project token), as a writer
 // names a claim only where it is not that token (claimNamed).
@@ -4222,21 +4172,6 @@ func claimOf(issue record.Issue, role claim.Role, named claim.Token) (claim.Toke
 		return "", err
 	}
 	return record.ClaimOrOwn(project, issue.Key, role, named)
-}
-
-// claimWorks is whether the claim a fact of role on issue names (claimOf: named, else the role's
-// own token) is the claim of the worker on role's step (stepWorker, read in tx; on stored, the plan
-// of issue's run, where issue is the copy read for one task, so for a plan of several tasks the
-// agent of that task's step): a fact of another claim of the role, two of which an issue can hold,
-// is no fact of the step's worker.
-func (e *Engine) claimWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role,
-	named claim.Token) (bool, error) {
-	of, err := claimOf(issue, role, named)
-	if err != nil {
-		return false, err
-	}
-	worker, err := e.stepWorker(ctx, tx, issue, stored, role, nil)
-	return err == nil && worker == of, err
 }
 
 // claimTarget is one claim a request for every claim of an issue reaches: a stored claim by its
@@ -4349,52 +4284,6 @@ func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Ro
 		task = w.Task
 	}
 	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, w.Merges, record.StandsAt(issue))
-}
-
-// workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
-// phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
-// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
-// included. Where the role's row runs no step of the plan, it is the role's own token.
-func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
-}
-
-// stepWorkers is one read of an issue's phases rows under its project token, what
-// record.WorkerClaim reads of the issue: each reader that asks for the workers of several roles of
-// one issue, or for a role's worker and its row, in one fact, reads the rows once under the fact
-// lock (the ready of a claim, claimReady, hands its read to each reader of it).
-type stepWorkers struct {
-	issue   string
-	project string
-	rows    []record.PhaseRow
-}
-
-// workersOf reads issue's phases rows in tx (stepWorkers), failing as record.ReadWorkerClaim fails.
-func (e *Engine) workersOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
-	return readStepWorkers(ctx, e.store, tx, issue)
-}
-
-// readStepWorkers is Engine.workersOf through phases, for a reader with no engine (askAgain's
-// from the daemon's executor, MergeForwardAskEnded).
-func readStepWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return stepWorkers{}, err
-	}
-	rows, err := phases.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return stepWorkers{}, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
-	}
-	return stepWorkers{issue: issue.Key, project: project, rows: rows}, nil
-}
-
-// of is the claim of the worker on role's step (record.WorkerClaim over the rows read).
-func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
-	return record.WorkerClaim(w.project, w.issue, role, w.rows)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

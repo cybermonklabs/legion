@@ -1013,7 +1013,7 @@ func scanIssue(row scanner) (*Issue, error) {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
 		if waiting {
-			issue.StartStepsDuringWait = siblingStartSteps(rows, issue.ChildrenWait.Start, taskWaits)
+			issue.startStepsDuringWait = siblingStartSteps(rows, issue.ChildrenWait.Start, taskWaits)
 		} else {
 			issue.Running = RunningOf(issue, planned, rows)
 		}

@@ -11,15 +11,15 @@ import (
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, idlePhaseOpen judges each
-// live claim against the agent of its own open step (record.StepAgentClaim) and not against the
+// live claim against the agent of its own open step (IdleStepWorker) and not against the
 // role's phases row:
 //   - when both tasks run and impl-b's phase reminder is due, the pod is held (IdleHoldReminder);
 //   - when a is held so only b's step is open and impl-a's reminder is due, impl-a works no open
 //     step and the pod is released.
 //
-// The fault it catches is idlePhaseOpen reading the role's phases row (its control: removing the
-// StepAgentClaim branch in idlePhaseOpen so it always reads record.WorkerClaim over view.Phases,
-// under which subtest 1 releases the pod and subtest 2 holds it).
+// The fault it catches is idlePhaseOpen reading the role's phases row (its control: idlePhaseOpen
+// reading record.WorkerClaim over view.Phases in place of IdleStepWorker, under which subtest 1
+// releases the pod and subtest 2 holds it).
 func TestTheIdleReleaseReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"

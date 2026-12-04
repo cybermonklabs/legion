@@ -597,6 +597,26 @@ func StepAgentClaim(project, key string, step RunningStep) (claim.Token, bool, e
 	return planAgentToken(project, key, step.ClaimsByTask, step.Agent)
 }
 
+// StepWorkerClaim is the claim of the agent that works step, a running or stopped step of the issue
+// keyed key: the agent the plan names for step where claims go by task (StepAgentClaim), byAgent
+// then true, and otherwise the claim of step's role as WorkerClaim reads it from rows, the issue's
+// phases rows. It is the one reader of a step's worker outside the workflow, which reads the same
+// rule on its plan (the workflow's stepWorker).
+func StepWorkerClaim(project, key string, step RunningStep, rows []PhaseRow) (token claim.Token, byAgent bool, err error) {
+	if token, ok, err := StepAgentClaim(project, key, step); err != nil || ok {
+		return token, ok, err
+	}
+	token, err = WorkerClaim(project, key, step.Role, rows)
+	return token, false, err
+}
+
+// StepWorkerClaimOf is StepWorkerClaim over entries, a batched read of many issues' phases rows,
+// as WorkerClaimOf is WorkerClaim over them.
+func StepWorkerClaimOf(project, key string, step RunningStep, entries map[PhaseRole]PhaseEntry) (claim.Token, bool, error) {
+	entry := entries[PhaseRole{Issue: key, Role: step.Role}]
+	return StepWorkerClaim(project, key, step, []PhaseRow{{Issue: key, Role: step.Role, Claim: entry.Claim, StepTask: entry.StepTask}})
+}
+
 func planAgentToken(project, key string, byTask bool, name claim.Agent) (claim.Token, bool, error) {
 	if !byTask || name == "" || !claim.IsIssueKey(key) {
 		return "", false, nil

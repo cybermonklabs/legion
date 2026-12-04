@@ -233,10 +233,11 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
 // standing where keep says (workflow.OpenStepsOf of the issue the keep reads,
 // record.IssueStanding), the first in task id order whose claim records a process in round's pod
-// and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). On
-// a plan of several tasks each step's worker is the agent the plan names for that step
-// (record.StepAgentClaim); otherwise it is the claim the record gives the step's role
-// (record.WorkerClaim over the issue's phases rows, read in a transaction of its own).
+// and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
+// worker of a step is a claim, not a role: on a plan of several tasks the agent the plan names for
+// the step, and otherwise the claim the record gives the step's role, which can be the agent of a
+// key beside the role's own claim (record.StepWorkerClaim over the issue's phases rows, read in a
+// transaction of its own).
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
 	keep pods.StepStanding) (supervise.Claim, bool, error) {
 	steps := workflow.OpenStepsOf(record.IssueStanding(issue, keep))
@@ -244,27 +245,17 @@ func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group [
 		return supervise.Claim{}, false, nil
 	}
 	var rows []record.PhaseRow
-	var readPhases bool
+	if err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		rows, err = record.NewStore().Phases(ctx, tx, issue)
+		return err
+	}); err != nil {
+		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
+	}
 	for _, step := range steps {
-		worker, ok, err := record.StepAgentClaim(s.plan.project, issue, step)
+		worker, _, err := record.StepWorkerClaim(s.plan.project, issue, step, rows)
 		if err != nil {
 			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
-		}
-		if !ok {
-			if !readPhases {
-				if err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					rows, err = record.NewStore().Phases(ctx, tx, issue)
-					return err
-				}); err != nil {
-					return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
-				}
-				readPhases = true
-			}
-			worker, err = record.WorkerClaim(s.plan.project, issue, step.Role, rows)
-			if err != nil {
-				return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", step.Role, issue, err)
-			}
 		}
 		for _, c := range group {
 			if c.Token == worker && inRoundPod(c, round) && !c.Gone() {

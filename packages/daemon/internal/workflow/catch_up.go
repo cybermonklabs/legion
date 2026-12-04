@@ -417,21 +417,21 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // readyWorks says whether token, the claim a ready of role on issue is of (claimOf), works a step
-// of role. Where claims go by task (claimsByTask: stored, the plan of issue's run, holds several
-// tasks) it is the worker of the step of role of one of its tasks (stepWorker on the copy of issue
-// read for that task: the agent the plan names for that step, else the claim of the role's phases
-// row), in task id order, since the role's one phases row names the claim of the last completion
-// on it, which can be another task's agent. For a plan of one task, a run with no plan rows, an
-// issue whose key names no claim and a role no task of the plan has a step of - the merger, which
-// works the merge of the task that merges, and the implementer of its retro where no task has an
-// implementer step - it is the claim of the worker on the role's step as the role's phases row
+// of role. Where claims go by task (record.ClaimsByTask: stored, the plan of issue's run, holds
+// several tasks) it is the worker of the step of role of one of its tasks (stepWorker on the copy of
+// issue read for that task: the agent the plan names for that step, else the claim of the role's
+// phases row), in task id order, since the role's one phases row names the claim of the last
+// completion on it, which can be another task's agent. For a plan of one task, a run with no plan
+// rows, an issue whose key names no claim and a role no task of the plan has a step of - the merger,
+// which works the merge of the task that merges, and the implementer of its retro where no task has
+// an implementer step - it is the claim of the worker on the role's step as the role's phases row
 // names it (workers, stepWorkers.of), as stepWorker reads a task with no step of role.
 func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) (bool, error) {
 	stepOf := func(task record.PlanTask) bool {
 		return slices.ContainsFunc(stored.Steps[task.Task], func(step record.PlanStep) bool { return claim.Role(step.Role) == role })
 	}
-	if !claimsByTask(stored) || !recordsSteps(issue) || !slices.ContainsFunc(stored.Tasks, stepOf) {
+	if !record.ClaimsByTask(stored) || !recordsSteps(issue) || !slices.ContainsFunc(stored.Tasks, stepOf) {
 		worker, err := workers.of(role)
 		return err == nil && worker == token, err
 	}
@@ -451,14 +451,14 @@ func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // readyStepOf is the open step whose worker the ready of token, a claim of role, gives its task
 // (readyWorkerTask), and the one the silence repair of token reads (phaseWorkerRecord). Where
-// claims go by task (claimsByTask) it is the first open step of role, in task id order, whose
-// worker is token (stepWorker on the copy of issue read for the step's task, over workers, the
-// ready's read of the rows, nil for the silence repair's read of them in tx), so one task's agent
-// is read on that task's step; elsewhere it is the first open step of role (readyStep), whose
+// claims go by task (record.ClaimsByTask) it is the first open step of role, in task id order,
+// whose worker is token (stepWorker on the copy of issue read for the step's task, over workers,
+// the ready's read of the rows, nil for the silence repair's read of them in tx), so one task's
+// agent is read on that task's step; elsewhere it is the first open step of role (readyStep), whose
 // worker the caller compares with token itself (readyWorks, phaseWorkerRecord). false where none is.
 func (e *Engine) readyStepOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) (record.RunningStep, bool, error) {
-	if !claimsByTask(stored) || !recordsSteps(issue) {
+	if !record.ClaimsByTask(stored) || !recordsSteps(issue) {
 		step, ok := readyStep(issue, role)
 		return step, ok, nil
 	}

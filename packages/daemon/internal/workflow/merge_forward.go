@@ -996,8 +996,8 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // keys it: the task whose running step the agent of token holds (record.Issue.StepOfAgent, the
 // agent read as factAgent reads a fact's claim of role, a held step among them). An agent that
 // holds no running step - an implementer whose ask is owed, or whose claim failed, while its task
-// stands at a later step - is read, where claims go by task (claimsByTask: a plan of several
-// tasks), on the first task whose step of role the plan names that agent for (taskWorker); else on
+// stands at a later step - is read, where claims go by task (record.ClaimsByTask: a plan of several
+// tasks), on the first task whose step of role the plan names that agent for (taskOfClaim); else on
 // the task of the step whose entry wrote its claim on role's phases row (record.PhaseRow.StepTask,
 // the step record.WorkerClaim reads that claim from), else on the task that merges
 // (record.StoredPlan.MergingTask). workers is the issue's phases rows where the caller read them:
@@ -1020,17 +1020,13 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 		return step.Task, nil
 	}
 	want := factClaim(issue, role, token)
-	if want != "" && claimsByTask(stored) {
-		for _, task := range stored.Tasks {
-			of := issue
-			of.ViewTask = task.Task
-			worker, ok, err := taskWorker(of, stored, role)
-			if err != nil {
-				return "", err
-			}
-			if ok && worker == want {
-				return task.Task, nil
-			}
+	if want != "" && record.ClaimsByTask(stored) {
+		at, err := taskOfClaim(issue, stored, role, want, nil)
+		if err != nil {
+			return "", err
+		}
+		if at >= 0 {
+			return stored.Tasks[at].Task, nil
 		}
 	}
 	var rows []record.PhaseRow

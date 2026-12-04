@@ -62,13 +62,13 @@ type NewsHolder struct {
 // PhaseHolder is the holder of agent's step of member where a phase worker holds it: in c's
 // project, the claim that works member's running step whose agent is agent
 // (Issue.Running, RunningStep.Agent), one of the steps that take work (Issue.TakesWork: not held,
-// not the architect's). On a plan of several tasks that claim is the step's agent's own
-// (StepAgentClaim); otherwise it is the one WorkerClaim names from the member's phases rows
-// (NewsClaims.readPhases), which can belong to a keyed agent that started on an earlier step of
+// not the architect's), as StepWorkerClaim reads it over the member's phases rows
+// (NewsClaims.readPhases): on a plan of several tasks the step's agent's own claim, and otherwise
+// the one WorkerClaim names, which can belong to a keyed agent that started on an earlier step of
 // another role. An agent that runs no such step, as in accepting, which the owning architect holds
 // (NewsClaims.HolderOf), or a role whose own token cannot be built has no phase holder and causes
-// no read. A WorkerClaim error after that token check breaks an invariant: WorkerClaim must yield
-// either a stored claim or the role's own token.
+// no read. A StepWorkerClaim error after that token check breaks an invariant: it must yield the
+// step's agent's claim, a stored claim or the role's own token.
 func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseReader, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
@@ -82,16 +82,11 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseRead
 	if _, err := claim.NewToken(c.project, member.Key, role); err != nil {
 		return NewsHolder{}, false, nil
 	}
-	if token, ok, err := StepAgentClaim(c.project, member.Key, step); err != nil {
-		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, role, err)
-	} else if ok {
-		return NewsHolder{Issue: member, Role: role, Token: token}, true, nil
-	}
 	rows, err := c.readPhases(ctx, tx, phases, member.Key)
 	if err != nil {
 		return NewsHolder{}, false, err
 	}
-	token, err := WorkerClaim(c.project, member.Key, role, rows)
+	token, _, err := StepWorkerClaim(c.project, member.Key, step, rows)
 	if err != nil {
 		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, role, err)
 	}

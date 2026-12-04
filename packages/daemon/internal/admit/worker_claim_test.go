@@ -137,15 +137,15 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, phaseWorkersOf returns the
-// claim of each open step's own agent (record.StepAgentClaim) and never deduplicates by role alone
-// or reads the role's phases row:
+// claim of each open step's own agent (record.StepWorkerClaimOf) and never deduplicates by role
+// alone or reads the role's phases row:
 //   - when both tasks run, both impl-a and impl-b are selected;
 //   - when only task b runs, impl-b alone is selected and a's impl-a is not.
 //
 // The fault it catches is phaseWorkersOf reading OpenRoleSteps or record.WorkerClaimOf alone (its
-// control: removing the StepAgentClaim branch in phaseWorkersOf so it reads record.WorkerClaimOf
-// over entries, under which subtest 1 returns impl-a alone and subtest 2 returns impl-a instead of
-// impl-b).
+// control: phaseWorkersOf reading record.WorkerClaimOf over entries in place of
+// record.StepWorkerClaimOf, under which subtest 1 returns impl-a alone and subtest 2 returns impl-a
+// instead of impl-b).
 func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-311"
@@ -207,8 +207,8 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 // starts would also count any entry repair starts the same pass queues.
 //
 // The fault it catches is finishFencedStarts reading record.WorkerClaimOf over entries alone (its
-// control: removing the owedStartClaim branch in finishFencedStarts, under which subtest 1 keeps
-// the dead start and subtest 2 finishes the live start).
+// control: finishFencedStarts reading record.WorkerClaimOf in place of owedStartClaim, under which
+// subtest 1 keeps the dead start and subtest 2 finishes the live start).
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

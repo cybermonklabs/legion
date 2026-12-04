@@ -141,7 +141,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, checkClaim picks the live
-// claim of each open step's own agent (record.StepAgentClaim) and never reads the role's phases
+// claim of each open step's own agent (workflow.IdleStepWorker) and never reads the role's phases
 // row:
 //   - when a is held so only b is open and both impl-a and impl-b are live, checkClaim picks
 //     impl-b;
@@ -149,8 +149,9 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 //     impl-b instead of falling back to the architect.
 //
 // The fault it catches is checkClaim reading record.WorkerClaim over view.Phases alone (its
-// control: removing the StepAgentClaim branch in checkClaim, under which subtest 1 returns impl-a
-// and subtest 2 falls back to the architect).
+// control: checkClaim reading record.WorkerClaim over view.Phases in place of
+// workflow.IdleStepWorker, under which subtest 1 returns impl-a and subtest 2 falls back to the
+// architect).
 func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

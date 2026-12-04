@@ -104,12 +104,12 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, PhaseHolder answers impl-b's
-// claim for impl-b's step (StepAgentClaim) and impl-a's claim for impl-a's step, never the role's
+// claim for impl-b's step (StepWorkerClaim) and impl-a's claim for impl-a's step, never the role's
 // row's claim for impl-b.
 //
 // The fault it catches is PhaseHolder finding the step by its agent and then answering WorkerClaim
-// from the role's phases row (its control: removing the StepAgentClaim branch in PhaseHolder, under
-// which impl-b is answered a's impl-a).
+// from the role's phases row (its control: PhaseHolder reading WorkerClaim in place of
+// StepWorkerClaim, under which impl-b is answered a's impl-a).
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-802"

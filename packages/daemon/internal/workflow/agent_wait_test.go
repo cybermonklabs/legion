@@ -453,9 +453,10 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 // The boot's owner of the step of a plan of one task is the claim the role's phases row names, as
 // on a run with no plan rows, whatever agent the plan names for the step: task m, `implementer:k`,
 // the plan's one task, runs at its implementer's step, whose start went to the implementer's own
-// claim (claimsByTask: a plan of one task reads the role's row). Of the implementer's own claim and
-// k's, both suspended, the boot's resume names the implementer's own, once, at implementing. Its
-// twin of several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names k's claim.
+// claim (record.ClaimsByTask: a plan of one task reads the role's row). Of the implementer's own
+// claim and k's, both suspended, the boot's resume names the implementer's own, once, at
+// implementing. Its twin of several tasks is TestAStepThatWaitsIsNoRunningStep, whose boot names
+// k's claim.
 //
 // The fault it catches is a plan of one task read by the agent its plan names (its control:
 // suspendedPhaseOwners reading taskWorker on a plan of any count of tasks, under which the boot

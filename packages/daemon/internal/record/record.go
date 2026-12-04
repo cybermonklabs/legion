@@ -390,10 +390,11 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
-	// StartStepsDuringWait is the plan's steps that are not held while the issue is in
-	// awaiting_children over another task's start. Only task start fences use these steps.
-	// The issue-wide Running remains empty during the wait.
-	StartStepsDuringWait []RunningStep
+	// startStepsDuringWait is the plan's steps that are not held while the issue is in
+	// awaiting_children over another task's start, which scanIssue reads with the issue. Only the
+	// task start fences read them (TaskStartStep). The issue-wide Running remains empty during the
+	// wait.
+	startStepsDuringWait []RunningStep
 	// ClaimsByTask reports that the run has more than one task, even if none is running.
 	// The record reads it with Running and PutIssue does not write it.
 	ClaimsByTask bool
@@ -1271,7 +1272,7 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 func (i *Issue) TaskStartStep(task string) (RunningStep, bool) {
 	steps := i.Running
 	if i.Phase == phase.AwaitingChildren {
-		steps = i.StartStepsDuringWait
+		steps = i.startStepsDuringWait
 	}
 	for _, step := range steps {
 		if step.Task == task {

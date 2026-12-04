@@ -382,21 +382,19 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
 		stepsAt := issue.RunningAt(issue.Phase)
-		var stepAt *record.RunningStep
 		role := phase.RoleFor(issue.Phase)
 		if len(stepsAt) > 0 {
-			stepAt = &stepsAt[0]
-			role = stepAt.Role
+			role = stepsAt[0].Role
 		}
+		// The claim of a role is the worker of that running step where it is the role's
+		// (record.StepWorkerClaim: on a plan of several tasks the agent the plan names for it), and
+		// otherwise the claim the role's phases row names.
 		workerEntry := func(role claim.Role) claimEntry {
-			if stepAt != nil && stepAt.Role == role {
-				if token, ok, err := record.StepAgentClaim(projectToken, issue.Key, *stepAt); err != nil {
-					return claimEntry{}
-				} else if ok {
-					return entries[token]
-				}
+			step := record.RunningStep{Role: role}
+			if len(stepsAt) > 0 && stepsAt[0].Role == role {
+				step = stepsAt[0]
 			}
-			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)
+			token, _, err := record.StepWorkerClaim(projectToken, issue.Key, step, rows)
 			if err != nil {
 				return claimEntry{}
 			}

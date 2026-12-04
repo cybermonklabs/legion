@@ -293,21 +293,13 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep is whether c is the worker of step on its issue: on a plan of several tasks,
-// the agent the plan names for step (record.StepAgentClaim), and otherwise the claim the record
-// gives step's role (record.WorkerClaimOf over entries) where step is c's role's. Another claim
-// works nothing a start of the phase brings back.
+// worksItsRolesStep is whether c is the worker of step on its issue (record.StepWorkerClaimOf over
+// entries): on a plan of several tasks the agent the plan names for step, and otherwise the claim
+// the record gives step's role, where step is c's role's. Another claim works nothing a start of
+// the phase brings back.
 func worksItsRolesStep(c supervise.Claim, step record.RunningStep, entries map[record.PhaseRole]record.PhaseEntry) bool {
-	if worker, ok, err := record.StepAgentClaim(c.Project, c.Issue, step); err != nil {
-		return false
-	} else if ok {
-		return worker == c.Token
-	}
-	if step.Role != c.Role {
-		return false
-	}
-	worker, err := record.WorkerClaimOf(c.Project, c.Issue, c.Role, entries)
-	return err == nil && worker == c.Token
+	worker, byAgent, err := record.StepWorkerClaimOf(c.Project, c.Issue, step, entries)
+	return err == nil && (byAgent || step.Role == c.Role) && worker == c.Token
 }
 
 // stoppedStep is the step a stop of an issue's task ended, and whether there is one, as

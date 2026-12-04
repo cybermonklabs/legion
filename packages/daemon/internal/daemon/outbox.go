@@ -5022,10 +5022,9 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
 // by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
-// open steps (workflow.OpenStepsOf: on a plan of several tasks record.StepAgentClaim, else
-// record.WorkerClaim over the issue's phases rows), the rule of who gets a backstop, and the
-// workflow's words for the task of a wake the cancel keeps. Both build it here alone, so neither
-// can leave a rule out.
+// open steps (workflow.OpenStepsOf, record.StepWorkerClaim over the issue's phases rows), the rule
+// of who gets a backstop, and the workflow's words for the task of a wake the cancel keeps. Both
+// build it here alone, so neither can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 	return store.ReleaseCancelPause{
 		At:       r.now(),
@@ -5039,26 +5038,15 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 			if len(steps) == 0 {
 				return nil, nil
 			}
-			var rows []record.PhaseRow
-			var readPhases bool
+			rows, err := r.records.Phases(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
 			workers := make([]claim.Token, 0, len(steps))
 			for _, step := range steps {
-				worker, ok, err := record.StepAgentClaim(r.project, key, step)
+				worker, _, err := record.StepWorkerClaim(r.project, key, step, rows)
 				if err != nil {
 					return nil, err
-				}
-				if !ok {
-					if !readPhases {
-						rows, err = r.records.Phases(ctx, tx, key)
-						if err != nil {
-							return nil, err
-						}
-						readPhases = true
-					}
-					worker, err = record.WorkerClaim(r.project, key, step.Role, rows)
-					if err != nil {
-						return nil, err
-					}
 				}
 				if !slices.Contains(workers, worker) {
 					workers = append(workers, worker)
