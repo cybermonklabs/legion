@@ -5,12 +5,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
   createQueryClient,
-  documentSurfaceHandlers,
+  serveDocumentSurface,
 } from "../../__tests__/proof-document";
 import type { EditorHandle } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -31,7 +30,7 @@ import { StagedDocument } from "./StagedDocument";
 answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
-  answerRequests(...documentSurfaceHandlers());
+  serveDocumentSurface();
 });
 
 /** What the page holds of each document's admission, as the outline's rows read it. */

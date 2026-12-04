@@ -2,19 +2,18 @@ import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import * as Y from "yjs";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
-import { answerRequests } from "../../__tests__/network";
+import { serve } from "../../__tests__/fake-server";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
   createQueryClient,
-  documentSurfaceHandlers,
   renderProofDocument,
+  serveDocumentSurface,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import type { AskV2, IssueDetails, Version } from "../../api/types";
@@ -36,25 +35,20 @@ beforeAll(async () => {
 answerTextReadsWithTheSeededText();
 
 /**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the read this file
- * adds to them: a reference link the pointer rests on opens a preview card, which reads the
- * issue the reference names and the documents it holds (the issue's own read, `GET
- * /api/v2/issues/{key}`).
+ * The document surface's own shared reads (`serveDocumentSurface`), and the read this file adds
+ * to them: a reference link the pointer rests on opens a preview card, which reads the issue the
+ * reference names and the documents it holds (the issue's own read, `GET /api/v2/issues/{key}`).
  */
 beforeEach(() => {
-  answerRequests(
-    http.get("/api/v2/issues/:key", ({ params }) =>
-      Response.json({
-        ...issueFixture,
-        artifacts: [artifact],
-        key: String(params.key),
-        project: artifact.project,
-        status: "todo",
-        title: "Review the spec",
-      } satisfies IssueDetails)
-    ),
-    ...documentSurfaceHandlers()
-  );
+  serveDocumentSurface();
+  serve("get", "/api/v2/issues/{key}", ({ params }) => ({
+    ...issueFixture,
+    artifacts: [artifact],
+    key: params.key,
+    project: artifact.project,
+    status: "todo",
+    title: "Review the spec",
+  }));
 });
 
 test("ProofDocument creates the editor on the synced document as the signed-in user", async () => {

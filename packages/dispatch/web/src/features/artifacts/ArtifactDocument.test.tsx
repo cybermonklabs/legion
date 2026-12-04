@@ -5,18 +5,19 @@ import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { answerRequests, emptyPage } from "../../__tests__/network";
+import { emptyPage } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   createQueryClient,
-  decisionsAndReadMarkHandlers,
+  serveDecisionsAndReadMarks,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactV2, AskV2, Comment } from "../../api/types";
@@ -38,20 +39,18 @@ beforeAll(async () => {
 answerTextReadsWithTheSeededText();
 
 /**
- * The issue's decisions and the viewer's read mark (`decisionsAndReadMarkHandlers`), and the
+ * The issue's decisions and the viewer's read mark (`serveDecisionsAndReadMarks`), and the
  * reads the document surface and the margin make beside them: the issue's asks, the document's
- * own asks, and the inbox, each answered with the API's empty shape so the page renders its
- * loaded-empty state rather than its error state. No test here asserts one of them: each is
- * about the item the address names.
+ * own asks, and the inbox, each answered by the fake server with the API's empty shape so the
+ * page renders its loaded-empty state rather than its error state. No test here asserts one of
+ * them: each is about the item the address names.
  */
 beforeEach(() => {
-  answerRequests(
-    http.get("/api/v2/artifacts/:id/versions", () => Response.json(emptyPage)),
-    http.get("/api/v2/issues/:key/asks", () => Response.json(emptyPage)),
-    http.get("/api/v2/artifacts/:id/asks", () => Response.json(emptyPage)),
-    http.get("/api/v2/asks", () => Response.json(emptyPage)),
-    ...decisionsAndReadMarkHandlers()
-  );
+  serve("get", "/api/v2/artifacts/{id}/versions", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/asks", emptyPage);
+  serve("get", "/api/v2/asks", asksPage());
+  serveDecisionsAndReadMarks();
 });
 
 const WHOLE_COMMENT = "11111111-1111-4111-8111-111111111111";

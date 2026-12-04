@@ -6,14 +6,13 @@ import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
   createQueryClient,
-  documentSurfaceHandlers,
   flushLoadFailure,
   renderProofDocument,
+  serveDocumentSurface,
 } from "../../__tests__/proof-document";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -56,7 +55,7 @@ async function pendingEditCount(artifactId: string): Promise<number> {
 answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
-  answerRequests(...documentSurfaceHandlers());
+  serveDocumentSurface();
 });
 
 // The repair replaces this document, so it uploads under the document's own name whatever the

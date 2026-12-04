@@ -3,20 +3,19 @@ import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { answerRequests } from "../../__tests__/network";
+import { serveError } from "../../__tests__/fake-server";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
   createQueryClient,
-  documentSurfaceHandlers,
   renderProofDocument,
+  serveDocumentSurface,
 } from "../../__tests__/proof-document";
 import type { Agent, AskV2, AskWithThread, IssueDetails } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
@@ -35,20 +34,16 @@ beforeAll(async () => {
 answerTextReadsWithTheSeededText();
 
 /**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the read this file
- * adds to them: the two issues the text names are seeded in the query cache below, so the only
- * key that reaches the issue's own read is one no issue holds.
+ * The document surface's own shared reads (`serveDocumentSurface`), and the read this file adds
+ * to them: the two issues the text names are seeded in the query cache below, so the only key
+ * that reaches the issue's own read is one no issue holds.
  */
 beforeEach(() => {
-  answerRequests(
-    http.get("/api/v2/issues/:key", ({ params }) =>
-      Response.json(
-        { code: "ISSUE_NOT_FOUND", error: `no issue ${String(params.key)}` },
-        { status: 404 }
-      )
-    ),
-    ...documentSurfaceHandlers()
-  );
+  serveDocumentSurface();
+  serveError("get", "/api/v2/issues/{key}", 404, {
+    code: "ISSUE_NOT_FOUND",
+    error: "no issue holds that key",
+  });
 });
 
 /** The text every editor below holds: a bare issue key, a `#id` and a bare `dispatch://`
