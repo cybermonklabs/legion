@@ -149,7 +149,11 @@ func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, c
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, lookStart(issue, *check)); err != nil {
+	start, err := e.lookStart(ctx, tx, issue, *check)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, now.Add(CheckLookBound)); err != nil {
@@ -173,13 +177,20 @@ func giveLookID(check *record.ProductionCheck) {
 // fenced on the check, its look and the look's id (record.SuperviseRequest.CheckLook,
 // CheckOpenedAt and LookID) rather than on the generation, stamped with the generation the issue
 // holds as the delivery's run, and carrying the check task of that look from the record's last
-// wake (LastWakeKind, LastWakeDetail) and its last mark (Last). startLook queues it for each look
-// it starts, and the boot queues it, marked LookReissue, as the new task of an open look it gives
-// an id (RepairOpenChecks).
-func lookStart(issue record.Issue, check record.ProductionCheck) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+// wake (LastWakeKind, LastWakeDetail) and its last mark (Last). It names the claim that works the
+// check's role's step, which may be a second agent's rather than the role's own (workerNamed; a row
+// of the role's own claim names none), so the look runs on the agent that did the step, and its
+// retirement (retireLook) and the check's close (closeCheck) reach that same claim.
+// startLook queues it for each look it starts, and the boot queues it, marked LookReissue, as the
+// new task of an open look it gives an id (RepairOpenChecks).
+func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (record.SuperviseRequest, error) {
+	named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+	if err != nil {
+		return record.SuperviseRequest{}, err
+	}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
 		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID,
-		Task: checkTask(issue, check, check.LookID, check.LastWakeKind, check.LastWakeDetail, check.Last)}
+		Task: checkTask(issue, check, check.LookID, check.LastWakeKind, check.LastWakeDetail, check.Last)}, nil
 }
 
 // checkTaskLead opens every check task: a resumed session tells the check from its last phase
@@ -585,7 +596,8 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 }
 
 // closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it:
-// its claim is closed (issue_close: retired, its session kept), and the issue's Sandbox is
+// the claim the looks ran on, the one that works the checking role's step (lookStart, workerNamed),
+// is closed (issue_close: retired, its session kept), and the issue's Sandbox is
 // suspended and deleted with the pod it ran in, whether the issue is a child whose tree runs on or
 // a root, or a child, of a lingering tree whose close would delete it anyway. A tree lingering past
 // its deadline waited for this check (lingerExpired): once no check of the tree its close waits on
@@ -613,7 +625,11 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 		return err
 	}
 	if !retro {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
+		named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
 			Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
 			return err
 		}

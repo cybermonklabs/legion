@@ -263,7 +263,9 @@ func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.Supervi
 // retireLookReachesSecondClaim seeds a done child with an open production check whose checking
 // role's step a keyed agent works (the phases row names it), and checks that ending the look's task
 // (RetireOpenLook, retireLook) enqueues a retire_look row naming that claim: a read narrowed to the
-// role's own token would name it in no row.
+// role's own token would name it in no row. The look's start (lookStart) and the check's close
+// (closeCheck's issue_close) name that same claim, so a look opened, retired and closed on a second
+// agent's claim keeps its whole life on the one claim that worked the step.
 func retireLookReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

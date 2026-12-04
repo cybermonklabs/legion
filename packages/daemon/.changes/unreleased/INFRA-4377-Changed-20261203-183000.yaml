@@ -9,7 +9,9 @@ body: |-
     Every walk that acts on an issue's claims now reaches a second claim of a role: the idle
     release's and the left pod close's stops, a role worker's suspend and a stopped step's stop each
     name the claim they act on, so a keyed agent's claim beside a role's own is suspended or released
-    with it.
+    with it. A production check's look starts, retires and closes on the claim that worked the
+    checking role's step, a second agent's among them, and the issue's close at the merge keeps that
+    claim open for the looks.
 time: 2026-12-03T18:30:00.000000000Z
 custom:
     Issue: INFRA-4377
