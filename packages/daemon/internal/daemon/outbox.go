@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -3573,7 +3574,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
-		state := machine.Claim().State
+		found := machine.Claim()
+		state := found.State
 		// A phase worker's start is one row that carries its task, so the claim is brought back
 		// and told its work here, in that order, and nothing of the start waits on another row.
 		// Whether the row waited for the issue's admission slot before the lane took it is
@@ -3583,8 +3585,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back (supervise.StartWork): the fences above read the issue in a transaction of their
 		// own, which the workflow's move of the issue does not wait on, so the machine judges the
 		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation}
+		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
+		// does the agent of the start's step (startAgent): the decision that brings the claim back
+		// leaves the claim's session behind where it is another agent's, and records this one.
+		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
+		if err != nil {
+			return err
+		}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
 		var brought error
 		switch state {
 		case supervise.StateQueued:
@@ -3645,10 +3653,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// retention ended, which also removed its workspace), its agent reported its own exit (a phase
 			// worker or a child's own architect, which supervise's exit retires), or an operator
 			// stopped it. So the workspace is provisioned, which brings back one the end of a retention removed,
-			// before the agent is launched again on the kept session (a new one once supervise's
-			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
-			// the role their record names, in the issue's own lifecycle, which the issue's cleanup
-			// keeps while the retro holds it (cleanupClosedIssue). A claim the retry is held from
+			// before the agent is launched again, resuming the kept session unless it was forgotten
+			// or belongs to another agent (supervise's revive). A check start and a retro's start
+			// relaunch the role their record names, in the issue's own lifecycle, which the issue's
+			// cleanup keeps while the retro holds it (cleanupClosedIssue). A claim the retry is held from
 			// (supervise.Claim.RetryHeld) has no agent
 			// launched, so nothing is provisioned for it, and the machine's refusal finishes the row.
 			retry := startRetry(token, payload, work)
@@ -3877,10 +3885,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		return r.trees.ReleaseSuspendedClaim(ctx, r.project, row.Issue, payload.Role, row.ID)
 	case "issue_close":
 		// An issue's close as done: the claim is retired with its session kept, since the issue
-		// is finished and its next run, should a person set it todo again, resumes that session
-		// on a pod and a disk of its own (a new one once supervise's Machine.forgetSession has
-		// dropped it). It is fenced as a suspend is: a newer start means a person set the issue
-		// todo again, whose run the close must not end.
+		// is finished and its next run, should a person set it todo again, can resume that session
+		// on a pod and a disk of its own (supervise.RequestIssueClose). It is fenced as a suspend
+		// is: a newer start means a person set the issue todo again, whose run the close must not end.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -3958,6 +3965,24 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool {
 	pending := held.Pending
 	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
+}
+
+// startAgent is the agent a start of the claim token of issue is a run of, the one value of it the
+// start hands the decision that brings the claim back (supervise.StartWork.Agent): the agent the
+// start names (record.SuperviseRequest.Agent), and, where it names none, the agent the steps give
+// the claim's name for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
+// (supervise.Claim.Launched) (store.ClaimAgentFromSteps), the rule the migration that added the
+// record filled every claim of the release before by; every other start that names none hands
+// none. held is the claim as the start finds it, made by this try or an earlier one. The steps are
+// asked whichever try of the start made the claim: a try that made it and failed before it was
+// brought back leaves it so, and the retry finds it made, recording no agent. A claim that has run
+// a process holds a session whose agent the steps do not show, so this hands none for it and the
+// claim keeps recording none. The row itself is not written, so it reads as that release wrote it.
+func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token, named stepplan.AgentID, held supervise.Claim) (stepplan.AgentID, error) {
+	if named != "" || held.SessionAgent != "" || held.Launched() {
+		return named, nil
+	}
+	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
 // stopWithoutMachine is a stop row — a suspend or an issue close — that finds no machine for its

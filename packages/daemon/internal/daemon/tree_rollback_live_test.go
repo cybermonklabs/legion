@@ -423,6 +423,7 @@ func (r *treeDaemon) rollbackStep() []string {
 	}
 	wayBack(20261203194500, "20261203194500_retention_end.md", "## Removing the retention end kind")
 	printed := run("the step's SQL block", file)
+	wayBack(20261203110224, "", "")
 	wayBack(20261203085337, "", "")
 	wayBack(migrations.OutboxKinds, "20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table")
 	wayBack(20261201160224, "", "")

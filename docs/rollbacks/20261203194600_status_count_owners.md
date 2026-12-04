@@ -13,7 +13,7 @@ It clears saved decisions and the markers for open plain status attempts.
 The rest of the per-project block removes `tracksCount` from status writes that remain queued.
 It keeps permanent gate marks.
 The columns, index, and migration version stay in place.
-The store still reports `20261203194600`, whether the rollback stops at main's phase step key or goes past it.
+The store still reports `20261203194600`, whether the rollback stops at main's session agent release or goes past it and the phase step key.
 The index has no entry for an issue whose provisional mark the rollback clears.
 The earlier daemon does not read or write these columns.
 Its inserts take the defaults.

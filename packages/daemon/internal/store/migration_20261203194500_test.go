@@ -29,13 +29,14 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 		pastOutboxKinds    bool
 		versionBelowOwners int
 	}{
+		{"to main's session agent", false, claimSessionAgentVersion},
 		{"to main's phase step key", false, phaseStepKeyVersion},
 		{"past main's outbox kinds table", true, mergedIntoIssueBaseVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := emptyStore(t)
-			migrateThrough(t, st, phaseStepKeyVersion)
+			migrateThrough(t, st, claimSessionAgentVersion)
 			// In byte order, as slices.Sort orders want: the database's own collation can order
 			// gate_seed after gated_steps_publish.
 			const kinds = `select kind from outbox_kinds order by kind collate "C"`
@@ -69,6 +70,11 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			}
 			if got := rowsAsText(t, st, kinds); !slices.Equal(got, mainKinds) {
 				t.Fatalf("admitted kinds after rollback = %v, want %v", got, mainKinds)
+			}
+			if tc.versionBelowOwners < claimSessionAgentVersion {
+				if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
+					t.Fatalf("way back of the session agent: %v", err)
+				}
 			}
 			if tc.pastOutboxKinds {
 				if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {

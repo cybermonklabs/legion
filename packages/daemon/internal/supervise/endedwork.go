@@ -250,7 +250,7 @@ type EndedWork struct {
 	Reported bool `json:"reported"`
 	// Told is whether the record has been told to a later process, and ToldBy the delivery whose
 	// confirmation told it, as confirmCarrying states, or "" for an old session's record the
-	// abandonment of that session ended (forgetSession), for a record told at its making
+	// abandonment of that session ended (forgetStored), for a record told at its making
 	// (FromOutside, Displaced), for the record of a death a running verdict ended (Outlived), and
 	// for the record a judgement typed over such a record (retype), which keeps its told state.
 	// A record not yet told is replaced by a newer one only as the union of the two (joined), so

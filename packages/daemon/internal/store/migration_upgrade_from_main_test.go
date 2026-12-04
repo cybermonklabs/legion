@@ -207,16 +207,22 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 }
 
 // thisBranchsMigrationsMainLacks is the embedded migration set difference against main at
-// ad2efbea. None of these migrations rewrites main's admitted kinds.
+// ad2efbea and at 3241fe3d. None of these migrations rewrites main's admitted kinds.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	holdsGateVersion: true, issueFactsVersion: true, claimsIssueVersion: true,
 	declineWorkKeyVersion: true, retentionEndVersion: true, statusCountOwnersVersion: true,
 }
 
-// Upgrade a database migrated by main at ad2efbea with all its outbox kinds pending.
+// Upgrade a database migrated by main with all its outbox kinds pending.
 // The upgrade keeps those rows and adds only retention_end to the table.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
+	t.Run("main at ad2efbea", func(t *testing.T) { checkUpgradeWithMainsNewestKinds(t, phaseStepKeyVersion) })
+	t.Run("main at 3241fe3d", func(t *testing.T) { checkUpgradeWithMainsNewestKinds(t, claimSessionAgentVersion) })
+}
+
+func checkUpgradeWithMainsNewestKinds(t *testing.T, newest int) {
+	t.Helper()
 	ctx := context.Background()
 	store := emptyStore(t)
 	all, err := migrations.All()
@@ -224,15 +230,15 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > phaseStepKeyVersion {
+		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > newest {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
 		}
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != phaseStepKeyVersion {
-		t.Fatalf("schema version before upgrading main at ad2efbea = %d (%v), want %d", version, err, phaseStepKeyVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != newest {
+		t.Fatalf("schema version before upgrading main = %d (%v), want %d", version, err, newest)
 	}
 	kinds := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
 	if len(kinds) != 41 {
