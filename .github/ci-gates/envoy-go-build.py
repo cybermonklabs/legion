@@ -110,6 +110,12 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
      f"{at('envoy-go-build', FIXTURE_STEP)}: `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#webFixturePath` "
      "joins it under pmdocSourceDir, and --check reads its content to compare"),
+    ("packages/dispatch/e2e/stub/answers/texts.json",
+     f"{at('envoy-go-build', FIXTURE_STEP)}: `packages/envoy/internal/dispatch/pmdoc/stub_trees_test.go#stubTextsPath` "
+     "reads the stub display-tree text registry to render each tree"),
+    ("packages/dispatch/e2e/stub/answers/trees.json",
+     f"{at('envoy-go-build', FIXTURE_STEP)}: `packages/envoy/internal/dispatch/pmdoc/stub_trees_test.go#stubTreesPath` "
+     "joins it under pmdocSourceDir, and --check compares its committed trees with the rendered output"),
     (NOTICES, f"{at('envoy-go-build', 'Pack envoy binaries')} runs it"),
     (GO_TARGETS, f"{at('envoy-go-build', 'Pack envoy binaries')}: jq -r '.envoy[]'"),
     # Each action builds its command with GOWORK=off, so it reads packages/envoy's go.mod and

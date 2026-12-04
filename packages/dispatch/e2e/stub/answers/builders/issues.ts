@@ -10,3 +10,18 @@ export const issuesList = defineBuilder(
   },
   []
 );
+
+export const putMeIssueState = defineBuilder(
+  {
+    name: "putMeIssueState",
+    route: "/api/v1/me/issues/{key}/state",
+    method: "PUT",
+    status: 200,
+  },
+  {
+    pinned: false,
+    last_read_seq: 1,
+    dismissed: [],
+    seq: 1,
+  }
+);

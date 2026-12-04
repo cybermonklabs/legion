@@ -478,6 +478,7 @@ BROWSER_PR_JOB = "dispatch-browser-pr"
 BROWSER_BINARIES, BROWSER_SHARD = "binaries", "shard"
 BROWSER_ALONE, BROWSER_MP, BROWSER_MERGE = "alone", "multiprocess", "merge"
 BROWSER_EMBEDDER = "embedder"
+BROWSER_STUB_VALUES = "stub-values"
 BROWSER_VISUAL = "visual"
 BROWSER_DASHBOARD = "dashboard"
 BROWSER_SITE_SELF = reads((BROWSER_SITE, "the browser suite reads the definition of the steps it runs"))
@@ -2011,7 +2012,7 @@ RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
 # too and the unit step skips it, which leaves the fixture a read of the fixture step alone.
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
-WEB_FIXTURE_TESTS = ["TestWebDisplayFixture", "TestTheWebFixtureFindsItsFilesFromAnyDirectory"]
+WEB_FIXTURE_TESTS = ["TestStubDisplayTrees", "TestWebDisplayFixture", "TestTheWebFixtureFindsItsFilesFromAnyDirectory"]
 WEB_FIXTURE_PACKAGE = "internal/dispatch/pmdoc"
 WEB_FIXTURE_SOURCE = f"{ENVOY}/{WEB_FIXTURE_PACKAGE}"
 FIXTURE_STEP = "Check the web app's display-tree fixture is up to date"
@@ -2683,6 +2684,7 @@ BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allo
 BROWSER_VISUAL_CONNECTIONS_STEP = "Read the connections the visual stack's Postgres must allow"
 BROWSER_MP_CONNECTIONS_STEP = "Read the connections the multiprocess stack's Postgres must allow"
 BROWSER_EMBEDDER_CONNECTIONS_STEP = "Read the connections the embedder stack's Postgres must allow"
+BROWSER_STUB_VALUES_CONNECTIONS_STEP = "Read the connections the stub-values stack's Postgres must allow"
 TWO_BUILDS_CONNECTIONS_STEP = "Read the connections the two-build stack's Postgres must allow"
 BROWSER_CONNECTIONS_SCRIPT = """\
 connections=$(go run ./internal/dispatch/store/cmd/connections)
@@ -2704,8 +2706,10 @@ BROWSER_ALONE_SPECS = "Browser-test dispatch dashboard (${{ matrix.project }})"
 BROWSER_MP_SPECS = "Browser-test dispatch dashboard against two server processes"
 BROWSER_MP_SIGNIN = "Browser-test a sign-in across two server processes"
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
+BROWSER_STUB_VALUES_SPECS = "Check stubbed builder answers against the real Dispatch server"
 BROWSER_MP_BUILD = "Build the Dispatch server"
 BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
+BROWSER_STUB_VALUES_BUILD = "Build the Dispatch server for the stub-values lane"
 BROWSER_MERGE_STEP = "Merge the legs' blob reports into one report"
 BROWSER_SELECT_STEP = "Take the newest attempt of each leg's blob report"
 BROWSER_READ_ONE_STEP = "Reading one, the rows"
@@ -2735,7 +2739,8 @@ BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
 BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_SHARD_SPECS)}, {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}, "
     f"{at_browser(BROWSER_MP_SPECS, BROWSER_MP)}, {at_browser(BROWSER_MP_SIGNIN, BROWSER_MP)}, "
-    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
+    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)}, "
+    f"{at_browser(BROWSER_STUB_VALUES_SPECS, BROWSER_STUB_VALUES)} and "
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
 )
 STALL = "envoy-session-stall"
@@ -2942,7 +2947,8 @@ def browser_gate(filter, job):
           for job, step in ((BROWSER_BINARIES, BROWSER_CONNECTIONS_STEP),
                             (BROWSER_VISUAL, BROWSER_VISUAL_CONNECTIONS_STEP),
                             (BROWSER_MP, BROWSER_MP_CONNECTIONS_STEP),
-                            (BROWSER_EMBEDDER, BROWSER_EMBEDDER_CONNECTIONS_STEP))],
+                            (BROWSER_EMBEDDER, BROWSER_EMBEDDER_CONNECTIONS_STEP),
+                            (BROWSER_STUB_VALUES, BROWSER_STUB_VALUES_CONNECTIONS_STEP))],
         # The multiprocess job builds the server once, so its two processes find it current and
         # start in seconds rather than waiting out run-server.sh's own build in each boot wait.
         # The line has an `-o`, which is no form this check reduces, so the entry pins the whole
@@ -2954,6 +2960,10 @@ def browser_gate(filter, job):
         # The embedder job builds it once for the same reason, and names its step for its own
         # lane because this check looks a step up by name across the workflow.
         pinned_step(BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
+            (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
+        ], workflow=BROWSER_SITE),
+        # The stub-values job builds it once for the same reason, with its own lane-scoped step name.
+        pinned_step(BROWSER_STUB_VALUES, BROWSER_STUB_VALUES_BUILD, ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
             (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
         ], workflow=BROWSER_SITE),
     ], reads=reads(
@@ -2969,6 +2979,9 @@ def browser_gate(filter, job):
         ("packages/envoy-client/bin/dispatch.ts", "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs it through `packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`"),
         (f"{FIX}/priority-ids.json", "`packages/dispatch/e2e/priorities.e2e.ts#idFixture` reads the shared list of the priority "
                                      "id rule's cases by path"),
+        (f"{FIX}/live/**", "`packages/dispatch/e2e/stub/answers/builders/live.ts#DEFAULT_OPENING_FRAMES` and "
+                           "`packages/dispatch/e2e/stub/answers/builders/live.ts#DEFAULT_LIVE_HEARTBEAT` import the live "
+                           "frame fixtures under it for both stubbed browser rows and the stub-values job"),
         (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`packages/dispatch/e2e/engine-reading.ts#blockSchema`"),
         (f"{ENVOY}/internal/dispatch/api/testdata/visual-shot-reads.json",
          "read at module load by packages/dispatch/e2e/visual-guard.ts (SHOT_READS_FILE), which "
@@ -2994,7 +3007,7 @@ def browser_gate(filter, job):
         (".github/scripts/dispatch-browser-fetch-artifact.sh",
          f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
-                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
+                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_STUB_VALUES, BROWSER_VISUAL))
          + " retry the dashboard when the first download did not complete"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "

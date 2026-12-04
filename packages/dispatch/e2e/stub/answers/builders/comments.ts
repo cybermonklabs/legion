@@ -1,0 +1,58 @@
+/** Builders for issue comment reads and writes. */
+import { defineBuilder, defineTextBuilder } from "../answer";
+import { textWithTree } from "../trees";
+
+export const issueComments = defineBuilder(
+  {
+    name: "issueComments",
+    route: "/api/v1/issues/{key}/comments",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+export const createIssueComment = defineTextBuilder(
+  {
+    name: "createIssueComment",
+    route: "/api/v1/issues/{key}/comments",
+    method: "POST",
+    status: 201,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000101",
+    issue_key: "CORE-1",
+    artifact_id: null,
+    author: { kind: "user", id: "alice", proven: true },
+    ...textWithTree("body", "readback-comment-body"),
+    anchor: null,
+    reply_to: null,
+    answers: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    suggestion: null,
+    created_at: "2026-01-01T00:00:00Z",
+    mentions: [],
+    deliveries: [],
+    reply_block: null,
+  }
+);
+
+export const createIssueCommentBadRequest = defineBuilder(
+  {
+    name: "createIssueCommentBadRequest",
+    route: "/api/v1/issues/{key}/comments",
+    method: "POST",
+    status: 400,
+  },
+  {
+    code: "INVALID_COMMENT",
+    error: "comment body is required",
+  }
+);

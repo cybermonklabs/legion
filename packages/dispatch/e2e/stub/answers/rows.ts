@@ -1,10 +1,11 @@
 /** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4).
  *
  *  Starts empty; later workers add each family's rows here as specs move onto builders. */
+import { readbackRows } from "./rows/readback";
 import { smokeRows } from "./rows/smoke";
 import type { RowEntryItem, RowSpec } from "./types";
 
-export const rows: readonly RowSpec[] = [...smokeRows];
+export const rows: readonly RowSpec[] = [...smokeRows, ...readbackRows];
 
 /** Lookup key for one row by spec file basename and exact test title. */
 export function rowKey(file: string, title: string): string {

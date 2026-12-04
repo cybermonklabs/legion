@@ -3,7 +3,7 @@
  *  `stubAnswerBrand` is private to this module, so a plain object literal written by hand in a
  *  spec file or helper is neither compile-time assignable to `StubAnswer` nor accepted by
  *  `isStubAnswer` at runtime. */
-import type { LiveServerFrame, LiveView } from "@legion/contracts/dispatch-api";
+import type { LiveServerFrame, LiveView } from "@legion/contracts";
 
 import type { AnswerBody, AnswerMethodsOf, AnswerRoute, HttpMethod } from "./contract";
 import { type CheckTextTrees, type DeepReadonly, normalizeTextTrees } from "./trees";

@@ -21,16 +21,19 @@ the full lane, under the job id dispatch-browser. Each caller passes its own id 
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
+`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The stub-values job
+runs no row: it checks the stubbed layer's builder answers against a real server
+([its section](#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets)). The merge job combines
 the reports from the shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
-fake-embedder job, which holds a check of the pull request it is on; `full` runs every
-parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. If a pull-request run selects `full`, the
-router does not also select `pull-request`: its rows and embedder already run in `full` on that
-same head. A pull request without that full selection still runs its ordinary `pull-request`
+fake-embedder job, which holds a check of the pull request it is on, and the stub-values job; `full`
+runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the
+visual review and that same embedder and stub-values jobs, over every row. If a pull-request run
+selects `full`, the router does not also select `pull-request`: its rows, embedder and stub-values
+jobs already run in `full` on that same head. A pull request without that full selection still
+runs its ordinary `pull-request`
 lane. The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for
 the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
@@ -200,8 +203,8 @@ must find the artifact this job uploaded on the attempt before.
 ## Why one job builds the dashboard every lane serves
 
 Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
-it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
-legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs.
+it as `<job>-dashboard`. Its fourteen consumers in the full lane are six shard legs, four alone
+legs (including `chromium-bus`), and the visual, multiprocess, embedder and stub-values jobs.
 
 The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
@@ -238,7 +241,7 @@ measure the producer itself before using either estimate as its usual run time.
 
 ## What a job that runs rows downloads in place of a dashboard build
 
-The shard, alone, two-process, embedder and visual jobs download the primary dashboard
+The shard, alone, two-process, embedder, stub-values and visual jobs download the primary dashboard
 instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
@@ -1404,6 +1407,66 @@ finds it current and starts in seconds. The name carries the lane because
 .github/scripts/check-ci-filters.sh names a step of this workflow by its own name, and
 the multiprocess job has a step that builds the same binary.
 
+## The stub-values job, the lanes it runs on and its budgets
+
+The value test for the stubbed browser layer's typed builders (`packages/dispatch/e2e/stub/answers/values.ts`,
+`bun run e2e:stub:values`): it starts one real harness stack (Postgres, the Dispatch server with
+`DISPATCH_TEST_HOOKS=1`, and the fakes), makes each state on the real server, checks each state's
+declared `ancestors` against `GET /api/v1/issues/{key}`, compares every inventory entry's builder
+answer against the live server (HTTP answers, `/ws/live` subscriptions, `/ws/doc` syncs and the
+build poll against the placed `web/dist/index.html`), proves each named read of `writes.ts` changes
+after its write, and runs the row check over every stubbed row that carries a 2xx write. It installs
+no browser.
+
+On the pull-request and full lanes (`inputs.lane == 'pull-request' || inputs.lane == 'full'`), as
+the embedder job runs: a pull request that changes a handler, the OpenAPI contract or a builder
+gets its value check before the merge queue, and the full lane runs it again in the merge group.
+Not on `references`, whose `if:` holds it off.
+
+It uploads no blob report: the merge job joins the shard and alone legs, needs `stub-values`, and
+passes `${{ needs.stub-values.result }}` to `.github/scripts/dispatch-browser-verdict.sh` so a
+red `stub-values` job fails the merge job and posts the failing `ci-ok` verdict on merge-group runs.
+It is also in the name filter of `.github/scripts/dispatch-browser-run-reads.sh`, where it gets a
+null leg, as the embedder job does: reading one passes it over, and reading three names it when it
+is red, so a run whose only red job is this one does not read "every leg of this workflow
+concluded success".
+
+No run of this job is measured yet, so, as the embedder job's were, its budgets are derived from
+measured steps on the same `ubuntu-24.04` runner. The value step takes the multiprocess job's
+browser step's budget: that step starts one harness stack and runs against it, measured at 202 s,
+so 202 x 1.15 = 232 s -> 4 min. This step starts the same one stack and then makes eight states,
+sends 21 inventory entries and runs seven table proofs and three row checks, each with a fresh
+setup of 113 ms at the median and 2.17 s at most, which the planner's reading of the nightly
+re-record job's request log at the base gives (run 47257469235), about 51 s for the largest row
+check there. The two dashboard download attempts take 2 min each, as in every job that serves the
+dashboard, the connections read its 2 min floor, the image pull 120 s and the steps without a
+budget 136 s, the embedder job's measured maximum for them, placement included. So the job is
+4 + 2 + 2 + 2 min plus 136 s and 120 s = 14 min 16 s, rounded up to 15 minutes. The first runs
+replace these estimates with measured maximums plus 15 per cent, rounded up, as this file's head
+requires; where the measured run passes ten minutes the states and fresh setups run over up to
+four stacks (`startStacks(4)`), which `packages/dispatch/e2e/stub/answers/values.ts` does not do
+yet.
+
+## Why the stub-values job builds contracts
+
+The harness modules `values.ts` loads after `startStacks(1)` read `@legion/contracts` from its
+built `dist/`, as the embedder and shard jobs do (`bun run build:dispatch` in `packages/contracts`).
+
+## Why the stub-values job's server build carries the lane in its name
+
+Built before the value step so `run-server.sh` finds `./dispatch-e2e` current and starts in
+seconds. The step name carries the lane because `.github/scripts/check-ci-filters.sh` looks pinned
+steps up by name across the workflow, and the multiprocess and embedder jobs each have a step that
+builds the same binary.
+
+## Why the stub-values capture upload is always
+
+`values.ts` writes each entry answered 204 (such as the proof-only thread read mark) to
+`$DISPATCH_E2E_STUB_CAPTURES` under `$RUNNER_TEMP`. Uploading that directory with `if: always()`
+and `if-no-files-found: ignore` under `<job>-stub-values-captures-<attempt>` preserves captured
+204 answers even when a later entry or check fails, and avoids masking an early stack failure when
+no capture was written.
+
 ## The visual review, its docker run and its budgets
 
 The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
@@ -1610,7 +1673,7 @@ Delete it as unused and `test-results` moves to the top of the archive, off that
 What the legs together ran. It joins every shard's and every alone leg's blob report into one
 report, publishes four readings of it - the rows, the flake rate, the legs that did not
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not seven.
+and not eight.
 
 This job must never be skipped: .github/scripts/ci-ok.sh fails a selected job whose result is
 `skipped`, and a shard leg that failed would otherwise skip it and take ci-ok with it. It
@@ -1810,13 +1873,13 @@ skipped, the binaries job among them, and a failed row in the merged report - an
 other two are in reading one, where they are found: a missing blob, and a row of the
 selection that no shard leg ran or that two ran.
 
-The dashboard job's result is read apart from the other five, and only `success` admits a run:
+The dashboard job's result is read apart from the other six, and only `success` admits a run:
 that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
 there is a producer that did not run, and it leaves every one of those jobs skipped too - which
-the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
+the other six results, written for the jobs a lane's own `if:` holds back, would read as a lane
 that ran nothing. An empty result is read the same way. The lanes keep their own reading: the
-alone, two-process and visual jobs are skipped by their `if:` on the lanes that do not run them,
-and that is still a pass.
+alone, two-process, visual and stub-values jobs are skipped by their `if:` on the lanes that do not
+run them, and that is still a pass.
 
 ## When the merge job posts ci-ok
 

@@ -2,7 +2,7 @@
  *
  *  Every harness import here is `import type` only, so this module (and `answers/index.ts`) pulls
  *  in neither Playwright nor any harness code at runtime. */
-import type { LiveSubscribe } from "@legion/contracts/dispatch-api";
+import type { LiveSubscribe } from "@legion/contracts";
 
 import type * as AgentsHelpers from "../../agents";
 import type * as ApiHelpers from "../../api";
@@ -53,8 +53,10 @@ export interface StateDefinition<Ids extends IdMap = IdMap, Scene = unknown> {
   readonly make: (harness: StateHarness) => Promise<Ids>;
 }
 
-/** Helper for defining a typed state whose `relations` defaults to `{}` when omitted. */
-export function defineState<const Ids extends IdMap, Scene>(def: {
+/** Helper for defining a typed state whose `relations` defaults to `{}` when omitted. `Ids` is not
+ *  `const`: a state's `make` answers the ids the real server minted, which are strings, not the
+ *  literals of `fixed`. */
+export function defineState<Ids extends IdMap, Scene>(def: {
   readonly id: string;
   readonly fixed: Ids;
   readonly relations?: (ids: Ids) => StateRelations;

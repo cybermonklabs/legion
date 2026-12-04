@@ -14,5 +14,21 @@
     "markdown": "Decided: dispatch://{{issueKey}}/artifact/plan-md#b-{{blockId}} holds.",
     "reading": "DisplayLatest",
     "tokens": ["issueKey", "blockId"]
+  },
+  {
+    "name": "proof-citing-comment",
+    "markdown": "Follows dispatch://{{citedKey}}.",
+    "reading": "DisplayBody",
+    "tokens": ["citedKey"]
+  },
+  {
+    "name": "readback-comment-body",
+    "markdown": "Read-back check comment.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "readback-ask-question",
+    "markdown": "Ship the read-back guard?",
+    "reading": "DisplayLatest"
   }
 ]

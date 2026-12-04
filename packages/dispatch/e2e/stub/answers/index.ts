@@ -4,6 +4,9 @@
  *  Imports neither Playwright nor any harness runtime module, so web unit tests may import it. */
 export * from "./answer";
 export * from "./builders/agents";
+export * from "./builders/artifacts";
+export * from "./builders/asks";
+export * from "./builders/comments";
 export * from "./builders/credentials";
 export * from "./builders/doc";
 export * from "./builders/inbox";

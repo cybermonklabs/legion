@@ -1,14 +1,10 @@
 /** Typed `/ws/live` builders and frame helpers (plan D10).
  *
- *  Every frame type comes from `@legion/contracts/dispatch-api` (`dispatch-api-live.ts`) and
- *  `@legion/contracts/agent-stream`. Opening defaults come from `packages/contracts/fixtures/live/`,
+ *  Every frame type comes from `@legion/contracts` (`dispatch-api-live.ts`, which its root
+ *  re-exports) and `@legion/contracts/agent-stream`. Opening defaults come from `packages/contracts/fixtures/live/`,
  *  which `packages/envoy/internal/dispatch/api/delivery_live_diff_test.go` diffs against the Go
  *  server on every CI run. */
-import type {
-  AgentStreamFrame,
-  AgentStreamReplay,
-  AgentStreamResponder,
-} from "@legion/contracts/agent-stream";
+
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -27,7 +23,12 @@ import type {
   LiveHeartbeat,
   LiveServerFrame,
   LiveView,
-} from "@legion/contracts/dispatch-api";
+} from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  AgentStreamReplay,
+  AgentStreamResponder,
+} from "@legion/contracts/agent-stream";
 
 import agentFixture from "../../../../../contracts/fixtures/live/agent.json" with { type: "json" };
 import eventsStartFixture from "../../../../../contracts/fixtures/live/events_start.json" with {

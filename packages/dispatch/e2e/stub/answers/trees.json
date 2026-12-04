@@ -36,6 +36,61 @@
       ]
     }
   },
+  "proof-citing-comment": {
+    "reading": "DisplayBody",
+    "markdown": "Follows dispatch://{{citedKey}}.",
+    "tokens": ["citedKey"],
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Follows dispatch://{{citedKey}}."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "readback-ask-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship the read-back guard?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship the read-back guard?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "readback-comment-body": {
+    "reading": "DisplayBody",
+    "markdown": "Read-back check comment.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Read-back check comment."
+            }
+          ]
+        }
+      ]
+    }
+  },
   "strikethrough-version": {
     "reading": "DisplayVersion",
     "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~a~ text.\n\n~~a ~b~~ c~\n\n~a ~~b~~ c~\n\n~a~~b~\n\n~a~~ ~~b~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| ~a~~ |\n\n# ~a~~\n\n[~a~~](u)\n\n![~a~~](u)\n\n[~\\~~](u)\n\n\\~~a~~\n\na\\~~~b~~\n\n~\\~~~\n\nx ~\\~~ y ~\\~~\n\n\\\\~~a~~\n\n\\\\\\~~a~\n\n\\\\\\~~a~~\n\n\\\\\\\\~~a~~\n\n\\~\\~~a~~\n\n\\~~~a~~ b\n\n| h |\n| --- |\n| ~\\~~ |\n",

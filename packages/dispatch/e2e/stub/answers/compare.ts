@@ -236,19 +236,57 @@ export function compareAnswer(
     return differences;
   }
   const body: Found = parsed.kind === "json" ? parsed.value : ABSENT;
+  compareJsonInto(route, answer.body, fields, body, server.body, differences, misfit);
+  return differences;
+}
+
+/** Compares two parsed JSON values under `fields` (`compare` and `minted`), used by `live`
+ *  (frames array) and `doc` (decoded ProseMirror JSON) entries in `values.ts` (plan D4, D10). */
+export function compareJsonValue(
+  route: string,
+  expectedBody: unknown,
+  fields: ComparedFields,
+  gotBody: unknown
+): ValueDifference[] {
+  const differences: ValueDifference[] = [];
+  const misfit = (comparison: AnswerComparison): void => {
+    const pointer = "pointer" in comparison ? comparison.pointer : comparison.kind;
+    differences.push({
+      route,
+      pointer,
+      expected: `an answer a ${comparison.kind} comparison reads`,
+      got: "a json answer",
+    });
+  };
+  compareJsonInto(route, expectedBody, fields, gotBody, undefined, differences, misfit);
+  return differences;
+}
+
+function compareJsonInto(
+  route: string,
+  expectedBody: unknown,
+  fields: ComparedFields,
+  body: Found,
+  rawBytes: Uint8Array | undefined,
+  differences: ValueDifference[],
+  misfit: (comparison: AnswerComparison) => void
+): void {
+  const differ = (pointer: string, expected: string, got: string): void => {
+    differences.push({ route, pointer, expected, got });
+  };
   const minted = new Set(fields.minted);
   for (const comparison of fields.compare) {
     if (comparison.kind === "bytes" || comparison.kind === "empty") {
-      if (comparison.kind === "empty" && parsed.kind === "none") continue;
-      if (comparison.kind === "empty") {
-        differ("body", "no body", describeBytes(server.body));
+      if (comparison.kind === "empty" && body === ABSENT) continue;
+      if (comparison.kind === "empty" && rawBytes !== undefined) {
+        differ("body", "no body", describeBytes(rawBytes));
       } else {
         misfit(comparison);
       }
       continue;
     }
     const { pointer } = comparison;
-    const expected = at(answer.body, pointer);
+    const expected = at(expectedBody, pointer);
     if (body === ABSENT) {
       differ(pointer, renderValue(expected), "no body");
       continue;
@@ -280,12 +318,11 @@ export function compareAnswer(
   }
   if (body !== ABSENT) {
     for (const pointer of fields.minted) {
-      const expected = jsonType(at(answer.body, pointer));
+      const expected = jsonType(at(expectedBody, pointer));
       const got = jsonType(at(body, pointer));
       if (expected !== got) differ(pointer, expected, got);
     }
   }
-  return differences;
 }
 
 /** The value test's line for an entry that agrees (plan D5). */

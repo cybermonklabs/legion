@@ -10,3 +10,15 @@ export const meAgentsState = defineBuilder(
   },
   {}
 );
+
+export const putMeAgentState = defineBuilder(
+  {
+    name: "putMeAgentState",
+    route: "/api/v1/me/agents/{session_id}/state",
+    method: "PUT",
+    status: 200,
+  },
+  {
+    unread_replies: 0,
+  }
+);

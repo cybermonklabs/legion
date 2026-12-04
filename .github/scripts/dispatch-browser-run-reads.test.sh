@@ -380,6 +380,7 @@ happy_page() {
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
     "21|dispatch-browser / dashboard|failure" \
+    "22|dispatch-browser / stub-values|failure" \
     "19|dispatch-browser-pr / shard (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
@@ -410,6 +411,7 @@ outer_page() {
     "42|approval / dispatch-references / shard (1)|failure" \
     "43|approval / dispatch-references / merge|null" \
     "44|approval / ci-ok|null" \
+    "46|approval / dispatch-browser / stub-values|failure" \
     "45|approval / nightly / dispatch-browser / shard (3)|failure"
 }
 
@@ -490,8 +492,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's eight job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
+check "reports exactly this lane's nine job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21,22]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -514,6 +516,9 @@ check "and keeps its conclusion, so reading three can name a build that failed" 
   "$(is "$(field 10 .conclusion)" success)"
 check "a failed dashboard producer is reported by name, not as a browser leg" \
   "$(is "$(field 21 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / dashboard failure null')"
+check "the stub-values job is kept, with a null leg" "$(is "$(field 22 .leg)" null)"
+check "and keeps its conclusion, so reading three can name it when it is red" \
+  "$(is "$(field 22 .conclusion)" failure)"
 check "the caller's own jobs are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 16 or .id == 17)] | length' "$work/out.json")" 0)"
 check "and so are the other caller's" \
@@ -577,7 +582,7 @@ fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 9)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
     '32 approval / dispatch-browser / shard (2) failure')"
@@ -590,6 +595,8 @@ check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)
 check "the visual job is kept, with a null leg and its conclusion" \
   "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
+check "the stub-values job is kept, with a null leg and its conclusion" \
+  "$(is "$(field 46 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
 check "and so are the other two callers' legs under the same outer name" \

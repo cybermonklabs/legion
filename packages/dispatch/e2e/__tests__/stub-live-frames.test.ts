@@ -8,7 +8,7 @@ import type {
   LiveAgentFrame,
   LiveServerFrame,
   LiveView,
-} from "@legion/contracts/dispatch-api";
+} from "@legion/contracts";
 
 import {
   agentReplayFrame,

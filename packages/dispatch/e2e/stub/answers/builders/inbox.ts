@@ -26,3 +26,13 @@ export const meReplies = defineBuilder(
     as_of: "2026-01-01T00:00:00Z",
   }
 );
+
+export const putMeThreadRead = defineBuilder(
+  {
+    name: "putMeThreadRead",
+    route: "/api/v1/me/threads/{id}/read",
+    method: "PUT",
+    status: 204,
+  },
+  undefined
+);

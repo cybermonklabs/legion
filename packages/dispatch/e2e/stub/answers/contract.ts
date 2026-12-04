@@ -1,11 +1,11 @@
 /** Answer body types for Dispatch's stubbed browser layer (plan D2).
  *
  *  Routes in `packages/contracts/schemas/dispatch-openapi.json` take their JSON body type from the
- *  generated `paths` interface of `@legion/contracts/dispatch-api`: the declared numeric status
+ *  generated `paths` interface of `@legion/contracts` (its `dispatch-api` module): the declared numeric status
  *  when present, otherwise the operation's `default` (`ErrorBody`), and `undefined` for a 204.
  *  Routes outside the OpenAPI document (`/auth/whoami` and `/api/github/rest/**`) take the types
  *  the dashboard reads them with. */
-import type { AuthenticatedUser, paths } from "@legion/contracts/dispatch-api";
+import type { AuthenticatedUser, paths } from "@legion/contracts";
 
 import type { ErrorPayload } from "../../../web/src/api/client";
 import type {

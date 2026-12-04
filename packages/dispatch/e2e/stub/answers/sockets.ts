@@ -2,7 +2,7 @@
  *
  *  Imports neither Playwright nor any harness module: the stub fixture passes the entries a row is
  *  served and each frame the page sends, and sends back the frames returned here. */
-import type { LiveClientFrame, LiveServerFrame, LiveView } from "@legion/contracts/dispatch-api";
+import type { LiveClientFrame, LiveServerFrame, LiveView } from "@legion/contracts";
 
 import type { StubDocAnswer, StubLiveAnswer } from "./answer";
 import { answerHocuspocusFrame, type BuiltDocState, buildDocState } from "./builders/doc";

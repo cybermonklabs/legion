@@ -620,7 +620,7 @@ job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui)
 
 The browser suite (dispatch-browser), which .github/workflows/dispatch-browser.yaml
 holds: the shards, the three `-alone` projects, the two-process job, the
-fake-embedder job, the visual review and the merge job. Every entry is something a
+fake-embedder job, the stub-values job, the visual review and the merge job. Every entry is something a
 browser row reads: the dashboard and its contracts, the Dispatch server its harness
 builds, and the two workflow files that hold the steps. The retired `dispatch` job's
 filter also held three fixture sets whose only readers are the dashboard's and the
@@ -2106,7 +2106,7 @@ Both gates start with browser_gate in .github/scripts/ci_job_reads.py. The full 
 packages/envoy/internal/cipher/store/**. dispatch_browser_pr selects the dispatch-browser-pr job,
 which runs the `pull-request` lane's `@pr` rows on each selected push.
 When the same pull-request run selects the full lane, its output is false: the full lane runs
-every one of those rows and the same embedder check, so a second invocation adds no coverage.
+every one of those rows and the same embedder and stub-values checks, so a second invocation adds no coverage.
 The condition checks the full lane's paths as well as `lane:dispatch_browser`.
 With no full-lane selection, the pull-request lane still runs. ci-ok requires the selected full
 lane to succeed and explains the subset's skip as coverage on this head, not work deferred to
@@ -3299,8 +3299,8 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
+`-alone` projects a machine each, the two-process job, the fake-embedder job and the stub-values job
+that run on the pull-request and full lanes, the containerised visual review, and the merge job that joins the
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
 call it.
 
@@ -3359,8 +3359,8 @@ that job's last step, the ci-ok report.
 
 `.github/workflows/dispatch-browser.yaml#lane`, which each of its three callers here passes as a literal:
 dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over the
-`@pr` rows; dispatch-browser `full`, which runs every project, the three `-alone` ones,
-the two-process job and the visual review over every row, and dispatch-references
+`@pr` rows, with the fake-embedder and stub-values jobs; dispatch-browser `full`, which runs every project, the three `-alone` ones,
+the two-process job, the fake-embedder and stub-values jobs and the visual review over every row, and dispatch-references
 `references`, which runs Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 Which lane a run gets is which caller runs: dispatch-browser-pr and dispatch-references on a
@@ -3368,7 +3368,7 @@ pull request alone, and dispatch-browser wherever its `dispatch_browser` output 
 a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
-jobs of a lane it does not run, and on the references lane those three and the embedder job.
+jobs of a lane it does not run, and on the references lane those three, the embedder job and the stub-values job.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job
 that held a slow suite beside steps a pull request runs is two jobs now
 (.github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push).
@@ -3381,7 +3381,7 @@ The reference rows' preview: every Chromium row of the eleven spec files
 the reference framework's Verification document names and the nine of the reading list's
 walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its dashboard
 job, its shard legs and its merge job, and none of its
-alone, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
+alone, two-process, embedder, stub-values or visual jobs. The pull-request lane, the dispatch-browser-pr job,
 runs only the few of those rows that carry `@pr`, so without this job a change to the
 reference framework got the rest from a run by hand.
 
