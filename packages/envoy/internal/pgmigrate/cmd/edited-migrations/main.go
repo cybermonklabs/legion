@@ -119,7 +119,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
 				return 2
 			}
-			added = checkAddedMigrations(store.dir, newFiles, baseRecords, records, admitted)
+			added = checkAddedMigrations(store.dir, head, newFiles, baseRecords, records, admitted)
 			added.report(report, *admitPR)
 			failed = failed || len(added.refusals) != 0
 		}
@@ -137,11 +137,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // loadBaseRecords reads the base's YAML, not the embedded records from this tree.
-func loadBaseRecords(repository, base string) (map[string]tables.Record, error) {
+func loadBaseRecords(repository, base string) (*tables.Set, error) {
 	const dir = "packages/envoy/internal/dispatch/tables"
 	listing, err := git("-C", repository, "ls-tree", "-rz", "--full-tree", "--name-only", base, "--", dir+"/records", dir+"/owners")
-	if err != nil || len(listing) == 0 {
-		return nil, err // A revision before the records were introduced has no base owners.
+	if err != nil {
+		return nil, err
+	}
+	if len(listing) == 0 {
+		return &tables.Set{}, nil // A revision before the records were introduced has no base owners.
 	}
 	files := fstest.MapFS{}
 	for name := range strings.SplitSeq(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
@@ -162,11 +165,7 @@ func loadBaseRecords(repository, base string) (map[string]tables.Record, error) 
 	if err != nil {
 		return nil, err
 	}
-	set, err := tables.LoadRecords(records, owners)
-	if err != nil {
-		return nil, err
-	}
-	return set.Records, nil
+	return tables.LoadRecords(records, owners)
 }
 
 // loadStore loads the base's set of dir, every file of dir as the base commit holds it, and this

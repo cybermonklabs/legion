@@ -15,6 +15,7 @@ one that needs another's effect is written after that one has merged.
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
 One migration may write or alter only tables of its owner, or new tables it creates.
+An added migration may not change another owner's index, sequence, function or policy, or grant or revoke privileges on another owner's object.
 For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.
 Commit the generated file in `internal/dispatch/tables/records/`; it takes its table name, triggers and functions from the migrated schema.
 Replace `owner: TODO` with the owner that writes the table, and set its `class`, `lifecycle` and `as_of` treatment.

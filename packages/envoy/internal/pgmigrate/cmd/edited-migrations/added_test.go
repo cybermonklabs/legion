@@ -1,8 +1,10 @@
 package main
 
 //ci:reads .dispatch/architecture/** The migration policy tests load the architecture notes through tables.Load.
+//ci:reads packages/envoy/internal/dispatch/store/migrations/** The owner tests read Dispatch's migration history to find the tables behind indexes and sequences.
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,13 +43,13 @@ func loadTestMigrations(t *testing.T, files map[string]string) []pgmigrate.Migra
 
 func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal string) {
 	t.Helper()
-	checkTestMigrationWithBase(t, records.Records, records, sql, wantRefusal)
+	checkTestMigrationWithBase(t, nil, records, records, sql, wantRefusal)
 }
 
-func checkTestMigrationWithBase(t *testing.T, base map[string]tables.Record, head *tables.Set, sql, wantRefusal string) {
+func checkTestMigrationWithBase(t *testing.T, history []pgmigrate.Migration, base, head *tables.Set, sql, wantRefusal string) {
 	t.Helper()
 	migrations := loadTestMigrations(t, map[string]string{testFile: sql})
-	result := checkAddedMigrations(testDir, migrations, base, head, nil)
+	result := checkAddedMigrations(testDir, history, migrations, base, head, nil)
 	if wantRefusal == "" {
 		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
 			t.Fatalf("added migration = %+v, want %s accepted", result, testFile)
@@ -80,7 +82,7 @@ func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
 		testFile: "create table unrecorded_fixture (id int);",
 		normal:   "-- owner: issues\nselect 1;",
 	})
-	result := checkAddedMigrations(testDir, migrations, records.Records, records, map[string]bool{testDir + "/" + testFile: true})
+	result := checkAddedMigrations(testDir, nil, migrations, records, records, map[string]bool{testDir + "/" + testFile: true})
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}
@@ -102,7 +104,14 @@ func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
 func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
-	for _, row := range []struct{ name, sql, refusal string }{
+	history, err := pgmigrate.Load(os.DirFS("../../../../../.."), testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedBy := func(object, owner string) string {
+		return fmt.Sprintf("%s, owned by %q; put it in a migration of its own whose `-- owner:` line names %s", object, owner, owner)
+	}
+	rows := []struct{ name, sql, refusal string }{
 		{"foreign write", `update public.events set payload = null;`, `table "events", owned by "platform"`},
 		{"foreign alter", `alter table events add column scratch_note text;`, `table "events", owned by "platform"`},
 		{"foreign drop", `drop table if exists public.events;`, `table "events", owned by "platform"`},
@@ -125,8 +134,72 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"DO with static own write", `do $$ begin update issues set title = 'x'; end $$;`, ""},
 		{"function with static foreign write", `create function scratch() returns void language sql as $$ delete from events; $$;`, `table "events", owned by "platform"`},
 		{"replacement trigger function", `create or replace function issues_search() returns trigger language plpgsql as $$ begin new.search := to_tsvector(new.title); return new; end $$;`, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) { checkTestMigration(t, records, "-- owner: issues\n"+row.sql, row.refusal) })
+		{"drop foreign index", `drop index events_unpublished_ready;`, ownedBy(`drop index "events_unpublished_ready"`, "platform")},
+		{"rename foreign index", `alter index events_unpublished_ready rename to events_unpublished_other;`, ownedBy(`rename index "events_unpublished_ready"`, "platform")},
+		{"alter foreign index", `alter index events_unpublished_ready set (fillfactor = 80);`, ownedBy(`alter index "events_unpublished_ready"`, "platform")},
+		{"comment on foreign index", `comment on index events_unpublished_ready is 'other';`, ownedBy(`comment on index "events_unpublished_ready"`, "platform")},
+		{"create foreign index", `create index scratch_events_idx on events (type);`, ownedBy(`create index "scratch_events_idx"`, "platform")},
+		{"drop foreign function", `drop function public.events_session_title() cascade;`, ownedBy(`drop function "events_session_title"`, "agents")},
+		{"replace foreign function", `create or replace function events_session_title() returns trigger language plpgsql as $$ begin return new; end $$;`, ownedBy(`create or replace function "events_session_title"`, "agents")},
+		{"alter foreign function", `alter function events_session_title() stable;`, ownedBy(`alter function "events_session_title"`, "agents")},
+		{"grant on foreign table", `grant all on events to public;`, ownedBy(`grant on table "events"`, "platform")},
+		{"grant in schema", `grant select on all tables in schema public to public;`, `cannot attribute grant on all objects in schema "public" to one owner`},
+		{"revoke on foreign sequence", `revoke usage on sequence public.events_id_seq from public;`, ownedBy(`revoke on sequence "events_id_seq"`, "platform")},
+		{"restart foreign sequence", `alter sequence events_id_seq restart with 1;`, ownedBy(`alter sequence "events_id_seq"`, "platform")},
+		{"setval on foreign sequence", `select pg_catalog.setval('public.events_id_seq'::regclass, 1);`, ownedBy(`setval on sequence "events_id_seq"`, "platform")},
+		{"create foreign sequence", `create sequence scratch_events_id_seq owned by events.id;`, ownedBy(`create sequence "scratch_events_id_seq"`, "platform")},
+		{"rename foreign sequence", `alter sequence events_id_seq rename to old_events_id_seq;`, ownedBy(`rename sequence "events_id_seq"`, "platform")},
+		{"drop foreign sequence", `drop sequence events_id_seq;`, ownedBy(`drop sequence "events_id_seq"`, "platform")},
+		{"comment on foreign sequence", `comment on sequence events_id_seq is 'other';`, ownedBy(`comment on sequence "events_id_seq"`, "platform")},
+		{"create foreign policy", `create policy scratch on events using (true);`, ownedBy(`create policy "scratch"`, "platform") + ` (on table "events")`},
+		{"alter foreign policy", `alter policy scratch on events using (true);`, ownedBy(`alter policy "scratch"`, "platform") + ` (on table "events")`},
+		{"drop foreign policy", `drop policy scratch on events;`, ownedBy(`drop policy "scratch"`, "platform") + ` (on table "events")`},
+		{"enable foreign row-level security", `alter table events enable row level security;`, ownedBy(`alter row-level security on table "events"`, "platform")},
+		{"force foreign row-level security", `alter table events force row level security;`, ownedBy(`alter row-level security on table "events"`, "platform")},
+		{"drop foreign trigger", `drop trigger events_notify on events;`, ownedBy(`drop trigger "events_notify"`, "platform") + ` (on table "events")`},
+		{"create foreign trigger", `create trigger scratch after insert on events execute function events_session_title();`, ownedBy(`create trigger "scratch"`, "platform") + ` (on table "events")`},
+		{"unattributed index", `drop index no_migration_creates_this_idx;`, `cannot attribute drop index "no_migration_creates_this_idx" to one owner`},
+		{"unowned sequence", `alter sequence merge_window_queue_requests owned by issues.key;`, `cannot attribute alter sequence "merge_window_queue_requests" to one owner`},
+		{"ambiguous index", `create table scratch (id int); create index scratch_idx on issues (key); create index scratch_idx on scratch (id); alter index scratch_idx set (fillfactor = 80);`, `cannot attribute alter index "scratch_idx" to one owner`},
+		{"own policy", `create policy scratch on issues using (true); alter policy scratch on issues using (false); drop policy scratch on issues;`, ""},
+		{"drop own index", `drop index public.issues_search;`, ""},
+		{"rename own index", `alter index issues_search rename to issues_search_old; comment on index issues_search_old is 'old';`, ""},
+		{"drop locally created index", `create index scratch_idx on issues (key); drop index scratch_idx;`, ""},
+		{"restart own serial", `create table scratch (id bigserial); alter sequence scratch_id_seq restart with 1;`, ""},
+		{"restart own named identity", `create table scratch (id bigint generated always as identity (sequence name scratch_custom_seq)); alter sequence scratch_custom_seq restart with 1;`, ""},
+		{"alter owned sequence", `create sequence scratch_seq owned by issues.key; alter sequence scratch_seq restart with 1;`, ""},
+		{"create trigger with owned function", `create trigger scratch after insert on events execute function issues_search();`, ""},
+		{"create trigger with new function", `create function scratch() returns trigger language plpgsql as $$ begin return new; end $$; create trigger scratch after insert on events execute function scratch();`, ""},
+		{"drop trigger with owned function", `drop trigger artifact_versions_issues_search on artifact_versions;`, ""},
+		{"drop own function", `drop function issues_search() cascade;`, ""},
+	}
+	// Check all the added files together so the command parses the history once.
+	files := make(map[string]string, len(rows))
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		names[i] = fmt.Sprintf("%d_plant.up.sql", 20000000000001+i)
+		files[names[i]] = "-- owner: issues\n" + row.sql
+	}
+	result := checkAddedMigrations(testDir, history, loadTestMigrations(t, files), records, records, nil)
+	outcomes := make(map[string]string, len(rows))
+	for _, file := range result.paths {
+		outcomes[file] = ""
+	}
+	for _, refusal := range result.refusals {
+		file, message, ok := strings.Cut(refusal.Error(), ": ")
+		if _, duplicate := outcomes[file]; !ok || duplicate {
+			t.Fatalf("unexpected refusal: %v", refusal)
+		}
+		outcomes[file] = message
+	}
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			file := testDir + "/" + names[i]
+			got, ok := outcomes[file]
+			if !ok || (got == "") != (row.refusal == "") || !strings.Contains(got, row.refusal) {
+				t.Fatalf("%s: got %q (reported: %t), want %q", file, got, ok, row.refusal)
+			}
+		})
 	}
 }
 
@@ -139,15 +212,20 @@ func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {
 	delete(head.Records, "events")
 	head.Records["renamed_issues"] = tables.Record{Table: "renamed_issues", Owner: "issues"}
 	head.Records["renamed_events"] = tables.Record{Table: "renamed_events", Owner: "platform"}
+	head.FunctionOwners = maps.Clone(base.FunctionOwners)
+	delete(head.FunctionOwners, "issues_search")
+	head.FunctionOwners["events_session_title"] = "issues"
 	for _, row := range []struct{ name, sql, refusal string }{
 		{"drop own", "drop table public.issues;", ""},
 		{"drop foreign", "drop table public.events;", `owner "issues" cannot write or alter table "events", owned by "platform"`},
 		{"rename own", "alter table issues rename to renamed_issues;", ""},
 		{"rename foreign source", "alter table events rename to renamed_issues;", `owner "issues" cannot write or alter table "events", owned by "platform"`},
 		{"rename foreign destination", "alter table issues rename to renamed_events;", `owner "issues" cannot write or alter table "renamed_events", owned by "platform"`},
+		{"drop own function removed from head", "drop function issues_search() cascade;", ""},
+		{"replace foreign function reassigned at head", "create or replace function events_session_title() returns trigger language plpgsql as $$ begin return new; end $$;", `function "events_session_title", owned by "agents"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			checkTestMigrationWithBase(t, base.Records, &head, "-- owner: issues\n"+row.sql, row.refusal)
+			checkTestMigrationWithBase(t, nil, base, &head, "-- owner: issues\n"+row.sql, row.refusal)
 		})
 	}
 }
@@ -195,7 +273,7 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
 	records := loadTestRecords(t)
-	result := checkAddedMigrations(testDir, migrationsAddedTo(base, head), records.Records, records, nil)
+	result := checkAddedMigrations(testDir, head, migrationsAddedTo(base, head), records, records, nil)
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}
