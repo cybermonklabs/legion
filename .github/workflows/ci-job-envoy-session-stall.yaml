@@ -11,7 +11,7 @@ name: CI job envoy-session-stall
 # leg with the same rig (Postgres, the Bun install, Go and the contracts build) and the suites its
 # steps' `if: matrix.leg == <n>` give it, so each suite runs in exactly one leg, and each leg
 # queues its suites through .github/scripts/harness-pool.sh and judges them in its own wait step.
-# Leg 1 holds the six suites that start only test/envoy-stack.ts's listener and natsd, which the
+# Leg 1 holds the seven suites that start only test/envoy-stack.ts's listener and natsd, which the
 # go-envoy cache builds; leg 2 holds the nine that start a Dispatch server, the NATS auth service
 # or the CI-result stack, and alone compiles those commands first
 # (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
@@ -305,6 +305,7 @@ jobs:
       # before this change, at most 3.0 s a run in the 17 envoy-session-stall jobs of this branch's
       # pull request from 2026-11-29 to 2026-12-03.
       - name: Delivery of a topic only a newer build's stream subject captures
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun run test:newer-subject
