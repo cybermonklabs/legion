@@ -394,12 +394,6 @@ func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
 	}
 }
 
-// costLeaseNamespace is the first key every loop lease is taken under - duty's leaseNamespace,
-// which stays unexported - the four bytes of "LOOP". The second key is the lease's own name,
-// which Postgres hashes with hashtext. memory_harness_test.go states the same two for the same
-// lease, behind the `memory` build tag, which these two measurements do not carry.
-const costLeaseNamespace int32 = 0x4C4F4F50
-
 // costLeaseWait bounds the wait for the block-index lease. A pass reads one batch of each queue
 // it serves and gives the lease back, so this is a hang guard on a wait nothing healthy reaches.
 const costLeaseWait = 5 * time.Minute
@@ -419,7 +413,7 @@ func costHoldBlockIndex(t *testing.T, arm *costArm) func() {
 	for {
 		var held bool
 		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-			costLeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
+			duty.LeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
 			conn.Release()
 			t.Fatalf("%s: take the block-index lease: %v", arm.name, err)
 		}
@@ -435,7 +429,7 @@ func costHoldBlockIndex(t *testing.T, arm *costArm) func() {
 	}
 	return func() {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			costLeaseNamespace, docs.BlockIndexLease); err != nil {
+			duty.LeaseNamespace, docs.BlockIndexLease); err != nil {
 			t.Errorf("%s: give the block-index lease back: %v", arm.name, err)
 		}
 	}
