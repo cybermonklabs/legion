@@ -4656,6 +4656,9 @@ A separate hidden custom notice must still appear on the head.
 The fixture does not emit terminal-only `irc:relay` or `irc:workpool` observations.
 It does not turn `source_session_init` or `task-launch-discarded` bookkeeping into messages.
 
+The fixture tells the Oh My Pi model to give a fixed acknowledgement if the answer to the color ask starts a turn.
+The driver still checks the native Dispatch answer record and does not ignore any browser errors.
+
 An ordinary Pi prompt enters through the host's typed-input API.
 The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.
 After the unmanaged cases, the fixture claims a Legion role through Envoy.

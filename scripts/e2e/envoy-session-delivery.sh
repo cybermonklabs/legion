@@ -973,6 +973,8 @@ cc_note="This session is an automated delivery test. Do exactly what the user's 
 if [[ -n "$conversation_fixtures" ]]; then
   pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
   cc_note=$pi_note
+  # The fixture's answer can start a Pi turn without a separate user prompt.
+  pi_note+=" If Dispatch reports that the 'Which fixture color?' ask was answered, reply only CONVERSATION-PI-ANSWER-ACK. Do not quote the card or call tools."
 fi
 # The caller's native-module cache (omp_natives_dir, lib/omp-home.sh), which each session's home links.
 natives=$(omp_natives_dir)
