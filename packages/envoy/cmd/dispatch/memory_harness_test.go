@@ -50,18 +50,20 @@ import (
 // Both files build only under the `memory` tag, which the dispatch-memory CI job sets: their rows
 // run past go test's default deadline, so the unit run of every Go package leaves them out.
 //
-// The tests run at the same time (t.Parallel), each on a database of its own (newMemoryHarness).
-// What a test measures is one server process's own memory - its resident peak above its own idle
-// (peakAboveIdle) or the heap its own collector found live (liveHeapAboveIdle) - which other
-// processes do not move while the machine has memory to spare: the most any test reads is about
-// 400 MiB above a server's idle (TestColdReadCacheEvictionPlateaus), four servers at once on a
-// 16 GB runner. One after another, the suite kept 0.92 of 4 CPUs busy on average (2,461 CPU
-// seconds over 2,675 s, the whole suite pinned to 4 CPUs of a dev box). The two tests that
-// measure this test process's own allocations (TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound
-// and TestTableRowsOfSpannedTablesShareOneSpanBudget) do not call t.Parallel, so go test runs
-// them before any parallel test starts. At most testlimits.MaxProcessesAtOnce servers run at once
-// (dispatchSlots), the count the lane's Postgres is sized for, and a test that runs two at once
-// reserves both before its first start (dispatchSlots.reserve).
+// The tests run at the same time (t.Parallel), each on a database of its own (newMemoryHarness,
+// memorySnapshot). What a test measures is one server process's own memory - its resident peak
+// above its own idle (peakAboveIdle) or the heap its own collector found live (liveHeapAboveIdle) -
+// which other processes do not move while the machine has memory to spare: the most any test reads
+// is about 400 MiB above a server's idle (TestColdReadCacheEvictionPlateaus), four servers at once
+// on a 16 GB runner. One after another, the suite kept 0.92 of 4 CPUs busy on average (2,461 CPU
+// seconds over 2,675 s, the whole suite pinned to 4 CPUs of a dev box). The two tests that measure
+// this test process's own allocations (TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound
+// and TestTableRowsOfSpannedTablesShareOneSpanBudget) do not call t.Parallel, so go test runs them
+// before any parallel test starts, and so does TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
+// after them (stored_memory_test.go), which builds the stored copies the parallel tests clone. At
+// most testlimits.MaxProcessesAtOnce servers run at once (dispatchSlots), the count the lane's
+// Postgres is sized for, and a test that runs two at once reserves both before its first start
+// (dispatchSlots.reserve).
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
@@ -348,36 +350,41 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 // package went red on CI (INFRA-985, run 42013424869).
 func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 	t.Helper()
+	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port)
+	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
+		t.Name(), documents, items, itemBlocks, texts, 0)
+}
+
+// drainOwed does the work a start would drain. Snapshot builds call it after the writer stops so
+// their clones start with nothing owed.
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
+	t.Helper()
 	owed := h.readOwed(t)
-	if total := owed.settlements + owed.documents + owed.items + owed.itemBlocks + owed.texts; total == 0 {
-		t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
-			t.Name(), 0, 0, 0, 0, total)
-		return
+	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
+		return 0, 0, 0, 0
 	}
-	// One service for both pieces of work, shut down before the server starts, so neither its
+	// One service for both pieces of work, shut down before the drain returns, so neither its
 	// compaction queue nor a lease of its own outlives this step. Its one origin is the server's,
-	// at the port the test already holds, the origins refs.ReindexOwed hands text.ExtractAt, so the
-	// index this writes is the index the server would have written.
-	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins("http://127.0.0.1:" + port)})
+	// the origins refs.ReindexOwed hands text.ExtractAt, so the index this writes is the index the
+	// server would have written.
+	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
 	defer service.Shutdown(context.Background())
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)
 	}
-	var documents, items, itemBlocks, texts int
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
 		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
-	// What the line reports is a reading taken after the work, not an assumption that the work
-	// cleared everything: a row still owed here is one nothing in this process can clear, and it
-	// would be measured inside the window as this guard exists to prevent.
+	// What is checked is a reading taken after the work, not an assumption that the work cleared
+	// everything: a row still owed here is one nothing in this process can clear, and it would be
+	// measured inside the window as this guard exists to prevent.
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
 	if remaining != 0 {
 		t.Fatalf("after the drain (%s) the database still owes %d documents a block index, %d items, %d item blocks, %d texts and %d settlements, which nothing in this process can clear",
 			t.Name(), left.documents, left.items, left.itemBlocks, left.texts, left.settlements)
 	}
-	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
-		t.Name(), documents, items, itemBlocks, texts, remaining)
+	return documents, items, itemBlocks, texts
 }
 
 // settleOwed settles, on this goroutine, every document owed a settlement, by the issue each

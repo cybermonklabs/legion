@@ -86,53 +86,9 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-// The heaviest documents the element limit admits are stored, and storing one - upload and
-// settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound, a read on a server that has not loaded the document. Escaped syntax is
-// among them (escapedAdmittedShapes): a stored document of `\)\_`, which weighed four elements
-// before an escape weighed one, held 256 MiB to read cold. Each row runs its writer and its reader
-// at once, so the test reserves both slots before its first start (dispatchSlots.reserve).
-func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	memory := newMemoryHarness(t)
-	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
-		t.Run(shape.name, func(t *testing.T) {
-			writer := memory.start(t)
-			var upload uploadResult
-			peak := writer.peakAboveIdle(t, func() {
-				upload = writer.upload(t, "json", memory.issue, shape.markdown)
-				memory.waitForSettlement(t, upload)
-			})
-			if upload.status != http.StatusCreated {
-				t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-			}
-			t.Logf("%s: stored, %d MiB above idle in %s", shape.name, peak>>20, upload.elapsed)
-			if peak > requestMemoryBound {
-				t.Errorf("storing %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
-			}
-			reader := memory.start(t)
-			for _, read := range []struct {
-				name string
-				run  func(t *testing.T)
-			}{
-				{"text", func(t *testing.T) { reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/text") }},
-				{"blocks", func(t *testing.T) { reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/blocks") }},
-				{"websocket load", func(t *testing.T) { reader.loadOverWebsocket(t, upload.artifactID) }},
-			} {
-				peak := reader.peakAboveIdle(t, func() { read.run(t) })
-				t.Logf("%s: %s read, %d MiB above idle", shape.name, read.name, peak>>20)
-				if peak > requestMemoryBound {
-					t.Errorf("%s read of %s held %d MiB above idle, want at most %d MiB", read.name, shape.name, peak>>20, requestMemoryBound>>20)
-				}
-			}
-		})
-	}
-}
-
 // appendColdReadMemoryUpdates leaves several durable Yjs updates after the source server's
 // shutdown compaction. The updates touch an unrelated map: a cold document fold must still apply
-// them, while the rendered Proof document stays the admitted heavyweight the test uploaded.
+// them, while the rendered Proof document stays the admitted heavyweight from the stored copy.
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(memory.database)
@@ -161,18 +117,11 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
-	writer := memory.start(t)
-	upload := writer.upload(t, "json", memory.issue, shape.markdown)
-	if upload.status != http.StatusCreated {
-		t.Fatalf("upload %s: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-	}
-	memory.waitForSettlement(t, upload)
-	writer.stop(t)
-	appendColdReadMemoryUpdates(t, memory, upload.artifactID, 4)
+	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
+	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
 	var updates int
-	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, upload.artifactID).Scan(&updates); err != nil {
+	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
 		t.Fatalf("count multi-update history: %v", err)
 	}
 	if updates < 2 {
@@ -181,7 +130,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 
 	reader := memory.start(t)
 	peak := reader.peakAboveIdle(t, func() {
-		reader.get(t, "/api/v1/artifacts/"+upload.artifactID+"/text")
+		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
 	})
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
 	if peak > requestMemoryBound {
@@ -235,8 +184,8 @@ func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string,
 // half the budget this test held it to before (INFRA-3904).
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
-	markdown := heaviestAdmittedNamed(t, "headings")
+	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
+	markdown := withSentinelWord(t, shape.markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
@@ -245,17 +194,11 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		t.Fatalf("cache-fill document weighs %d MiB, want at most documentReadBudget/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
 	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
-	writer := memory.start(t)
-	upload := writer.upload(t, "json", memory.issue, markdown)
-	if upload.status != http.StatusCreated {
-		t.Fatalf("upload cache-fill document: status %d body %.300s, want 201", upload.status, upload.body)
-	}
-	memory.waitForSettlement(t, upload)
-	writer.stop(t)
+	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 
 	artifactIDs := make([]string, perFill*2)
 	for index := range artifactIDs {
-		artifactIDs[index] = cloneColdReadArtifact(t, memory, upload.artifactID, index)
+		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
 	// The reader's profiler takes a port the kernel chooses, which the line it logs names
 	// (pprofListening). The server logs it before it serves, but its output reaches this test
