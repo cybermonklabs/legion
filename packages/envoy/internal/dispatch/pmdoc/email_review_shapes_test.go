@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/reviewshapes"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes"
 )
 
 // writeReviewShapes writes each shape to path as one JSON object a line, the rows main's verdicts

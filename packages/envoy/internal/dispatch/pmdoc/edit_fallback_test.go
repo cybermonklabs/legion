@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/reviewshapes"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes"
 )
 
 // shapeEdit is one way an API edit writes a writer's markdown into a document of one paragraph,

@@ -1,6 +1,6 @@
 /**
  * The email-address shapes of the round 6 deep review of PR #4369 (INFRA-4224, finding 1): a port
- * of Go's generator, `Shapes` in `packages/envoy/internal/dispatch/pmdoc/reviewshapes`, which
+ * of Go's generator, `Shapes` in `packages/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes`, which
  * draws the same 20,000 shapes in the same order, so the editor's tests draw the shapes pmdoc's
  * tests hold the write path to without a copy of them in the repository.
  *

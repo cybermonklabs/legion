@@ -9,7 +9,7 @@
  * paste puts in, each link is the engine's reading of that text.
  *
  * From a fixed seed it draws sequences of dispatches over the deep review's shapes
- * (`tests/review-shapes.ts`, the port of `pmdoc/reviewshapes`'s generator, which the sha256 of its
+ * (`tests/review-shapes.ts`, the port of `pmdoc/pmdoctest/reviewshapes`'s generator, which the sha256 of its
  * markdowns holds to it): a typed character (drawn from the shape's own characters, a space, `.`,
  * `-`, `/` and `@`), Enter, Shift-Enter, Mod-b,
  * Mod-i and Mod-e over a drawn range, a paste of plain text and one of HTML (a drawn shape or a
@@ -95,7 +95,10 @@ function sequenceSeed(index: number): number {
 /** `reviewshapes.SHA256`, read from the generator's own source. */
 const GENERATOR_SHA256 = /const SHA256 = "([0-9a-f]{64})"/.exec(
   readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/reviewshapes/reviewshapes.go", import.meta.url),
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes/reviewshapes.go",
+      import.meta.url
+    ),
     "utf8"
   )
 )?.[1];

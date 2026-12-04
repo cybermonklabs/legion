@@ -40,9 +40,9 @@ body: |-
   Dispatch link pasted as HTML takes its target from `data-dispatch-href`, then
   `data-dispatch-ref`, then `href`. A mark a person sets over a selection marks the text in it
   alone, never a footnote reference or an image, as the readers store it, and `Mod-Shift-z` redoes
-  the last undo whichever undo history took it.
+  the last undo whichever undo history took it and, with nothing left to redo, changes nothing.
 
-  The stored rendering's `RendererVersion` is 5 and the display tree's `DisplayTreeVersion` is 6.
+  The stored rendering's `RendererVersion` is 5 and the display tree's `DisplayTreeVersion` is 8.
 time: 2026-12-04T00:30:00Z
 custom:
   Issue: INFRA-4848
