@@ -9,12 +9,13 @@
  * same entry at a smaller size, and a raised one fails the command's size rule.
  *
  * `read` reads the file under the tree it is given, never under the working directory, and
- * answers null where that tree holds no such file. It throws where the cap of every file is above
- * 400 lines or the cap of test files above 1,000, where either cap is missing, and on a file the
- * generator does not write: no JSON, a key beside `overrides`, an override that is not the length
- * rule at `error` and nothing else, a ceiling that is not for one path, or two for one path.
+ * answers null where that tree holds no such file: where the path names nothing (`ENOENT`) or
+ * runs through a file where a directory must be (`ENOTDIR`). It throws on any other error of the
+ * read, where the cap of every file is above 400 lines or the cap of test files above 1,000, where
+ * either cap is missing, and on a file the generator does not write: no JSON, a key beside
+ * `overrides`, an override that is not the length rule at `error` and nothing else, a ceiling
+ * that is not for one path, or two for one path.
  */
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -115,8 +116,15 @@ function parsed(path: string, text: string): unknown {
 /** One entry for each ceiling of the length file in `treeRoot`, or null where it has none. */
 async function read(treeRoot: string): Promise<Entry[] | null> {
   const path = join(treeRoot, LENGTHS_FILE);
-  if (!existsSync(path)) return null;
-  const file = parsed(path, await readFile(path, "utf8"));
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+  const file = parsed(path, text);
   if (!isObject(file) || !Array.isArray(file.overrides) || Object.keys(file).length !== 1) {
     throw new Error(`${path} is not an object of overrides alone`);
   }

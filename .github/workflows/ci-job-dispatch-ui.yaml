@@ -182,6 +182,7 @@ jobs:
       # this job and not in dispatch-ui: ESLint with type information took 297.8 s over 2,200
       # files in a build Job, which in dispatch-ui would bring that job's worst case near its
       # 17-minute timeout, where this job's worst case was 275 s of its 15 minutes.
+      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint dispatch dashboard and proof editor
         run: bun run lint
         working-directory: packages/dispatch

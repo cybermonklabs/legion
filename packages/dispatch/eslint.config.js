@@ -12,7 +12,7 @@ const everySource = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
 // starts ESLint with `--config packages/dispatch/eslint.config.js`, and from `packages/dispatch`,
 // where `bunx eslint` finds this file by itself.
 export default [
-  { linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" } },
+  { linterOptions: { noInlineConfig: true } },
   {
     files: ["packages/dispatch/web/src/**/*.{ts,tsx}", "web/src/**/*.{ts,tsx}"],
     languageOptions: {

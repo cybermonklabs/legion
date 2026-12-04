@@ -16,11 +16,11 @@
  * `sonarjs/cognitive-complexity`, has no owner.
  *
  * `read` reads the file under the tree it is given, never under the working directory, and
- * answers null where that tree holds no such file. It throws on a file ESLint does not write: no
- * JSON, or a path, rule or count that is not an object of rule ids, an object with a `count`, or
- * a whole number of breaches.
+ * answers null where that tree holds no such file: where the path names nothing (`ENOENT`) or
+ * runs through a file where a directory must be (`ENOTDIR`). It throws on any other error of the
+ * read, and on a file ESLint does not write: no JSON, or a path, rule or count that is not an
+ * object of rule ids, an object with a `count`, or a whole number of breaches.
  */
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 
@@ -77,8 +77,15 @@ function ownerOf(path: string, rule: string): string | null {
  *  none. */
 async function read(treeRoot: string): Promise<Entry[] | null> {
   const path = join(treeRoot, SUPPRESSIONS_FILE);
-  if (!existsSync(path)) return null;
-  const suppressions = parsed(path, await readFile(path, "utf8"));
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+  const suppressions = parsed(path, text);
   if (!isObject(suppressions)) throw new Error(`${path} is not an object of paths`);
   const entries: Entry[] = [];
   for (const [file, rules] of Object.entries(suppressions)) {
