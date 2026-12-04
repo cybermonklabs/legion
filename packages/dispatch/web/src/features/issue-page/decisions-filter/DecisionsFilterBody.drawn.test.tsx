@@ -3265,15 +3265,21 @@ test("an address naming an entry far down draws every row up to it in the first 
 });
 
 // A part the address names by its fixed fragment is drawn in the first drawing, with every row
-// before it, so the landing finds its group.
-test("an address naming a part far down draws its group in the first drawing, and lands on its first row", async () => {
-  const count = 30;
+// before it and a first commit's rows below its first entry: its landing brings it to the
+// column's top once (`useGroupLanding`), and a page that ended under the part would stop that
+// scroll short, with the part lower down.
+test("an address naming a part far down draws its group in the first drawing, with a first commit's rows below its first entry, and lands on its first row", async () => {
+  const count = 100;
   const view = renderBody(manyEntries(count), { group: "yours" });
   try {
     expect(
       partDrawn(view, "yours"),
       "the first drawing did not draw the part the address names"
     ).toBe(true);
+    expect(
+      rowsOfPart(view, "yours").length,
+      "the first drawing drew other rows of the part than a first commit's worth from its first entry"
+    ).toBe(firstRowCount(window.innerHeight));
     expect(rowsPending(view), "the rows after the part's came at once").toBe(true);
     await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
   } finally {
@@ -3293,11 +3299,12 @@ test("an address naming the foot draws every row above it in the first drawing, 
   }
 });
 
-// A press on a part's link in the header takes the reader to its group, which is drawn, with every
-// row before it, in the press.
-test("a press on the header's link to a part not drawn yet draws it and lands on its first row", async () => {
+// A press on a part's link in the header takes the reader to its group, which is drawn in the
+// press with every row before it and a first commit's rows below its first entry, as the address's
+// landing draws it.
+test("a press on the header's link to a part not drawn yet draws it with a first commit's rows below its first entry and lands on its first row", async () => {
   const user = userEvent.setup();
-  const count = 30;
+  const count = 100;
   const view = renderBody(manyEntries(count));
   try {
     expect(partDrawn(view, "yours")).toBe(false);
@@ -3305,6 +3312,10 @@ test("a press on the header's link to a part not drawn yet draws it and lands on
     if (link === null) throw new Error("no header link for yours");
     await user.click(link);
     expect(partDrawn(view, "yours"), "the press did not draw the part").toBe(true);
+    expect(
+      rowsOfPart(view, "yours").length,
+      "the press drew fewer rows of the part than a first commit's worth from its first entry"
+    ).toBeGreaterThanOrEqual(firstRowCount(window.innerHeight));
     await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, "yours")[0]));
   } finally {
     view.unmount();

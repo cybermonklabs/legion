@@ -38,6 +38,15 @@ export function firstRowCount(windowHeight: number): number {
   return Math.max(1, Math.ceil((FIRST_SCREENS * windowHeight) / LEAST_ROW_HEIGHT));
 }
 
+/** How many rows have to be drawn for a landing that brings the row at index `place` to the
+ *  column's top once (`useGroupLanding`, a press on an index line): the row, and a first commit's
+ *  worth of rows below it, which fill `FIRST_SCREENS` of the window. A page that ended under the
+ *  row would stop the scroll there and leave the row lower down, where no later chunk moves it
+ *  (Decisions' "yours" part stood 358 px down at 390 px on the views seed, dispatch://INFRA-6968). */
+export function rowsForLanding(place: number, windowHeight: number): number {
+  return place + firstRowCount(windowHeight);
+}
+
 /**
  * How many rows of `rows` have to be drawn for the first row of each node in `ids` to be drawn,
  * which is the rows up to and including the last of them: the row a landing address names, the

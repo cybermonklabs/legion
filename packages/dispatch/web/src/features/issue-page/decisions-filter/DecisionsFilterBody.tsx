@@ -59,7 +59,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "../row-chunks";
+import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { landOnGroup, useGroupLanding } from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
@@ -400,12 +400,14 @@ function DecisionsBody({
   }, [drawn, view.id]);
   // The rows drawn now (`useRowChunks`): at a cold open the first screens' worth and every row
   // up to the ones the page is taking the reader to of its own accord - the entry the address
-  // names, the first entry of the part it names, the entry the Contents list or a key asked for
-  // (`wanted`), the tab stop (`stop`) - so the landing, the focus and the reader's place find
-  // their row in the first frame; the rest come in chunks, each in a task of its own, below
-  // those. Each part draws the entries of its own that the count reaches, and the foot, which
-  // stands after every part above it, once every entry of those parts is drawn. A key that goes
-  // to a row not drawn yet draws through it first (`chunks.drawThrough`).
+  // names, the entry the Contents list or a key asked for (`wanted`), the tab stop (`stop`), and
+  // the first entry of the part it names with a first commit's rows below it, since that part's
+  // landing brings it to the column's top once (`rowsForLanding`) - so the landing, the focus and
+  // the reader's place find their row in the first frame; the rest come in chunks, each in a task
+  // of its own, below those. Each part draws the entries of its own that the count reaches, and
+  // the foot, which stands after every part above it, once every entry of those parts is drawn. A
+  // key that goes to a row not drawn yet draws through it first (`chunks.drawThrough`), and a
+  // press on a part's index line draws its landing's rows (`jumpToPart`).
   const headed = headedRows(parts);
   const restated = reveal === undefined ? undefined : writeUps?.get(reveal);
   const revealed =
@@ -414,7 +416,7 @@ function DecisionsBody({
     rows.length,
     Math.max(
       rowsThrough(rows, [revealed, wanted, request?.id, stop]),
-      group === undefined ? 0 : groupPlace(parts, group) + 1
+      group === undefined ? 0 : rowsForLanding(groupPlace(parts, group), window.innerHeight)
     )
   );
   const shown = useMemo(
@@ -929,7 +931,7 @@ function DecisionsBody({
   // landing left it; the foot's control, where the foot is folded, scrolls nothing.
   const here = useLocation();
   const jumpToPart = (part: IndexedPart): void => {
-    chunks.drawThrough(groupPlace(parts, part));
+    chunks.drawThrough(rowsForLanding(groupPlace(parts, part), window.innerHeight) - 1);
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
     const to = keepingTheView(partPath(issue.key, part), here.search);

@@ -75,7 +75,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
-import { ROWS_PENDING_ATTRIBUTE } from "../row-chunks";
+import { ROWS_PENDING_ATTRIBUTE, rowsForLanding } from "../row-chunks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import {
   useAddressActed,
@@ -459,18 +459,21 @@ function VerificationBody({
   // The groups drawn now (`useRowChunks`): at a cold open the groups whose first row is among the
   // first screens' worth of rows, each whole - its checks and the control for the rest - and every
   // group up to the rows the page is taking the reader to of its own accord: the row the address
-  // names, the first row of the group it names, the tab stop. The rest come in chunks, each in a
-  // task of its own, below those. A key that goes to a row not drawn yet draws through it first
-  // (`chunks.drawThrough`).
+  // names, the tab stop, and the group it names with a first commit's rows below its first row,
+  // since its landing brings it to the column's top once (`rowsForLanding`). The rest come in
+  // chunks, each in a task of its own, below those. A key that goes to a row not drawn yet draws
+  // through it first (`chunks.drawThrough`).
   const rowThrough = (id: string | undefined): number =>
     id === undefined ? 0 : rows.indexOf(id) + 1;
   const landing = group === undefined ? undefined : groups.find((each) => each.id === group);
+  const landingFirst = landing === undefined ? undefined : firstRowOf(landing);
+  const landingPlace = landingFirst === undefined ? -1 : rows.indexOf(landingFirst);
   const chunks = useRowChunks(
     rows.length,
     Math.max(
       rowThrough(reveal),
       rowThrough(rovingId),
-      rowThrough(landing === undefined ? undefined : firstRowOf(landing))
+      landingPlace === -1 ? 0 : rowsForLanding(landingPlace, window.innerHeight)
     )
   );
   // A group drawn stays drawn: a press of a group's control draws more of its checks, and each
