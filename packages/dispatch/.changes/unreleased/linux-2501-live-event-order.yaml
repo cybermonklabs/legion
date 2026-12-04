@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  The agent live view keeps messages in their original order when several arrive with the same
-  timestamp, even when a later update replaces one message. Older plugins still send readable
-  conversation frames.

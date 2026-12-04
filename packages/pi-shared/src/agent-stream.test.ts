@@ -8,6 +8,7 @@ import {
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 
 import {
   type AgentStreamContextTiming,
@@ -1546,12 +1547,13 @@ describe("an Envoy card the session displays", () => {
   test("a runtime event is a single version-1 text message with a separate origin", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
+    const toolSecret = fixtureSecret("tool");
     const event = {
       content: [
         { type: "text", text: "Background job finished." },
         { type: "image", data: "private-image-bytes" },
         { type: "private-block-name", text: "opaque-private-bytes" },
-        { type: "toolCall", id: "not-a-conversation-call", arguments: { secret: "private-key" } },
+        { type: "toolCall", id: "not-a-conversation-call", arguments: { secret: toolSecret } },
       ],
       id: "omp:21c4a3d5",
       origin: "Oh My Pi background result",
@@ -1584,7 +1586,7 @@ describe("an Envoy card the session displays", () => {
       "private-block-name",
       "opaque-private-bytes",
       "not-a-conversation-call",
-      "private-key",
+      toolSecret,
       "stored-message",
     ]) {
       expect(serialized).not.toContain(privateValue);

@@ -162,7 +162,9 @@ Each item below names a script, then what it proves.
 
 - [`live-conversation.ts`](#live-conversationts)
 
-  Drives the live conversation event inventory through real Oh My Pi and Claude Code on the loopback delivery stack. One Chromium browser checks source, transcript order, duplicates, live frames, and replay after reload. Run the same driver against the pinned baseline for the negative control.
+  Drives the live conversation event inventory through real Oh My Pi and Claude Code on the loopback delivery stack.
+  One Chromium browser checks source, transcript order, duplicates, live frames, and replay after reload.
+  Run the same driver against the pinned baseline for the negative control.
 
 - `envoy-session-states.sh`
 
@@ -4524,9 +4526,11 @@ This checks that the live view shows native conversation events in transcript or
 It uses [`envoy-session-delivery.sh --serve`](#envoy-session-deliverysh), a local database, the pinned runtimes, and the same Playwright package as the Dispatch browser tests.
 Set `LEGION_TEST_PG_DSN`, `SESSION_DELIVERY_OMP` (or the pod's `LEGION_OMP_PATH`), and the delivery stack's model settings.
 Pass a Chromium executable with `--chromium` or use Playwright's installed Chromium.
-Put `TMPDIR` on a volume with room for the evidence and build outputs. Go and Bun have separate caches.
+Put `TMPDIR` on a volume with room for the evidence and build outputs.
+Go and Bun have separate caches.
 
-From the head checkout, install the locked dependencies first. The driver loads the Dispatch Playwright package before it starts the stack.
+From the head checkout, install the locked dependencies first.
+The driver loads the Dispatch Playwright package before it starts the stack.
 
 ```sh
 export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
@@ -4549,9 +4553,11 @@ It uses the same driver, fixtures, and loopback services as the head run.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
 
-One Chromium page sends in Dispatch's Send mode and observes its own live subscription. The driver opens no second subscription.
+One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
+The driver opens no second subscription.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
-The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket. It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
+The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
+It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
 The only seeded journal is an invented Oh My Pi version-2 session with a `hookMessage` entry.
 The driver opens the view before it resumes that session and does not edit the journal after resume.
@@ -4567,10 +4573,12 @@ Without a gateway URL, the driver tries an abort and `/retry`.
 The case fails if the transcript contains no reminder.
 
 Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
-Dispatch-first has no journal row. Its entry names the runtime session, the native input turn, and the request on which the real context hook saw the instructions.
+Dispatch-first has no journal row.
+Its entry names the runtime session, the native input turn, and the request on which the real context hook saw the instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
 Exit 1 proves the baseline: every expected omission and the old task notification attribution was observed both before and after reload, and every ordinary check passed.
-Exit 2 means the proof failed. A missing witness, a correctly labeled task notification on the baseline, a browser or stack error, and a failed head assertion all produce exit 2.
+Exit 2 means the proof failed.
+A missing witness, a correctly labeled task notification on the baseline, a browser or stack error, and a failed head assertion all produce exit 2.
 The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.
