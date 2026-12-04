@@ -194,16 +194,16 @@
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own. Each run gets a Dispatch of its own (own_dispatch): a
 # database named after the run's directory (run_<id>) in the batch's Postgres, and the e2e
-# harness's real Go Dispatch server (packages/dispatch/e2e/run-server.sh) on that database, seeded
-# and read back through its API (seed.ts) and stopped when the run ends. A `dispatch search`
-# searches every project of its server, and a Dispatch bearer cannot be limited to one project, so
-# a shared server would show each run the other runs' issues and asks. Each run records its
-# Dispatch in <run>/dispatch.json, and score.ts does not score two runs that name one database. A
-# given server's URL carries its port; a container publishes none (services_up): NATS binds a
-# loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
-# on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
-# each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port.
+# harness's real Go Dispatch server (packages/envoy/cmd/dispatch-stack --components dispatch
+# --no-peers) on that database, seeded and read back through its API (seed.ts) and stopped when the
+# run ends. A `dispatch search` searches every project of its server, and a Dispatch bearer cannot
+# be limited to one project, so a shared server would show each run the other runs' issues and
+# asks. Each run records its Dispatch in <run>/dispatch.json, and score.ts does not score two runs
+# that name one database. A given server's URL carries its port; a container publishes none
+# (services_up): NATS binds a loopback port its own bind chooses, and Postgres answers on its unix
+# socket. The listener serves on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it
+# until it serves (start_held), each run's Dispatch through dispatch-stack holds the same way and
+# reports its port in its manifest file, and the kernel assigns each run's daemon stand-in its port.
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -408,9 +408,12 @@
 # the map among it: of "Each run" above, the view and its PID namespace hold for launch's agents
 # alone.
 set -euo pipefail
+# DISPATCH_E2E_BIN_DIR names a prebuilt dispatch-stack directory (CI or tests) and is captured
+# before the sweep clears every DISPATCH_* variable so no agent or service inherits it.
+dispatch_e2e_bin_dir=${DISPATCH_E2E_BIN_DIR:-}
 # Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
 # exports ENVOY_URL, DISPATCH_URL and their token files, a developer's shell can hold NATS
-# credentials (packages/dispatch/e2e/run-server.sh strips the same three families), and e2e/api.ts,
+# credentials (packages/envoy/cmd/dispatch-stack strips the same three families), and e2e/api.ts,
 # which seed.ts calls, addresses PLAYWRIGHT_BASE_URL with E2E_AGENT_TOKEN whenever it is set.
 # PGHOSTADDR, PGSERVICE and PGSERVICEFILE go too, for the loopback guard services_up reads a given
 # Postgres URL with (require_loopback_env, scripts/e2e/lib/loopback-dsn.sh): the guard reads the
@@ -1456,24 +1459,72 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
+# postgres_url_from_dsn DSN prints DSN unchanged when it is already a postgres:// or postgresql://
+# URL, or rewrites a libpq keyword/value string (run_database_url) as a postgres:// URL for
+# dispatch-stack, which refuses keyword/value DSNs. Xtrace is disabled so no password is traced.
+postgres_url_from_dsn() {
+  local -
+  set +x
+  case $1 in
+    postgres://* | postgresql://*)
+      printf '%s\n' "$1"
+      return 0
+      ;;
+  esac
+  KW_DSN=$1 python3 -c '
+import os, re, urllib.parse
+kv = {m.group(1): re.sub(r"\\([\\\x27])", r"\1", m.group(2))
+      for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=\x27((?:\\.|[^\x27\\])*)\x27", os.environ["KW_DSN"])}
+host = kv.pop("host", "")
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+port = kv.pop("port", "")
+user = kv.pop("user", None)
+password = kv.pop("password", None)
+dbname = kv.pop("dbname", "")
+auth = ""
+if user is not None:
+    auth = urllib.parse.quote(user, safe="")
+    if password is not None:
+        auth += ":" + urllib.parse.quote(password, safe="")
+    auth += "@"
+netloc = auth + host + (f":{port}" if port else "")
+path = "/" + urllib.parse.quote(dbname, safe="") if dbname else ""
+query = urllib.parse.urlencode(sorted(kv.items()))
+print(f"postgres://{netloc}{path}" + (f"?{query}" if query else ""))
+'
+}
+
 # start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
-# database, from CHECKOUT's run-server.sh (a scored run's label's), this checkout's by default. The
-# harness's fake Envoy and GitHub, which run-server.sh names and this rig does not run, are port 1,
-# where nothing listens; its broker switch is empty, so the server has no secrets broker.
-# With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
-# the server serves on it, and the server reports it (`msg="dispatch: listening"
-# addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
-# and the log is emptied first, so the line read is this run's own start.
+# database through CHECKOUT's dispatch-stack (a scored run's label's), this checkout's by default,
+# with --components dispatch --no-peers so Envoy and GitHub refuse every connection and no broker
+# runs. With no DISPATCH_E2E_PORT, dispatch-stack serves Dispatch on a port the kernel chose and
+# writes it to $evidence/dispatch-stack.json once ready, which sets dispatch_port. When
+# DISPATCH_E2E_BIN_DIR was set and no alternate CHECKOUT is given, its prebuilt binaries are used
+# directly without running go.
 start_dispatch() {
-  local url=$1 log=$evidence/logs/dispatch.log
+  local url=$1 checkout=${2:-$root} bin_dir manifest=$evidence/dispatch-stack.json
+  local log=$evidence/logs/dispatch.log dispatch_db_url
   : >"$log"
-  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    start_process dispatch bash "${2:-$root}/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+  rm -f "$manifest"
+  dispatch_db_url=$(postgres_url_from_dsn "$url") ||
+    fail "could not rewrite the run's database DSN as a postgres:// URL"
+  if [ -n "$dispatch_e2e_bin_dir" ] && [ -z "${2:-}" ]; then
+    bin_dir=$dispatch_e2e_bin_dir
+  else
+    bin_dir=$checkout/packages/envoy/out/dispatch-e2e
+    (cd "$checkout/packages/envoy" && go run ./cmd/dispatch-stack build --out "$bin_dir") >>"$log" 2>&1 ||
+      fail "dispatch-stack build failed in $checkout/packages/envoy; see $log"
+  fi
+  DATABASE_URL=$dispatch_db_url start_process dispatch "$bin_dir/dispatch-stack" \
+    --components dispatch --no-peers \
+    --bin-dir "$bin_dir" \
+    --dispatch-dir "$checkout/packages/dispatch" \
+    --manifest-file "$manifest"
+  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" \
+    "dispatch-stack to write its manifest" test -f "$manifest"
+  dispatch_port=$(jq -er '.stacks[0].env.DISPATCH_E2E_PORT' "$manifest") ||
+    fail "dispatch-stack manifest $manifest names no DISPATCH_E2E_PORT; see $log"
 }
 
 # One batch at a time per work directory: $work/services/up is its lock, taken before the batch
@@ -1720,7 +1771,7 @@ services_down() {
 
 # own_dispatch SEED [CHECKOUT] gives the run a Dispatch of its own and seeds it with `seed.ts SEED`,
 # the world the scenario needs (project, or brainstorm): a database named after the run's
-# directory in the batch's Postgres, and a Dispatch server on it from CHECKOUT's run-server.sh
+# directory in the batch's Postgres, and a Dispatch server on it from CHECKOUT's dispatch-stack
 # (start_dispatch), which stop_run stops. It records the Postgres, the database and the server in
 # $R/dispatch.json, which score.ts reads, and sets dispatch_port, and pg_url, a login to the
 # batch's Postgres, which label_texts gives the label's entry: the given server's URL, or the
@@ -2806,7 +2857,7 @@ scored_session() {
 # under LABEL. The recorded plans answer and its source (SKILL_SCENARIOS_PLANS_ANSWER) go into the
 # run, owner-walk.ts writes its world.json (and its guidance's two models, from
 # SKILL_SCENARIOS_GUIDANCE_MODELS, for forms A, C and D), the gh stand-in serves E1's pull request,
-# and seed.ts owner-walk files the world on the run's own Dispatch, from the label's run-server.sh.
+# and seed.ts owner-walk files the world on the run's own Dispatch, from the label's dispatch-stack.
 # Then scored_session.
 run_owner_walk() {
   local case=$2 kind form models=() plans=${SKILL_SCENARIOS_PLANS_ANSWER:-}

@@ -74,7 +74,7 @@ two_builds_setup() {
   mapfile -t inherited < <(compgen -e)
   for name in "${inherited[@]}"; do
     case "$name" in
-      DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+      DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
     esac
   done
 
@@ -194,7 +194,7 @@ two_builds_prerequisites() {
   # tar is in the list because two_builds_build takes the base tree with `git archive | tar -x`,
   # and python3 because require_loopback_dsn below runs lib/loopback-dsn.py, which is why the
   # tool check comes first.
-  for tool in go bun curl psql git tar openssl python3; do
+  for tool in go bun curl psql git tar openssl python3 jq; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   # The one loopback guard of this repository (lib/loopback-dsn.sh, which lib/rig.sh sources),
@@ -239,6 +239,8 @@ two_builds_build() {
     fail "the base build's ./cmd/dispatch did not build"
   go -C "$root/packages/envoy" build -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "this checkout's ./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack ||
+    fail "this checkout's ./cmd/dispatch-stack did not build"
   note "built the base build from $base_sha and this build from $root"
 }
 
@@ -253,9 +255,14 @@ two_builds_reset_database() {
 # two_builds_fake_envoy starts the listener both builds are pointed at, which is the Dispatch
 # browser harness's own fake, and waits for it to answer.
 two_builds_fake_envoy() {
-  FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
-  await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
-    curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
+  rm -f "$work/fake-envoy.json"
+  FAKE_ENVOY_PORT=$envoy_port \
+    start_process fake_envoy "$work/bin/dispatch-stack" \
+    --components envoy --manifest-file "$work/fake-envoy.json"
+  await_start fake_envoy "$fake_envoy_pid" 60 "dispatch-stack to start the fake Envoy listener" \
+    test -f "$work/fake-envoy.json"
+  envoy_port=$(jq -er '.stacks[0].env.FAKE_ENVOY_PORT' "$work/fake-envoy.json") ||
+    fail "dispatch-stack manifest $work/fake-envoy.json names no FAKE_ENVOY_PORT; see $work/logs/fake_envoy.log"
   note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 }
 
@@ -264,8 +271,8 @@ two_builds_fake_envoy() {
 two_builds_identity() {
   agent_token=$(openssl rand -hex 24)
   # Both processes serve one database, so each must sign its cookies with the key the other
-  # holds, as e2e/run-server.sh gives two-process mode: a process with a key of its own is
-  # refused registration by the one already live.
+  # holds, as packages/envoy/cmd/dispatch-stack gives two-process mode: a process with a key of its
+  # own is refused registration by the one already live.
   signin_key=$(openssl rand -hex 32)
   base_url=http://127.0.0.1:$base_port
   head_url=http://127.0.0.1:$head_port

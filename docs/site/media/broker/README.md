@@ -24,7 +24,8 @@ private hostname or production service is involved.
 DATABASE_URL=<url> bash docs/site/media/broker/rig.sh
 ```
 
-It builds the broker, `dev-oidc-issuer`, `agent-secrets` and `agent-secrets-helper`; creates the
+It builds the broker, `dev-oidc-issuer`, `agent-secrets`, `agent-secrets-helper`, `dispatch-stack`
+and `dispatchd-test`; creates the
 broker's database beside `DATABASE_URL`'s; starts `dev-oidc-issuer`, the local stand-in for a
 cluster's ServiceAccount token issuer, which keeps Dispatch's own token in a file, and for the
 Workspace's identity provider, serving the broker's sign-in client through `--code-flow` (whose
@@ -33,16 +34,17 @@ approver, `alice@example.com`, through `--sign-in-as`, with no page to fill in; 
 on its development secrets file, which stands in for Secrets Manager and tags `DEMO_API_KEY`
 `owner=alice@example.com`, `tier=human`, with grants lasting 12 hours when a request names no `--ttl`, trusting
 that issuer for tokens and sign-in (`BROKER_SIGNIN_*`, which the broker requires) and listing
-Dispatch's account as its caller; starts the Dispatch e2e harness's three
-servers on `DATABASE_URL` with the server pointed at the broker
-(`packages/dispatch/e2e/run-server.sh`'s `DISPATCH_E2E_AGENT_SECRETS_URL`, with Dispatch's token
-file in `DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`), and empties its database; and starts the
+Dispatch's account as its caller; starts fake Envoy, fake GitHub and Dispatch through
+`packages/envoy/cmd/dispatch-stack` (`--components envoy,github,dispatch --listen-from ...`) on
+`DATABASE_URL` with the server pointed at the broker (`DISPATCH_E2E_AGENT_SECRETS_URL`, with
+Dispatch's token file in `DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`), reads their ports from
+its manifest file, and empties its database; and starts the
 agent machine, `agent-secrets-helper` for `alice@example.com` under the hostname
 `example-host-build`, alone in a UTS namespace of its own, with the agent's shells on this
 machine. It prints the addresses, then waits; Ctrl-C stops everything it started and drops the
 broker's database.
 
-It needs `go`, `bun`, `python3`, `psql`, `curl`, `openssl`, and passwordless `sudo` with
+It needs `go`, `bun`, `python3`, `psql`, `curl`, `openssl`, `jq`, and passwordless `sudo` with
 `unshare` and `setpriv`. Its one input, `DATABASE_URL`, names a Postgres database on this machine
 that it may empty, as the e2e harness requires: a `postgres://` URL whose host is a loopback name
 or address or a unix socket directory. The rig refuses any other before it runs a single `psql`,
@@ -108,7 +110,7 @@ request's command ran with the secret.
 
 The current `inbox-credential-request.png`, `credential-request.png` and
 `credential-request-approved.png` were taken instead from Dispatch's browser harness, which runs
-the real broker page (`packages/dispatch/e2e/run-broker.sh`), at this config's viewport and scale,
+the real broker page (`packages/envoy/cmd/dispatch-stack`'s `realbroker` component), at this config's viewport and scale,
 on a machine without the `sudo` the rig's agent machine needs; their request is a pod's request
 for the harness's `ALICE_DEPLOY_KEY`. A rig run replaces them with the `DEMO_API_KEY` request.
 

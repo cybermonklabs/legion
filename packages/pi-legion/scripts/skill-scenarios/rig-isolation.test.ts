@@ -20,8 +20,8 @@ import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 // `rig.sh run askgate on <n> <index> <start>`. The rig.sh under test is this one, copied into a
 // checkout that holds its e2e helpers and stand-ins for what a run reaches:
 //   - docker: the batch's Postgres container;
-//   - packages/dispatch/e2e/run-server.sh: a server that answers every request with the database
-//     its DATABASE_URL names;
+//   - dispatch-stack (via DISPATCH_E2E_BIN_DIR): a stand-in launcher that serves HTTP answering
+//     every request with the database its DATABASE_URL names and writes its --manifest-file JSON;
 //   - seed.ts: records the Dispatch that each seed reached, and writes the fixture;
 //   - tmux: runs the pane's command at once;
 //   - systemd-run and bwrap: run the command after their `--` (launch's own scope and view are
@@ -94,23 +94,38 @@ stagings.push(() => {
   const pgUrl = "packages/envoy/scripts/lib/pg-url.sh";
   mkdirSync(path.dirname(path.join(co, pgUrl)), { recursive: true });
   copyFileSync(path.join(root, pgUrl), path.join(co, pgUrl));
+  mkdirSync(path.join(co, "packages/dispatch"), { recursive: true });
   mkdirSync(stub);
 });
+const dispatchBinDir = path.join(scratch, "dispatch-bin");
 put(
-  path.join(co, "packages/dispatch/e2e/run-server.sh"),
-  ["#!/usr/bin/env bash", 'exec bun "$STUB_DIR/server.ts"', ""].join("\n"),
+  path.join(dispatchBinDir, "dispatch-stack"),
+  ["#!/usr/bin/env bash", 'exec bun "$STUB_DIR/dispatch-stack.ts" "$@"', ""].join("\n"),
   0o755
 );
 // The gh stand-in, which standins bundles into each run's bin; no row here calls gh.
 put(path.join(path.dirname(rig), "gh-standin.ts"), "process.exit(0);\n");
-// No DISPATCH_E2E_PORT: the server takes a port of the kernel's choosing and reports it as the Go
-// server does (`msg="dispatch: listening" addr=127.0.0.1:<port>`), which start_dispatch reads from
-// the run's own log.
+// Stand-in dispatch-stack: verifies --components dispatch and --no-peers, serves on a kernel-chosen
+// port answering every request with the database DATABASE_URL names, and writes --manifest-file
+// atomically in dispatch-stack's JSON shape.
 put(
-  path.join(stub, "server.ts"),
+  path.join(stub, "dispatch-stack.ts"),
   [
-    'import { appendFileSync } from "node:fs";',
+    'import { appendFileSync, renameSync, writeFileSync } from "node:fs";',
     'import path from "node:path";',
+    "const args = Bun.argv.slice(2);",
+    "let components = '';",
+    "let noPeers = false;",
+    "let manifestFile = '';",
+    "for (let i = 0; i < args.length; i++) {",
+    "  if (args[i] === '--components') components = args[++i] ?? '';",
+    "  else if (args[i] === '--no-peers') noPeers = true;",
+    "  else if (args[i] === '--manifest-file') manifestFile = args[++i] ?? '';",
+    "}",
+    "if (components !== 'dispatch' || !noPeers || !manifestFile) {",
+    "  console.error('unexpected dispatch-stack args:', args);",
+    "  process.exit(2);",
+    "}",
     'const database = new URL(process.env.DATABASE_URL ?? "").pathname.slice(1);',
     "const server = Bun.serve({",
     '  hostname: "127.0.0.1",',
@@ -119,11 +134,20 @@ put(
     "});",
     "appendFileSync(",
     '  path.join(process.env.STUB_DIR ?? "", "servers.log"),',
-    // `\${…}` keeps each placeholder literal here: the stub writes them into server.ts, where
-    // Bun expands them when it runs.
+    // `\${…}` keeps each placeholder literal here: the stub writes them into dispatch-stack.ts,
+    // where Bun expands them when it runs.
     `  \`\${process.pid} \${server.port} \${process.env.DATABASE_URL}\\n\``,
     ");",
-    `console.log(\`msg="dispatch: listening" addr=127.0.0.1:\${server.port}\`);`,
+    "const manifest = JSON.stringify({",
+    "  stacks: [{",
+    "    index: 0,",
+    "    env: { DATABASE_URL: process.env.DATABASE_URL ?? '', DISPATCH_E2E_PORT: String(server.port) },",
+    "    processes: [{ name: 'dispatch', pid: process.pid, log: '' }],",
+    "  }],",
+    "});",
+    "const tmp = `${manifestFile}.tmp.${process.pid}`;",
+    "writeFileSync(tmp, manifest + '\\n');",
+    "renameSync(tmp, manifestFile);",
     "",
   ].join("\n")
 );
@@ -300,6 +324,7 @@ const env = {
   ...(process.env.XDG_CONFIG_HOME === undefined
     ? {}
     : { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }),
+  DISPATCH_E2E_BIN_DIR: dispatchBinDir,
   STUB_DIR: stub,
   SKILL_SCENARIOS_WORK: work,
   SKILL_SCENARIOS_ASKGATE_CASE: "facts",

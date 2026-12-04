@@ -126,7 +126,7 @@ readonly instance_seconds=900
 # It asks the server CONNECTION names: PGHOSTADDR is dropped, since libpq connects to the address
 # it holds in place of the string's host. A postgres:// or postgresql:// CONNECTION reaches psql
 # without its password, which goes in PGPASSWORD for that psql alone (pg_url_run), as e2e/psql.ts
-# and the psql reads of e2e/acceptance/ci-check.sh and e2e/run-broker.sh hand theirs, each of
+# and the psql reads of e2e/acceptance/ci-check.sh hand theirs, each of
 # which drops PGHOSTADDR too; pg_url_run's refusal of a URL it cannot split names its fault and
 # none of the URL, and the read then fails. A key=value CONNECTION reaches psql as it is, which
 # is why refuse_keyword_password, below, refuses one that holds a password before it is read.

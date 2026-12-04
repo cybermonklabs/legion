@@ -50,7 +50,8 @@
 #
 #   1. a database of the run's own on the PostgreSQL LEGION_TEST_PG_DSN names, made and dropped
 #      with psql, and the e2e harness's Dispatch server on it
-#      (packages/dispatch/e2e/run-server.sh), whose agent bearer is the pinned `e2e-token`;
+#      (packages/envoy/cmd/dispatch-stack --components dispatch --no-peers), whose agent bearer is
+#      the pinned `e2e-token`;
 #   2. the staged issue, seeded through packages/dispatch/e2e/api.ts: a spec, a `plan.md` at eight
 #      versions carrying the first three designs above, six `plan` handoff records, the first
 #      citing plan.md version 1 and the sixth version 8, and the plan review's approvals of
@@ -168,11 +169,16 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
+# DISPATCH_E2E_BIN_DIR names a prebuilt dispatch-stack directory when the caller provides one.
+dispatch_e2e_bin_dir=${DISPATCH_E2E_BIN_DIR:-}
 # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears these
-# three.
+# three; the harness variables go too so no caller setting interferes with dispatch-stack.
 # The `compgen -e` sweep further down makes the session's environment, not this shell's.
-unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PLAYWRIGHT_BASE_URL \
+  DISPATCH_E2E_PORT DISPATCH_E2E_PROCESSES DISPATCH_E2E_SIGNIN DISPATCH_E2E_EMBEDDER \
+  DISPATCH_E2E_AGENT_SECRETS_URL DISPATCH_E2E_NATS_URLS DISPATCH_E2E_FILE_STORE_ENDPOINT \
+  DISPATCH_E2E_SERVER_BIN DISPATCH_E2E_SERVER_URL FAKE_ENVOY_PORT FAKE_GITHUB_PORT \
+  FAKE_BROKER_PORT FAKE_EMBEDDER_PORT
 runs=1
 # How many tasks the staged plan holds. 2 is what a bare run makes.
 tasks=2
@@ -271,6 +277,41 @@ json_field() {
   bun -e 'const file = process.argv[2]; const value = JSON.parse(require("node:fs").readFileSync(file, "utf8"))[process.argv[1]]; if (!["string", "number", "boolean"].includes(typeof value) || value === "") { console.error(`no ${process.argv[1]} in ${file}`); process.exit(1); } console.log(value);' "$1" "$2"
 }
 
+# postgres_url_from_dsn DSN prints DSN unchanged when it is already a postgres:// or postgresql://
+# URL, or rewrites a libpq keyword/value string (run_database_url) as a postgres:// URL for
+# dispatch-stack, which refuses keyword/value DSNs. Xtrace is disabled so no password is traced.
+postgres_url_from_dsn() {
+  local -
+  set +x
+  case $1 in
+    postgres://* | postgresql://*)
+      printf '%s\n' "$1"
+      return 0
+      ;;
+  esac
+  KW_DSN=$1 python3 -c '
+import os, re, urllib.parse
+kv = {m.group(1): re.sub(r"\\([\\\x27])", r"\1", m.group(2))
+      for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=\x27((?:\\.|[^\x27\\])*)\x27", os.environ["KW_DSN"])}
+host = kv.pop("host", "")
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+port = kv.pop("port", "")
+user = kv.pop("user", None)
+password = kv.pop("password", None)
+dbname = kv.pop("dbname", "")
+auth = ""
+if user is not None:
+    auth = urllib.parse.quote(user, safe="")
+    if password is not None:
+        auth += ":" + urllib.parse.quote(password, safe="")
+    auth += "@"
+netloc = auth + host + (f":{port}" if port else "")
+path = "/" + urllib.parse.quote(dbname, safe="") if dbname else ""
+query = urllib.parse.urlencode(sorted(kv.items()))
+print(f"postgres://{netloc}{path}" + (f"?{query}" if query else ""))
+'
+}
 # compose_prompt DIR MODULE ISSUE composes the implementer's pane prompt for ISSUE from the daemon
 # module MODULE into DIR/arg.txt, and turns the whole `--append-system-prompt` argument into
 # DIR/prompt.txt. PLAYWRIGHT_BASE_URL is the address of nothing: the driver's own import of
@@ -298,10 +339,9 @@ compose_prompt() {
 begin prerequisites
 [ -n "$pg_dsn" ] ||
   fail "LEGION_TEST_PG_DSN is required: it names the loopback PostgreSQL server this run creates a database of its own on (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-# python3 and openssl are the Dispatch server's own: packages/dispatch/e2e/run-server.sh holds
-# the port with scripts/e2e/lib/held-port.py and mints a throwaway App key with `openssl genrsa`.
-# python3 reads the DSN below as well.
-for tool in bun go git jj psql curl dispatch python3 openssl; do
+# python3 reads the DSN below and rewrites libpq keyword/value DSNs as postgres:// URLs; jq reads
+# dispatch-stack's manifest file.
+for tool in bun go git jj psql dispatch python3 jq; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 case "$pg_dsn" in
@@ -370,6 +410,23 @@ fi
 note "head prompt $(wc -c <"$work/control/head/prompt.txt") bytes, base prompt $(wc -c <"$work/control/base/prompt.txt") bytes, and they differ"
 pass
 
+begin dispatch-stack
+mkdir -p "$work/bin"
+if [ -n "$dispatch_e2e_bin_dir" ]; then
+  dispatch_bin_dir=$dispatch_e2e_bin_dir
+  [ -x "$dispatch_bin_dir/dispatch-stack" ] ||
+    fail "DISPATCH_E2E_BIN_DIR=$dispatch_bin_dir holds no executable dispatch-stack"
+  note "using prebuilt dispatch-stack from $dispatch_bin_dir"
+else
+  dispatch_bin_dir=$work/bin
+  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack ||
+    fail "./cmd/dispatch-stack did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/dispatchd-test" ./cmd/dispatch ||
+    fail "./cmd/dispatch did not build"
+  note "built dispatch-stack and dispatchd-test from $root/packages/envoy"
+fi
+pass
+
 # The environment each session runs in: nothing of this pod's Legion, Dispatch, Envoy, NATS,
 # GitHub or PostgreSQL reaches it, no session file or session id of the caller's, and no SQL
 # session store - OMP_SESSION_STORAGE=file with the SQL pointer unset is what writes the
@@ -392,7 +449,7 @@ run_attempt() {
   local arm=$1 number=$2 module=$3 attempt=$4
   local run="$arm-$number try $attempt" run_dir=$work/$arm-$number-try$attempt
   # The database is this attempt's own, named for this shell, and dropped when the attempt ends.
-  local database=ppd_${$}_${arm}_${number}_${attempt} database_url dispatch_port dispatch_url issue title
+  local database=ppd_${$}_${arm}_${number}_${attempt} database_url dispatch_db_url manifest dispatch_port dispatch_url issue title
   local versions approved status=0
   local session_id=plan-pointer-drive-$arm-$number-try$attempt
   local -a session_env
@@ -411,16 +468,21 @@ run_attempt() {
   pass
 
   begin "$run dispatch"
-  DATABASE_URL=$database_url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 \
-    DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
-    report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:') ||
-    fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
+  dispatch_db_url=$(postgres_url_from_dsn "$database_url") ||
+    fail "could not rewrite the attempt's database DSN as a postgres:// URL"
+  manifest=$run_dir/dispatch-stack.json
+  rm -f "$manifest"
+  DATABASE_URL=$dispatch_db_url \
+    start_process dispatch "$dispatch_bin_dir/dispatch-stack" \
+    --components dispatch --no-peers \
+    --bin-dir "$dispatch_bin_dir" \
+    --dispatch-dir "$root/packages/dispatch" \
+    --manifest-file "$manifest"
+  await_start dispatch "$dispatch_pid" 600 "dispatch-stack to write its manifest" \
+    test -f "$manifest"
+  dispatch_port=$(jq -er '.stacks[0].env.DISPATCH_E2E_PORT' "$manifest") ||
+    fail "dispatch-stack manifest $manifest names no DISPATCH_E2E_PORT; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
-  await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "$dispatch_url/api/v1/whoami"
   note "Dispatch on $dispatch_url"
   pass
 

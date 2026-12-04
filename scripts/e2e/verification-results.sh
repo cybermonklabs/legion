@@ -5,9 +5,9 @@
 # moves with the pull-request events Dispatch takes off the bus
 # (recordPullRequestHead, packages/envoy/internal/dispatch/delivery/pull_request_heads.go). It runs
 # the real envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's
-# own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts) and its fake GitHub (packages/dispatch/e2e/fake-github.ts,
-# which the server reads as DISPATCH_GITHUB_API_BASE), drives it over HTTP as one session and one
+# own (internal/testnats/cmd/natsd), the e2e harness's fake Envoy listener and fake GitHub
+# (packages/envoy/cmd/dispatch-stack --components envoy,github, which the server reads as ENVOY_URL
+# and DISPATCH_GITHUB_API_BASE), drives it over HTTP as one session and one
 # person seeded through dev sign-in, and publishes each pull-request event as the normalized
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
@@ -129,8 +129,7 @@ done
 # The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
 work=''
 nats_pid=''
-fake_envoy_pid=''
-fake_github_pid=''
+fakes_pid=''
 dispatch_pid=''
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
@@ -142,8 +141,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_pid "$dispatch_pid"
-  stop_pid "$fake_github_pid"
-  stop_pid "$fake_envoy_pid"
+  stop_pid "$fakes_pid"
   stop_pid "$nats_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
@@ -163,7 +161,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+for tool in go bun curl psql openssl python3 jq; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 case "$database_url" in
@@ -205,6 +203,8 @@ else
 fi
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack ||
+  fail "./cmd/dispatch-stack did not build"
 pass
 
 begin reset-database
@@ -224,18 +224,19 @@ nats_url=nats://127.0.0.1:$nats_port
 note "JetStream on $nats_url"
 pass
 
-begin fake-envoy
-FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
-await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
-  curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
-note "fake Envoy listener on http://127.0.0.1:$envoy_port"
-pass
-
-begin fake-github
-FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
-await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
-  curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
+begin fakes
+rm -f "$work/fakes.json"
+FAKE_ENVOY_PORT=$envoy_port FAKE_GITHUB_PORT=$github_port DISPATCH_E2E_NATS_URLS=$nats_url \
+  start_process fakes "$work/bin/dispatch-stack" \
+  --components envoy,github --manifest-file "$work/fakes.json"
+await_start fakes "$fakes_pid" 60 "dispatch-stack to start the fake Envoy and fake GitHub" \
+  test -f "$work/fakes.json"
+envoy_port=$(jq -er '.stacks[0].env.FAKE_ENVOY_PORT' "$work/fakes.json") ||
+  fail "dispatch-stack manifest $work/fakes.json names no FAKE_ENVOY_PORT; see $work/logs/fakes.log"
+github_port=$(jq -er '.stacks[0].env.FAKE_GITHUB_PORT' "$work/fakes.json") ||
+  fail "dispatch-stack manifest $work/fakes.json names no FAKE_GITHUB_PORT; see $work/logs/fakes.log"
 github_url=http://127.0.0.1:$github_port
+note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 note "fake GitHub on $github_url"
 pass
 
@@ -244,12 +245,12 @@ begin dispatch
 # the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself;
 # HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
 # caller's is read. The GitHub App is a throwaway RSA key beside a fake client id, as the browser
-# harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is what makes the
+# harness's own server runs with (packages/envoy/cmd/dispatch-stack): it is what makes the
 # delivery intake run at all, and every call it makes goes to the fake GitHub above.
 #
 # The delivery reconcile runs every two seconds here, in place of the five minutes a deployment
 # runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, a setting of dispatchd-test;
-# packages/dispatch/e2e/run-server.sh runs it the same way), and its first pass runs as the server
+# packages/envoy/cmd/dispatch-stack runs it the same way), and its first pass runs as the server
 # starts: the attribution case waits for a pass to re-judge two stored rows, and a run that waited
 # five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
 # before the testhooks tag, which takes those settings only with the switch test_hooks_env gives
