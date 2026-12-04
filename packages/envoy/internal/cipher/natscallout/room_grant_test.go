@@ -19,6 +19,7 @@ import (
 )
 
 func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
@@ -161,6 +162,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 }
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
+	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
 	want := map[config.NATSServiceKind]bool{
