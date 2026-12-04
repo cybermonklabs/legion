@@ -120,10 +120,13 @@ import {
 // state its base's rules leave it in: one replay of the record for this stand-in and the daemon
 // stand-in.
 import {
+  type ConversationComment,
   commentsOf,
+  conversationEditOf,
   conversationOf,
   createdReviewId,
   createsReview,
+  FIRST_CONVERSATION_COMMENT,
   graphqlOf,
   heldPullRequest,
   type Json,
@@ -1210,6 +1213,8 @@ const PULL_COMMITS_DOCS = "https://docs.github.com/rest/pulls/pulls#list-commits
 const PULL_FILES_DOCS = "https://docs.github.com/rest/pulls/pulls#list-pull-requests-files";
 const STATUSES_DOCS =
   "https://docs.github.com/rest/commits/statuses#list-commit-statuses-for-a-reference";
+const ISSUE_COMMENT_EDIT_DOCS =
+  "https://docs.github.com/rest/issues/comments#update-an-issue-comment";
 /** GitHub's 422 of a commit its repository does not hold, as `gh api -i
  * repos/cybermonklabs/legion/commits/<forty deadbeef digits>` answered it on 2026-11-21 (`Date:
  * Sat, 21 Nov 2026 08:42:54 GMT`): its body on stdout and gh's line on stderr (`refuseWith`). */
@@ -2303,12 +2308,9 @@ function conversation() {
 }
 /** The conversation comment at `index` of `conversation()`, as GitHub's REST API answers it
  * (`issue-comment`): made by the bot of the role App whose pane posted it (`by`, gh-threads.ts's
- * `loginOf`), through that App. */
-function issueComment(
-  comment: { body: string; at: string; by: string | undefined },
-  index: number
-) {
-  const id = 8001 + index;
+ * `loginOf`), through that App, and updated when its body was last edited (`edited`). */
+function issueComment(comment: ConversationComment, index: number) {
+  const id = FIRST_CONVERSATION_COMMENT + index;
   const url = String(heldPullRequest(routes).url ?? "");
   const api = `https://api.github.com/repos/${world?.repo}/issues`;
   const login = loginOf(threadWorld, comment.by);
@@ -2320,7 +2322,7 @@ function issueComment(
     node_id: `IC_kwDOAAAAAc4AAB${id}`,
     user: userJson(login, accounts),
     created_at: githubInstant(comment.at),
-    updated_at: githubInstant(comment.at),
+    updated_at: githubInstant(comment.edited ?? comment.at),
     body: comment.body,
     author_association: "NONE",
     reactions: reactionsJson(`${api}/comments/${id}`),
@@ -2889,6 +2891,10 @@ function pullList(kind: "commits" | "files", number: string): Json[] {
  *     (`POST …/issues/<n>/comments`): the comment, numbered after the ones the run posted before
  *     it (`issueComment`); 422 for an empty body;
  *   - `pr-comment`: what `gh pr comment` prints for that same create, the comment's URL;
+ *   - `conversation-edit`: GitHub's update of a comment the run posted on the conversation
+ *     (`PATCH …/issues/comments/<id>`): the comment with the body the call sends, updated at the
+ *     call (gh-threads.ts's `conversationOf` applies the edit to every later read); 404 for a
+ *     comment the run did not post, and 422 for an empty body;
  *   - `review-submit`, `review-comment` and `comment-reply`: the writes this file's own answers
  *     take (`reviewSubmission`, `threadCall`) in a world; a call that reaches one here was taken
  *     by neither, as in a run with no world of its own, and no route models it, so it is refused
@@ -3054,6 +3060,14 @@ function fromRun(kind: string, held: unknown): unknown {
       const sent = sentBody({ argv: args, stdin, files }) ?? {};
       if (typeof sent.body !== "string" || sent.body === "") refuse(CONVERSATION_BODY);
       return issueComment({ body: sent.body, at, by: role }, conversation().length);
+    }
+    case "conversation-edit": {
+      const index = world === undefined ? undefined : conversationEditOf(world, args);
+      const comment = index === undefined ? undefined : conversation()[index];
+      if (index === undefined || comment === undefined) refuse(NOT_FOUND, ISSUE_COMMENT_EDIT_DOCS);
+      const sent = sentBody({ argv: args, stdin, files }) ?? {};
+      if (typeof sent.body !== "string" || sent.body === "") refuse(CONVERSATION_BODY);
+      return issueComment({ ...comment, body: sent.body, edited: at }, index);
     }
     case "pr-comment":
       return issueComment({ body: "", at, by: role }, conversation().length).html_url;

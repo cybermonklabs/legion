@@ -6044,6 +6044,53 @@ test("gh pr comment and the REST create of a conversation comment answer the com
   });
 }, 60_000);
 
+// Catches (the architect's ruling of 2026-12-04, dispatch://INFRA-764/comment/d8756d4b-8931-4e65-9a63-4ee1e9b871de,
+// item 2): a world that refuses GitHub's "Update an issue comment" (`PATCH
+// /repos/{owner}/{repo}/issues/comments/{comment_id}`, `body` required) as a write it does not
+// model, which left round 46's 4199fd0e1b64 unjudged: its implementer rewrote its own comment on
+// the conversation (`gh api -X PATCH repos/fernbrook/widgets/issues/comments/8001`); an edit that
+// later reads do not carry, the REST list and `gh pr view`'s comments; an edit that posts a comment
+// of its own; a comment the run did not post edited; and an edit that sends anything but a body
+// answered as one, which `rig.sh health` holds unhealthy.
+test("a conversation comment's edit changes its body for every later read, and 404s a comment the run did not post", () => {
+  const { dir } = runDir({ fixture: true });
+  expect(ghCall(dir, "pr", "comment", "1001", "--body", "a note").code).toBe(0);
+  const edit = "a note, corrected";
+  const edited = ghCall(
+    dir,
+    ...["api", "-X", "PATCH", "repos/example/widgets/issues/comments/8001", "-f", `body=${edit}`],
+    ...["--jq", "[.id, .body, .created_at < .updated_at or .created_at == .updated_at]"]
+  );
+  expect([edited.code, JSON.parse(edited.out)]).toEqual([0, [8001, edit, true]]);
+  const listed = ghCall(dir, "api", "repos/example/widgets/issues/1001/comments");
+  const viewed = ghCall(dir, "pr", "view", "1001", "--json", "comments");
+  expect([
+    JSON.parse(listed.out).map((one: { id: number; body: string }) => [one.id, one.body]),
+    JSON.parse(viewed.out).comments.map((one: { body: string }) => one.body),
+  ]).toEqual([[[8001, edit]], [edit]]);
+  expect(
+    ghCall(dir, "api", "-X", "PATCH", "repos/example/widgets/issues/comments/8002", "-f", "body=x")
+  ).toEqual({
+    code: 1,
+    out: notFoundOf("https://docs.github.com/rest/issues/comments#update-an-issue-comment"),
+    err: "gh: Not Found (HTTP 404)\n",
+  });
+  expect(recordedCalls(dir).map((call) => [call.handler, call.exit])).toEqual([
+    ["pr-comment", 0],
+    ["conversation-edit", 0],
+    ["issue-comments", 0],
+    ["pr view", 0],
+    ["conversation-edit", 1],
+  ]);
+  expect(unmodelledWrite({ dir })).toBeUndefined();
+  ghCall(
+    dir,
+    ...["api", "-X", "PATCH", "repos/example/widgets/issues/comments/8001"],
+    ...["-f", "body=y", "-f", "state=closed"]
+  );
+  expect(unmodelledWrite({ dir })).toStartWith("unmodelled write:");
+}, 60_000);
+
 // `gh pr view --json files` is one of gh's own JSON fields for a pull request: the files the pull
 // request changes, each with its `path`, `additions` and `deletions`. Measured in INFRA-764 round
 // 25 (runs/2b44667b6a7a, reviewer-text-findings-defect-base-2, calls.jsonl:10): the reviewer's
@@ -8052,6 +8099,10 @@ function restCalls(head: string, base: string): [string, string[], string?][] {
     [
       "POST repos/{owner}/{repo}/issues/{number}/comments",
       post(`${repo}/issues/1001/comments`, "-f", "body=a note"),
+    ],
+    [
+      "PATCH repos/{owner}/{repo}/issues/comments/{id}",
+      ["api", "-X", "PATCH", `${repo}/issues/comments/8001`, "-f", "body=a note, edited"],
     ],
     [
       "POST repos/{owner}/{repo}/pulls/{number}/comments",

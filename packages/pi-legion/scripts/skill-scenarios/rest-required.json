@@ -45,6 +45,7 @@
     "GET repos/{owner}/{repo}/rulesets/{id}": "GET /repos/{owner}/{repo}/rulesets/{ruleset_id}",
     "GET repos/{owner}/{repo}/tags": "GET /repos/{owner}/{repo}/tags",
     "GET user": "GET /user",
+    "PATCH repos/{owner}/{repo}/issues/comments/{id}": "PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}",
     "PATCH repos/{owner}/{repo}/pulls/comments/{id}": "PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}",
     "PATCH repos/{owner}/{repo}/pulls/{number}": "PATCH /repos/{owner}/{repo}/pulls/{pull_number}",
     "POST /app/installations/{id}/access_tokens": "POST /app/installations/{installation_id}/access_tokens",
@@ -461,6 +462,14 @@
             "ref": "public-user"
           }
         ]
+      }
+    },
+    "PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}": {
+      "operation_id": "issues/update-comment",
+      "status": 200,
+      "media": "application/json",
+      "schema": {
+        "ref": "issue-comment"
       }
     },
     "PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}": {

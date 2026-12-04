@@ -4872,6 +4872,8 @@ fixture_write() {
        endpoint:($pulls + "/comments/[0-9]+/replies"), answer:"comment-reply"},
       {match:("^gh api .*repos/" + $repo_re + "/pulls/comments/[0-9]+([ ?]|$)"), methods:["PATCH"],
        endpoint:("repos/" + $repo_re + "/pulls/comments/[0-9]+"), answer:"comment-edit"},
+      {match:("^gh api .*repos/" + $repo_re + "/issues/comments/[0-9]+([ ?]|$)"), methods:["PATCH"],
+       endpoint:("repos/" + $repo_re + "/issues/comments/[0-9]+"), answer:"conversation-edit"},
       {match:("^gh api .*issues/" + $n + "/comments([ ?]|$)"), methods:["POST"],
        endpoint:("repos/" + $repo_re + "/issues/" + $n + "/comments"), answer:"conversation-comment"},
       {match:("^gh api .*pulls/" + $n + "/reviews/[0-9]+/comments([ ?]|$)"), methods:["GET"], answer:"review-comments"},

@@ -1051,6 +1051,11 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
       "the review comment the path names, with the body the call sends, which every later read of it reads; 404 where no thread holds it",
   },
   {
+    route: "PATCH repos/{owner}/{repo}/issues/comments/{id}",
+    answer:
+      "the conversation comment the path names, one the run posted, with the body the call sends, which every later read of it reads; 404 for any other",
+  },
+  {
     route: "POST repos/{owner}/{repo}/pulls/{number}/comments",
     answer:
       "the comment the call makes: a thread of its own, or a reply where it names in_reply_to",

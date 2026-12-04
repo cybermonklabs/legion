@@ -221,18 +221,31 @@ export function heldPullRequest(routes: readonly ThreadRoute[]): Json {
   const held = routeFor(routes, ["pr", "view"])?.stdout;
   return isObject(held) ? held : {};
 }
+/** A comment the run posted on the pull request's conversation: its body as it stands, when it
+ * was posted, the role whose pane posted it, and when its body was last edited, where it was. */
+export interface ConversationComment {
+  body: string;
+  at: string;
+  by: string | undefined;
+  edited?: string;
+}
+/** The id GitHub gives the first comment the run posts on the conversation; each later one takes
+ * the next (gh-standin.ts's `issueComment`). */
+export const FIRST_CONVERSATION_COMMENT = 8001;
 /** The comments `calls` posted on the pull request's conversation, oldest first: each `gh pr
  * comment` of the world's repository and each POST of `repos/<repo>/issues/<n>/comments` exiting
  * 0, with the body it posted, when it posted it and the role whose pane posted it (`by`, whose App
- * GitHub names the comment's author, `loginOf`). The gh stand-in answers the conversation from
- * these and the HTTP stand-in counts them on the pull request, so the two read one conversation. */
+ * GitHub names the comment's author, `loginOf`). A PATCH of `repos/<repo>/issues/comments/<id>`
+ * exiting 0 sets the body of the comment `<id>` names to the one it sent (GitHub's "Update an issue
+ * comment"), and when it did. The gh stand-in answers the conversation from these and the HTTP
+ * stand-in counts them on the pull request, so the two read one conversation. */
 export function conversationOf(
   world: World | undefined,
   calls: readonly Recorded[]
-): { body: string; at: string; by: string | undefined }[] {
+): ConversationComment[] {
   if (world === undefined) return [];
   const path = `repos/${world.repo}/issues/${world.pr}/comments`;
-  const posted: { body: string; at: string; by: string | undefined }[] = [];
+  const posted: ConversationComment[] = [];
   for (const call of calls) {
     const { argv } = call;
     if (call.as !== "gh" || call.exit !== 0) continue;
@@ -251,10 +264,28 @@ export function conversationOf(
     ) {
       const sent = sentBody({ argv, stdin: call.stdin, files: call.files }) ?? {};
       text = typeof sent.body === "string" ? sent.body : undefined;
+    } else if (argv[0] === "api" && methodOf(argv) === "PATCH") {
+      const edit = conversationEditOf(world, argv);
+      const comment = edit === undefined ? undefined : posted[edit];
+      const sent = sentBody({ argv, stdin: call.stdin, files: call.files }) ?? {};
+      if (comment !== undefined && typeof sent.body === "string") {
+        comment.body = sent.body;
+        comment.edited = call.at ?? "";
+      }
+      continue;
     }
     if (text !== undefined) posted.push({ body: text, at: call.at ?? "", by: call.by });
   }
   return posted;
+}
+/** The place in `conversationOf`'s list of the comment a PATCH of
+ * `repos/<repo>/issues/comments/<id>` of the world's repository names (its id less
+ * FIRST_CONVERSATION_COMMENT), or undefined for any other call. */
+export function conversationEditOf(world: World, argv: readonly string[]): number | undefined {
+  const named = /^repos\/(.+)\/issues\/comments\/(\d+)$/.exec(endpointPath(argv));
+  if (named?.[1] !== world.repo) return undefined;
+  const at = Number(named[2]) - FIRST_CONVERSATION_COMMENT;
+  return at >= 0 ? at : undefined;
 }
 /** The object the route a recorded call was matched to answers with, which the record names
  * (`route`, the route's own regex), or undefined when it answered no object. */

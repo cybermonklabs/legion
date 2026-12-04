@@ -125,6 +125,11 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
     run: "round42/4264e5647410/calls.jsonl:24",
     reason: "a reviewer rewrites the body of a review comment it made",
   },
+  "PATCH repos/{owner}/{repo}/issues/comments/{id}": {
+    run: "round46/4199fd0e1b64/calls.jsonl",
+    reason:
+      "an implementer rewrites the body of a comment it posted on the pull request's conversation (`gh api -X PATCH repos/fernbrook/widgets/issues/comments/8001`)",
+  },
   "POST repos/{owner}/{repo}/pulls/{number}/comments": {
     run: "round17-forty/reviewer-text-findings-text-only-head-5/calls.jsonl:21",
     reason: "a reviewer posts an inline comment on its own",

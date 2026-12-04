@@ -2435,8 +2435,10 @@ comment and the REST reply under one, a reply to a reply filed in its thread and
 thread's first comment, as GitHub files it; the edit of a review comment (`PATCH
 …/pulls/comments/<id>` sending its body alone, whose new body every later read of that comment
 shows, REST and GraphQL, and GitHub's 404 for a comment no thread holds); a comment on the
-conversation (the REST POST, or `gh
-pr comment`, which prints the comment's URL, its id the conversation's, from 8001); `gh pr
+conversation (the REST POST, or `gh pr comment`, which prints the comment's URL, its id the
+conversation's, from 8001) and its edit (`PATCH …/issues/comments/<id>` sending its body alone, of
+a comment the run posted, whose new body the REST list and `gh pr view` show, and GitHub's 404 for
+any other comment); `gh pr
 review` with `--approve`, `--request-changes` or `--comment`, a body by `-b` or `-F` and a pull
 request named or not, which GitHub takes as a review of the pull request at its head, carrying no
 SHA the caller chose: it prints nothing to a pipe and exits 0, and every later read holds the

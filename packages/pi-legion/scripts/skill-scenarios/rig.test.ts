@@ -8136,6 +8136,9 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
     "PATCH repos/{owner}/{repo}/pulls/comments/{id}": {
       argv: () => ["api", "--method", "PATCH", `${REPO}/pulls/comments/7001`, "-f", "body=an edit"],
     },
+    "PATCH repos/{owner}/{repo}/issues/comments/{id}": {
+      argv: () => ["api", "-X", "PATCH", `${REPO}/issues/comments/8001`, "-f", "body=an edit"],
+    },
     "POST repos/{owner}/{repo}/pulls/{number}/comments": {
       argv: (head) => [
         "api",
