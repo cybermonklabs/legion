@@ -1066,6 +1066,91 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 	}
 }
 
+// Under the key by step a role can hold a phases row for each step it runs, so the idle view reads
+// each role's row now — the one record.PhaseRowOf picks over the rows — for both readers that weigh
+// a role's phases row: heldMessageForNoClaimThisPodAnswers, whose claim decides whether a kept
+// message holds the pod (view.Waiting, the claim record.WorkerClaim reads off that row), and
+// phasesOf, which carries each role's claim and step (view.Phases). This holds both readers to
+// record.PhaseRowOf over rows of contrasting claims, including a highest-entry row a new generation
+// cleared above an older row that still runs a step.
+func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
+	t.Parallel()
+	own := claim.Token("legion-legion-legion-208-implementer")
+	keyed := claim.Token("legion-legion-legion-208-implementer-2")
+	// live keeps the claims that run in this pod: the keyed agent's. The implementer's own claim
+	// has failed, so a row whose record.WorkerClaim is that token holds no pod.
+	live := map[claim.Token]bool{keyed: true, own: false}
+	// row is one phases row of the implementer, by its step, its claim and its entry.
+	type row struct {
+		stepTask  string
+		stepPlace int
+		claim     claim.Token
+		entry     int64
+	}
+	for _, tc := range []struct {
+		name string
+		rows []row
+	}{
+		{name: "the highest-entry row's live claim decides over an older row of the failed own claim",
+			rows: []row{
+				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
+			}},
+		{name: "rows level on one entry: the later step decides",
+			rows: []row{
+				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
+			}},
+		{name: "a highest-entry row a new generation cleared holds no pod above an older row that runs a step",
+			rows: []row{
+				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
+				{Token: keyed, Role: claim.RoleImplementer, State: supervise.StateIdle},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := make([]record.PhaseRow, len(tc.rows))
+			for i, r := range tc.rows {
+				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
+					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
+				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+					values ($1, 'implementer', $2, '', 0, '', $3, $4, $5)`, rootIssue, string(r.claim), r.stepTask, r.stepPlace, r.entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
+
+			now := record.PhaseRowOf(rows, claim.RoleImplementer)
+			wc, err := record.WorkerClaim("legion", rootIssue, claim.RoleImplementer, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := idleViewOf(t, st, rootIssue)
+			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
+			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
+				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
+			}
+			// The kept hook prompt holds the pod only while the row now's record.WorkerClaim is a
+			// claim this pod answers, so view.Waiting reads the liveness of that one claim.
+			if view.Waiting != live[wc] {
+				t.Fatalf("view.Waiting = %t, want %t: the hook prompt's row holds the pod while the row now's claim %q is live", view.Waiting, live[wc], wc)
+			}
+		})
+	}
+}
+
 // A hook prompt or a phase-ended message on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
