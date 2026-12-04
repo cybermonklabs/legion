@@ -322,6 +322,13 @@ export interface TreeNode {
    *  every node it waits on but an overtaken one) and as the tree draws them, each once; absent
    *  where it waits on no task the view draws, and on every other node. */
   readonly needs?: readonly string[];
+  /** The keys of the issues this plan task waits on, as the Plan view's read answers them
+   *  (`plan.needs`, `presets.ts`' `planFactsOf`): each issue whose done half it waits on but the
+   *  issue the page is of, each once, in the read's order. The start half of its own issue, which
+   *  the read puts in every task's `plan.needs`, is none. The Plan view draws each as a row of its
+   *  own that the task is blocked by (`plan-filter/gantt-rows.ts`' `planTaskRows`); absent where
+   *  it waits on no such issue, and on every other node. */
+  readonly neededIssues?: readonly string[];
   /** Whether this node is an open question, whoever's turn it is - the reader's, another
    *  person's or an agent's - which the fold unfolds the path to whatever its depth (R6). */
   readonly question: boolean;

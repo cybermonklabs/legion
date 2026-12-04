@@ -1995,7 +1995,9 @@ step of its own that reads the labels. GitHub compares the label without regard 
 A lane label is read as `full-ci` is, from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes, as `full-ci`.
+request and reopen it. Take it off once the run it was added for passes, as `full-ci`, unless a
+`ci_check` of the issue names its job: then it stays on
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to this: each lane label turns on its
 own output and leaves every other one as an unlabelled pull request has it, `full-ci` still

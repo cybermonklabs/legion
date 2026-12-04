@@ -94,7 +94,8 @@ async function seedCommentsLoad(): ReturnType<typeof seedWholeIssue> {
 
 // c-tree-requests, with the clause that the page's reads are refreshed by events, never by age:
 // a slot the stage mounts again past the app's 30 s `staleTime` sends no read of its own, shown
-// on Plan, whose slot reads only through `useIssueTree`.
+// on Plan, whose slot reads through `useIssueTree` and sends its steps read only where nothing
+// holds it or an event marked it stale.
 // SLOW(>=2s): the whole seeded issue, its load waited out to a 1.5 s quiet window, Details
 // opened, the seed's edit notices waited for, which the server sends about 30 s after a
 // person's last version of each document, three filters each pressed on, off and on again with
@@ -215,10 +216,13 @@ test("the first load reads the tree once and a filter its view once", async ({ b
       ).toBe(withLoad ? 0 : 1);
       expect(blocksReads(pressed), `${name} sends no blocks read`).toEqual([]);
       if (late) {
+        // The first press of Plan mounts the view, which reads the issue's steps once, as nothing
+        // holds that read yet (Reading 14 and Departure 9 of dispatch://INFRA-5519's plan). The
+        // seed's plan needs no issue, so the press reads none.
         expect(
           besideViewRead(pressed, seeded.key, filter),
-          "a view pressed after 31 s sends no read"
-        ).toEqual([]);
+          "a view pressed after 31 s sends no read but its view's and its one steps read"
+        ).toEqual([`GET /api/v1/issues/${seeded.key}/steps`]);
       }
       await releaseFilter(page, filter);
       if (late) await pastStaleTime(page, traffic, live);

@@ -290,7 +290,8 @@ export function inDocument(document: Pick<Artifact, "id" | "slug">, position = 0
 }
 
 /** Every read the page's tree is built from, answered with nothing, the blocks the Decisions view
- *  reads of each document a decision stands in, and who is reading. The issue's comments are the
+ *  reads of each document a decision stands in, who is reading, and the issue's steps read, which
+ *  the Plan view sends (`slots/view-plan.tsx`), with no Legion task. The issue's comments are the
  *  tree read's own, so no comments list is answered: a read of one reaches the network, which
  *  fails the file (`__tests__/network.ts`). */
 export function stubReads(): { mockRestore(): void }[] {
@@ -316,6 +317,7 @@ export function stubReads(): { mockRestore(): void }[] {
     spyOn(api, "getIssueTree").mockImplementation(wholeTreeOnly(treeOf([]))),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
   ];
 }
 

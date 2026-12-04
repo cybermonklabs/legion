@@ -1,8 +1,7 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
-import { ownQuery } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useScrollFadeTrailing } from "../../hooks/useScrollFadeTrailing";
@@ -19,6 +18,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/classes";
+import { useStepsCatchUp } from "./steps-catch-up";
 import { type StepRow, stepTasks, stepVariant } from "./steps-model";
 
 const COLUMNS = [
@@ -215,69 +215,23 @@ function TaskTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
   );
 }
 
-/** When the shown tab reads again after a catch-up starts, in ms from the start; it also reads at
- *  once. A step record leaves the daemon on an outbox lane of its own, which neither waits for
- *  the issue's events nor sends one, so the event that starts a catch-up can reach the page before
- *  its record. A write that lane fails waits at most 64 s before it is tried again, so the list
- *  covers a record that needed one or two retries. A record later than the last read shows at the
- *  next start. */
-const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
-
-/**
- * Reads the issue's records at once and at each of `CATCH_UP_READS_MS` after every start: the tab
- * shown, the page shown again, and each refresh that reaches this read - an event of the issue
- * that comes with a phase moving (`changesSteps` in `api/event-refresh.ts`), a refresh of every
- * `["issue"]` read, which the feed asks where an event may have moved any issue (a parent,
- * components or repository move, an event it cannot read), or a refresh of the whole cache. A
- * start replaces the catch-up running, so a tab holds one list of timers at most; a tab not
- * shown, or a hidden page, reads nothing and holds no timer. Each read is asked of the event
- * refresh's scheduler, which holds the read while the tab is shown (`ownQuery` in
- * `api/query-refresh.ts`): a read never cancels one already out, and the tab reads at most once a
- * second, however its starts and the feed's batches fall.
- */
-function useCatchUp(issueKey: string, shown: boolean): void {
-  const queryClient = useQueryClient();
-  // Whether the page is shown, as TanStack reads `visibilitychange` for its own refetch on focus.
-  const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
-  useEffect(() => {
-    if (!shown || !visible) {
-      return;
-    }
-    let timers: number[] = [];
-    const stop = () => {
-      for (const timer of timers) {
-        window.clearTimeout(timer);
-      }
-    };
-    const start = () => {
-      stop();
-      owner.read();
-      timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
-    };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
-    return () => {
-      owner.stop();
-      stop();
-    };
-  }, [issueKey, queryClient, shown, visible]);
-}
-
 /**
  * The steps Legion ran on the issue (`GET /issues/{key}/steps`): one table per task, in the order
  * of each task's first step, and one row per run of a step - its role, type, agent, model,
  * attempt, start, end and result. Where the records of the issue's newest run name an experiment,
  * the tab shows `Experiment <experiment>: variant <variant>` once above its tables. The records
- * are the Legion daemon's; this tab only reads them, and only through its catch-up (`useCatchUp`)
- * and Retry, so the query fetches nothing on its own: it is never enabled, and a read that failed
- * is asked again by the catch-up's next read, not by the app's retry policy, whose retries no
- * cleanup of the tab could stop. A failed read shows alone only while the tab has drawn nothing;
+ * are the Legion daemon's; this tab only reads them, and only through its catch-up
+ * (`steps-catch-up.ts`' `useStepsCatchUp`, started at each start: the tab shown, the page shown
+ * again, and each refresh that reaches the read) and Retry, so the query fetches nothing on its
+ * own: it is never enabled, and a read that failed is asked again by the catch-up's next read,
+ * not by the app's retry policy, whose retries no cleanup of the tab could stop. A failed read
+ * shows alone only while the tab has drawn nothing;
  * after a read that answered, the failure and its Retry stand above the rows that read drew,
  * since nothing may read again until the next start or Retry.
  */
 export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, active);
+  useStepsCatchUp(issueKey, active, "catch-up");
   const failure = query.isError ? (
     <QueryError
       message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}

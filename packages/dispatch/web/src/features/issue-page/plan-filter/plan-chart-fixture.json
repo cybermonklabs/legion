@@ -1,0 +1,664 @@
+{
+  "read_at": "2026-11-23T23:49:33Z",
+  "INFRA-4063": {
+    "plan": "dispatch://INFRA-4063/artifact/plan-md",
+    "steps_route": "GET /api/v1/issues/INFRA-4063/steps",
+    "plan_tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t3",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t4",
+        "needs": ["t3"]
+      },
+      {
+        "id": "t5",
+        "needs": ["t3", "t7"]
+      },
+      {
+        "id": "t6",
+        "needs": ["t2", "t4"]
+      },
+      {
+        "id": "t7",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t8",
+        "needs": ["t3", "t5", "t7"]
+      },
+      {
+        "id": "t9",
+        "needs": ["t2", "t6", "t7"]
+      },
+      {
+        "id": "t10",
+        "needs": ["t6", "t8"]
+      },
+      {
+        "id": "t11",
+        "needs": ["t6", "t8", "t9", "t10"]
+      },
+      {
+        "id": "t12",
+        "needs": ["t3", "t6", "t7"]
+      },
+      {
+        "id": "t13",
+        "needs": ["t11", "t12"]
+      }
+    ],
+    "steps": {
+      "issue": "INFRA-4063",
+      "tasks": [
+        {
+          "task": "default",
+          "steps": [
+            {
+              "id": "2846b495-3f0d-5b94-8f99-531da07f5175",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 2,
+              "kind": "step",
+              "role": "implementer",
+              "type": "implementation",
+              "agent": "legion-infra-infra-4063-implementer",
+              "session": "01a1e6c0-d01c-74a1-8a1d-bd7ea950ae44",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 1,
+              "started_at": "2026-11-18T02:10:08.821398Z",
+              "ended_at": "2026-11-22T11:56:22.902576479Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "79d24b38-6a00-4b04-b673-96ea4ebb0649",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "628d31c1-7886-5224-867f-04de5e049978",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 3,
+              "kind": "step",
+              "role": "tester",
+              "type": "testing",
+              "agent": "legion-infra-infra-4063-tester",
+              "session": "01a1e976-3659-727e-a80d-e847f3a43f92",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 1,
+              "started_at": "2026-11-22T11:56:22.910372Z",
+              "ended_at": "2026-11-22T12:34:58.769638372Z",
+              "result": "failed",
+              "returned_to": 2,
+              "report": "5514a831-e330-4a58-b5dd-044f26f4b5ec",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "47c8e01b-9eb4-5ac5-bc85-c4541be93991",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 2,
+              "kind": "step",
+              "role": "implementer",
+              "type": "implementation",
+              "agent": "legion-infra-infra-4063-implementer",
+              "session": "01a1e6c0-d01c-74a1-8a1d-bd7ea950ae44",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 2,
+              "started_at": "2026-11-22T12:34:58.775682Z",
+              "ended_at": "2026-11-22T13:08:16.862983266Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "ede408b4-a9eb-4a94-a494-b15307c18bf1",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "a37497c8-70ba-5154-acc5-1e6f63a2e616",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 3,
+              "kind": "step",
+              "role": "tester",
+              "type": "testing",
+              "agent": "legion-infra-infra-4063-tester",
+              "session": "01a1e976-3659-727e-a80d-e847f3a43f92",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 2,
+              "started_at": "2026-11-22T13:08:16.870775Z",
+              "ended_at": "2026-11-22T13:17:25.774569834Z",
+              "result": "failed",
+              "returned_to": 2,
+              "report": "794988cc-0205-47a1-815e-484bfce8c780",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "c17ea0c2-43ea-5afc-bcda-ae69609924a1",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 2,
+              "kind": "step",
+              "role": "implementer",
+              "type": "implementation",
+              "agent": "legion-infra-infra-4063-implementer",
+              "session": "01a1e6c0-d01c-74a1-8a1d-bd7ea950ae44",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 3,
+              "started_at": "2026-11-22T13:17:25.782572Z",
+              "ended_at": "2026-11-22T13:45:34.871752193Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "edaabc90-274e-4c64-8fca-a0e2011b48dd",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "c0afe443-c4cf-564b-9615-b2993dbd14d8",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 3,
+              "kind": "step",
+              "role": "tester",
+              "type": "testing",
+              "agent": "legion-infra-infra-4063-tester",
+              "session": "01a1e976-3659-727e-a80d-e847f3a43f92",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 3,
+              "started_at": "2026-11-22T13:45:34.878252Z",
+              "ended_at": "2026-11-22T14:00:47.280691466Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "976694a6-6373-41ca-96ad-f4ed8d584887",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "37dba2ee-6cdd-54e2-abfc-ad26d2af13e7",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 4,
+              "kind": "step",
+              "role": "reviewer",
+              "type": "review",
+              "agent": "legion-infra-infra-4063-reviewer",
+              "session": "01a1e9ba-2b4d-74aa-aa13-0a388c2f4485",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 1,
+              "started_at": "2026-11-22T14:00:47.287043Z",
+              "ended_at": "2026-11-22T14:31:37.587156424Z",
+              "result": "failed",
+              "returned_to": 2,
+              "report": "9aee79fb-00d9-4d31-bd74-ac899900126e",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "578124b0-cdec-5b14-ade9-c8ba80060ba4",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 2,
+              "kind": "step",
+              "role": "implementer",
+              "type": "implementation",
+              "agent": "legion-infra-infra-4063-implementer",
+              "session": "01a1e6c0-d01c-74a1-8a1d-bd7ea950ae44",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 4,
+              "started_at": "2026-11-22T14:31:37.595207Z",
+              "ended_at": "2026-11-22T17:05:43.183667708Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "120b2edf-c8c5-49f8-b381-a7c1b5897887",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "d8631143-937e-5f23-b84f-2c829d9e9353",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 3,
+              "kind": "step",
+              "role": "tester",
+              "type": "testing",
+              "agent": "legion-infra-infra-4063-tester",
+              "session": "01a1e976-3659-727e-a80d-e847f3a43f92",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 4,
+              "started_at": "2026-11-22T17:05:43.191546Z",
+              "ended_at": "2026-11-22T17:36:30.541843789Z",
+              "result": "passed",
+              "returned_to": null,
+              "report": "7db49964-3c68-4418-a51b-450a56fe302c",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "19c1f4eb-8f72-5b37-842f-dbf9fe2257e3",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 4,
+              "kind": "step",
+              "role": "reviewer",
+              "type": "review",
+              "agent": "legion-infra-infra-4063-reviewer",
+              "session": "01a1e9ba-2b4d-74aa-aa13-0a388c2f4485",
+              "model": "anthropic/claude-opus-5-5",
+              "generation": 1,
+              "attempt": 2,
+              "started_at": "2026-11-22T17:36:30.55039Z",
+              "ended_at": "2026-11-22T18:01:58.875804774Z",
+              "result": "failed",
+              "returned_to": 2,
+              "report": "5162b320-e9ea-44b6-b587-a9426c00365d",
+              "rating": null,
+              "rating_reason": null
+            },
+            {
+              "id": "4603c604-0188-5130-81d9-87ed5d2a9ead",
+              "issue": "INFRA-4063",
+              "task": "default",
+              "step": 2,
+              "kind": "step",
+              "role": "implementer",
+              "type": "implementation",
+              "agent": "legion-infra-infra-4063-implementer",
+              "session": "",
+              "model": "",
+              "generation": 1,
+              "attempt": 5,
+              "started_at": "2026-11-22T18:01:58.882147Z",
+              "ended_at": null,
+              "result": "",
+              "returned_to": null,
+              "report": null,
+              "rating": null,
+              "rating_reason": null
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "INFRA-1253": {
+    "plan": "dispatch://INFRA-1253/artifact/plan-md",
+    "note": "sizes as the plan's text gives them, in days",
+    "plan_tasks": [
+      {
+        "id": "t1",
+        "needs": [],
+        "size_days": 1.0
+      },
+      {
+        "id": "t2a",
+        "needs": ["t1"],
+        "size_days": 1.0
+      },
+      {
+        "id": "t2b",
+        "needs": ["t2a"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t3",
+        "needs": [],
+        "size_days": 0.25
+      },
+      {
+        "id": "t4",
+        "needs": [],
+        "size_days": 0.25
+      },
+      {
+        "id": "t5a",
+        "needs": ["t1"],
+        "size_days": 2.75
+      },
+      {
+        "id": "t5b",
+        "needs": ["t5a", "t2b"],
+        "size_days": 0.5
+      },
+      {
+        "id": "t6",
+        "needs": ["t1"],
+        "size_days": 2.75
+      },
+      {
+        "id": "t6b",
+        "needs": ["t6", "t12a"],
+        "size_days": 2.25
+      },
+      {
+        "id": "t6c",
+        "needs": ["t6b"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t24",
+        "needs": ["t6", "t6b", "t9b"],
+        "size_days": 3.0
+      },
+      {
+        "id": "t7",
+        "needs": ["t5a", "t6"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t8a",
+        "needs": ["t2b", "t5a"],
+        "size_days": 3.25
+      },
+      {
+        "id": "t8b",
+        "needs": ["t8a"],
+        "size_days": 1.75
+      },
+      {
+        "id": "t8c",
+        "needs": ["t8b"],
+        "size_days": 1.0
+      },
+      {
+        "id": "t9b",
+        "needs": ["t6b"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t9",
+        "needs": ["t8c", "t9b"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t25",
+        "needs": ["t24", "t9", "t8a"],
+        "size_days": 2.5
+      },
+      {
+        "id": "t26",
+        "needs": [],
+        "size_days": 3.0
+      },
+      {
+        "id": "t27",
+        "needs": ["t16a", "t13"],
+        "size_days": 2.75
+      },
+      {
+        "id": "t29",
+        "needs": ["t13e"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t30",
+        "needs": ["t13e"],
+        "size_days": 3.0
+      },
+      {
+        "id": "t31",
+        "needs": ["t13d"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t10",
+        "needs": ["t1", "t5a", "t6"],
+        "size_days": 2.5
+      },
+      {
+        "id": "t11",
+        "needs": ["t1", "t4"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t12a",
+        "needs": ["t2a", "t2b", "t6"],
+        "size_days": 5.75
+      },
+      {
+        "id": "t12b",
+        "needs": ["t12a", "t2b", "t8a"],
+        "size_days": 3.0
+      },
+      {
+        "id": "t12c",
+        "needs": ["t1"],
+        "size_days": 1.0
+      },
+      {
+        "id": "t13",
+        "needs": ["t2b", "tt1"],
+        "size_days": 5.75
+      },
+      {
+        "id": "t13b",
+        "needs": ["t13"],
+        "size_days": 0.5
+      },
+      {
+        "id": "t13c",
+        "needs": ["t13", "t12a", "t6b", "t14"],
+        "size_days": 3.0
+      },
+      {
+        "id": "t13d",
+        "needs": ["t6", "t13"],
+        "size_days": 5.5
+      },
+      {
+        "id": "t13h",
+        "needs": ["t13d"],
+        "size_days": 1.0
+      },
+      {
+        "id": "t13e",
+        "needs": ["t13d"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t13i",
+        "needs": ["t13e", "t16a", "t13"],
+        "size_days": 5.0
+      },
+      {
+        "id": "t13j",
+        "needs": ["t13i"],
+        "size_days": 10.5
+      },
+      {
+        "id": "t13f",
+        "needs": ["t13d"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t13g",
+        "needs": ["t13f"],
+        "size_days": 2.5
+      },
+      {
+        "id": "t14",
+        "needs": ["t13"],
+        "size_days": 3.25
+      },
+      {
+        "id": "t14b",
+        "needs": ["t13"],
+        "size_days": 1.25
+      },
+      {
+        "id": "t14c",
+        "needs": ["t14"],
+        "size_days": 0.75
+      },
+      {
+        "id": "t14d",
+        "needs": ["t13"],
+        "size_days": 1.0
+      },
+      {
+        "id": "t14e",
+        "needs": ["t14", "t14b"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t15",
+        "needs": ["t6", "t12a", "t13"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t16a",
+        "needs": ["t13", "t10", "t12b", "t12c", "t3"],
+        "size_days": 9.0
+      },
+      {
+        "id": "t16b",
+        "needs": ["t16a"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t16c",
+        "needs": ["t16b", "t19b", "t18"],
+        "size_days": 1.5
+      },
+      {
+        "id": "t17",
+        "needs": ["t12a", "t7"],
+        "size_days": 2.25
+      },
+      {
+        "id": "t17b",
+        "needs": ["t1"],
+        "size_days": 1.75
+      },
+      {
+        "id": "t18",
+        "needs": ["t1"],
+        "size_days": 3.75
+      },
+      {
+        "id": "t19a",
+        "needs": ["t14", "t14b", "t14e", "t12b"],
+        "size_days": 3.0
+      },
+      {
+        "id": "t19b",
+        "needs": ["t19a", "t17", "t15", "t16a"],
+        "size_days": 2.5
+      },
+      {
+        "id": "t19c",
+        "needs": ["t15"],
+        "size_days": 2.0
+      },
+      {
+        "id": "t22",
+        "needs": ["t1"],
+        "size_days": 2.5
+      },
+      {
+        "id": "t23",
+        "needs": ["t12a", "t13"],
+        "size_days": 1.25
+      },
+      {
+        "id": "t21",
+        "needs": [
+          "t5b",
+          "t6c",
+          "t25",
+          "t7",
+          "t9",
+          "t11",
+          "t12c",
+          "t13b",
+          "t13c",
+          "t14b",
+          "t14c",
+          "t14d",
+          "t14e",
+          "t16c",
+          "t19c",
+          "t22",
+          "t17b"
+        ],
+        "size_days": 0.5
+      },
+      {
+        "id": "t20",
+        "needs": [
+          "t21",
+          "t2a",
+          "t3",
+          "t10",
+          "tt2",
+          "tt3",
+          "tt4",
+          "tt5",
+          "tt6",
+          "tt7",
+          "tt8",
+          "t23"
+        ],
+        "size_days": 1.0
+      },
+      {
+        "id": "tt1",
+        "needs": ["t1"],
+        "size_days": 1.75
+      },
+      {
+        "id": "tt2",
+        "needs": ["tt1"],
+        "size_days": 4.5
+      },
+      {
+        "id": "tt3",
+        "needs": ["tt1"],
+        "size_days": 2.0
+      },
+      {
+        "id": "tt4",
+        "needs": ["tt1"],
+        "size_days": 3.0
+      },
+      {
+        "id": "tt5",
+        "needs": ["tt1"],
+        "size_days": 2.0
+      },
+      {
+        "id": "tt6",
+        "needs": ["tt1"],
+        "size_days": 2.25
+      },
+      {
+        "id": "tt7",
+        "needs": ["tt1"],
+        "size_days": 1.5
+      },
+      {
+        "id": "tt8",
+        "needs": ["tt1"],
+        "size_days": 1.5
+      }
+    ]
+  }
+}

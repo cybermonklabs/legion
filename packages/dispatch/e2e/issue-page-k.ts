@@ -14,18 +14,20 @@ import { issuePage } from "./issue-page";
  * - **The control** `[data-plan-switch]`, a `group` named "Plan": the two buttons
  *   `[data-plan-view="chart"]` and `[data-plan-view="steps"]`, the one that is on carrying
  *   `aria-pressed="true"`.
- * - **The chart** `[data-plan-chart]`: from 761 px up its head row `[data-plan-head]`, whose
- *   middle cell (`[data-plan-head] > div`) holds the axis `[data-plan-axis]`, one `i` per unit;
- *   then the tree. A step's row is `[data-plan-bar-row]`, a `treeitem` with `data-node-id` and
- *   `data-plan-start` (the unit its bar starts at), whose three children are its words (the
- *   task's first line `[data-node-words]` and its facts `[data-plan-facts]`: the mark that it
- *   holds no size `[data-plan-no-size]` and each task it needs `[data-plan-need]`, by that
- *   task's node id), the track that holds its bar `[data-plan-bar]`, and the statements it
- *   serves `[data-plan-serves]`, one chip each: `[data-plan-serve]` is the chip's bordered box,
- *   and a chip that links to its statement holds its link inside that box
- *   (`[data-plan-serve] a`), stretched over the whole box. At 760 px and below the row is one
- *   card, and its first and third children and its facts lay nothing out of their own
- *   (`display: contents`), so a reader measures what they hold. A cycle's row is
+ * - **The chart** `[data-plan-chart]` (`plan-filter/GanttChart.tsx`): from 761 px up its head
+ *   row `[data-plan-head]`, whose middle cell (`[data-plan-head] > div`) holds the axis: one line
+ *   (`i`) at each tick, the now line and the due line, and the words of each tick
+ *   `[data-plan-tick]`; then the tree. A step's row is `[data-plan-bar-row]`, a `treeitem` with
+ *   `data-node-id`, whose three children are its words (the task's first line
+ *   `[data-node-words]` and its facts `[data-plan-facts]`: its estimate in words, or "No
+ *   estimate", and each task it needs `[data-plan-need]`, by that task's node id), the track
+ *   `[data-plan-track]` that holds its planned bar `[data-plan-bar]` and its now line
+ *   `[data-plan-now]`, each with the instants it stands at (`data-from` and `data-to`,
+ *   `data-at`), and the statements it serves `[data-plan-serves]`, one chip each:
+ *   `[data-plan-serve]` is the chip's bordered box, and a chip that links to its statement holds
+ *   its link inside that box (`[data-plan-serve] a`), stretched over the whole box. At 760 px
+ *   and below the row is one card, and its first and third children and its facts lay nothing
+ *   out of their own (`display: contents`), so a reader measures what they hold. A cycle's row is
  *   `[data-plan-cycle-row]`, a `treeitem` whose `data-node-id` is the task it stands for and
  *   whose attribute holds every task of it, around its one line `[data-plan-cycle]`. The curves
  *   between two bars are `svg[data-plan-links] path[data-plan-link="<needed id> <id>"]`.
@@ -33,17 +35,23 @@ import { issuePage } from "./issue-page";
  *   written plan's often are, written through `e2e/api.ts` alone.
  */
 
-/** One row of the Plan view's chart: a step with where its bar starts, what it says of its
- *  size, the steps it needs and the statements it serves; or a cycle's one line. */
+/** One row of the Plan view's chart: a step with its planned bar, what it says of its estimate,
+ *  the steps it needs and the statements it serves; or a cycle's one line. */
 export interface ChartRow {
   readonly id: string;
   readonly kind: "bar" | "cycle";
   readonly needs: readonly string[];
   readonly serves: readonly string[];
+  /** What its facts say of its estimate: its size in words, or "No estimate" where it holds
+   *  none; "" for a cycle's line. */
   readonly size: string;
-  /** The bar's left edge and its width, in px, or null for a cycle's line. */
+  /** Its planned bar's left edge and its width, in px, or null where it draws none. */
   readonly bar: { readonly left: number; readonly width: number } | null;
-  readonly start: number;
+  /** Its planned bar's start and end, in epoch milliseconds, or null where it draws none. */
+  readonly planned: { readonly from: number; readonly to: number } | null;
+  /** Where its planned bar starts, in minutes after the now line its track draws, or null
+   *  where it draws no planned bar. */
+  readonly start: number | null;
 }
 
 /** Every row of the Plan view's chart, in the order it is drawn. */
@@ -51,12 +59,25 @@ export function planChartRows(page: Page): Promise<ChartRow[]> {
   return page.evaluate(() => {
     const text = (element: Element | null) =>
       (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const at = (element: Element | null, name: string) => {
+      const value = element?.getAttribute(name);
+      return value == null ? null : Date.parse(value);
+    };
     return [
       ...document.querySelectorAll(
         "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle-row])"
       ),
     ].map((row) => {
-      const bar = row.querySelector("[data-plan-bar]")?.getBoundingClientRect();
+      const shape = row.querySelector("[data-plan-bar]");
+      const bar = shape?.getBoundingClientRect();
+      const from = at(shape, "data-from");
+      const to = at(shape, "data-to");
+      const now = at(row.querySelector("[data-plan-track] [data-plan-now]"), "data-at");
+      // The estimate's words are the first part of the facts that is no issue's key and no
+      // separator: a task of another issue names its issue before them.
+      const estimate = [...(row.querySelector("[data-plan-facts]")?.children ?? [])].find(
+        (part) => !part.matches("a[data-child-key]") && text(part) !== "·"
+      );
       return {
         bar: bar === undefined ? null : { left: bar.left, width: bar.width },
         id: row.getAttribute("data-node-id") ?? "",
@@ -64,9 +85,10 @@ export function planChartRows(page: Page): Promise<ChartRow[]> {
         needs: [...row.querySelectorAll("[data-plan-need]")].map(
           (need) => need.getAttribute("data-plan-need") ?? ""
         ),
+        planned: from === null || to === null ? null : { from, to },
         serves: [...row.querySelectorAll("[data-plan-serve]")].map(text),
-        size: text(row.querySelector("[data-plan-no-size]")),
-        start: Number(row.getAttribute("data-plan-start") ?? "-1"),
+        size: text(estimate ?? null),
+        start: from === null || now === null ? null : (from - now) / 60_000,
       };
     });
   });
@@ -100,7 +122,7 @@ export interface Box {
 /** Where one step's row stands and how it is drawn, at any width. */
 export interface StepLayout {
   readonly id: string;
-  /** Its bar: where it stands, and its border and its fill. */
+  /** Its planned bar: where it stands, and its border and its fill. */
   readonly bar: Box & {
     readonly backgroundImage: string;
     readonly borderColor: string;
@@ -118,13 +140,14 @@ export interface StepLayout {
   /** The widths of the row's first column and its third, where the row is the chart's three
    *  columns; at 760 px and below the boxes of those columns lay nothing out and are 0. */
   readonly columns: { readonly first: number; readonly third: number };
-  /** The tops of the parts of the card's line: "No size", each task it needs, each statement. */
+  /** The tops of the parts of the card's line: its estimate's words, each task it needs, each
+   *  statement. */
   readonly line: {
+    readonly estimate: number | null;
     readonly needs: readonly number[];
-    readonly noSize: number | null;
     readonly serves: readonly number[];
   };
-  /** The track that holds the bar. */
+  /** The track that holds its bars (`[data-plan-track]`). */
   readonly track: Box;
 }
 
@@ -142,13 +165,19 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
         width: rect.width,
       };
     };
+    const text = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ").trim();
     return [...document.querySelectorAll("[data-plan-chart] [data-plan-bar-row]")].map((row) => {
       const bar = row.querySelector("[data-plan-bar]");
       const barStyle = bar === null ? null : getComputedStyle(bar);
       const rowStyle = getComputedStyle(row);
       const first = row.firstElementChild;
       const third = row.querySelector(":scope > [data-plan-serves]");
-      const noSize = row.querySelector("[data-plan-no-size]");
+      const track = row.querySelector("[data-plan-track]");
+      // The estimate's words are the first part of the facts that is no issue's key and no
+      // separator, as `planChartRows` reads them.
+      const estimate = [...(row.querySelector("[data-plan-facts]")?.children ?? [])].find(
+        (part) => !part.matches("a[data-child-key]") && text(part) !== "·"
+      );
       const nothing = { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 };
       // One query for the statement chips, so the line's tops are those of the chips' boxes.
       const chips = [...row.querySelectorAll("[data-plan-serve]")].map(box);
@@ -166,10 +195,10 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
         },
         id: row.getAttribute("data-node-id") ?? "",
         line: {
+          estimate: estimate === undefined ? null : estimate.getBoundingClientRect().top,
           needs: [...row.querySelectorAll("[data-plan-need]")].map(
             (need) => need.getBoundingClientRect().top
           ),
-          noSize: noSize === null ? null : noSize.getBoundingClientRect().top,
           serves: chips.map((chip) => chip.top),
         },
         row: {
@@ -179,21 +208,23 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
           borderLeftWidth: rowStyle.borderLeftWidth,
           boxShadow: rowStyle.boxShadow,
         },
-        track: bar?.parentElement == null ? nothing : box(bar.parentElement),
+        track: track === null ? nothing : box(track),
       };
     });
   });
 }
 
 /** What the rows read of the chart's head row: where "Serves" starts against the first
- *  statements' column, and the boxes of its middle cell and of each line of the axis. Null where
- *  no chart is drawn. At 760 px and below the chart draws its head row hidden (`display: none`),
- *  so the row is there and every box and edge read of it is 0. */
+ *  statements' column, and the boxes of its middle cell, of each line of the axis (a line at each
+ *  tick, the now line and the due line) and of each tick's words. Null where no chart is drawn.
+ *  At 760 px and below the chart draws its head row hidden (`display: none`), so the row is
+ *  there and every box and edge read of it is 0. */
 export interface HeadLayout {
   readonly axis: readonly Box[];
   readonly middle: Box;
   readonly serves: number;
   readonly servesColumn: number | null;
+  readonly ticks: readonly Box[];
 }
 
 export function headLayout(page: Page): Promise<HeadLayout | null> {
@@ -215,10 +246,11 @@ export function headLayout(page: Page): Promise<HeadLayout | null> {
     if (head === null || middle === null || serves === null) return null;
     const column = document.querySelector("[data-plan-chart] [data-plan-serves]");
     return {
-      axis: [...head.querySelectorAll("[data-plan-axis] i")].map(box),
+      axis: [...middle.querySelectorAll("i")].map(box),
       middle: box(middle),
       serves: serves.getBoundingClientRect().left,
       servesColumn: column === null ? null : column.getBoundingClientRect().left,
+      ticks: [...middle.querySelectorAll("[data-plan-tick]")].map(box),
     };
   });
 }

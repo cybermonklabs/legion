@@ -934,6 +934,65 @@ test("a plan task's place, size and issue come from the plan view's answer", () 
   expect(presetView(checks, "verification", "").root.children).toEqual([]);
 });
 
+// INFRA-5519 R6 and Reading 1 of its plan: the Plan view's read puts the start half of the task's
+// own issue in every task's `plan.needs` (`waits` in
+// `packages/envoy/internal/dispatch/refs/plan_order.go`, line 920) and answers a `needs` tuple that
+// names an issue as that issue's done half (`needed`, lines 906-913); the halves below are built
+// as the server writes them. A task's row carries the issues whose done half it waits on, each
+// once, in the read's order: here a child's and an outside issue's. A start half is no
+// dependency, the page's own issue's done half is none either, and a block's end stays a need of
+// the task.
+test("`neededIssues` holds the done halves of other issues alone", () => {
+  const answer = treeAnswer(
+    [
+      viewNode("CORE-2", "issue", "context", { text: "A child of the issue" }),
+      viewNode("t1", "plan_task", "query", {
+        in: "plan",
+        plan: {
+          cycle: false,
+          docs: null,
+          needs: [
+            { half: "start", id: "CORE-1", kind: "issue" },
+            { half: "done", id: "CORE-2", kind: "issue" },
+            { half: "done", id: "INFRA-9", kind: "issue" },
+            { half: "done", id: "CORE-1", kind: "issue" },
+            { half: "start", id: "INFRA-8", kind: "issue" },
+            { half: "done", id: "CORE-2", kind: "issue" },
+            { id: "CORE-1/plan#t2", kind: "block" },
+          ],
+          position: 1,
+          size: null,
+          skills: null,
+        },
+      }),
+      viewNode("t2", "plan_task", "query", {
+        in: "plan",
+        plan: {
+          cycle: false,
+          docs: null,
+          needs: [{ half: "start", id: "CORE-1", kind: "issue" }],
+          position: 0,
+          size: null,
+          skills: null,
+        },
+      }),
+    ],
+    [],
+    { view: "plan" }
+  );
+  const tree = node("CORE-1", "issue", [
+    node("plan#b-t1", "plan_task", [], { readId: "CORE-1/plan#t1" }),
+    node("plan#b-t2", "plan_task", [], { readId: "CORE-1/plan#t2" }),
+  ]);
+  const root = node("CORE-1", "issue", [], { views: { plan: answer, trees: { plan: tree } } });
+  expect(
+    presetView(root, "plan", "").root.children.map((row) => [row.id, row.neededIssues, row.needs])
+  ).toEqual([
+    ["plan#b-t1", ["CORE-2", "INFRA-9"], ["plan#b-t2"]],
+    ["plan#b-t2", undefined, undefined],
+  ]);
+});
+
 // Two documents of an issue that has not converted can hold one block id, and each block is a row
 // of its own document's id: a filter draws the view's node as the tree's node of that same
 // document, never as the other document's block that shares its read id, though the tree holds

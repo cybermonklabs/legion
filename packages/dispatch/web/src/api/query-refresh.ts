@@ -172,8 +172,8 @@ export interface QueryOwner {
  * query already marked stale takes the mark again with no change to announce. The refresh itself
  * fetches nothing for a query no enabled observer renders; the owner's `read` does, through the
  * same rules as every other fetch this scheduler starts, so its reads too never cancel a request
- * and come at most once a second. The Steps tab's catch-up is that owner
- * (`features/steps/StepsTab.tsx`).
+ * and come at most once a second. The catch-up of the steps read is that owner
+ * (`features/steps/steps-catch-up.ts`), for the Steps tab and the Plan view.
  */
 export function ownQuery(
   queryClient: QueryClient,
