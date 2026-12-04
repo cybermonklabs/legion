@@ -40,8 +40,10 @@
 --               each one day longer, the window the live view reads at any moment but a midnight;
 --               every end day from the day after the eval's first row through two days after today.
 --   fold_key    a fingerprint of what the eval's definition folds by: its source and each series'
---               fold, listing and role. A read whose eval no longer has that fingerprint (a
---               register write moved one of them) folds the day rows instead.
+--               fold, listing and role. A read of an older range whose eval no longer has that
+--               fingerprint folds the day rows instead; a first paint reads the stored rows by
+--               their own stored definition (evals.StoredFigures.storedListing) until the flip or
+--               refold folds them under the new one.
 --   figures     the statistics of each listed series over the range's rows and each series'
 --               via-repository count, every statistic as its 64 bits (evals.encodeFigures): a
 --               jsonb number would not keep -0, and a column per statistic could not hold a
@@ -158,12 +160,14 @@
 --   painted     the staging (an eval_rebuilds row of state `staged`) whose staged figures of the
 --               cut (eval_rebuild_range_figures, eval_rebuild_day_figures) hold the first paint the
 --               commit that marked it folded, which a read lays over the stored figures where each
---               stored row still stands as it was staged against (the was_ columns), until the
---               merge after the commit writes them there and sets it back to null; null for none.
---               Written by the commit of a default move, a settings rewrite and a register write
---               (evals.commitPaints.record), and read by every read of the stored figures
---               (evals.figuresThrough), the merge (evals.mergeStagedPaint) and the cleanup of the
---               stagings (evals.cleanRebuilds), which leaves a staging a mark points at.
+--               stored row still stands as it was staged against (held and the was_* columns),
+--               until the merge after the commit writes them there and sets it back to null; null
+--               for none. Written by the commit of a default move, a settings rewrite and a
+--               register write (evals.commitPaints.record), and cleared by evals.mergeStagedPaint
+--               and evals.markStagedCuts; read by every read of the stored figures
+--               (evals.figuresThrough), the merge (evals.mergeStagedPaints, mergeStagedPaint) and
+--               the cleanup of the stagings (evals.cleanRebuilds), which leaves a staging a mark
+--               points at.
 --   staged_rebuild, staged_first, staged_generation
 --               the rebuild whose staged figures of the cut (eval_rebuild_range_figures,
 --               eval_rebuild_day_figures) the refold of this mark applies, rather than folding the
@@ -176,6 +180,14 @@
 --               wrote or one made again since whose first paint is owed (ready_through null:
 --               evals.flipLaid), each where the batch that applies it would write it now. A mark
 --               made again since keeps them and folds its rows again, the staged figures unused.
+-- Writers of eval_figure_cuts_stale: evals.markStaleCuts (from publishDefaults, rewriteSettings,
+-- foldWrittenPaints, markMovedKey, markMovedKeys, markWalked and markStagedCuts),
+-- store.markRenamedCuts (each merging standing marks through store.StaleCutMerge),
+-- evals.recordStagedPaint, evals.recordFirstPaint, evals.markStagedCuts, evals.mergeStagedPaint,
+-- and evals.refoldStaleOnce (moving next_day or deleting cleared marks). Readers:
+-- evals.figuresThrough, evals.readCutMark, evals.readCutMarks, evals.leaveToRefolds,
+-- evals.owedFirstPaints, evals.refoldStaleCuts, evals.mergeStagedPaints, evals.mergeStagedPaint,
+-- evals.cleanRebuilds, and the trigger function eval_rebuild_record_moved.
 --
 -- Six statement-level triggers, three on each figures table, record the end days a statement wrote
 -- or deleted figures of (a range's end day, the day after a day's) for the figures walk of the
@@ -192,29 +204,40 @@
 -- ones where the batch that applies each would write it now, and reads no day row.
 -- eval_rebuild_moved, below, keeps a batch from writing a staged figure over a write made since,
 -- and a read from laying one: three statement-level triggers on eval_days record each day a
--- statement moves while a rebuild builds, or once it flipped while a mark still lays or applies its
--- staged figures, and write nothing otherwise. A row trigger on projects deletes a deleted
--- project's rows of it.
+-- statement moves while a rebuild builds (`state = 'building'`), or once it flipped while its
+-- staged rows remain (`state = 'flipped' and staged`) and a mark still lays or applies its staged
+-- figures (`s.staged_rebuild = rebuild.id and (s.generation = s.staged_generation or
+-- s.ready_through is null)`), and write nothing otherwise. A row trigger on projects deletes a
+-- deleted project's rows of it.
 --
 -- eval_rebuilds.state takes a fourth value, `staged`: the staging of the first paints a publishing
 -- commit folded (evals/precommit.go), which no pass walks, verifies, flips or abandons. Its
--- readers: evals.readRebuild, replaceRebuild and the flip read `building` alone and pass it over;
--- the six queue triggers below and eval_rebuild_record_moved read `building` and `flipped` alone;
--- evals.cleanRebuilds deletes its rows once no mark points at it (painted); the merge and the
--- publishing commit that holds it read it by its id.
+-- readers: evals.readRebuild, replaceRebuild, the flip and the six queue triggers below read
+-- `building` alone and pass it over; eval_rebuild_record_moved reads `building` and `flipped`
+-- alone; evals.cleanRebuilds deletes its rows once no mark points at it (painted); the merge and
+-- the publishing commit that holds it read it by its id.
+--
+-- eval_rebuild_reverify.family takes a fourth value, `refold`: a default move's commit
+-- (evals.recordMovedRefolds) and a register write that moves a logged eval's fold key
+-- (evals.recordDefinitionRefold, under evals.refoldLockNamespace in share mode) record a project
+-- and start day while a rebuild builds; evals.queueRefolds queues the project's figures end days
+-- from evals.refoldStart's earliest day (or a register write's later record day) in its own
+-- transaction and drops the records; and T0 checks under evals.refoldLockNamespace that no `refold`
+-- record stands before committing (evals.refoldsQueued), rolling back if one does.
 --
 -- Five new tables, all empty, a new column of none, the eleven triggers with their five functions
 -- (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures,
 -- eval_rebuild_queue_figures_lock, eval_rebuild_record_moved and
 -- eval_rebuild_moved_project_deleted), the figures lock's two functions (eval_figures_lock_key
--- and eval_figures_lock), and eval_rebuilds' state check widened to `staged`, which reads its rows
--- once and refuses none of them: nothing existing is rewritten. The release before this one
--- neither reads nor writes any of the new tables or columns, writes no `staged` row and queues no
--- end day of the stored figures; its writes of eval_days and its deletes of projects fire the new
--- triggers as this release's do, which write eval_rebuild_moved alone, so the two builds roll
--- together (cmd/dispatch/README.md, "Database migrations"); its cleanup of the rebuilds' staged
--- rows, where it runs one, may delete a `staged` staging's rows before its merge, and a read then
--- reads the stored figures under it, the state before that commit, until the cut's refold. The
+-- and eval_figures_lock), and two widened checks (eval_rebuilds.state to `staged` and
+-- eval_rebuild_reverify.family to `refold`), each reading its rows once and refusing none of them:
+-- nothing existing is rewritten. The release before this one neither reads nor writes any of the
+-- new tables or columns, writes no `staged` row and queues no end day of the stored figures or
+-- `refold` record; its writes of eval_days and its deletes of projects fire the new triggers as
+-- this release's do, which write eval_rebuild_moved alone, so the two builds roll together
+-- (cmd/dispatch/README.md, "Database migrations"); its cleanup of the rebuilds' staged rows, where
+-- it runs one, may delete a `staged` staging's rows before its merge, and a read then reads the
+-- stored figures under it, the state before that commit, until the cut's refold. The
 -- foreign keys to projects and the trigger on projects take SHARE ROW EXCLUSIVE on projects for the
 -- length of this transaction, which holds a project write and no project read, as
 -- 20261117100006's do, the triggers on eval_rebuild_reverify and eval_days take the same lock on
@@ -394,9 +417,10 @@ create trigger eval_rebuild_reverify_figures_locked before insert on eval_rebuil
 
 -- eval_rebuild_moved holds each eval and day of a key a statement moved the day rows of (eval_days:
 -- an insert, an update or a delete) while a rebuild was building, or once it flipped, while a mark
--- its flip made still applies its staged figures (eval_figure_cuts_stale.staged_rebuild at
--- generation 1): the key's own project_key and eval_id, as eval_days holds them, a project's key
--- or an owner key that names no project, so it references no project. A batch of the apply leaves
+-- of its flip still lays or applies its staged figures (eval_figure_cuts_stale.staged_rebuild
+-- where `s.generation = s.staged_generation or s.ready_through is null`): the key's own
+-- project_key and eval_id, as eval_days holds them, a project's key or an owner key that names no
+-- project, so it references no project. A batch of the apply leaves
 -- each staged figure that folds a day it holds, the day's own figure and every range holding the
 -- day (evals' stagedRangeApplies, stagedDayApplies), each looked up by its primary key, and the
 -- figures' read of the change log folds those days from the rows that stand rather than leave them

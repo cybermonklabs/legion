@@ -53,21 +53,23 @@ import (
 // folds again, before its flip, every end day a statement wrote figures of, and the ranges of every
 // day a statement wrote rows of, while it ran.
 //
-// A write that leaves its fold to the next pass is logged like any other: a register write, which
-// moves an eval's fold key or listing and folds nothing, logs its eval_versions change, and a write
-// of day rows by a build that holds the day rows and not the figures (an earlier build of the
-// change that brought them; the release before both holds neither) logs its eval_days change, by
-// eval_days' trigger (migration 20261117100014). Every build that writes figures reads every such
-// change from the figures' own cursor in the change log (figureChanges, eval_days_cursor's
-// `figures` row), which no build without the figures reads, so a change such a build's refresher
-// read off the refresher's own cursor is still folded. A read sees figures older than the rows
-// from that write's commit until the next pass of a build with the figures, which the change's
-// own notification wakes and which starts as soon as the pass running then ends, and the pass's
-// own length. A register write of this build that moves a logged eval's fold key marks the eval's
-// cuts stale in its own transaction (markMovedKey), so a read of the eval folds its day rows from
-// its commit on; of an eval another build's register write or the seed gave another fold key, a
-// read folds the day rows where a stored row holds the key before, until the pass has marked its
-// cuts and folded their first paints (markMovedKeys, refoldStaleCuts).
+// A write that leaves its fold to the next pass is logged like any other: a register write that
+// moves an eval's fold key or listing logs its eval_versions change, and a write of day rows by a
+// build that holds the day rows and not the figures (an earlier build of the change that brought
+// them; the release before both holds neither) logs its eval_days change, by eval_days' trigger
+// (migration 20261117100014). Every build that writes figures reads every such change from the
+// figures' own cursor in the change log (figureChanges, eval_days_cursor's `figures` row), which
+// no build without the figures reads, so a change such a build's refresher read off the refresher's
+// own cursor is still folded. A read sees figures older than the rows from that write's commit
+// until the next pass of a build with the figures, which the change's own notification wakes and
+// which starts as soon as the pass running then ends, and the pass's own length. A register write
+// of this build that moves a logged eval's fold key marks the eval's cuts stale and stages their
+// first paints in its own transaction (markMovedKey, precommit.go), leaving owed only a cut whose
+// mark names another logged eval too, and merges its staging after its commit and drain; of an
+// eval another build's register write or the seed gave another fold key, a first paint reads the
+// stored rows by their own stored definition (StoredFigures.storedListing), and an older range
+// folds the day rows, until the pass has marked its cuts and folded their first paints
+// (markMovedKeys, refoldStaleCuts).
 
 // figuresCursor names the figures' own cursor in eval_days_cursor (figureChanges).
 const figuresCursor = "figures"
@@ -125,9 +127,9 @@ var everyDay = daySpan{first: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), last: ti
 // Such a write folds the days it moves in its own transaction, or at the end of the walks' batch
 // (foldWalked), or marks the cuts of a span longer than one transaction folds for the refold's
 // budgeted batches, whose days the fold then leaves to them (leaveToRefolds): a readings write past
-// its bound (foldWrittenPaints), a settings rewrite (markMovedCuts), a fold of the walks' days that
-// a person's write held back or rolled back (markWalked), and a new version that moves a fold key,
-// whose marks this read makes itself, before its folds (markMovedKeys). What it folds at
+// its bound (foldWrittenPaints), a settings rewrite (rewriteSettings), a fold of the walks' days
+// that a person's write held back or rolled back (markWalked), and a new version that moves a fold
+// key, whose marks this read makes itself, before its folds (markMovedKeys). What it folds at
 // length in one transaction is a long span of days written by a build that writes no figures,
 // which happens only while two builds serve one database.
 func (r *refresh) figureChanges(ctx context.Context, limit int) error {
@@ -251,7 +253,7 @@ func (r *refresh) moveFigureCursor(ctx context.Context, cursor delivery.ChangeCu
 // register write that moves the eval's fold key leaves its cuts (markMovedKey), as the marks of the
 // page's moved fold keys, which figureChanges makes before it, leave theirs (markMovedKeys), and
 // each day before the reach of a first paint a readings write past its bound or a rewrite of a
-// settings change folded (foldWrittenPaints, markMovedCuts), so a change whose days the refold
+// settings change folded (foldWrittenPaints, rewriteSettings), so a change whose days the refold
 // folds in budgeted batches (refoldStaleCuts) is not folded
 // again here in one transaction under the eval's lock. Where none is left, as where the write
 // folded its days in its own transaction, it is done. Otherwise it folds those days alone, in one
@@ -312,8 +314,9 @@ func (r *refresh) refoldChanged(ctx context.Context, project string, spans ...ma
 // new one. The refold of the marks folds them in batches (refoldStaleCuts), the first paint of each
 // cut first, each batch a short transaction under the locks of the logged evals it folds, where a
 // fold of every day of the eval in one would hold the lock of a logged eval, which its readings
-// writes wait on, for as long as its whole history takes. A read of an eval whose key moved folds
-// its day rows until then, as it would with no mark: no stored row it reads holds the eval's key.
+// writes wait on, for as long as its whole history takes. Until then, a first paint of an eval
+// whose key moved reads the stored rows by their own stored definition
+// (StoredFigures.storedListing), while a read of an older range folds its day rows.
 // An eval whose stored rows all hold its key, as after a version that moved none (a target, a
 // description) or a fold of its days since, is marked nowhere, and costs the reads alone. On the
 // pool, before any transaction: the evals (readEntries), then the repository of each such stored
@@ -451,9 +454,10 @@ func (r *refresh) noteWalked(family, project string, day time.Time) {
 // ended. So the figures' read of the walks' changes, which would otherwise fold the whole of a
 // walk's span in one transaction of each project that watches for no write (refoldChanged), as
 // long as a first whole build or a walk begun again makes it, leaves every day of those evals in
-// those cuts to the refold's budgeted batches (leaveToRefolds, refoldStaleCuts), and a read of
-// them folds their day rows until then. The readers are read before the first project's watch:
-// the marks of folds the write leaves need them too, so a watch of that read would spare the
+// those cuts to the refold's budgeted batches (leaveToRefolds, refoldStaleCuts); until the
+// refold's first-paint batch commits, a first paint of those cuts reads the stored figures as they
+// stood before the walk, while an older range folds their day rows. The readers are read before the
+// first project's watch:
 // write nothing.
 func (r *refresh) foldWalked(ctx context.Context) error {
 	walked := r.walked
@@ -1015,9 +1019,10 @@ func compareStaleCuts(a, b staleCut) int {
 
 // markStaleCuts marks each cut of marks stale, in tx, the commit of the move of the default
 // repositories that moves what they fold (publishDefaults), the transaction of a rewrite of a
-// settings change that moves rows of some (markMovedCuts), a readings write's (markEvalCuts), the
-// marks of the fold keys new versions moved (markMovedKeys), those of the walked figures a
-// person's write left unfolded (markWalked) or the flip's first transaction's (markStagedCuts),
+// settings change that moves rows of some (rewriteSettings), a readings write's (foldWrittenPaints),
+// a register write's (markMovedKey), the marks of the fold keys new versions moved (markMovedKeys),
+// those of the walked figures a person's write left unfolded (markWalked) or the flip's first
+// transaction's (markStagedCuts),
 // naming the evals marks holds for it: the ids of the project's evals whose rows the move moved
 // into or out of the cut (staleMarksOf), whose stored rows of the cut hold another fold key, or
 // whose walked days the fold left, none of which holds ','. A cut no mark holds is marked at
@@ -1363,8 +1368,8 @@ type stagedCut struct {
 // staged figures unused. The flip's staging holds every write the mark it wrote owes a fold of:
 // those that moved day rows or stored figures since the rebuild's fold (eval_rebuild_moved, was_*,
 // which its apply leaves to a fold of the rows), and those that moved what the cut reads or an
-// eval's definition, which the rebuild folds again before it flips (a default move's queue,
-// publishDefaults, and a register write's `definitions` queue, verifyQueued).
+// eval's definition, which the rebuild folds again before it flips (the `refold` records of a
+// default move or a register write: recordMovedRefolds, recordDefinitionRefold, queueRefolds).
 func stagedOf(generation int64, rebuild *int64, first *time.Time, stagedGeneration *int64) *stagedCut {
 	if rebuild == nil || first == nil || stagedGeneration == nil || *stagedGeneration != generation {
 		return nil
@@ -1421,9 +1426,10 @@ func paintReached(through time.Time) figureEnds {
 // refoldsFirst reports whether the refold of m's generation, of an eval m names, folds again every
 // stored row of the eval in m's cut that holds day before any read of the cut reads one of them
 // (builtCut.refolded). Where m owes the first paint its generation began with (ready nil), every
-// day does: a read folds the eval's day rows until the first-paint batch folds it from the rows
-// that stand then, and the refold then folds every end day from the scope's last back to the
-// cut's first (refoldStaleCuts). So does every day of a mark whose refold applies a flip's staged
+// day does: a first paint reads the stored figures as they stood (with any flip staging laid over
+// them) and an older range folds the eval's day rows until the first-paint batch folds the cut
+// from the rows that stand then, and the refold then folds every end day from the scope's last back
+// to the cut's first (refoldStaleCuts). So does every day of a mark whose refold applies a flip's
 // figures (staged), but those whose rows a statement moved since the rebuild began building, which
 // the apply leaves to the figures' read of the change log (leaveToRefolds, stagedRangeApplies).
 // Otherwise a day does that no stored row the generation has folded again holds: one before its
@@ -1790,20 +1796,21 @@ func (p FirstPaintsAtBoot) LogArgs() []any {
 }
 
 // FoldFirstPaintsAtBoot has the first paint of every stale cut whose mark owes one folded before
-// the server serves (owedFirstPaints), so the first read after a restart or a deploy of a cut that
-// a move of a default repository or the boot's rename pass marked reads the stored figures of its
-// first paint, inside the 150 ms of database time a first paint may take, where a fold of the day
-// rows of every eval of a marked cut took up to 435 ms at INFRA's size. Where no process holds the
-// refresher's lease (RefresherLease) it takes it, as a refresher pass does
-// (duty.Exclusive with no period), reads the owed marks again under it and folds each one's first
-// paint (FoldFirstPaint), each in a transaction of its own; while another process holds it, that
-// process's refresher pass folds them first in its refold (refoldStaleCuts), and the boot waits
-// firstPaintBootWait and reads the marks again, saying in its log every firstPaintBootLogEvery
-// which lease it waits on: a try of a lease another process holds would log a skip at each try
-// (duty.Exclusive). It answers once no mark owes a first paint, or with ctx's error once ctx ends,
-// which the boot bounds: the server then serves, and a read of a mark still owed folds the day rows
-// of the evals it names until a refresher pass has folded its first paint. leases is the lease
-// pool's connection the refresher's loop takes its lease on, which the loop does not hold yet.
+// the server serves (owedFirstPaints), so the first read after a restart or a deploy of a cut
+// whose mark owes its first paint (such as a mark the boot's rename pass made, or a mark left owed
+// by a logged eval or a new UTC day) reads the new stored figures rather than the stored figures
+// from before the marking write. Where no process holds the refresher's lease (RefresherLease) it
+// takes it, as a refresher pass does (duty.Exclusive with no period), reads the owed marks again
+// under it and folds each one's first paint (FoldFirstPaint), each in a transaction of its own;
+// while another process holds it, that process's refresher pass folds them first in its refold
+// (refoldStaleCuts), and the boot waits firstPaintBootWait and reads the marks again, saying in
+// its log every firstPaintBootLogEvery which lease it waits on: a try of a lease another process
+// holds would log a skip at each try (duty.Exclusive). It answers once no mark owes a first paint,
+// or with ctx's error once ctx ends, which the boot bounds: the server then serves, and until a
+// refresher pass folds a mark still owed, a first paint of its cut reads the stored figures as
+// they stood before its marking write (through held_through), while an older range folds day rows.
+// leases is the lease pool's connection the refresher's loop takes its lease on, which the loop
+// does not hold yet.
 func FoldFirstPaintsAtBoot(ctx context.Context, pool *store.Pool, leases duty.Leases, build string) (FirstPaintsAtBoot, error) {
 	var done FirstPaintsAtBoot
 	var logged time.Time
@@ -1862,8 +1869,9 @@ func FoldFirstPaintsAtBoot(ctx context.Context, pool *store.Pool, leases duty.Le
 // cuts in the byte order of their keys, each batch a transaction of its own. It folds first the
 // first paint of each cut whose mark owes one (owedFirstPaints, one read of the marks and of each
 // marked project's scope), a batch of its own that reads the mark again (FoldFirstPaint), so a
-// first paint of every marked cut reads the stored figures from that batch's commit on, and then
-// each cut's refold, batch after batch until its mark is cleared (refoldStaleBatch), newest end day
+// first paint of every marked cut reads the newly folded figures from that batch's commit on (and
+// the stored figures as they stood before it), and then each cut's refold, batch after batch until
+// its mark is cleared (refoldStaleBatch), newest end day
 // first. The first batch of each cut's refold in a pass folds one end day, short wherever the
 // refold stands (a pass that goes on after a stop begins where the mark left it, however far back
 // in the cut's history), and each later one as many as the schedule's budget (refresh.refoldBudget)

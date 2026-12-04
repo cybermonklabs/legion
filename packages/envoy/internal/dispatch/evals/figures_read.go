@@ -105,8 +105,9 @@ type StoredFigures struct {
 // before the write that marked it, until the refresher's first-paint batch of the mark commits
 // (FoldFirstPaint), which logs a change of the cut so its open views read it again
 // (delivery.EvalDaysWrittenByFirstPaint): a large readings write's mark that names another eval
-// too, a register write's that moves a fold key, and the mark of the walked figures a person's
-// write left unfolded (markWalked). A cut whose mark owes its first paint answers through the end
+// too, a register write's that names another logged eval too, a moved-key mark from markMovedKeys,
+// a rename's mark, and the mark of the walked figures a person's write left unfolded (markWalked).
+// A cut whose mark owes its first paint answers through the end
 // day the mark holds it was last whole through (held_through, builtCut.answers), whatever walk of a
 // new UTC day moved the figures' through on since: that walk folds the new last end day of every
 // cut, a marked one among them, beside the rows of the cut's first paint from before it. On UTC day

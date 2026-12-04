@@ -378,12 +378,12 @@ func (s *Store) stagedMarks(ctx context.Context, rb int64) ([]stagedMark, error)
 // staging of a commit's first paints (painted null), in statements of at most statementBytes. So
 // from the transaction's commit a read of every such cut lays rb's staged figures over the stored
 // ones (flipLaid, flipStaging), a cut a mark held before among them, and no commit's staging that
-// committed before it: rb's staging folds what that commit wrote (verifyQueued, the `definitions`
-// queue of a register write), and its merge after this commit writes no cut of it
-// (mergeStagedPaint reads its cuts again under their marks' row locks). The mark's refold applies
-// the staged figures where the cut was unmarked before, generation 1 (stagedOf); a cut a mark held
-// already is marked at its next generation, whose refold folds the rows of the evals of both marks
-// again. It writes the marks after the flip's day rows, so no mark of rb stands while they move,
+// committed before it: rb's staging folds what that commit wrote (verifyQueued, queueRefolds), and
+// its merge after this commit writes no cut of it (mergeStagedPaint reads its cuts again under
+// their marks' row locks). The mark's refold applies the staged figures for every generation the
+// flip wrote (stagedOf checks generation = staged_generation); a mark made again since gets another
+// generation and folds its rows again instead. It writes the marks after the flip's day rows, so no
+// mark of rb stands while they move,
 // and the record of the days moved since rb began (eval_rebuild_moved, migration 20261120072042)
 // holds none of them. Its bound is the flip's first transaction's: one upsert of the marks and one
 // update of them, each a statement per statementBytes of cuts, every cut whose figures rb staged,

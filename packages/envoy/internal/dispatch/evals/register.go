@@ -273,10 +273,16 @@ type Registered struct {
 // carries forward, a judge-only write or one that clears the judges among them.
 // A version that lists or unlists a logged eval's series lists or unlists that series' stored day
 // rows in the same transaction (relistDays), and one that moves a logged eval's fold key (foldKeyOf:
-// a listing, or the fold or the role of a listed series) marks stale, in it too, each cut that holds
-// a stored figure of the eval or a row the write relisted (markMovedKey), so a read of the eval in
-// them folds its day rows, under the new listing, from the write's commit until the refresher's
-// refold has folded them again, in budgeted batches. A write that may write the eval's section, one
+// a listing, or the fold or the role of a listed series) folds and stages, in it too, the first
+// paint of each cut that holds a stored figure of the eval or a row the write relisted whose mark
+// names no other logged eval, marks those cuts stale pointing at the staging (markMovedKey,
+// precommit.go), records a `refold` record if a rebuild is building (recordDefinitionRefold), and
+// merges the staged first paints into the stored figures after the commit and drain
+// (mergeStagedPaint). So a first paint reads the new listing from the write's commit on (or the
+// stored figures as they stood where a standing mark names another logged eval too, until the
+// refold's first-paint batch commits), while a read of an older range folds its day rows until the
+// refresher's refold has folded them again in budgeted batches. A write that may write the eval's
+// section, one
 // carrying doc_text or the first of an eval, takes the document's owner lock before it stores
 // anything (lockDocument) and does the section's document work there, in its read phase, queued
 // for the commit after its versions' rows (writeMethod). A write carrying doc_block takes the

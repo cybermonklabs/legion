@@ -74,11 +74,12 @@ import (
 // So a write that moved nothing, such as a new build's rebuild of rows whose values stood, reads
 // two short index ranges and writes nothing. A readings write whose days and series pass the most
 // one transaction folds (inlineFoldDaySeries) folds of them the first paint of each cut its rows
-// reach and marks those cuts stale, naming its eval, for the refold below (foldWrittenPaints).
-// A settings rewrite marks the cuts its changed and deleted rows reach for the same refold
-// (markMovedCuts), naming the evals that moved, and once its commit and its drain have published
-// it folds the first paints of the cuts whose marks name only computed evals, each cut in a
-// transaction of its own (foldMarkedFirstPaints, paintReached).
+// reach whose mark names that eval alone directly into the stored figures, and marks every reached
+// cut stale, naming its eval, for the refold below (foldWrittenPaints). A settings rewrite folds
+// and stages, inside its publishing transaction, the first paint of each cut its changed and
+// deleted rows reach whose mark names only computed evals (rewriteSettings, commitPaints.fold,
+// paintReached), marks those cuts stale pointing at the staging (painted, precommit.go), and
+// merges the staged rows into the stored figures after its commit and drain (mergeStagedPaints).
 //
 // A move of a project's default repository moves no day row, and moves what some of its cuts
 // fold: the old and the new default's (the rows stored under legionfacts.DefaultRepo), and, of
@@ -90,23 +91,28 @@ import (
 // So the move's own commit (publishDefaults) marks each cut it moves stale (eval_figure_cuts_stale,
 // with a generation each mark moves), the own cut among them, naming the evals whose rows it moved
 // there, read from the stored rows (staleMarksOf): at INFRA, 6 of its 40 evals hold rows under
-// legionfacts.DefaultRepo. Where a mark names only computed evals, the page folds their first
-// paint once that commit and its drain have published the move, each cut in a transaction of its
-// own (firstPaintOf, foldMarkedFirstPaints), so that paint reads the stored figures from that
-// fold's commit on. The refresher's pass folds the rest of them again,
-// every range and day, newest end day first, batch after batch, each batch a short transaction
-// (refoldCut, one function a transaction calls), and clears its mark in the transaction that
-// reaches the cut's first end day unless a later move marked it again (refoldStaleCuts); a mark
-// that owes a first paint, a new UTC day's, a rename's (store.markRenamedCuts), or one the fold
-// after its commit left owed, is folded first in a batch of its own. The pass that publishes the
-// move or commits the settings rewrite begins the refold. A pass stops it for an owed wake, whose
-// pass goes on with it, and a boot folds the first paint of every mark that owes one before it
-// serves (FoldFirstPaintsAtBoot). Until a mark's first paint is folded, a read of the stale cut
-// folds the day rows of the evals its mark names, which answer the same bytes; from then on it
-// reads their stored figures where every stored row it reads is one the mark's generation has
-// folded again, of its first paint or of the end days its refold has done, and folds their day
-// rows otherwise (figuresThrough). It reads every other eval's stored figures throughout, which
-// fold rows no move moved, and every other cut stays served.
+// legionfacts.DefaultRepo. Before that commit publishes the move, each marked cut whose mark names
+// no logged eval has its first paint folded under the new defaults and staged into
+// eval_rebuild_range_figures and eval_rebuild_day_figures under a `staged` eval_rebuilds row
+// (precommit.go, commitPaints.fold, firstPaintOf), each staged row recording the stored row it was
+// staged against (held, was_*); the commit points each painted mark at that staging (painted) and
+// takes no figures lock, and once the commit and its drain have published the move the page merges
+// the staged rows into the stored figures where each stored row still matches was_*
+// (mergeStagedPaints). The refresher's pass folds the rest of each marked cut again, every range
+// and day, newest end day first, batch after batch, each batch a short transaction (refoldCut, one
+// function a transaction calls), and clears its mark in the transaction that reaches the cut's
+// first end day unless a later write marked it again (refoldStaleCuts); any first paint still owed
+// (a mark naming a logged eval, a new UTC day's, a rename's from store.markRenamedCuts, a
+// cancelled walked-figures fold's from markWalked, or a moved-key mark from markMovedKeys) is
+// folded first in a batch of its own (FoldFirstPaint), and a boot folds every owed first paint
+// before it serves (FoldFirstPaintsAtBoot). No first paint of a cut whose figures are built folds
+// day rows, except when a mark stays owed across a UTC midnight and a first paint reads past
+// held_through (ReadStoredFiguresIn, logPastHeld): otherwise a first paint reads the stored
+// figures with any staged rows laid over them (commitStaging, flipStaging), which are the state
+// before an owed mark's write until its first paint commits and the new state from then on. A read
+// of an older window or compare range reads a marked eval's stored figures once the refold has
+// come down past it (builtCut.refolded), and folds its day rows until then; it reads every other
+// eval's stored figures throughout, and every other cut stays served.
 //
 // The writers are the refresher's writes of a project's day (writeProjectDay), its unowned-p0 row
 // (WriteUnownedP0Day), its logged zero fill (fillLoggedZeros) and its rewrite of a settings change
@@ -146,9 +152,11 @@ const FigureLead = 2
 // foldKeyOf is the fingerprint of what entry's definition folds its figures by (fold_key): the
 // eval's id and source, and each listed series' name, fold and role, in name order: the series the
 // folds read (listedAndHeadline), an unlisted one folding into no figure. A register write that
-// moves one of them, or lists or unlists a series, moves it, and a read whose eval no longer has
-// the key a stored row carries reads the day rows instead. The build is no part of it: two builds
-// whose folds agree fold one figure, which neither then writes again.
+// moves one of them, or lists or unlists a series, moves it. A read of an older range whose eval
+// no longer has the key a stored row carries reads the day rows instead, while a first paint reads
+// the stored rows by their own stored definition (StoredFigures.storedListing) until the flip or
+// refold folds them under the new one. The build is no part of it: two builds whose folds agree
+// fold one figure, which neither then writes again.
 func foldKeyOf(entry Entry) int64 {
 	hash := fnv.New64a()
 	write := func(value string) {
@@ -939,9 +947,8 @@ func movedSpans(moved map[figureGroupKey]map[time.Time]bool) map[string]daySpan 
 }
 
 // figureFoldWorkers is the usual limit on goroutines folding ranges and days in one transaction.
-// The settings rewrite folds its first paints on more (withFoldWorkers), since until each of
-// those folds commits a read of its cut folds day rows. Neither limit exceeds the CPUs the process
-// may use.
+// The settings rewrite folds its first paints on more (withFoldWorkers, rewriteWorkers) to keep
+// its publishing transaction short. Neither limit exceeds the CPUs the process may use.
 const figureFoldWorkers = 4
 
 // figurePlan is what one write of a project's stored figures folds of the days it moved, every row
@@ -1409,8 +1416,8 @@ func figureTimesIn(ctx context.Context) *figureTimes {
 type foldWorkersKey struct{}
 
 // withFoldWorkers is ctx carrying workers, the most goroutines a fold made under it folds on in
-// place of figureFoldWorkers: the fold of the first paints after a settings rewrite's commit
-// (rewriteSettings), until which a read of each cut it marked folds day rows.
+// place of figureFoldWorkers: the fold of the first paints inside a settings rewrite's publishing
+// transaction (rewriteSettings, commitPaints.fold).
 func withFoldWorkers(ctx context.Context, workers int) context.Context {
 	return context.WithValue(ctx, foldWorkersKey{}, workers)
 }

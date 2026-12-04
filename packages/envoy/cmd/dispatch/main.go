@@ -1817,9 +1817,10 @@ func main() {
 	// build it runs as against every row and walk, as the facts consumer does, and attributes each
 	// pull request its day rows count by the boot's one Attributor.
 	evalStore := evals.New(database, documentService, broker, attributor)
-	// The first paint of every cut of the stored eval figures a move of a default repository or the
-	// rename pass above marked stale, folded before the server serves, so a read of a stale cut
-	// after a restart or a deploy reads its stored figures rather than folding its day rows
+	// The first paint of every cut of the stored eval figures whose mark owes one (such as a mark
+	// the rename pass above made, one a logged eval left owed, or a new UTC day's), folded before
+	// the server serves, so a first paint after a restart or a deploy reads the new stored figures
+	// rather than the stored figures as they stood before the marking write
 	// (evals.FoldFirstPaintsAtBoot): under the refresher's lease, which this process takes where no
 	// process holds it, and otherwise waiting for the process whose refresher pass holds it to fold
 	// them, bounded by firstPaintBootTimeout.
@@ -2758,7 +2759,9 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 // health check waits for it (deploy/README.md): the first paint of a cut is a batch of 24 end days
 // of its refold, of the evals its mark names, whose time its first-paint line logs
 // (transaction_ms). A fold the bound cuts short leaves the cuts it had not folded to the
-// refresher's next pass, which folds them first, and a read of one folds its day rows until then.
+// refresher's next pass, which folds them first: until then a first paint of an owed cut reads the
+// stored figures as they stood before its marking write (through held_through), and only a read of
+// an older range, or a first paint past held_through, folds day rows.
 const firstPaintBootTimeout = 30 * time.Second
 
 // foldFirstPaints is the boot's fold of the first paint of every stale cut of the stored eval

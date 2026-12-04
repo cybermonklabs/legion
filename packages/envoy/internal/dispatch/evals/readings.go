@@ -96,10 +96,13 @@ type Written struct {
 // its zero rows' among them, where BuiltBy writes them (figures.go), under the eval's lock it
 // holds, those days each run apart (daySpans), where they are at most inlineFoldDaySeries days and
 // series (daySeries). A write past that, such as a first reading far in the past, whose zero rows
-// reach every day since, folds of them only the first paint of each cut its rows reach, and marks
-// those cuts stale for the refresher's refold, which folds the rest in budgeted batches
-// (foldWrittenPaints): a read of the eval folds its day rows meanwhile wherever no stored row it
-// would read is folded again, so every read answers what it answers after the refold.
+// reach every day since, folds of them only the first paint of each cut its rows reach whose mark
+// names that eval alone directly into the stored figures, and marks every reached cut stale for the
+// refresher's refold, which folds the rest in budgeted batches (foldWrittenPaints): a first paint
+// of a cut whose mark names that eval alone reads the new stored figures from the commit on, one of
+// a cut whose mark names another eval too reads the stored figures from before the write until the
+// refold's first-paint batch commits, and a read of an older range folds its day rows until the
+// refold passes it.
 func (s *Store) WriteReadings(ctx context.Context, batch Batch) (Written, error) {
 	if !slugPattern.MatchString(batch.Slug) {
 		return Written{}, refusal(CodeSlugInvalid, "slug %q is not lower-case letters, digits and hyphens starting with a letter or a digit", batch.Slug)

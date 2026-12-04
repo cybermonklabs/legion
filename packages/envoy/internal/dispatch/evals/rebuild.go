@@ -57,12 +57,17 @@ import (
 //     under the rebuild's mark (MarkRebuild), so each eval whose rows moved logs one eval_days
 //     change; logs an eval_days change of each eval whose figures alone moved; moves the serving
 //     record to the rebuild's build; records the walks the rebuild built as built; and marks stale
-//     every cut whose figures the rebuild staged, naming the evals it staged them of
-//     (markStagedCuts). It writes no stored figure: the refold of those marks applies the staged
-//     figures after it, each batch a short transaction under its project's figures lock
-//     (rebuild_apply.go), and a read of a marked eval folds the day rows the flip wrote until the
-//     batch that applies the stored rows it reads has committed (builtCut.serves). A rebuild whose
-//     values do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
+//     every cut whose figures the rebuild staged, naming the evals it staged them of, whatever mark
+//     held the cut before (markStagedCuts). It writes no stored figure: from its commit, a first
+//     paint of a marked cut lays the rebuild's staged figures over the stored ones wherever the
+//     batch that applies each would write it now (flipStaging), and never folds day rows, while a
+//     read of an older range of a marked eval folds the day rows the flip wrote until the batch
+//     that applies the stored rows it reads has committed (builtCut.refolded). The refold of those
+//     marks applies the staged figures after it, each batch a short transaction under its project's
+//     figures lock (rebuild_apply.go). Before committing, it checks under the refold lock that no
+//     `refold` record from a default move or register write stands queued (refoldsQueued), rolling
+//     back if one does so the next pass queues and folds it before flipping. A rebuild whose values
+//     do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
 //     The first transaction yields to a person's write, and a write that arrives while it runs
 //     rolls it back whole (flip_yield.go). The staged rows are then deleted in short chunks once
 //     no mark applies them (cleanRebuilds).

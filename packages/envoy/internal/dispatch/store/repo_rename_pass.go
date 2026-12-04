@@ -882,9 +882,11 @@ var repoRenameLines = []repoRenameLine{
 	// stale, naming the project's evals that hold a listed row of them (markRenamedCuts), as
 	// publishDefaults marks its cuts after its defaults (lockRows, marks); so a refresher of
 	// another process publishing beside it waits rather than deadlocks, however many pairs the
-	// pass renames. The refresher's next pass folds every marked cut again (evals.refoldStaleCuts,
-	// which every pass runs), and a read of a marked eval of a marked cut folds its day rows until
-	// then.
+	// pass renames. The boot folds the first paint of each marked cut before it serves
+	// (evals.FoldFirstPaintsAtBoot) and every refresher pass folds each marked cut again
+	// (evals.refoldStaleCuts): until a cut's first paint is folded, a first paint of it reads the
+	// stored figures as they stood before the pass, while a read of an older range folds a marked
+	// eval's day rows until the refold has come down past it.
 	{
 		fields: "eval_days.project_key, eval_day_members.project_key, eval_days_owed.project_key, eval_day_owners.owner, eval_days_defaults.repo",
 		lock:   `lock table eval_days in share row exclusive mode`,
