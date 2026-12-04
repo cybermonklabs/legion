@@ -296,6 +296,10 @@ type issueListQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With RouteStatus or Pinned it is 400
 	// AS_OF_NOT_SERVED naming that key: the route roster and a person's pins keep no history.
 	AsOf string `query:"as_of"`
+	// Sort orders the listing by closed_at, oldest close first, or by -closed_at, newest first,
+	// the issues with no closed_at last in both, then in the listing's own order (status, rank,
+	// creation time, key), which is the whole order without it.
+	Sort string `query:"sort" enum:"closed_at,-closed_at"`
 }
 
 // prioritiesQuery is GET /api/v1/priorities's query. The list of priorities is the whole

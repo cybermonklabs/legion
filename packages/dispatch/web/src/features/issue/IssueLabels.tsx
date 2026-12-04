@@ -166,7 +166,7 @@ export function IssueLabels({
   const [inputError, setInputError] = useState<string | null>(null);
   // The same list the project's issues table and IssueBoard load for this project, so opening
   // the popover on a page that already has it fetches nothing.
-  const issues = useQuery({ ...projectIssuesQuery(project, []), enabled: open });
+  const issues = useQuery({ ...projectIssuesQuery(project), enabled: open });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   // Every label over 40 characters but the issue's own `repo:` label, another issue's long
   // `repo:` label among them, is left out of the options: the server would refuse it.

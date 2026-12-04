@@ -1,8 +1,9 @@
 // legion_board.go serves GET /api/v1/projects/{key}/legion/board, served at the same path under
 // /api/v2 too as a row of the INFRA-979 tree (OfINFRA979), one project's Legion board from
 // what Dispatch recorded of its daemon (dispatch://INFRA-1077, dispatch://INFRA-3931), and the
-// body the `legion` live view kind sends (live_frames.go's legionBoardView). No dashboard page
-// draws it: the routes and the live view kind are all there is of it.
+// body the `legion` live view kind sends (live_frames.go's legionBoardView). The project's Issues
+// tab of the web app draws it: its Legion columns, its Board by Legion phase and its (i) hint
+// read the routes and the live view.
 //
 // The answer is read from what Dispatch holds, never from the daemon: the Legion intake
 // (internal/dispatch/legion) records each value that moved, from the daemon's state events and

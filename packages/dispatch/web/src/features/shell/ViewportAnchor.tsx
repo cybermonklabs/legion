@@ -9,11 +9,12 @@ export interface AnchorRow {
   id: string;
   /** How the row was chosen: keyboard focus within it, the pointer resting on it, the place kept
    *  (`kept`: the host's, `keepRow`, or, where the host takes its box over, the one the reader's
-   *  last act recorded), or, failing all three, the row nearest the list's visible centre. Where
-   *  the row so chosen lies wholly outside the view of the box the host named, and the rule of
-   *  `rowToKeep` applies to it (`keptOnlyInView`), the row that rule gives stands in for it
-   *  (`view`). */
-  via: "center" | "focus" | "kept" | "pointer" | "view";
+   *  last act recorded), or, failing all three, the row nearest the list's visible centre - or,
+   *  for a host that holds a reader at the top (`holdAtTop`) while they are there, the first row
+   *  on screen. Where the row so chosen lies wholly outside the view of the box the host named,
+   *  and the rule of `rowToKeep` applies to it (`keptOnlyInView`), the row that rule gives stands
+   *  in for it (`view`). */
+  via: "center" | "focus" | "kept" | "pointer" | "top" | "view";
 }
 
 /** An element right before or right after a row a press of the reader's is taking away, where
@@ -214,6 +215,14 @@ export interface ViewportAnchorProps {
    *  and moves that element's `scrollTop`, and measures the list against its box. With no ref,
    *  or one holding null, the window scrolls the rows as it always has. */
   scroller?: RefObject<HTMLElement | null>;
+  /** Hold a reader at the top too: with no hand on a row and the rows at their top, the place
+   *  kept is the first row on screen in the column nearest the middle, so a row added above it
+   *  lands out of view above and the rows on screen keep their tops. Only a row the reader has
+   *  seen there is kept (`paintedTop`). The Issues table, the priorities table and the Board
+   *  take it; a list whose reader at the top waits for arrivals (the Activity tab, the Inbox,
+   *  the Conversation, the Delivery page's list of merged pull requests) leaves it off and sees
+   *  them land. */
+  holdAtTop?: boolean;
 }
 
 const probeSteps = 5;
@@ -250,14 +259,9 @@ function rowAtCenter(
   selector: string,
   scroller: HTMLElement | null
 ): HTMLElement | null {
-  const rect = root.getBoundingClientRect();
-  const box = scroller === null ? null : scroller.getBoundingClientRect();
-  const visibleLeft = Math.max(rect.left, box?.left ?? 0);
-  const visibleRight = Math.min(rect.right, box?.right ?? window.innerWidth);
-  const x = (visibleLeft + visibleRight) / 2;
-  const visibleTop = Math.max(rect.top, box === null ? 0 : box.top);
-  const visibleBottom = Math.min(rect.bottom, box === null ? window.innerHeight : box.bottom);
-  const y = (visibleTop + visibleBottom) / 2;
+  const { left, right, top, bottom } = visibleBox(root, scroller);
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
   const hit = (offset: number): HTMLElement | null =>
     document.elementFromPoint(x, y + offset)?.closest<HTMLElement>(selector) ?? null;
 
@@ -269,6 +273,64 @@ function rowAtCenter(
     found = hit(-step * probeStepPx);
   }
   return found !== null && root.contains(found) ? found : null;
+}
+
+/** The part of `root` the reader sees: inside the window, or inside `scroller`'s box. */
+function visibleBox(
+  root: HTMLElement,
+  scroller: HTMLElement | null
+): { left: number; right: number; top: number; bottom: number } {
+  const rect = root.getBoundingClientRect();
+  const box = scroller === null ? null : scroller.getBoundingClientRect();
+  return {
+    left: Math.max(rect.left, box?.left ?? 0),
+    right: Math.min(rect.right, box?.right ?? window.innerWidth),
+    top: Math.max(rect.top, box === null ? 0 : box.top),
+    bottom: Math.min(rect.bottom, box === null ? window.innerHeight : box.bottom),
+  };
+}
+
+const topProbeStepPx = 24;
+const topProbeSideStepPx = 32;
+const topProbeSideSteps = 19;
+
+/** The record a frame painted with the reader at the top leaves (`paintedTop`): the first row on
+ *  screen then, which the next read of the place takes (`current`). The record itself reads no
+ *  layout: the frame may show a scroll alone, or a commit that only scrolls, and neither reads
+ *  any (`DataTable`). */
+const PAINTED_AT_TOP = Symbol("painted at the top");
+
+/**
+ * The first row on screen in the column nearest the middle, for a reader at the top
+ * (`holdAtTop`): hit tests down from the visible top at the visible middle, in steps shorter
+ * than any row, past a sticky header or a column's title, to the first row. Where the middle
+ * holds no row - the gap between two Board columns, an empty column - the same line is tried a
+ * step further left and right, out to two Board columns either side. A list of one column (a
+ * table) finds its first row on screen on the first line. No row is measured but the one it
+ * finds.
+ */
+function firstRowOnScreen(
+  root: HTMLElement,
+  selector: string,
+  scroller: HTMLElement | null
+): HTMLElement | null {
+  if (root.querySelector(selector) === null) return null;
+  const { left, right, top, bottom } = visibleBox(root, scroller);
+  const middle = (left + right) / 2;
+  for (let side = 0; side <= topProbeSideSteps; side += 1) {
+    const xs =
+      side === 0
+        ? [middle]
+        : [middle - side * topProbeSideStepPx, middle + side * topProbeSideStepPx];
+    for (const x of xs) {
+      if (x < left || x > right) continue;
+      for (let y = top + 1; y < bottom; y += topProbeStepPx) {
+        const found = rowWithin(root, selector, document.elementFromPoint(x, y));
+        if (found !== null) return found;
+      }
+    }
+  }
+  return null;
 }
 
 function rowWithin(root: HTMLElement, selector: string, node: Element | null): HTMLElement | null {
@@ -448,11 +510,13 @@ export function claimBox(box: Element, end: () => void): () => void {
  * banner appearing. The current row is the one with keyboard focus within it, else the one under
  * the pointer, else the one nearest the list's visible centre - the first two hold even at the
  * top of the page (the hand is on that row), the centre only once the reader has scrolled, since
- * a reader at the top is looking for arrivals and should see them land. A row that itself leaves
- * its place for another `group` (a section) is not followed: the reader's place is where the row
- * was, not where it went. The pointer moving from a row onto the hover card a reference in that
- * row opened keeps that row the current one while the card is open: the card is the row's own
- * doing and sits outside the list only because it is `fixed`. Where this component scrolls to
+ * a reader at the top of a feed is looking for arrivals and should see them land. A host that
+ * holds a reader at the top too (`holdAtTop`: the Issues and priorities tables, the Board) keeps
+ * the first row on screen there instead, so an arrival lands out of view above. A row that itself
+ * leaves its place for another `group` (a section) is not followed: the reader's place is where
+ * the row was, not where it went. The pointer moving from a row onto the hover card a reference in
+ * that row opened keeps that row the current one while the card is open: the card is the row's
+ * own doing and sits outside the list only because it is `fixed`. Where this component scrolls to
  * keep the row's place, a control that holds the focus in that row and stood whole in the
  * reader's sight just before the scroll is brought whole into sight again at its nearest edge:
  * the scroll keeps the row's place, not the focus's (`putPlaceBack`).
@@ -567,7 +631,8 @@ export function claimBox(box: Element, end: () => void): () => void {
  * used only while the box it was saved against still sits at the offset it was saved at, or sits
  * at its end below that offset, where the browser pulled it back as its content shrank and no
  * scroll of the reader's leaves it (`pulledBack`), so such a scroll drops it instead of being
- * undone by it. `componentDidUpdate` then compensates exactly once, before paint.
+ * undone by it; the first row a reader at the top has seen (`paintedTop`) is used only while it is
+ * still the first row on screen. `componentDidUpdate` then compensates exactly once, before paint.
  */
 export class ViewportAnchor extends Component<
   ViewportAnchorProps,
@@ -650,6 +715,23 @@ export class ViewportAnchor extends Component<
    *  again a focused control that a press of the reader's let go (`readerPressed`). It is the one
    *  thing that tells that event from the reader's, for every host. */
   private readonly ownScroll = ownScrollMark();
+  /** The first row on screen when the last commit was painted, or when a scroll of the reader's
+   *  own ended at the top: the one row a reader at the top has seen there (`holdAtTop`), and the
+   *  only one the anchor holds for them. Null before the rows were first painted, while the
+   *  reader is scrolled, and once this anchor has gone. A commit drawn but not yet painted - the
+   *  table's second draw at the width it measured, a header wrapping taller before any frame -
+   *  moves rows no reader saw, so the first draw of a view's rows starts at the top. A host that
+   *  draws nothing when the reader scrolls (the Board, in the window) has no commit to record
+   *  after a scroll back to the top, which is why the scroll records it too. The record is
+   *  `PAINTED_AT_TOP` until the next read of the place takes the row (`current`), so a scroll
+   *  reads no layout; a commit before that read drops it, since the commit changed what the
+   *  reader saw and no read took it. */
+  private paintedTop: HTMLElement | typeof PAINTED_AT_TOP | null = null;
+  /** How many commits, and scrolls of the reader's own to the top, this anchor has seen; the
+   *  record waits for the frame that shows the last of them (`awaitPaint`). */
+  private draws = 0;
+  /** The frame the record waits on, while it waits. */
+  private paintWait: number | null = null;
 
   /** Where the pointer last was, in viewport pixels. A row moving under a pointer that has not
    *  moved makes the browser dispatch `pointerout`/`pointerover` again, with the same
@@ -704,6 +786,12 @@ export class ViewportAnchor extends Component<
    *  scroll and the browser's own anchoring. */
   private scrollerElement(): HTMLElement | null {
     return this.props.scroller?.current ?? null;
+  }
+
+  /** How far the box this anchor owns is scrolled: the named box, else the window. */
+  private offset(): number {
+    const scroller = this.scrollerElement();
+    return scroller === null ? window.scrollY : scroller.scrollTop;
   }
 
   /** What the reader can see of the rows: the box the host named, cut to the window, else the
@@ -1189,6 +1277,11 @@ export class ViewportAnchor extends Component<
       }
     }
     this.rememberHeld();
+    if (this.props.holdAtTop !== true) return;
+    // The reader's own scroll: one that ends at the top records the first row on screen once it
+    // is painted, and one that leaves the top leaves nothing a reader at the top has seen.
+    if (this.offset() <= 0) this.awaitPaint();
+    else this.paintedTop = null;
   };
 
   /** A scroll of the box a host took over (`ownsScrollAnchoring`) that this anchor did not make.
@@ -1321,6 +1414,7 @@ export class ViewportAnchor extends Component<
         window.addEventListener(type, this.readerActed, { capture: true, passive: true });
       }
     }
+    this.awaitPaint();
   }
 
   componentWillUnmount(): void {
@@ -1339,7 +1433,38 @@ export class ViewportAnchor extends Component<
     this.releaseBox();
     this.contentSize?.disconnect();
     this.contentSize = null;
+    if (this.paintWait !== null) cancelAnimationFrame(this.paintWait);
+    this.paintWait = null;
+    this.paintedTop = null;
     this.releaseNativeAnchoring();
+  }
+
+  /** After every commit, and after a scroll of the reader's own that ends at the top, where the
+   *  host holds a reader at the top: once the frame that shows it is painted - a task queued
+   *  from the frame's callbacks runs after its paint - records that the first row on screen there
+   *  is the one the reader saw (`PAINTED_AT_TOP`), or none while the reader is scrolled. A commit
+   *  or such a scroll after that frame waits for the next one. The record reads no layout: the
+   *  next read of the place takes the row (`current`), with hit tests only (`firstRowOnScreen`).
+   *  Where the middle of the visible box holds a row, the first few find it. Where it holds none,
+   *  the read tries up to 39 lines, the middle and 19 steps to each side, with one hit test per
+   *  24 px of the visible height on each line. */
+  private awaitPaint(): void {
+    this.draws += 1;
+    if (this.props.holdAtTop !== true || this.paintWait !== null) return;
+    const frame = requestAnimationFrame(() => {
+      const drawn = this.draws;
+      setTimeout(() => {
+        // The anchor went while the task was queued.
+        if (this.paintWait !== frame) return;
+        this.paintWait = null;
+        if (this.draws !== drawn) {
+          this.awaitPaint();
+          return;
+        }
+        this.paintedTop = this.root === null || this.offset() > 0 ? null : PAINTED_AT_TOP;
+      }, 0);
+    });
+    this.paintWait = frame;
   }
 
   // Both listeners hang off the rendered root, not `document`: `pointerover`/`pointerout` bubble,
@@ -1543,7 +1668,8 @@ export class ViewportAnchor extends Component<
    *  applies: `interacted()`, else the place kept (`kept`): the row the host keeps the place of
    *  (`keepRow`), or, where the host takes its box over, the row of the reader's last recorded
    *  place (`readerKept`); else - only once the reader has scrolled - the row nearest the list's
-   *  visible centre (a hit-test probe: layout reads). */
+   *  visible centre (a hit-test probe: layout reads), or, for a host that holds a reader at the
+   *  top (`holdAtTop`), the first row on screen while they are there. */
   private named(): (AnchorRow & { row: HTMLElement }) | null {
     const interacted = this.interacted();
     if (interacted !== null) return interacted;
@@ -1553,14 +1679,30 @@ export class ViewportAnchor extends Component<
   }
 
   /** The row nearest the list's visible centre, once the box that scrolls - the one the host
-   *  named while it holds one, else the window - is scrolled off its top; null before then, and
-   *  where no row is at the centre (a hit-test probe: layout reads). */
+   *  named while it holds one, else the window - is scrolled off its top; before then, for a host
+   *  that holds a reader at the top (`holdAtTop`), the first row on screen where the reader saw
+   *  it there (`paintedTop`), and else null; null too where no row is at the centre (hit-test
+   *  probes: layout reads). */
   private centerRow(): (AnchorRow & { row: HTMLElement }) | null {
     const root = this.root;
     if (root === null) return null;
     const scroller = this.scrollerElement();
-    if ((scroller === null ? window.scrollY : scroller.scrollTop) <= 0) return null;
-    const row = rowAtCenter(root, `[${this.props.item}]`, scroller);
+    const selector = `[${this.props.item}]`;
+    if (this.offset() <= 0) {
+      // Only a row the reader has seen there, while it is still the first row on screen: the
+      // first draw of a view's rows, and every draw before a frame shows them, holds nothing,
+      // and the rows start at the top.
+      const recorded = this.props.holdAtTop === true ? this.paintedTop : null;
+      if (recorded === null) return null;
+      if (recorded !== PAINTED_AT_TOP && !root.contains(recorded)) return null;
+      const live = firstRowOnScreen(root, selector, scroller);
+      // A frame was painted with the reader at the top, and nothing was drawn since: the first
+      // row on screen now is the one they saw, which this read takes.
+      if (recorded === PAINTED_AT_TOP) this.paintedTop = live;
+      const seen = this.paintedTop;
+      return seen !== null && live === seen ? { id: this.idOf(seen), row: seen, via: "top" } : null;
+    }
+    const row = rowAtCenter(root, selector, scroller);
     return row === null ? null : { id: this.idOf(row), row, via: "center" };
   }
 
@@ -1874,6 +2016,10 @@ export class ViewportAnchor extends Component<
     _previousState: Readonly<object>,
     snapshot: Snapshot | PressedRow | null
   ): void {
+    // A record no read took stood for the rows this commit changed, which the reader saw: the
+    // first row on screen is theirs again only once the commit is painted.
+    if (this.paintedTop === PAINTED_AT_TOP) this.paintedTop = null;
+    this.awaitPaint();
     try {
       // A place the host keeps goes with its row: a commit that took the row out of the root
       // ends it, and a box taken over gets its own scroll anchoring back (`keepPlace`).

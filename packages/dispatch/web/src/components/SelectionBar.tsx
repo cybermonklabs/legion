@@ -246,11 +246,11 @@ export interface MarkedList {
  * comes, before any landing, and what its read owes again is noted afresh.
  *
  * So a reader deep in a long list keeps their place, and the focus goes neither to the list's first
- * row nor to the page's body. A bar action that a dialog confirms, as the parent-status question
- * of the project List's Move to epic does, or that a dialog names, as its New epic from these
- * does, is handed on as any bar action is: the press that answers a dialog a bar action opened
- * arms the hand-off at the bar's root too (`IssuesTable`), as a pick in a list portalled out of
- * the bar is, so the bar's going after it is the reader's doing.
+ * row nor to the page's body. A bar action that a dialog confirms, as the project List's Start
+ * next does where it asks `Start these next?` first (`issues-table-actions.ts`), is handed on as
+ * any bar action is: the press that answers a dialog a bar action opened arms the hand-off at the
+ * bar's root too (`issues-table-frame.tsx`), as a pick in a list portalled out of the bar is, so
+ * the bar's going after it is the reader's doing.
  */
 export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // The ids of the list's rows, in order, as the last commit that drew the bar with the row
@@ -945,12 +945,13 @@ function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Elemen
  * again from the page's first link. So does a bar its own press takes away after the reader's
  * press on a control outside it that the press holds while its write is out took the focus from
  * it, if that control goes too or stays and the focus is on the body (`focusOnDocument`).
- * Take out of epic's writes hold every row's Start next, and a click or a tap on a marked row's
- * one puts the focus on that Start next, on the row around it or on the body, and leaves the
- * press the cause (`repeatTookFocusFrom`). So does a bar that stays while the control holding
- * the focus goes from it: **Select all**, which the bar stops offering once it has run. The focus
- * goes to the first of these that applies, which the page's own hand-off focuses
- * (`useLastMarkedPlace`). The checkbox of the row the reader marked last, while the list holds it
+ * On the project List, the bar's Start next holds every row's Start next while its writes are out
+ * (`issues-table-actions.ts`'s `perform`). A click or a tap on a marked row's Start next then puts
+ * the focus on it, on the row around it or on the body, and leaves the press the cause
+ * (`repeatTookFocusFrom`). So does a bar that stays while the control holding the focus goes from
+ * it: **Select all**, which the bar stops offering once it has run. The focus goes to the first of
+ * these that applies, which the page's own hand-off focuses (`useLastMarkedPlace`). The checkbox
+ * of the row the reader marked last, while the list holds it
  * and no press is taking it away, out of sight or not. Else a row the reader can see: after a
  * press that took that row away, the row at its place, else the nearest before it, else the
  * nearest after it, read once those rows have gone and the list stands as the reader sees it;
@@ -1091,14 +1092,14 @@ function DrawnBar({
   // can still be read inside it: the removal itself drops it onto the body. A focus that the
   // reader's press on a control outside the bar took from it, where the bar's press holds that
   // control while its write is out - a click or a tap on a marked row's Start next, held while
-  // Take out of epic's writes are out - is the bar's to hand on too: that press takes nothing but
-  // the hold, and the bar's press stays the cause (`armHandOff`). The armed press says so from
-  // its own events, whatever renders came between (`repeatTookFocusFrom`): the focus was in the
-  // bar as that press came, and has stayed since on that control, on the row around it, or on
-  // the body, where WebKit can leave it. The commit that takes the bar away can take that control
-  // away first, with its row - the List draws its table before its bar - and the focus with it.
-  // The bar's own element is what it went holding then, the element that holds the press, unless
-  // the reader had scrolled the element the focus was last on out of their sight
+  // the bar's own Start next has its writes out - is the bar's to hand on too: that press takes
+  // nothing but the hold, and the bar's press stays the cause (`armHandOff`). The armed press says
+  // so from its own events, whatever renders came between (`repeatTookFocusFrom`): the focus was
+  // in the bar as that press came, and has stayed since on that control, on the row around it, or
+  // on the body, where WebKit can leave it. The commit that takes the bar away can take that
+  // control away first, alone or with its row - the List draws its table before its bar - and the
+  // focus with it. The bar's own element is what it went holding then, the element that holds the
+  // press, unless the reader had scrolled the element the focus was last on out of their sight
   // (`focusedOutOfSight`).
   useLayoutEffect(() => {
     const node = ref.current;
