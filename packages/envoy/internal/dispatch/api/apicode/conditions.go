@@ -634,6 +634,10 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
+	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
+	// answer the database has not stored: the page is read from the rows the roster's store
+	// keeps, which are older, and is refused rather than answered from an older roster.
+	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.

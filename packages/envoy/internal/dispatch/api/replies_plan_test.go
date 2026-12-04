@@ -65,44 +65,52 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		sql   string
 		args  []any
 		index string
+		// orIndex, where it is set, is a second index the read may answer through in place of
+		// index.
+		orIndex string
 		// relation is the table the read may not scan sequentially, and noSortOn the column no
 		// Sort node's key may name. An empty noSortOn holds the plan to no Sort node at all.
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage), "user_threads_unread", "user_threads", ""},
-		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
+		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage), "user_threads_unread", "", "user_threads", ""},
+		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "", "user_threads", ""},
+		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
 		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "", "user_threads", "",
 		},
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
-		// the table about one root at a time, so what answers them is the login index, not the
-		// primary key. The key is what a dismiss and a restore write by, and what the trigger of
-		// 20261105093507 deletes through: its message_id leads for that delete's sake, which is
-		// the case below.
+		// the table about one root at a time, so what answers them is a login index, not the
+		// primary key: user_agent_thread_dismissed_login_dismissed_at, or
+		// user_agent_thread_dismissed_login_message (20261203134319, which GET /api/v2/me/marks'
+		// message kind reads in message_id order), the narrower of the two and so the one the
+		// planner takes where both stand; either answers the set from the index alone. The key is
+		// what a dismiss and a restore write by, and what the trigger of 20261105093507 deletes
+		// through: its message_id leads for that delete's sake, which is the case below.
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed_login_message",
+			"user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows and total under state=inbox", myAgentCountedInboxRowsQuery, agentArgs(everyRow),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed_login_message",
+			"user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"the agent rows under state=dismissed", myAgentDismissedRowsQuery, agentArgs(&dismissedPage),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
 			"an agent page under state=dismissed from its cursor", myAgentDismissedFromQuery,
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
+			"user_agent_thread_dismissed_login_dismissed_at", "", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		// The trigger of 20261105093507 runs in the transaction of every session reply and
 		// deletes by the root alone - the reply does not name whoever dismissed the thread - so
@@ -116,7 +124,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			`delete from user_agent_thread_dismissed
 				where message_id = $1::text::uuid`,
 			[]any{cursorThread},
-			"user_agent_thread_dismissed_pkey", "user_agent_thread_dismissed", "",
+			"user_agent_thread_dismissed_pkey", "", "user_agent_thread_dismissed", "",
 		},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -128,8 +136,8 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			if explaintest.SeqScansRelation(t, plan, query.relation) {
 				t.Fatalf("plan scans %s:\n%s", query.relation, planJSON)
 			}
-			if !planReadsIndex(t, plan, query.index) {
-				t.Fatalf("plan does not read %s:\n%s", query.index, planJSON)
+			if !planReadsIndex(t, plan, query.index) && (query.orIndex == "" || !planReadsIndex(t, plan, query.orIndex)) {
+				t.Fatalf("plan reads neither %s nor %q:\n%s", query.index, query.orIndex, planJSON)
 			}
 			for _, key := range planSortKeys(t, plan) {
 				if query.noSortOn == "" {

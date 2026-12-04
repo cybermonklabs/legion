@@ -41,7 +41,10 @@
 # the list auto gives, the step's not-run record carries that refusal, and restart-step.sh refuses
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
-# run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a step
+# with --probe runs loadgen probe, with the step's --event-mix, after its reset and before its loadgen
+# run, and one whose probe fails is refused before loadgen run, its not-run record holding the
+# probe's lines, while a --replay step refuses --probe before its build.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -281,7 +284,9 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 # Nth `loadgen box-busy` printing its Nth line, and 0 past its end or without it, as an idle box
 # reads. Each `loadgen box-busy` is counted in box-busy-calls in the root, and each `loadgen run`
 # writes its arguments, one a line, to loadgen-run-args there, and the LOADTEST_GENERATOR_CPUS it
-# got ("unset" for none) to loadgen-run-generator-cpus.
+# got ("unset" for none) to loadgen-run-generator-cpus. Every command the fake is given is a line of
+# stack-calls in the root, in the order it was given; `loadgen probe` passes, or under
+# LOADTEST_TEST_PROBE=fail fails as a probe whose edit was refused does.
 readonly relay_dir="${temporary_dir}/relay"
 readonly relay_root="${temporary_dir}/root-d"
 mkdir -p "$relay_dir" "${relay_root}/replay" "${relay_root}/logs"
@@ -291,6 +296,7 @@ cat >"${relay_dir}/stack.sh" <<'EOF'
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname -- "$0")/common.sh"
+printf '%s\n' "$*" >>"${LOADTEST_ROOT}/stack-calls"
 case "$1" in
   setup)
     if [ "${LOADTEST_TEST_SETUP:-}" = refuse ]; then
@@ -306,6 +312,14 @@ case "$1" in
         printf 'x\n' >>"${LOADTEST_ROOT}/box-busy-calls"
         reading=$(sed -n "$(wc -l <"${LOADTEST_ROOT}/box-busy-calls")p" "${LOADTEST_TEST_BUSY:-/dev/null}")
         echo "${reading:-0}"
+        ;;
+      probe)
+        if [ "${LOADTEST_TEST_PROBE:-pass}" != pass ]; then
+          echo "probe: FAIL: the edit write on LGA-1 was answered 409 EDIT_CONFLICT"
+          echo "loadgen probe: 1 probe failure(s): the step cannot drive and time its workload" >&2
+          exit 1
+        fi
+        echo "probe: PASS"
         ;;
       run)
         shift 2
@@ -568,3 +582,49 @@ generator_step gen-no-quota "$no_cgroup"
 ((rc == 0)) && [[ $gen == unset ]] ||
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
+
+# --probe on the faked stack, a step of the generated load (not --replay), so it runs prepare_stack:
+# the fake's setup, start and seed, then the migration check against a seed and a build of one
+# migration. The probe runs after the step's reset and before its loadgen run, with the step's own
+# --event-mix; a probe that fails refuses the step before its window, leaves a not-run record with
+# the probe's lines, and loadgen run never starts. A --replay step refuses --probe before its build.
+mkdir -p "${relay_root}/bin"
+printf '{"newest_migration":1,"migrations":[1],"dispatch_commit":"abc123"}\n' >"${relay_root}/bin/envoy-dispatch.json"
+printf '{"migration":1,"migrations":[1],"build_commit":"abc123"}\n' >"${relay_root}/seed.meta.json"
+probe_step() {
+  local step=$1
+  shift
+  rm -f "${relay_root}/stack-calls"
+  : >"${relay_root}/end-window"
+  rc=0
+  "${relay_env[@]}" LOADTEST_TEST_LOADGEN=window "$@" bash "${relay_dir}/run-step.sh" "$step" --events 1 --sessions 1 \
+    --requests 1 --event-mix comment=1,edit=1 --probe >"${temporary_dir}/probe-output" 2>&1 || rc=$?
+  out=$(<"${temporary_dir}/probe-output")
+  calls=$(grep -E '^(reset|loadgen probe|loadgen run|stop dispatch)' "${relay_root}/stack-calls" 2>/dev/null | cut -d' ' -f1-4 || true)
+}
+probe_fail() {
+  printf '%s\n' "$out" >&2
+  printf 'stack.sh calls:\n%s\n' "$calls" >&2
+  printf 'FAIL: %s (exit %d)\n' "$1" "$rc" >&2
+  exit 1
+}
+probe_step probe-pass
+want_calls="reset ${relay_root}/runs/probe-pass/dispatch.log
+loadgen probe -event-mix comment=1,edit=1
+loadgen run -name probe-pass
+stop dispatch envoy_proxy"
+if ((rc != 0)) || [[ $calls != "$want_calls" || -e "${relay_root}/runs/probe-pass.not-run.json" ]]; then
+  probe_fail "a --probe step did not run the probe with its own event mix after its reset and before its loadgen run"
+fi
+printf 'PASS: a --probe step runs loadgen probe with its event mix after its reset and before its loadgen run\n'
+probe_step probe-fail LOADTEST_TEST_PROBE=fail
+want_calls="reset ${relay_root}/runs/probe-fail/dispatch.log
+loadgen probe -event-mix comment=1,edit=1
+stop dispatch envoy_proxy"
+if ((rc != 1)) || [[ $calls != "$want_calls" ]]; then
+  probe_fail "a step whose probe failed was not refused before its loadgen run, with Dispatch stopped"
+fi
+expect_record "a step whose probe failed" "${relay_root}/runs/probe-fail.not-run.json" 1 \
+  "run-step.sh: step probe-fail: the probe failed before the window" "probe: FAIL: the edit write on LGA-1 was answered 409"
+expect_refused_before_build "a --replay step with --probe" "--probe is not a replay flag" \
+  bash "$run_step" replay-step --replay --probe

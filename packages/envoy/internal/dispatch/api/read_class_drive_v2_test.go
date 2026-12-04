@@ -18,7 +18,7 @@ func init() {
 		readRowDrives["GET /api/v2"+v2] = drive
 	}
 	for _, path := range []string{
-		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
@@ -83,6 +83,7 @@ func init() {
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}
 	}
+	read("/agents", "/agents", `\bfrom\s+agent_roster\s+r\b`)
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)

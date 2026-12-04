@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Every answer to a Dispatch request whose credential resolved carries `Dispatch-Caller`, an RFC
+  9651 Dictionary holding the non-null members `GET /api/v2/me` answers for the same credential
+  (`kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and
+  `sign_in_required`). It is set on both API versions' routes, on `GET /auth/whoami`, `POST
+  /auth/logout` and `/api/github/rest/...`, and on the `101` upgrade answer of `/ws/live` and
+  `/ws/doc/{room}`, on `2xx`, `304`, post-auth refusals and keyed replays alike. It is read from
+  the request's one credential resolution at no extra lookup cost, omitted when no credential
+  resolved or it was refused, and never stored with kept list answers or keyed replays, so each
+  answer names its own request's caller.
+time: 2026-12-03T18:45:00Z
+custom:
+  Issue: pr6945

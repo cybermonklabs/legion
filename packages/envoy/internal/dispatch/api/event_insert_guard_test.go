@@ -8,8 +8,10 @@ package api
 //ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,14 +24,17 @@ const brokerEventInsert = "internal/dispatch/events/broker.go"
 // that an insert moving out of this scan's reach reds rather than passing unseen.
 const brokerEventInserts = 1
 
-// legionTestEventInsert is the one non-_test.go fixture seeder allowed to bulk-insert events into
-// a test database: legiontest is an ordinary package rather than a _test.go file only because Go
-// cannot share test-only code across packages, and its one insert seeds a synthetic Legion history.
-const legionTestEventInsert = "internal/dispatch/legion/legiontest/legiontest.go"
-
-// legionTestEventInserts is how many event inserts legionTestEventInsert holds, checked for the
-// same reason as brokerEventInserts.
-const legionTestEventInserts = 1
+// fixtureEventInserts are the non-_test.go fixture seeders allowed to bulk-insert events into a
+// test database, each with how many event inserts the scan sees in it, checked for the same
+// reason as brokerEventInserts. Each is an ordinary package rather than a _test.go file only
+// because Go cannot share test-only code across packages: legiontest's one insert seeds a
+// synthetic Legion history, and listseed's (the roster's events, the big issue's, and each ask's
+// ask.opened) seed the list pages' corpus, which the api package's page tests clone and the load
+// stack writes before its measured run opens any subscription to the log.
+var fixtureEventInserts = map[string]int{
+	"internal/dispatch/legion/legiontest/legiontest.go":      1,
+	"internal/dispatch/store/storetest/listseed/listseed.go": 9,
+}
 
 var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 
@@ -58,8 +63,9 @@ var eventInsertStatement = regexp.MustCompile(`\binsert into events\b`)
 // of the module. A test inserts events directly on purpose -- a backlog to page through, a row
 // shape to serve -- so test sources are outside it, as they are outside that scan.
 //
-// Only legionTestEventInsert is exempted beside brokerEventInsert, by exact path and insert count,
-// so no other non-_test.go file (test helper package or otherwise) can insert into events unseen.
+// Only the fixture seeders of fixtureEventInserts are exempted beside brokerEventInsert, by exact
+// path and insert count, so no other non-_test.go file (test helper package or otherwise) can
+// insert into events unseen.
 func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -68,7 +74,8 @@ func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	var offences []string
-	broker, legionTest := 0, 0
+	broker := 0
+	fixtures := map[string]int{}
 	for _, source := range sources {
 		path := filepath.ToSlash(source.path)
 		rel := strings.TrimPrefix(path, moduleRoot+"/")
@@ -76,32 +83,36 @@ func TestOnlyTheBrokerInsertsEvents(t *testing.T) {
 			if !eventInsertStatement.MatchString(statement) {
 				continue
 			}
-			switch rel {
-			case brokerEventInsert:
+			_, fixture := fixtureEventInserts[rel]
+			switch {
+			case rel == brokerEventInsert:
 				broker++
-			case legionTestEventInsert:
-				legionTest++
+			case fixture:
+				fixtures[rel]++
 			default:
 				offences = append(offences, path+": "+statement)
 			}
 		}
 	}
+	seeders := slices.Sorted(maps.Keys(fixtureEventInserts))
 	if len(offences) > 0 {
-		t.Fatalf("only %s (and fixture seeder %s) may insert into events, and these statements also do:\n\t%s\n"+
+		t.Fatalf("only %s (and the fixture seeders %s) may insert into events, and these statements also do:\n\t%s\n"+
 			"Append the event through events.Broker.Append instead. It takes its transaction id "+
 			"before the insert draws the event's id, which the safe horizon every reader of the log "+
 			"by id reads through needs (events/horizon.go): a row inserted without it can commit "+
 			"behind a horizon that passed its id and reach no open subscription. It also allocates the "+
-			"owner's seq under the owner's row lock.", brokerEventInsert, legionTestEventInsert, strings.Join(offences, "\n\t"))
+			"owner's seq under the owner's row lock.", brokerEventInsert, strings.Join(seeders, ", "), strings.Join(offences, "\n\t"))
 	}
 	if broker != brokerEventInserts {
 		t.Fatalf("%s holds %d event inserts the scan can see, want %d: if an insert moved or was "+
 			"written around a value this scan cannot resolve, this guard now passes by seeing "+
 			"nothing", brokerEventInsert, broker, brokerEventInserts)
 	}
-	if legionTest != legionTestEventInserts {
-		t.Fatalf("%s holds %d event inserts the scan can see, want %d: if the fixture seeder's "+
-			"insert moved, grew or was removed, update this guard's exemption to match",
-			legionTestEventInsert, legionTest, legionTestEventInserts)
+	for _, seeder := range seeders {
+		if fixtures[seeder] != fixtureEventInserts[seeder] {
+			t.Errorf("%s holds %d event inserts the scan can see, want %d: if the fixture seeder's "+
+				"inserts moved, grew or were removed, update this guard's exemption to match",
+				seeder, fixtures[seeder], fixtureEventInserts[seeder])
+		}
 	}
 }

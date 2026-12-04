@@ -1062,6 +1062,145 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
+# ---- the seed's writes ------------------------------------------------------------------------------
+
+# SEED_CORPORA are the corpora `stack.sh seed --corpus` takes: dispatch-seed, the ten-times corpus of
+# cmd/dispatch-seed at scale 1 under the stack's own seed and the list seed (README.md, "The seed").
+# shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
+SEED_CORPORA=(dispatch-seed)
+
+# dispatch_seed_tree BUILD_JSON: the packages/envoy tree the Dispatch build that BUILD_JSON records
+# (bin/envoy-dispatch.json) was built from: its dispatch_src, which stack.sh setup writes, the
+# checkout's or the export build_dispatch_at made of LOADTEST_DISPATCH_COMMIT. The corpus's seed
+# command runs from that tree, so the commit that builds Dispatch builds its seed too. A record
+# with no dispatch_src (one setup wrote before it recorded the tree), and a tree with no
+# cmd/dispatch-seed, are refused by name.
+dispatch_seed_tree() {
+  local tree
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
+  [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
+  [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  printf '%s\n' "$tree"
+}
+
+# run_dispatch_seed TREE URL LOG: cmd/dispatch-seed at scale 1, from TREE, on the database URL
+# names, with --no-migrate: the database is the one the build's own boot has migrated, so the
+# template holds exactly that build's migrations, at the base and at the head alike. A tree that
+# build_dispatch_at exported under $ROOT/dispatch-src is run as it was built, with GOWORK=off and
+# GOTOOLCHAIN=local; the checkout's own tree is run as setup builds it. Its output goes to LOG and,
+# line by line, to stderr, so a run whose disk is gone (a Job's pod) still has it in its log.
+run_dispatch_seed() {
+  local tree=$1 url=$2 log=$3
+  local -a env=()
+  case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
+}
+
+# seed_writes CORPUS: the seed's writes, in their order, on the database the seed builds
+# (README.md, "The seed"): Dispatch starts on it, and its boot migrates it; with CORPUS
+# dispatch-seed, Dispatch stops, cmd/dispatch-seed fills the database from the build's own tree
+# (run_dispatch_seed) with no server's loops writing beside it (cmd/dispatch-seed's Seed: "rather
+# than by booting a server, whose loops would write to the data set it is building"), and Dispatch
+# starts again, waiting up to LOADTEST_CORPUS_BOOT_SECONDS (corpus_boot_seconds) for /healthz,
+# since its first boot on the corpus runs the boot passes the seed does not settle
+# (cmd/dispatch/README.md, "A large test database"); then the stack's own seed through the API
+# (loadgen seed), its references (loadgen seed-refs), with CORPUS the list seed and the people's
+# tokens (loadgen seed-lists) and a boot after it (list_seed_boot), and last loadgen seed-finish,
+# which waits for the outbox and the block index and installs the commit recorder; then Dispatch
+# stops. Each step but the corpus's is seed_step NAME [ARG], which stack.sh defines (a test
+# defines its own), and so is seed_database_url, the URL of that database.
+#
+# The corpus can come from a dump instead (README.md, "The ten-times corpus and the list seed"):
+# with LOADTEST_CORPUS_DUMP_OUT, the database cmd/dispatch-seed filled is dumped there before
+# Dispatch's first boot on it (seed_step dump-corpus), and once that boot reports /healthz,
+# Dispatch stops, the dump is made again over the first (seed_step dump-corpus PATH after-boot),
+# and Dispatch starts again: the kept dump is then the corpus with the build's one-time boot passes
+# settled, as production's database holds them, and a failure before that keeps the corpus before
+# the boot (job/lists-run.sh's fail). With LOADTEST_CORPUS_DUMP_IN, such a dump is restored into
+# the new database (seed_step restore-corpus) in place of the first boot and cmd/dispatch-seed, so
+# the selected build's boot migrates a corpus an older build made and runs its own fills over it,
+# as a deploy onto production's database does. Each is refused without the corpus, and the two
+# together.
+seed_writes() {
+  local corpus=$1 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
+    tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step stop-dispatch
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; cmd/dispatch/README.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
+    run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
+      die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
+  fi
+  seed_step seed
+  seed_step seed-refs
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
+  seed_step seed-finish
+  seed_step stop-dispatch
+}
+
+# corpus_boot SECONDS: Dispatch's first boot on the corpus, which migrates it and runs the boot
+# passes and fills over it, waiting up to SECONDS for /healthz, and the line that says how long it
+# took: the time a deploy of this build onto a database of the corpus's size would be unready.
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+# list_seed_boot SECONDS: Dispatch stops and boots again on the database once the list seed has
+# written, waiting up to SECONDS for /healthz, and the line that says how long it took. The list
+# seed writes its asks and messages by SQL, as cmd/dispatch-seed writes the corpus, so they name
+# no node of the graph, and a boot's decisions step states every ask and message that names none
+# before the server listens (docs.DecisionStep, graphcensus.AsksOwed's objectKinds). Left to the
+# step, every step's boot on a clone of the template would owe them: on the ten-times corpus, the
+# step's boot after the list seed did not report /healthz within its 120 s (Job
+# infra-7293-lists-tbvps, 2026-12-04), where the first boot's statements of asks had taken 9 to 54
+# s a batch. Stated here, once, the template holds them as production's database holds the rows
+# its server wrote.
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+# corpus_boot_seconds: how long the boot after the ten-times corpus may take to report /healthz
+# ok, LOADTEST_CORPUS_BOOT_SECONDS or 10,800 (3 h), a whole number of seconds from 1 to 86,400.
+# The base build's first boot on the corpus ran the decisions step's first phase over its 80,000
+# asks and had not reported ok after 120 s, the wait every other boot of the stack takes
+# (Job infra-7293-lists-blgbp, 2026-12-03); the passes it runs grow with the corpus, not with the
+# stack, so the wait is the corpus's own, and a boot that exits ends the wait at once (wait_for).
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
+}
+
 # ---- the replay's inputs ------------------------------------------------------------------------------
 
 # replay_download OUT ISSUE SLUG VERSION: one version of a Dispatch file artifact into OUT, with

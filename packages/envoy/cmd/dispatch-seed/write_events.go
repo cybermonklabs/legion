@@ -34,7 +34,7 @@ import (
 // each carrying its own ask.
 //
 // Three turns in five are a session's, which is what events_session_actor_created_at_idx is
-// partial on and what `agentLastActivity` groups; the other two are the seed's person's
+// partial on and what `agent_last_activity` reads; the other two are the seed's person's
 // (seedActor).
 var eventTurns = []eventTurn{
 	{eventType: "child.added", bySession: true},
@@ -452,7 +452,7 @@ func fillerMessagePayload(position int) string {
 // and the time the plan gives it, and every payload but those of the person's messages on a
 // document or a project keeps its few bytes, so the statements that read events by owner and seq
 // (the appends of the five write routes, the priorities read's newest event), by actor and time
-// (agentLastActivity) or in id order read the rows they read before. The status moves are drawn
+// (agent_last_activity) or in id order read the rows they read before. The status moves are drawn
 // and written as before. The answers read reads a person's words only inside its window, the last
 // 72 hours of the seed's span, where every filler event is a project's (planEvents lays the owners
 // out over the span: the issues first, then the documents, then the projects, which take its last

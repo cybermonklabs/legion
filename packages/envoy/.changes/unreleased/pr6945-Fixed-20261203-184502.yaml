@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Requests whose own client closed while waiting on the shared route-roster fetch (`GET
+  /api/v1/agents`, `GET /api/v2/agents`) or during `/auth/*` and `/api/github/rest/...` session
+  lookup now log access-log status `499` instead of `503` or `500`. Listener timeouts with a live
+  client remain `503`, and real `IDENTITY_ERROR` store failures with a live client remain `500`
+  and log a WARN line naming the error.
+time: 2026-12-03T18:45:02Z
+custom:
+  Issue: pr6945

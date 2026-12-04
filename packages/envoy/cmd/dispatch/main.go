@@ -677,6 +677,48 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// agent_activity and agent_roster (migrations 20261203100856 and 20261203101214) hold each
+	// session's open asks and newest activity and the stored roster's sessions, the agents lists'
+	// reads; their triggers keep them in step from the deploy on, and this fills them for the
+	// events, asks and roster row stored before, in committed batches, for document_search's
+	// reason above. A failed fill exits this pod and leaves the old pods serving, which read the
+	// live counts: with the tables unfilled, both versions of the agents list would answer every
+	// earlier session with no open ask and no activity.
+	if filled, err := database.FillAgentProjection(ctx); err != nil {
+		slog.Error("dispatch: fill the agents projection for the events, asks and roster stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled agent_activity for the sessions stored before this release", "sessions", filled)
+	}
+
+	// user_agent_unread (migration 20261203134314) holds each person's kept count of each
+	// session's unread direct replies, read by GET /api/v1/me/agents/state and GET
+	// /api/v2/me/marks; its triggers keep it in step from the deploy on, and this fills it for
+	// the direct conversations stored before, in committed batches, for document_search's reason
+	// above. A failed fill exits this pod and leaves the old pods serving, which run the live
+	// walk: with the table unfilled, both endpoints would answer zero unread replies for every
+	// earlier conversation.
+	if filled, err := database.FillUserAgentUnread(ctx); err != nil {
+		slog.Error("dispatch: fill user_agent_unread for the direct conversations stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
+	}
+
+	// comments.anchor_artifact_id (migration 20261203150208) holds the document each comment's
+	// anchor names, read by GET /api/v2/issues/{key}/comments?artifact= through
+	// comments_issue_anchor_artifact_created; its trigger keeps it on every write of an anchor from
+	// the deploy on, and this fills it for the comments stored before, in committed batches, for
+	// document_search's reason above. A failed fill exits this pod and leaves the old pods serving,
+	// which read the anchor itself: with the column unfilled, the list would answer none of the
+	// earlier comments.
+	if passed, err := database.FillCommentAnchorArtifacts(ctx); err != nil {
+		slog.Error("dispatch: fill comments.anchor_artifact_id for the comments stored before this release", "error", err)
+		os.Exit(1)
+	} else if passed > 0 {
+		slog.Info("dispatch: filled comments.anchor_artifact_id for the comments stored before this release", "comments", passed)
+	}
+
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
 	// this process serves, as document_search is filled above. A reading's check of its ask takes

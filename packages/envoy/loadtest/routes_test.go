@@ -38,11 +38,11 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected route name %q", r.Name)
 		}
-		if got := r.render(is, "LGB"); got != w.path {
+		if got := r.render(is, "LGB", ""); got != w.path {
 			t.Errorf("%s renders %q, want %q", r.Name, got, w.path)
 		}
-		if r.Person != w.person {
-			t.Errorf("%s person = %t, want %t", r.Name, r.Person, w.person)
+		if (r.Identity == identityPerson) != w.person {
+			t.Errorf("%s identity = %s, want person %t", r.Name, r.Identity, w.person)
 		}
 	}
 }
@@ -82,7 +82,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 	groups := map[string]float64{}
 	for _, r := range mix.Routes {
 		groups[r.Caller] += r.Weight
-		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA"); strings.ContainsAny(path, "{}") {
+		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", ""); strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", r.Name, path)
 		}
 	}
@@ -126,8 +126,8 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 		if r.Weight != w {
 			t.Errorf("%s weighs %g, want %g", r.Name, r.Weight, w)
 		}
-		if r.Caller != "loop" || r.Person {
-			t.Errorf("%s is caller %q person %t, want the loop driver's agent", r.Name, r.Caller, r.Person)
+		if r.Caller != "loop" || r.Identity != identityAgent {
+			t.Errorf("%s is caller %q identity %s, want the loop driver's agent", r.Name, r.Caller, r.Identity)
 		}
 		total += r.Weight
 	}
@@ -154,7 +154,7 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 	seen := map[string]bool{}
 	for _, rt := range mix.Routes {
 		for range 50 {
-			path := rt.renderLoop(ls, 0, rng)
+			path := rt.renderLoop(ls, 0, rng, "")
 			if strings.ContainsAny(path, "{}") {
 				t.Fatalf("%s leaves a placeholder in %q", rt.Name, path)
 			}
@@ -264,7 +264,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 		t.Fatalf("{artifact_id} without a loop seed is refused with %v, want the seed.json render", err)
 	}
 	is := seedIssue{Key: "LGA-7", ArtifactID: "0b6f1c3e-1111-2222-3333-444455556666"}
-	if got, want := rt.render(is, "LGB"), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
+	if got, want := rt.render(is, "LGB", ""), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
 		t.Errorf("a plain seed renders %q, want %q", got, want)
 	}
 	none := &loopSeed{Project: "LOOP", SearchTerms: []string{"alpha"}, StatusTerms: loopStatusNames[:],
@@ -280,7 +280,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(5, 11))
 	for range 200 {
-		path := rt.renderLoop(ls, ls.pick(rt.need, rng.Float64()), rng)
+		path := rt.renderLoop(ls, ls.pick(rt.need, rng.Float64()), rng, "")
 		if !strings.HasPrefix(path, "/api/v1/artifacts/") || strings.HasSuffix(path, "//text") {
 			t.Fatalf("a draw rendered %q, which reads no part document", path)
 		}

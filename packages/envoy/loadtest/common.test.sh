@@ -64,7 +64,11 @@
 # the server list; auto without the server list is refused; (t) Linux's default ephemeral range
 # and a gVisor pod's (16000-65535) keep the blocks at 10000, a range that covers that block (one
 # from 11000, or from 10500) moves every default port below it, and a range with no room for 2000
-# ports above 1023 is refused naming both ranges unless every port variable is set.
+# ports above 1023 is refused naming both ranges unless every port variable is set; (u) `stack.sh
+# seed --corpus dispatch-seed` (seed_writes) starts Dispatch, whose boot migrates the database, runs
+# cmd/dispatch-seed --scale 1 --no-migrate from the Dispatch build's own tree, then loadgen seed,
+# seed-refs, seed-lists and seed-finish, in that order, and stops Dispatch, while a seed with no
+# corpus runs no dispatch-seed and no seed-lists, and a build record that names no tree is refused.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -488,6 +492,140 @@ case_prepare_stack_migration_set() {
   ((rc == 0)) || { fail "(i) prepare_stack refused a build holding the seed's whole set: $out"; return; }
   out=""
   printf 'PASS: prepare_stack compares the seed'"'"'s set of migrations with the built Dispatch'"'"'s set\n'
+}
+
+# case_seed_corpus_order: `stack.sh seed --corpus dispatch-seed` writes in the plan's order
+# (common.sh seed_writes, whose steps stack.sh's seed_step runs and this case records): Dispatch
+# starts on the database the seed builds, and its boot migrates it, then stops; then cmd/dispatch-seed
+# runs at scale 1 with --no-migrate from the tree of the Dispatch build (bin/envoy-dispatch.json's
+# dispatch_src), as that build was made (GOWORK=off and GOTOOLCHAIN=local for an export of
+# LOADTEST_DISPATCH_COMMIT under the root's dispatch-src), with no server beside it; then Dispatch
+# starts again for loadgen seed, seed-refs and seed-lists, stops and boots again with the corpus
+# boot wait so the boot states the list seed's rows, then seed-finish, the last write, and stops.
+# Without a corpus no dispatch-seed and no
+# seed-lists run. A build record with no dispatch_src is refused by name.
+case_seed_corpus_order() {
+  local dir="${temporary_dir}/seed-corpus" rc tree want
+  tree="$dir/root/dispatch-src/0123abcd/packages/envoy"
+  mkdir -p "$dir/fakebin" "$dir/root/bin" "$dir/root/logs" "$tree/cmd/dispatch-seed"
+  # The fake go records the directory it ran in, the two variables the export's build sets, and
+  # its arguments.
+  cat >"$dir/fakebin/go" <<'EOF'
+#!/usr/bin/env bash
+printf 'go cwd=%s GOWORK=%s GOTOOLCHAIN=%s %s\n' "$PWD" "${GOWORK-unset}" "${GOTOOLCHAIN-unset}" "$*" >>"$SEED_TEST_CALLS"
+EOF
+  chmod +x "$dir/fakebin/go"
+  printf '{"dispatch_commit":"0123abcd","dispatch_src":"%s"}\n' "$tree" >"$dir/root/bin/envoy-dispatch.json"
+  # seed_order CORPUS [NAME=VALUE...]: seed_writes CORPUS with the recording seed_step, in a shell
+  # that holds none of the corpus's variables but the ones given.
+  seed_order() {
+    local corpus=$1
+    shift
+    : >"$dir/calls"
+    # shellcheck disable=SC2016 # $1, $2 and $* are the inner bash's own
+    out=$(env -u GOWORK -u GOTOOLCHAIN -u LOADTEST_CORPUS_BOOT_SECONDS -u LOADTEST_CORPUS_DUMP_IN -u LOADTEST_CORPUS_DUMP_OUT \
+      "$@" PATH="$dir/fakebin:$PATH" SEED_TEST_CALLS="$dir/calls" LOADTEST_ROOT="$dir/root" \
+      bash -c 'source "$1"; resolve_paths
+        seed_step() { printf "step %s\n" "$*" >>"$SEED_TEST_CALLS"; }
+        seed_database_url() { printf "postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable\n"; }
+        seed_writes "$2"' _ "$helper" "$corpus" 2>&1) && rc=0 || rc=$?
+  }
+  seed_order dispatch-seed
+  want="step start-dispatch
+step stop-dispatch
+go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
+step start-dispatch 10800
+step seed
+step seed-refs
+step seed-lists
+step stop-dispatch
+step start-dispatch 10800
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) seed --corpus dispatch-seed did not write in its order, cmd/dispatch-seed from the build's tree with --no-migrate: $(<"$dir/calls")"
+    return
+  fi
+  # The boot after the corpus waits LOADTEST_CORPUS_BOOT_SECONDS, and a wait out of bounds is
+  # refused before Dispatch stops for the corpus, not after hours of it.
+  seed_order dispatch-seed LOADTEST_CORPUS_BOOT_SECONDS=600
+  if ((rc != 0)) || [[ $(sed -n 4p "$dir/calls") != "step start-dispatch 600" ]]; then
+    fail "(u) LOADTEST_CORPUS_BOOT_SECONDS=600 did not bound the boot after the corpus: $(<"$dir/calls")"
+    return
+  fi
+  seed_order dispatch-seed LOADTEST_CORPUS_BOOT_SECONDS=86401
+  if ((rc == 0)) || [[ $out != *"LOADTEST_CORPUS_BOOT_SECONDS must be"* || $(<"$dir/calls") != "step start-dispatch" ]]; then
+    fail "(u) LOADTEST_CORPUS_BOOT_SECONDS=86401 was not refused before the corpus: rc=$rc $out $(<"$dir/calls")"
+    return
+  fi
+  # LOADTEST_CORPUS_DUMP_OUT keeps the corpus cmd/dispatch-seed made before any boot on it, then,
+  # once the first boot reports /healthz, the corpus after that boot in its place, with Dispatch
+  # stopped for the dump and started again for the seed's own writes;
+  # LOADTEST_CORPUS_DUMP_IN restores such a dump in place of the first boot and cmd/dispatch-seed,
+  # and the boot after it is the corpus's boot. Both at once, or either without the corpus, is
+  # refused before any step.
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_OUT=/scratch/corpus-dump
+  want="step start-dispatch
+step stop-dispatch
+go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
+step dump-corpus /scratch/corpus-dump
+step start-dispatch 10800
+step stop-dispatch
+step dump-corpus /scratch/corpus-dump after-boot
+step start-dispatch
+step seed
+step seed-refs
+step seed-lists
+step stop-dispatch
+step start-dispatch 10800
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_OUT did not dump the corpus before the boot on it and again after that boot: $(<"$dir/calls")"
+    return
+  fi
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_IN=/scratch/corpus-dump
+  want="step restore-corpus /scratch/corpus-dump
+step start-dispatch 10800
+step seed
+step seed-refs
+step seed-lists
+step stop-dispatch
+step start-dispatch 10800
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN did not restore the corpus in place of the first boot and cmd/dispatch-seed: $(<"$dir/calls")"
+    return
+  fi
+  seed_order dispatch-seed LOADTEST_CORPUS_DUMP_IN=/scratch/a LOADTEST_CORPUS_DUMP_OUT=/scratch/b
+  if ((rc == 0)) || [[ $out != *"set one"* || -s "$dir/calls" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN beside LOADTEST_CORPUS_DUMP_OUT was not refused before any step: rc=$rc $out $(<"$dir/calls")"
+    return
+  fi
+  seed_order "" LOADTEST_CORPUS_DUMP_IN=/scratch/corpus-dump
+  if ((rc == 0)) || [[ $out != *"seed --corpus dispatch-seed takes them"* || -s "$dir/calls" ]]; then
+    fail "(u) LOADTEST_CORPUS_DUMP_IN without the corpus was not refused before any step: rc=$rc $out $(<"$dir/calls")"
+    return
+  fi
+  seed_order ""
+  want="step start-dispatch
+step seed
+step seed-refs
+step seed-finish
+step stop-dispatch"
+  if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
+    fail "(u) a seed with no corpus ran another order than start, seed, seed-refs, seed-finish, stop: $(<"$dir/calls")"
+    return
+  fi
+  printf '{"dispatch_commit":"0123abcd"}\n' >"$dir/root/bin/envoy-dispatch.json"
+  seed_order dispatch-seed
+  if ((rc == 0)) || [[ $out != *"names no dispatch_src"* || $(<"$dir/calls") != "step start-dispatch" ]]; then
+    fail "(u) a build record with no dispatch_src was not refused by name before cmd/dispatch-seed ran"
+    return
+  fi
+  out=""
+  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT before the first boot and again after it, or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs and seed-lists, a boot after the list seed with the same wait, and seed-finish, in that order\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that
@@ -1189,6 +1327,7 @@ case_waiting_callers || failed=$((failed + 1))
 case_foreign_record_live_pid || failed=$((failed + 1))
 case_prepare_stack_built_migration || failed=$((failed + 1))
 case_prepare_stack_migration_set || failed=$((failed + 1))
+case_seed_corpus_order || failed=$((failed + 1))
 case_stack_ports || failed=$((failed + 1))
 case_ephemeral_ports || failed=$((failed + 1))
 case_lock_wait_tries || failed=$((failed + 1))
@@ -1202,6 +1341,6 @@ case_cpu_quota || failed=$((failed + 1))
 case_generator_cpus || failed=$((failed + 1))
 case_ports_below_ephemeral_range || failed=$((failed + 1))
 if ((failed > 0)); then
-  printf 'FAIL: %d of 21 cases failed\n' "$failed" >&2
+  printf 'FAIL: %d of 22 cases failed\n' "$failed" >&2
   exit 1
 fi

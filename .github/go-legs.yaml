@@ -358,6 +358,7 @@ packages/envoy:
       - internal/dispatch/model
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
+      - internal/dispatch/api/callerheadertest
       - internal/dispatch/searchorigin
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
@@ -538,6 +539,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/searchtest
+      - internal/dispatch/store/storetest/listseed
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each
     # (.github/go-legs/packages/envoy/internal/dispatch/store.yaml, modelled 295 s a group): whole,

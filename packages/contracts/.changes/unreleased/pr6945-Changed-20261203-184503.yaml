@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` declare the
+  `Dispatch-Caller` response header on every response (including `default`) of every operation,
+  matching `GET /api/v2/me` as an RFC 9651 Dictionary and absent where no credential resolved.
+  `schemas/dispatch-openapi-v2.json` also declares `503 DATABASE_UNAVAILABLE` on `GET
+  /api/v2/agents` for when the listener answered and Dispatch could not store that answer.
+time: 2026-12-03T18:45:03Z
+custom:
+  Issue: pr6945

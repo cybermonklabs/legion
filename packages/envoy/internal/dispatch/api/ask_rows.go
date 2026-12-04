@@ -258,7 +258,7 @@ func askNodeRelationOf(ask, kind string) string {
 // open asks on one issue (your_open_asks) pick by it alone; a statement that reads open asks
 // across owners picks by it beside the row's state (askOpenOf). A read that decides a transition
 // reads the row's state instead, as the one writer of an answer state checks the state it moves
-// from against the row (asks.Settle), and so do the open counts (agentOpenAskCounts,
+// from against the row (asks.Settle), and so do the open counts (agent_open_asks,
 // projectListQuery, issueSummaryJoins, priorityReadQuery).
 func askNodeStateOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.state else coalesce(` +

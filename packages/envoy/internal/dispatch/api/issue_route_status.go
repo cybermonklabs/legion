@@ -26,17 +26,20 @@ import (
 // include=reach asks for it), judged against the listener's live-session list (GET /v1/sessions,
 // each row carrying the roles its session holds), never one lookup per issue. Every process
 // judges against one stored copy of that list, the route_roster row (migration 0159), and GET
-// /api/v1/agents and GET /api/v2/agents (agentRows) list the sessions of that same copy: a read
+// /api/v1/agents and GET /api/v2/agents (agentsRoster) list the sessions of that same copy: a read
 // uses it while it is fresh by the database's clock, so a route_status or an agents list can be up
 // to routeRosterTTL (5 s) old, and inside that age every process reads a route the same way, and a
 // filtered listing paged across processes is cut from one answer. A process that finds the row
 // stale or missing asks the listener once however many of its reads are waiting, issue reads and
-// agents lists alike (rosterCache's single-flight fetch), and stores the answer for every process.
+// agents lists alike (rosterCache's single-flight fetch), and stores the answer for every process;
+// a read that finds the row about to go stale starts that fetch ahead of the expiry and waits for
+// none of it (readRouteRoster).
 // Like fetchHolderLiveness, the listener call runs with no transaction open and no pooled
 // connection held (envoy_resolve.go carries the reason). A read that waits for the fetch waits on
 // the listener too, so the rule binds every caller of readRouteRoster: both versions' issue lists
 // (readIssueListing) and issue reads (getIssue, getIssueV2) call it only once their pooled reads
-// have finished, agentRows before its two aggregates run, and a new caller must do the same.
+// have finished, agentsRoster before either agents list reads its kept rows, and a new caller
+// must do the same.
 //
 // no_holder is one read and says only "nobody right now": a session that restarts or moves
 // between agent boxes keeps its id but is absent from the listener for minutes. The read does not
@@ -85,6 +88,17 @@ type routeRoster struct {
 	// envoy.ErrRefilling when reason is model.RouteReasonRefilling and envoy.ErrUnavailable
 	// otherwise. It is nil when the roster answered or the listener is unconfigured.
 	err error
+	// sent is the sent_at of the answer the roster is: the stored row's for a roster read from
+	// it, and for one this process's call got, when that call counts as sent (storeRouteRoster),
+	// whether or not its store succeeded. Zero for a roster no store has seen. GET /api/v2/agents
+	// holds its page to it: a page whose kept rows (agent_roster_state) are older than the roster
+	// the request accepted is a store that failed, and is refused rather than answered.
+	sent time.Time
+	// listing is GET /api/v1/agents' listing of sessions (agentsListing), built by the roster's
+	// first list and shared, like sessions, by every copy of the roster, so the roster's rows are
+	// ordered and encoded once however many lists read it. It is nil for a roster
+	// buildRouteRoster did not build, whose list builds a listing for itself.
+	listing *agentsListing
 }
 
 // state is the state the roster holds for a session: the row's own, or envoy.StateGone when the
@@ -125,6 +139,14 @@ const routeRosterTimeout = 2 * time.Second
 // for an agents list a human or a session reads to pick a target; it takes the listener call off
 // every read but one in five seconds, and the decode of the whole fleet's list off every read but
 // one per process. A test process may set another (Deps.RouteRosterTTL).
+// No read is served an answer older than routeRosterTTL, counted from when its call was sent
+// (fetchRouteRoster), however early its fetch began. So that the read after each expiry does not
+// wait out a whole fetch, a read that finds the stored answer due to expire within the lead -
+// twice this process's last fetch, at most half of routeRosterTTL, and zero before its first -
+// starts the next fetch then and answers the stored answer at once (readRouteRoster): at ten
+// times today's fleet, a fetch's store of the whole roster (storeRouteRosterQuery, whose
+// agent_roster_kept trigger expands it into agent_roster) takes long enough that an answer fetched
+// only once the last one expired lands near its own expiry, and every read until it lands waits.
 // routeRosterSilenceTTL is how long a listener that failed or did not answer is left alone: every
 // read in that window, on every process, answers at once rather than waiting out
 // routeRosterTimeout of its own, an issue read with every route unknown and an agents list with a
@@ -141,8 +163,8 @@ const (
 )
 
 // rosterCache is how this process reads and refreshes the stored listener answer: the TTLs it
-// stores an answer under, its one fetch in flight, and the roster it last built from the stored
-// row, so a read of a row that has not changed decodes nothing.
+// stores an answer under, its one fetch in flight, how long its last fetch took, and the roster
+// it last built from the stored row, so a read of a row that has not changed decodes nothing.
 type rosterCache struct {
 	// ttl and silenceTTL are how long an answered and an unanswered fetch's stored answer serves
 	// reads; register sets routeRosterTTL (or Deps.RouteRosterTTL) and routeRosterSilenceTTL.
@@ -157,12 +179,21 @@ type rosterCache struct {
 	timeout time.Duration
 
 	mu sync.Mutex
-	// built is the roster this process last built from a stored answer, and builtSent that
+	// built is the roster this process last built from a stored answer, whose sent is that
 	// answer's sent_at, zero before any: a read of a row still carrying that sent_at takes built
 	// rather than reading and decoding the row's sessions again, and a read that found an older
 	// row stale takes built rather than fetching once more (readRouteRoster).
-	built     routeRoster
-	builtSent time.Time
+	built routeRoster
+	// took is how long this process's last fetch ran, its listener call and its store of the
+	// answer, on the server's clock (Deps.Clock), so a test on a fake that stands still
+	// (clocktest.New) measures zero; it is zero before the first fetch. Twice it, at most half of
+	// ttl, is the lead: a read of a stored answer due to expire within it starts the next fetch
+	// (fetchRouteRosterAhead).
+	took time.Duration
+	// failedAhead is the sent_at of the stored answer whose early fetch met a listener that failed,
+	// did not answer or was refilling, zero while none has: no read starts a second early fetch
+	// for that answer, and the first read after its expiry fetches as a read of a stale row does.
+	failedAhead time.Time
 	// fetch is the listener read in flight, nil when none is.
 	fetch *rosterFetch
 	// waiting is how many reads wait on fetch: a read counts itself from the moment it holds the
@@ -177,30 +208,48 @@ type rosterCache struct {
 type rosterFetch struct {
 	done   chan struct{}
 	roster routeRoster
+	// ahead is the sent_at of the stored answer this fetch was started ahead of, by a read that
+	// found that answer fresh but due to expire within the lead; zero for a fetch a read of a
+	// stale or missing row started.
+	ahead time.Time
 }
 
 // readRouteRoster answers who is running: the stored answer while it is fresh, else the answer of
 // this process's one fetch in flight, starting it when none is. A listener that is unconfigured,
 // does not answer, answers late, or is refilling its list leaves the roster unanswered with the
 // reason that says which, and so does a read whose own request ends while it waits (its err then
-// wraps the request's context error); the fetch runs on for the other reads, and stores its
-// answer for every process. The fetch runs on the process's lifetime, so once a shutdown begins
-// it ends or fails at once. What an unanswered roster means is the caller's: an issue read reads
-// every route unknown, with the roster's reason, and still succeeds, while agentRows, the agents
-// list of both versions, which has nothing to list without the listener, answers 503 with the
-// roster's err, or, during a shutdown drain, asks the listener on its own request. A read whose
-// own read of the row fails answers that error: the failure is the database's, and a caller that
-// filters by a judged state or lists the sessions answers it as one rather than as the
-// listener's silence, while a caller that only shows a route may read it unknown
-// (routeRosterOrUnknown).
+// wraps envoy.ErrUnavailable and the request's context error both); the fetch runs on for the
+// other reads, and stores its answer for every process. The fetch runs on the process's lifetime,
+// so once a shutdown begins it ends or fails at once. What an unanswered roster means is the
+// caller's: an issue read reads every route unknown, with the roster's reason, and still
+// succeeds, while agentsRoster, the agents list of both versions, which has nothing to list
+// without the listener, answers 503 with the roster's err, or, during a shutdown drain, asks the
+// listener on its own request, storing the answer for GET /api/v2/agents' page
+// (fetchAndStoreRouteRoster). The 503 of a read
+// whose own client left while it waited is logged 499, since the client's leaving is no fault of
+// the listener's (writeEnvoyError, accesslog.ClosedByClient). A read whose own read of the row
+// fails answers that error: the failure is the database's, and a caller that filters by a judged
+// state or lists the sessions answers it as one rather than as the listener's silence, while a
+// caller that only shows a route may read it unknown (routeRosterOrUnknown).
 //
 // A read that found the row stale may reach the lock only after the fetch that was in flight
 // while it read has stored its answer and gone. It then takes the answer this process built
-// since its own read of the row (builtSent later than the sent_at that read saw) rather than
+// since its own read of the row (built.sent later than the sent_at that read saw) rather than
 // starting a second fetch. The row's sent_at only grows, so that answer was stored after the read
 // found the row stale - by this process's fetch, or by another process's later one, which counts
 // as storeRouteRoster counts it - and it is the answer the read would have waited for had it
 // reached the lock a moment sooner.
+//
+// A read that finds the stored answer fresh, but due to expire within the lead, starts the next
+// fetch then (fetchRouteRosterAhead) and answers the stored answer at once, waiting for none of
+// it, so the reads after the expiry find the next answer stored, or join its fetch, rather than
+// each waiting out a whole fetch; the early fetch's answer still serves no read past its TTL,
+// counted from its send (routeRosterTTL). A silence the early fetch meets replaces no answer still
+// inside its TTL (storeRouteRosterQuery), so a listener's silence answers no read sooner than it
+// would had no fetch started early. The reads that join an early fetch found the answer it ran
+// ahead of expired, and an early fetch whose silence the store refused answers that very answer,
+// the one still stored: such a read reads the row again rather than take it, and so fetches, as
+// the first read after an expiry always does.
 //
 // The time a read takes - its read of the stored row and any wait on a fetch - goes on its
 // request's access-log line as roster_wait_ms (accesslog.Timing), so an operator can tell a list
@@ -215,43 +264,81 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
 	if s.deps.ListenerRosterUncached {
 		// An end-to-end test process: every read asks the listener itself, with no stored answer,
-		// no shared fetch and nothing kept.
+		// no shared fetch and nothing kept. Only its agents lists store what they got
+		// (agentsRoster), since GET /api/v2/agents pages the stored rows.
 		return s.listRouteRoster(ctx), nil
 	}
-	roster, fresh, now, seen, err := s.storedRouteRoster(ctx)
-	if err != nil {
-		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
-	}
-	if fresh {
-		return roster, nil
-	}
 	cache := &s.rosters
-	cache.mu.Lock()
-	fetch := cache.fetch
-	if fetch == nil {
-		if cache.builtSent.After(seen) {
-			roster = cache.built
-			cache.mu.Unlock()
+	for {
+		roster, left, now, seen, err := s.storedRouteRoster(ctx)
+		if err != nil {
+			return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
+		}
+		if left > 0 {
+			if roster.answered {
+				s.fetchRouteRosterAhead(left, now, seen)
+			}
 			return roster, nil
 		}
-		fetch = &rosterFetch{done: make(chan struct{})}
-		cache.fetch = fetch
-		// The fetch is every waiting read's, so it runs on the server's lifetime rather than on
-		// the request that started it, whose end must not end it and whose values (its
-		// transaction-tracking mark among them) belong to that request alone; the fetch bound
-		// still limits it, and a shutdown ends it. now, the database's clock on the read that
-		// found the row stale, is when its call counts as sent.
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		cache.mu.Lock()
+		fetch := cache.fetch
+		if fetch == nil {
+			if cache.built.sent.After(seen) {
+				roster = cache.built
+				cache.mu.Unlock()
+				return roster, nil
+			}
+			fetch = s.startRouteRosterFetch(now, time.Time{})
+		}
+		cache.waiting.Add(1)
+		cache.mu.Unlock()
+		select {
+		case <-fetch.done:
+			cache.waiting.Add(-1)
+		case <-ctx.Done():
+			cache.waiting.Add(-1)
+			return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
+		}
+		// A fetch a read of a stale row started answers an answer sent after that row. An early
+		// fetch answers the answer it ran ahead of when its silence was refused, which this read
+		// found expired: it reads the row again.
+		if fetch.ahead.IsZero() || fetch.roster.sent.After(seen) {
+			return fetch.roster, nil
+		}
 	}
-	cache.waiting.Add(1)
-	cache.mu.Unlock()
-	defer cache.waiting.Add(-1)
-	select {
-	case <-fetch.done:
-		return fetch.roster, nil
-	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}, nil
+}
+
+// fetchRouteRosterAhead starts the next fetch for a read that found the stored answer, sent at
+// seen, fresh for left more by the database's clock, whose now() it read as now: when left is
+// within the lead (twice this process's last fetch, at most half the answered TTL), no fetch is
+// in flight, this process has not built a later answer already (which the row's next read shows),
+// and no early fetch has failed for this answer. The fetch runs on the server's lifetime, its call
+// counted as sent at now, as a fetch a read of a stale row starts does, and the read that calls
+// this waits for none of it. A stored silence starts none (readRouteRoster): it keeps its window.
+func (s *server) fetchRouteRosterAhead(left time.Duration, now, seen time.Time) {
+	cache := &s.rosters
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	lead := min(2*cache.took, cache.ttl/2)
+	if left > lead || cache.fetch != nil || cache.built.sent.After(seen) || cache.failedAhead.Equal(seen) {
+		return
 	}
+	s.startRouteRosterFetch(now, seen)
+}
+
+// startRouteRosterFetch makes a fetch this process's one in flight and starts it, its call counted
+// as sent at now, the database's clock on the read that starts it; ahead is the sent_at of the
+// stored answer it runs ahead of, zero for a read of a stale or missing row. It is called with
+// s.rosters.mu held and no fetch in flight.
+func (s *server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
+	fetch := &rosterFetch{done: make(chan struct{}), ahead: ahead}
+	s.rosters.fetch = fetch
+	// The fetch is every waiting read's, so it runs on the server's lifetime rather than on the
+	// request that started it, whose end must not end it and whose values (its
+	// transaction-tracking mark among them) belong to that request alone; the fetch bound still
+	// limits it, and a shutdown ends it.
+	s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+	return fetch
 }
 
 // routeRosterOrUnknown is readRouteRoster for a read that only shows a route: a failed read of the
@@ -287,16 +374,17 @@ const routeRosterQuery = `
 	left join route_roster r on true`
 
 // storedRouteRoster reads the route_roster row on the pool, outside any transaction, and answers
-// the roster it holds, whether that is still fresh by the database's clock, that clock's now(),
-// and the row's sent_at, zero for no row. No row reads as not fresh.
-func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
+// the roster it holds, how long it is still fresh by the database's clock (left, zero or less once
+// it has expired), that clock's now(), and the row's sent_at, zero for no row. No row reads as not
+// fresh, left zero.
+func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, left time.Duration, now, sent time.Time, err error) {
 	cache := &s.rosters
 	cache.mu.Lock()
-	built, builtSent := cache.built, cache.builtSent
+	built := cache.built
 	cache.mu.Unlock()
 	var known *time.Time
-	if !builtSent.IsZero() {
-		known = &builtSent
+	if !built.sent.IsZero() {
+		known = &built.sent
 	}
 	var answered bool
 	var reason, retryAfter string
@@ -304,21 +392,22 @@ func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fre
 	var sessions []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known).
 		Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
-		return routeRoster{}, false, time.Time{}, time.Time{}, err
+		return routeRoster{}, 0, time.Time{}, time.Time{}, err
 	}
 	if sentAt == nil {
-		return routeRoster{}, false, now, time.Time{}, nil
+		return routeRoster{}, 0, now, time.Time{}, nil
 	}
 	roster = built
 	if sessions != nil {
 		if roster, err = cache.remember(*sentAt, answered, reason, retryAfter, sessions); err != nil {
-			return routeRoster{}, false, time.Time{}, time.Time{}, err
+			return routeRoster{}, 0, time.Time{}, time.Time{}, err
 		}
 	}
-	return roster, expiresAt.After(now), now, *sentAt, nil
+	return roster, expiresAt.Sub(now), now, *sentAt, nil
 }
 
-// remember builds the roster a stored answer holds and keeps it as this process's built roster.
+// remember builds the roster a stored answer holds and keeps it as this process's built roster,
+// answering the roster this process holds for that answer (keep).
 // The stored sessions are envoy.Session rows; a field a row lacks reads as its zero value. A
 // stored silence carries the reason the fetching process saw and the Retry-After that came with
 // it, so a refill that process met reads as a refill here too; a row that carries no reason of
@@ -354,37 +443,58 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 		}
 		roster = buildRouteRoster(listed)
 	}
-	c.keep(sent, roster)
-	return roster, nil
+	roster.sent = sent
+	return c.keep(roster), nil
 }
 
-// keep makes roster, built from the answer sent at sent, this process's built roster, unless the
-// one it holds came from a later answer.
-func (c *rosterCache) keep(sent time.Time, roster routeRoster) {
+// keep makes roster this process's built roster, unless the one it holds came from a later
+// answer; roster's sent is the sent_at of the answer it was built from. It answers the roster
+// this process serves for that answer: the one it holds when that came from the same answer, so
+// that reads which each found the row changed and decoded it share one roster, and with it one
+// agents listing, and roster otherwise.
+func (c *rosterCache) keep(roster routeRoster) routeRoster {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if sent.After(c.builtSent) {
-		c.built, c.builtSent = roster, sent
+	switch {
+	case roster.sent.Equal(c.built.sent):
+		return c.built
+	case roster.sent.After(c.built.sent):
+		c.built = roster
 	}
+	return roster
 }
 
 // fetchRouteRoster runs one listener read, stores its answer for every process, and hands every
 // read waiting on fetch the stored answer. An answer's TTL counts from sent, the database's clock
 // before the call, so no read is served a list older than the TTL however long the listener took;
 // a silence's counts from the moment it was known, so a read that timed out is still left alone.
+// It keeps how long it ran, on the server's clock, as this process's last fetch (rosterCache.took),
+// and, for an early fetch whose listener gave no answer, that it failed for the answer it ran
+// ahead of (rosterCache.failedAhead).
 func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent time.Time) {
-	fetch.roster = s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx))
+	begun := s.clock().Now()
+	own := s.listRouteRoster(ctx)
+	fetch.roster = s.storeRouteRoster(ctx, sent, own)
+	took := s.clock().Now().Sub(begun)
 	cache := &s.rosters
 	cache.mu.Lock()
 	cache.fetch = nil
+	cache.took = took
+	if !fetch.ahead.IsZero() && !own.answered {
+		cache.failedAhead = fetch.ahead
+	}
 	cache.mu.Unlock()
 	close(fetch.done)
 }
 
 // storeRouteRosterQuery stores one listener answer unless the stored one was sent later: a call
-// that answers after a later call on another process never replaces that newer answer. A
-// silence's reason and the Retry-After that came with it are stored beside it, under the sent_at
-// they belong to (routeRosterQuery). It returns a row only when it stored this one. Every
+// that answers after a later call on another process never replaces that newer answer. A silence
+// (answered false) replaces only a silence or an answer whose expires_at has come by the
+// database's now(), so an early fetch (fetchRouteRosterAhead) that meets a listener that fails,
+// does not answer or is refilling leaves the answer it ran ahead of serving every process until
+// that answer's TTL ends, and a silence answers no read sooner than it would had no fetch started
+// early. A silence's reason and the Retry-After that came with it are stored beside it, under the
+// sent_at they belong to (routeRosterQuery). It returns a row only when it stored this one. Every
 // parameter is cast, since $1 appears twice and $3 three times.
 const storeRouteRosterQuery = `
 	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
@@ -398,15 +508,21 @@ const storeRouteRosterQuery = `
 	    reason = excluded.reason, retry_after = excluded.retry_after,
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
+	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`
 
 // storeRouteRoster stores own, the answer of a call sent at sent, and answers the roster every
-// waiting read is served: own when it was stored, the newer stored one when it was not. A failed
-// call is stored too (answered false, for the silence, with the reason it failed for and the
-// Retry-After a refilling listener sent), so every process reads unknown together, and reads one
-// refill as a refill, rather than each waiting out the listener on its own. Should the database
-// refuse the write, the waiting reads in this process are served own, which no other process sees.
+// waiting read is served: own when it was stored, the stored one when it was not - an answer sent
+// later, or one still inside its TTL that own, a silence, does not replace (storeRouteRosterQuery).
+// A failed call is stored too, over a silence or an expired answer (answered false, for the
+// silence, with the reason it failed for and the Retry-After a refilling listener sent), so every
+// process reads unknown together, and reads one refill as a refill, rather than each waiting out
+// the listener on its own. Should the database refuse the write, the waiting reads in this
+// process are served own, which no other process sees, and own's sent is still sent: GET
+// /api/v1/agents lists it, and GET /api/v2/agents, whose page is the kept rows a store writes
+// (agent_roster), refuses rather than page an older roster.
 func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own routeRoster) routeRoster {
+	own.sent = sent
 	sessions := []byte("[]")
 	if len(own.sessions) > 0 {
 		encoded, err := json.Marshal(own.sessions)
@@ -420,7 +536,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {
-		s.rosters.keep(sent, own)
+		s.rosters.keep(own)
 		return own
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -452,13 +568,39 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 	return buildRouteRoster(sessions)
 }
 
-// buildRouteRoster indexes the listed sessions by id and by the roles they hold.
+// fetchAndStoreRouteRoster asks the listener who is running on ctx, as a read with no shared fetch
+// to wait on does, and stores its answer for every process (storeRouteRoster), its call counted as
+// sent at the database's clock just before it: GET /api/v2/agents in the uncached mode of an
+// end-to-end process, and during a shutdown drain, whose process's own fetch can no longer answer.
+// So the roster such a read accepts is the one it pages, from the rows its store kept. GET
+// /api/v1/agents asks the listener the same way and stores nothing (agentsRoster).
+// A failed read of the database's clock answers that error. A listener that failed answers this
+// read with that failure, as it did before a silence stopped replacing an answer inside its TTL
+// (storeRouteRosterQuery): such a read asked the listener itself, so the stored answer that the
+// store kept is not its answer. A silence the store refused because another process stored a
+// later answer still accepts that answer, as it always has.
+func (s *server) fetchAndStoreRouteRoster(ctx context.Context) (routeRoster, error) {
+	var sent time.Time
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&sent); err != nil {
+		return routeRoster{}, fmt.Errorf("read the database's clock before the listener call: %w", err)
+	}
+	own := s.listRouteRoster(ctx)
+	stored := s.storeRouteRoster(ctx, sent, own)
+	if !own.answered && stored.sent.Before(sent) {
+		return own, nil
+	}
+	return stored, nil
+}
+
+// buildRouteRoster indexes the listed sessions by id and by the roles they hold, and gives them an
+// empty agents listing, which the roster's first GET /api/v1/agents builds.
 func buildRouteRoster(listed []envoy.Session) routeRoster {
 	roster := routeRoster{
 		answered: true,
 		sessions: listed,
 		entries:  make(map[string]int, len(listed)),
 		holders:  map[string]string{},
+		listing:  &agentsListing{},
 	}
 	lastSeen := map[string]int64{}
 	for index, session := range listed {

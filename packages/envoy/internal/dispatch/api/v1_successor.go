@@ -310,9 +310,9 @@ func linkSuccessor(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// successorWriter is a /api/v1 answer's writer, outermost of the route's writers, which sets the
-// Link header when the answer's status is written: the moment the handler has resolved whatever
-// it resolves, and the last one at which a header can still go out.
+// successorWriter is a /api/v1 answer's writer, outermost of the route's writers but the caller's
+// (NameCaller), which sets the Link header when the answer's status is written: the moment the
+// handler has resolved whatever it resolves, and the last one at which a header can still go out.
 type successorWriter struct {
 	http.ResponseWriter
 	link    *successorLink

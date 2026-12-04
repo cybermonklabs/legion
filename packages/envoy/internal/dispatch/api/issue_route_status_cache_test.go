@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -541,5 +542,275 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("four reads made %d listener calls, want 1", got)
+	}
+}
+
+// The times of the tests of a fetch a read starts ahead of an expiry, each past the run
+// (pastTheRun) so that no read races a window a loaded machine could outlast. An answer is stored
+// for aheadTTL, half of which bounds the lead; a last fetch of aheadFetch makes the lead twice
+// that, under the bound, so the lead is the fetch's own; a stored answer due to expire in
+// withinTheLead is inside it, and one due in outsideTheLead is outside it, though inside the bound
+// a lead of half the TTL would reach.
+const (
+	aheadTTL       = 8 * pastTheRun
+	aheadFetch     = pastTheRun
+	withinTheLead  = pastTheRun
+	outsideTheLead = 3 * pastTheRun
+)
+
+// seedStoredAnswer stores an answer listing ses-old holding sre as a fetch sent at the database's
+// now() stores one (storeRouteRoster), under served's answered TTL, and moves its expiry to left
+// past that clock (storedRosterExpiresIn). No fetch of served made it, so served's last fetch
+// (rosterCache.took) is as it was.
+func seedStoredAnswer(t *testing.T, served *server, left time.Duration) {
+	t.Helper()
+	sent := databaseNow(t, served.deps.Store.Pool)
+	old := buildRouteRoster([]envoy.Session{{SessionID: "ses-old", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive}})
+	if stored := served.storeRouteRoster(context.Background(), sent, old); !stored.answered || !stored.sent.Equal(sent) {
+		t.Fatalf("store the seeded answer: the store answered a roster sent at %s (answered %t), want the answer sent at %s", stored.sent, stored.answered, sent)
+	}
+	storedRosterExpiresIn(t, served, left)
+}
+
+// storedRosterExpiresIn moves the stored listener answer's expiry to left past the database's
+// now(), as expireStoredRoster moves it into the past: the row is fresh for left more on the clock
+// its window is judged on.
+func storedRosterExpiresIn(t *testing.T, served *server, left time.Duration) {
+	t.Helper()
+	tag, err := served.deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the stored listener answer's expiry %s past the database's clock: %d rows (%v), want the one stored row", left, tag.RowsAffected(), err)
+	}
+}
+
+// storedRosterAnswer reads whether the stored listener answer is an answer rather than a silence,
+// and its sent_at.
+func storedRosterAnswer(t *testing.T, served *server) (answered bool, sent time.Time) {
+	t.Helper()
+	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
+		t.Fatalf("read the stored listener answer: %v", err)
+	}
+	return answered, sent
+}
+
+// setLastFetch sets how long served's last fetch took (rosterCache.took), as a fetch that ran
+// that long leaves it: the lead is twice it, at most half the answered TTL.
+func setLastFetch(served *server, took time.Duration) {
+	served.rosters.mu.Lock()
+	defer served.rosters.mu.Unlock()
+	served.rosters.took = took
+}
+
+// rosterFetchInFlight is served's fetch in flight, nil when none is.
+func rosterFetchInFlight(served *server) *rosterFetch {
+	served.rosters.mu.Lock()
+	defer served.rosters.mu.Unlock()
+	return served.rosters.fetch
+}
+
+// A read of a fresh answer due to expire within the lead answers that answer at once and starts
+// the next fetch: it returns while the listener still holds that fetch's call, and the listener
+// saw that one call. The lead is twice the last fetch, which the test sets as a fetch of
+// aheadFetch leaves it. The fetch counts as sent at the database's clock that read saw, before
+// the call: the next answer's sent_at lies between the database's clock just before that read
+// and just after it returned, and not at a later moment, such as when the listener answered. Once
+// the listener answers, the next read answers the new answer with no other call. The server's
+// clock stands still (heldRosterServer), so no bound ends the held call.
+func TestAReadOfAnAnswerDueToExpireWithinTheLeadAnswersItAtOnceAndFetchesTheNext(t *testing.T) {
+	t.Parallel()
+	served, calls, release := heldRosterServer(t)
+	served.rosters.ttl = aheadTTL
+	seedStoredAnswer(t, served, withinTheLead)
+	setLastFetch(served, aheadFetch)
+
+	before := databaseNow(t, served.deps.Store.Pool)
+	var first routeRoster
+	testwait.Returns(t, "a read of an answer due to expire within the lead to answer while the listener holds the fetch it started", func() {
+		first = readRoster(t, served, context.Background())
+	})
+	after := databaseNow(t, served.deps.Store.Pool)
+	if got := sreReach(first); got != "live ses-old" {
+		t.Fatalf("the read within the lead read %s, want the stored answer's live ses-old", got)
+	}
+	awaitCalls(t, calls, 1)
+	fetch := rosterFetchInFlight(served)
+	if fetch == nil {
+		t.Fatal("no fetch is in flight while the listener holds a call, want the one the read within the lead started")
+	}
+	release()
+	testwait.Receive(t, "the fetch the read within the lead started to end once the listener answered", fetch.done)
+	if sent, _ := storedRosterTimes(t, served); sent.Before(before) || sent.After(after) {
+		t.Fatalf("the next answer was sent at %s, want the database's clock the read within the lead saw, between %s and %s", sent, before, after)
+	}
+	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
+		t.Fatalf("the read after the fetch ahead read %s, want its answer's live ses-sre", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the listener saw %d calls, want the fetch ahead's 1", got)
+	}
+}
+
+// A read of a fresh answer due to expire outside the lead starts no fetch: the listener holds
+// every call, so a fetch it started would still be in flight, and the listener sees none. The
+// answer is due outside the lead of twice the last fetch, though within half the TTL.
+func TestAReadOfAnAnswerDueToExpireOutsideTheLeadStartsNoFetch(t *testing.T) {
+	t.Parallel()
+	served, calls, _ := heldRosterServer(t)
+	served.rosters.ttl = aheadTTL
+	seedStoredAnswer(t, served, outsideTheLead)
+	setLastFetch(served, aheadFetch)
+
+	var read routeRoster
+	testwait.Returns(t, "a read of an answer due to expire outside the lead to answer", func() {
+		read = readRoster(t, served, context.Background())
+	})
+	if got := sreReach(read); got != "live ses-old" {
+		t.Fatalf("the read outside the lead read %s, want the stored answer's live ses-old", got)
+	}
+	if rosterFetchInFlight(served) != nil {
+		t.Fatal("a read of an answer due to expire outside the lead started a fetch")
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("a read of an answer due to expire outside the lead made %d listener calls, want 0", got)
+	}
+}
+
+// A process that has made no fetch yet has a lead of zero, so a read of a fresh answer starts no
+// fetch however soon that answer expires: here within half the TTL, which bounds the lead, and
+// within the lead a fetch of aheadFetch would leave. The answer was stored as another process's
+// fetch stores one.
+func TestAProcessThatHasMadeNoFetchStartsNoneAheadOfAnExpiry(t *testing.T) {
+	t.Parallel()
+	served, calls, _ := heldRosterServer(t)
+	served.rosters.ttl = aheadTTL
+	seedStoredAnswer(t, served, withinTheLead)
+
+	var read routeRoster
+	testwait.Returns(t, "a read of a fresh answer on a process that has made no fetch to answer", func() {
+		read = readRoster(t, served, context.Background())
+	})
+	if got := sreReach(read); got != "live ses-old" {
+		t.Fatalf("the read read %s, want the stored answer's live ses-old", got)
+	}
+	if rosterFetchInFlight(served) != nil {
+		t.Fatal("a process that has made no fetch started one ahead of an answer's expiry")
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("a process that has made no fetch made %d listener calls ahead of an answer's expiry, want 0", got)
+	}
+}
+
+// A stored silence keeps its window: a read inside it answers the silence and starts no fetch,
+// though the silence is due to end within the lead an answer would have.
+func TestAStoredSilenceInsideItsWindowStartsNoFetchAhead(t *testing.T) {
+	t.Parallel()
+	served, calls, _ := heldRosterServer(t)
+	served.rosters.ttl, served.rosters.silenceTTL = aheadTTL, aheadTTL
+	sent := databaseNow(t, served.deps.Store.Pool)
+	if stored := served.storeRouteRoster(context.Background(), sent, routeRoster{reason: model.RouteReasonUnreachable, err: errListenerSilence}); stored.answered || !stored.sent.Equal(sent) {
+		t.Fatalf("store the seeded silence: the store answered a roster sent at %s (answered %t), want the silence sent at %s", stored.sent, stored.answered, sent)
+	}
+	storedRosterExpiresIn(t, served, withinTheLead)
+	setLastFetch(served, aheadFetch)
+
+	var read routeRoster
+	testwait.Returns(t, "a read inside the silence window to answer", func() {
+		read = readRoster(t, served, context.Background())
+	})
+	if read.answered {
+		t.Fatal("a read inside the silence window answered a roster")
+	}
+	if rosterFetchInFlight(served) != nil {
+		t.Fatal("a read of a stored silence started a fetch ahead of its window's end")
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("a read of a stored silence made %d listener calls ahead of its window's end, want 0", got)
+	}
+}
+
+// An early fetch whose listener fails stores no silence while the answer it ran ahead of is fresh:
+// the read that started it answers that answer, the row still holds it once the fetch has ended,
+// and a later read inside its TTL answers it too and starts no second early fetch for it, though
+// the lead still covers it. Once the answer has expired - the test moves the row past its expiry,
+// which the database judges on its own clock - the next read's fetch stores the silence, and that
+// read answers as a failing listener always has: an agents list answers 503 ENVOY_UNAVAILABLE
+// carrying the fetch's error. Every fetch runs as a read worker, which the registered server
+// counts, so a wait for none to run is a wait for each fetch a read started to have ended.
+func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.set("ses-sre", "sre")
+	handler, _, served := cachedRouteStatusServer(t, roster)
+	served.rosters.ttl, served.rosters.silenceTTL = aheadTTL, pastTheRun
+	before := roster.lookups.Load()
+	fetchesEnded := func(what string) { testwait.Returns(t, what, served.readWorkers.wait) }
+
+	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
+		t.Fatalf("first read: %s, want live ses-sre", got)
+	}
+	_, answerSent := storedRosterAnswer(t, served)
+	storedRosterExpiresIn(t, served, withinTheLead)
+	setLastFetch(served, aheadFetch)
+	roster.down.Store(true)
+
+	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
+		t.Fatalf("the read within the lead read %s, want the stored answer's live ses-sre", got)
+	}
+	fetchesEnded("the fetch the read within the lead started to end")
+	if calls := roster.lookups.Load() - before; calls != 2 {
+		t.Fatalf("the listener saw %d calls, want the first read's and the early fetch's 2", calls)
+	}
+	if answered, sent := storedRosterAnswer(t, served); !answered || !sent.Equal(answerSent) {
+		t.Fatalf("after the early fetch failed the row holds answered=%t sent at %s, want the fresh answer sent at %s", answered, sent, answerSent)
+	}
+
+	// The early fetch kept its own run as the last fetch; the lead is set again to cover the answer.
+	setLastFetch(served, aheadFetch)
+	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
+		t.Fatalf("a read inside the TTL after the early fetch failed read %s, want the stored answer's live ses-sre", got)
+	}
+	fetchesEnded("any fetch the read inside the TTL started to end")
+	if calls := roster.lookups.Load() - before; calls != 2 {
+		t.Fatalf("the listener saw %d calls, want 2: a read started a second early fetch for the answer one already failed for", calls)
+	}
+
+	expireStoredRoster(t, served)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	body := response.Body.String()
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
+		!strings.Contains(body, "GET /v1/sessions returned 503") {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+	}
+	if calls := roster.lookups.Load() - before; calls != 3 {
+		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)
+	}
+	if answered, sent := storedRosterAnswer(t, served); answered || !sent.After(answerSent) {
+		t.Fatalf("after the read past the expiry the row holds answered=%t sent at %s, want a silence sent after the answer's %s", answered, sent, answerSent)
+	}
+}
+
+// A read that asks the listener itself - GET /api/v2/agents in the uncached mode of an end-to-end
+// process, as during a shutdown drain - answers the listener's failure while the stored answer is
+// still inside its TTL, as it did before a silence stopped replacing such an answer
+// (storeRouteRosterQuery): the store keeps that answer for every process, and this read, which
+// asked the listener on its own request, answers 503 rather than an answer it did not get.
+func TestAnAgentsPageThatAsksTheListenerItselfAnswersItsFailureOverAFreshStoredAnswer(t *testing.T) {
+	t.Parallel()
+	listener := newRosterListener(t)
+	listener.answers(t, []envoy.Session{{SessionID: "ses-sre", Title: "worker", Roles: []string{"sre"}, LastSeen: 1}})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, listenerRosterUncached: true})
+	// pastTheRun, so the answer the first page stores is inside its TTL for the whole run.
+	served.rosters.ttl = pastTheRun
+
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/agents with the listener up: status %d: %s", response.Code, response.Body.String())
+	}
+	_, answerSent := storedRosterAnswer(t, served)
+	listener.fail()
+	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice"); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/v2/agents with the listener down: status %d: %s, want 503", response.Code, response.Body.String())
+	}
+	if answered, sent := storedRosterAnswer(t, served); !answered || !sent.Equal(answerSent) {
+		t.Fatalf("after the failed page the row holds answered=%t sent at %s, want the answer sent at %s still stored", answered, sent, answerSent)
 	}
 }

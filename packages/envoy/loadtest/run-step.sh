@@ -7,7 +7,14 @@
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--probe]
+#
+# --probe runs `loadgen probe` after the step's reset and before its `loadgen run`, on the clone the
+# step measures: one write of each kind of the step's --event-mix, each with a marker, and one read
+# with each identity (a person's header, the shared token, a personal token from tokens.json, which
+# `stack.sh seed --corpus dispatch-seed` mints). A write or a read not answered 2xx, or a marked
+# write with no row in public.loadtest_event_commits, refuses the step before its window opens
+# (README.md, "The probe").
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -128,7 +135,7 @@ done
 out=$ROOT/runs/$name
 for ((i = 1; i <= $#; i++)); do
   case ${!i} in
-    --replay | --heap-samples) ;;
+    --replay | --heap-samples | --probe) ;;
     --out)
       i=$((i + 1))
       if ((i <= $#)) && [ -n "${!i}" ]; then out=${!i}; fi
@@ -211,7 +218,7 @@ trap finish EXIT
 
 args=()
 have_events=false have_sessions=false have_requests=false
-manifest="" gomaxprocs="" dispatch_rev=""
+manifest="" gomaxprocs="" dispatch_rev="" probe=false event_mix=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -221,6 +228,13 @@ while [ $# -gt 0 ]; do
   # A switch, not a flag with a value: loadgen run takes it as a Go bool flag.
   if [ "$flag" = --heap-samples ]; then
     args+=(-heap-samples)
+    shift
+    continue
+  fi
+  # A switch too: the probe runs between the reset and loadgen run, and is no flag of loadgen run.
+  if [ "$flag" = --probe ]; then
+    $replay && die "--probe is not a replay flag: a --replay step sends the bundle's logged writes"
+    probe=true
     shift
     continue
   fi
@@ -263,7 +277,8 @@ while [ $# -gt 0 ]; do
       --events) have_events=true ;;
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
-      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --duration | --warmup | --grace | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --event-mix) event_mix=$value ;;
       --editors | --editor-rate | --editor-docs) ;;
       --live-resume)
         case $value in
@@ -354,6 +369,13 @@ if $replay; then
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
+  if $probe; then
+    # The probe writes the step's own write mix; with no --event-mix, loadgen run's default.
+    probe_args=()
+    [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
+    "$stack" loadgen probe "${probe_args[@]}" ||
+      die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
+  fi
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
