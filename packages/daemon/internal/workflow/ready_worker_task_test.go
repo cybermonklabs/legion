@@ -400,3 +400,70 @@ func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[strin
 	}
 	return reasons
 }
+
+// seedAgentWorker is the claim of agent, an agent of role on issue (agentClaim), in the state the
+// ready fact finds it: ready, holding no task, as a worker whose process has just come back up.
+func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, issue, agent)
+	session := "ses-" + string(agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
+		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
+	}
+	return token
+}
+
+// The ready of each task's agent is read against the claim of its own task's step: LEGION-208 runs
+// task a and task b each at its implementer's step, a's under the agent implementer and b's under
+// implementer-2, and c, which needs both, waits. The implementer's phases row runs b's step and
+// names implementer-2, whose completion came last; neither claim holds a task. The ready of a's
+// agent implementer, whose task did not complete last, is given a's resume task under its own
+// claim, and the ready of b's agent implementer-2 is given b's under implementer-2: one start each,
+// of its own task's step.
+//
+// The fault it catches is a ready read against the claim the role's phases row names (its
+// control: the base's comparison of the ready's claim with that row's, stepWorkers.of, in
+// readyWorks and readyStepOf, under which the ready of implementer starts nothing and the ready of
+// implementer-2 is given a's step, the first open step of the role).
+func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Agent
+		task  string
+	}{
+		{name: "the ready of a's agent, whose task did not complete last", agent: "implementer", task: "a"},
+		{name: "the ready of b's agent, whose completion the row names", agent: "implementer-2", task: "b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "implementer-2"),
+				StepTask: "b", StepPlace: 1})
+			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
+			seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
+			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleImplementer, agentClaim(t, root.Key, tc.agent))
+			if err != nil {
+				t.Fatalf("the claim of %s as a ready names it: %v", tc.agent, err)
+			}
+
+			mustTake(t, "the ready of "+string(tc.agent), applyFacts(t, pool, engine)("ready-"+string(tc.agent),
+				intake.ClaimReady{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Launch: 2}))
+
+			starts := superviseRowsOf(t, pool, root.Key, "start")
+			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
+				startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
+				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim", tc.agent, starts, tc.task, tc.agent)
+			}
+		})
+	}
+}

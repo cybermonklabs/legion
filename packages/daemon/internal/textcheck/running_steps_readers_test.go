@@ -76,6 +76,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
+	// The open step of role whose worker the ready's claim is, for a plan of several tasks the step
+	// of the task whose agent the claim is (readyWorkerTask).
+	{file: "internal/workflow/catch_up.go", fn: "Engine.readyStepOf"}: {calls: 1, tests: []string{
+		"TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps
 	// again so its copy holds that step: every running step of the issue, read from the store.
