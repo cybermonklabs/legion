@@ -14,7 +14,13 @@ import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
-import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import {
+  type ReferenceLabel,
+  type ReferenceTarget,
+  useReferenceHref,
+  useReferenceLabel,
+  useReferenceTarget,
+} from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -116,6 +122,34 @@ export type HeldReferenceNaming = (route: DispatchReferenceRoute) => HeldReferen
  *  reads no target of its own (`RefLink`'s `held`). Undefined everywhere else. */
 export const HeldReferenceNames = createContext<HeldReferenceNaming | undefined>(undefined);
 
+/** What the reads of one link answer (`useLinkReads`). */
+export interface LinkReads {
+  readonly href: string | undefined;
+  readonly label: ReferenceLabel;
+  readonly target: ReferenceTarget;
+}
+
+/**
+ * The reads the link to `route` makes (`RefLink`): its target, for no text of its own
+ * (`useReferenceTarget`); where it is `labelled`, which a link whose words its author wrote is
+ * not, the label the naming rule draws (`useReferenceLabel`), a post as its citation only where
+ * the words are its `address`; and its href (`useReferenceHref`). Under a host that names the link
+ * (`held`) nothing is read for it but its href. The names a body reads before the engine draws its
+ * links are read through this one hook too (`useRenderedMarkdown`), so each is read under the
+ * link's own keys and options, and the link finds it answered or still out.
+ */
+export function useLinkReads(
+  route: DispatchReferenceRoute,
+  { address, held, labelled }: { address: boolean; held: boolean; labelled: boolean }
+): LinkReads {
+  const target = useReferenceTarget(held ? undefined : route, { text: false });
+  const label = useReferenceLabel(labelled && !held ? route : undefined, target, address);
+  // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
+  // path the gate refuses - gets no href: its element stays no link.
+  const href = useReferenceHref(route);
+  return { href, label, target };
+}
+
 /** Portal content for an inline reference anchor.
  *
  * One rule says what it reads as, the same rule in a document, a comment, an ask, a message and
@@ -187,17 +221,14 @@ export function RefLink({
    *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
   wordsKept?: boolean;
 }): ReactNode {
-  // Under a host that names the link nothing is read for it but its href.
-  const target = useReferenceTarget(held === undefined ? route : undefined, { text: false });
-  const { missing, picture } = target;
   // A link whose words its author wrote keeps them, so it reads no label and makes none of the
-  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
-  // a post as its citation only where its words are its address.
-  const label = useReferenceLabel(
-    reads === "words" || held !== undefined ? undefined : route,
-    target,
-    address
-  );
+  // reads a citation names a post by; every other reads by the naming rule.
+  const { href, label, target } = useLinkReads(route, {
+    address,
+    held: held !== undefined,
+    labelled: reads !== "words",
+  });
+  const { missing, picture } = target;
   // A host that names the link names it in place of the label, and gives in place of the
   // target's read whether it holds a record of the party and an issue's status and title. A link
   // whose words its author wrote is named by neither.
@@ -207,9 +238,6 @@ export function RefLink({
   const known = held === undefined ? target.known : hostName?.known === true;
   const status = held === undefined ? target.status : hostName?.status;
   const title = held === undefined ? target.title : hostName?.title;
-  // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
-  // path the gate refuses - gets no href: its element stays no link.
-  const href = useReferenceHref(route);
   useLayoutEffect(() => {
     if (anchor instanceof HTMLAnchorElement && href !== undefined && !missing) {
       anchor.setAttribute("href", href);
@@ -416,10 +444,61 @@ function linkPassReads(node: Node, root: Node): boolean {
 
 /** Whether a reference that opens no page of this dashboard is still drawn by name: a person,
  *  whom no page shows yet, reads as their login wherever Dispatch knows it, with no link (R5).
- *  Its element is a `<span>` (`collectReferenceAnchors`), never a link. The names a body reads
- *  before the engine draws its links hold to the same rule (`useRenderedMarkdown`). */
-export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+ *  Its element is a `<span>` (`collectReferenceAnchors`), never a link. */
+function namedWithoutPage(route: DispatchReferenceRoute): boolean {
   return route.kind === "person";
+}
+
+/** What the link pass reads a link as (`linkReading`): the reference it names and what its words
+ *  read as. */
+export interface LinkReading {
+  readonly reads: ReferenceReading;
+  readonly route: DispatchReferenceRoute;
+}
+
+/**
+ * What `collectReferenceAnchors` reads the link to `href` whose words are `text` as, or undefined
+ * where the href names no reference. Words that are the href itself - a URL its author left as
+ * text, and the form a document stores an autolink in (`wordsAreAddress`) - read it as text
+ * cites it (`referenceRouteFromHref`); any other words read it as a request names it, whatever the
+ * length of its names (`nodeRouteFromHref`). The words read by the one rule
+ * (`referenceReading`), formatted as `formatting` says; a `bare` link is an address standing on
+ * its own that the link pass wrapped (`linkifyDispatchRefs`), whose words are no author's, and
+ * reads as the target's name. The names a body reads before the engine draws its links read each
+ * link by this same function (`useRenderedMarkdown`).
+ */
+export function linkReading(
+  href: string,
+  text: string,
+  {
+    bare,
+    formatting,
+    origins = dispatchOrigins(),
+  }: { bare: boolean; formatting: WordsFormatting; origins?: readonly string[] }
+): LinkReading | undefined {
+  const route = wordsAreAddress(text, href)
+    ? referenceRouteFromHref(href, origins)
+    : nodeRouteFromHref(href, origins);
+  if (route === undefined) {
+    return undefined;
+  }
+  const reads = referenceReading({
+    address: href,
+    party: isPartyRoute(route),
+    words: bare ? undefined : text,
+    wordsFormatting: formatting,
+  });
+  return { reads, route };
+}
+
+/** Whether the link pass keeps a link to `route` whose words read as `reads` a link, rather than
+ *  drawing it as its words: one that opens a page of this dashboard, and a person, whom nothing
+ *  shows, where the words are not the author's own (`namedWithoutPage`). The one gate
+ *  `collectReferenceAnchors` writes an href behind, `linksReference` links a reference standing
+ *  on its own behind, and the names a body reads before the engine draws its links are read
+ *  behind (`useRenderedMarkdown`). */
+export function keepsLink(route: DispatchReferenceRoute, reads: ReferenceReading): boolean {
+  return referenceHref(route) !== undefined || (reads !== "words" && namedWithoutPage(route));
 }
 
 /** Whether the link pass links `reference`: the one filter both its passes read, and the names a
@@ -430,11 +509,8 @@ export function linksReference(reference: TextReference, cited: ReadonlySet<stri
     cited.has(reference.reference) &&
     // A reference that opens no page of this dashboard stays the words its author wrote: there
     // would be nothing behind the link. A person is the one such reference still read, for the
-    // name it is drawn by. The same gate `collectReferenceAnchors` writes the href behind, so
-    // the two agree.
-    (reference.route === undefined ||
-      referenceHref(reference.route) !== undefined ||
-      namedWithoutPage(reference.route))
+    // name it is drawn by. Standing on its own, it reads as its name.
+    (reference.route === undefined || keepsLink(reference.route, "name"))
   );
 }
 
@@ -812,17 +888,18 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     // How the link pass wrote a reference that stands on its own (`referenceLink`); none for a
     // link the body itself drew.
     const bare = anchor.getAttribute("data-dispatch-bare");
-    // What the anchor's words read as, by the one rule (`@legion/contracts`'s
-    // `referenceReading`): an address standing on its own, which the link pass marks as it wraps
-    // one (`data-dispatch-bare`), and a link whose words are its own address, read as the
-    // target's current name; a party's mention, whose words hold no code and no formatting over
-    // a part of them (`anchorFormatting`), as the mention sign and that name; and a link whose
-    // words its author wrote another way as those words.
-    const textUrl = wordsAreAddress(text, href);
-    const route = textUrl
-      ? referenceRouteFromHref(href, appOrigins)
-      : nodeRouteFromHref(href, appOrigins);
-    if (route === undefined) {
+    // What the anchor's words read as, by the one rule (`linkReading`): an address standing on
+    // its own, which the link pass marks as it wraps one (`data-dispatch-bare`), and a link whose
+    // words are its own address, read as the target's current name; a party's mention, whose
+    // words hold no code and no formatting over a part of them (`anchorFormatting`), as the
+    // mention sign and that name; and a link whose words its author wrote another way as those
+    // words.
+    const read = linkReading(href, text, {
+      bare: bare !== null,
+      formatting: formatting[position],
+      origins: appOrigins,
+    });
+    if (read === undefined) {
       // A `dispatch://` address that cites nothing - past the bounds the index keys, or a name
       // no kind of node is written under - is the words the writer wrote, with no link (R8),
       // whether those words are the address itself or the author's own: a `dispatch://` href
@@ -841,22 +918,18 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       }
       continue;
     }
-    const reads = referenceReading({
-      address: href,
-      party: isPartyRoute(route),
-      words: bare === null ? text : undefined,
-      wordsFormatting: formatting[position],
-    });
+    const { reads, route } = read;
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     // A reference that opens no page of this dashboard is its words, as one that cites nothing
     // is: anything that does not resolve to this origin, which no route writes today and none
-    // may start writing unnoticed, and a person, whom nothing in Dispatch shows (R5).
-    const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    // may start writing unnoticed, and a person, whom nothing in Dispatch shows (R5), where the
+    // words are the author's own (`keepsLink`).
+    if (!keepsLink(route, reads)) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
+    const path = referenceHref(route);
     // The element that is the link: the anchor itself, or, for a person whose words are not the
     // author's own, who still reads as their login, a `<span>` in its place holding its words,
     // which is no link and opens no hover card.

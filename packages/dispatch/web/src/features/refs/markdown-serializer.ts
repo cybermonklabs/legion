@@ -5,7 +5,7 @@ import { DOMSerializer, Schema } from "prosemirror-model";
 import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
 import type { DocumentJSON } from "./markdown-parse.worker";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
-import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
+import { SEARCH_HIGHLIGHT_ATTRIBUTE, SEARCH_HIGHLIGHT_MARK } from "./search-highlight";
 
 /**
  * The half of the Markdown engine written against ProseMirror's own classes, behind the same
@@ -69,11 +69,6 @@ function pictureSerializer(schema: Schema): DOMSerializer {
   );
 }
 
-/** The mark Go puts over the words a search matched in a snippet's tree
- *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
- *  it, no write accepts it, and Proof's own schema therefore has no node for it. */
-const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
-
 /** Proof's schema with the search highlight beside its own marks, which is what a tree the
  *  server sent is drawn into: a snippet's tree carries that mark over every run the search
  *  matched, and `Node.fromJSON` refuses a mark its schema does not know. It draws as a `<mark>`
@@ -82,7 +77,7 @@ const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
  *  schema serializes identically. */
 function displaySchemaOf(schema: Schema): Schema {
   return new Schema({
-    marks: schema.spec.marks.addToEnd(DISPLAY_HIGHLIGHT_MARK, {
+    marks: schema.spec.marks.addToEnd(SEARCH_HIGHLIGHT_MARK, {
       toDOM: () => ["mark", { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }],
     }),
     nodes: schema.spec.nodes,

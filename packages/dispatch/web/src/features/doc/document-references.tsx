@@ -1,10 +1,7 @@
 import {
-  type BlockInlineLink,
   type BlockInlinePiece,
   blockReferenceCandidates,
   mentionDrawn,
-  type WordsPiece,
-  wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
 import type {
   EditorReferences,
@@ -43,6 +40,7 @@ import {
   shortForm,
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
+import { CODE_BLOCKS, CODE_MARK, treeMarks, treePiece } from "../refs/tree-fragment";
 import { useTextReferences } from "../refs/useTextReferences";
 import type { EditorHandle } from "./editor";
 
@@ -73,12 +71,6 @@ import type { EditorHandle } from "./editor";
  * would otherwise be read only after them. The editor's offer replaces those candidates the
  * moment it comes, since its text is the one the author edits.
  */
-
-/** The blocks whose text is code, which the editor reads no reference in: the node types Proof's
- *  schema marks `code` - a fenced or indented code block and the document's front matter. */
-const CODE_BLOCKS: ReadonlySet<string> = new Set(["code_block", "frontmatter"]);
-/** The mark Proof's schema marks `code`, whose characters the editor reads no reference in. */
-const CODE_MARK = "inlineCode";
 
 /** The empty answers, shared so an editor whose text cites nothing keeps one identity across
  *  renders and never hands the plugin a fresh value that says the same thing. */
@@ -355,31 +347,6 @@ export function DocumentReferences({
         <ReferenceTitle key={reference} onName={onName} reference={reference} route={route} />
       ))}
     </RecordIssue.Provider>
-  );
-}
-
-/** The names of the marks over a node of the server's reading, and the link among them. */
-function treeMarks(node: DisplayTree): {
-  names: readonly string[];
-  link: BlockInlineLink | undefined;
-} {
-  const names: string[] = [];
-  let link: BlockInlineLink | undefined;
-  for (const mark of Array.isArray(node.marks) ? (node.marks as unknown[]) : []) {
-    if (typeof mark !== "object" || mark === null) continue;
-    const { attrs, type } = mark as { attrs?: { href?: unknown; title?: unknown }; type?: unknown };
-    if (typeof type !== "string") continue;
-    names.push(type);
-    if (type === "link") link = { href: attrs?.href, title: attrs?.title };
-  }
-  return { link, names };
-}
-
-/** The formatting over a text node whose marks are `names` (`wordsPieceUnder`), read by Proof's
- *  schema, where `inlineCode` is the one mark that is code. */
-function treePiece(names: readonly string[]): WordsPiece {
-  return wordsPieceUnder(
-    names.map((name) => ({ type: { name, spec: { code: name === CODE_MARK } } }))
   );
 }
 

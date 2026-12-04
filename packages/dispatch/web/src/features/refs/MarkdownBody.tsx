@@ -379,10 +379,11 @@ function PaintedBody({
     tree,
     inline ? paintInline : paintBlock,
     {
-      // A reading of another text - a whole field, of which this draws one block - says nothing
-      // of what this draws, and the inline paint draws a worded link past its first block as its
-      // words (`EarlyNames`).
-      earlyNames: referenceText !== markdown ? "none" : inline ? "bare" : "every",
+      // A body with no tree whose references are another text's - a whole field, of which this
+      // draws one block - has no reading of what this draws, and the inline paint draws the
+      // links of its first block alone (`EarlyNames`).
+      earlyNames:
+        tree === undefined && referenceText !== markdown ? "none" : inline ? "first" : "every",
       pictures: variant,
       onRendered,
       paintInSlices: inline ? undefined : paintBlockInSlices,

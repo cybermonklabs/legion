@@ -1,5 +1,6 @@
 /**
- * The start of a stored text, cut out of the tree Go read it into rather than out of its
+ * The tree Go read a stored text into, as the browser reads it: the marks over a node, the words
+ * a node holds, and the start of a stored text, cut out of the tree rather than out of its
  * markdown. A markdown cut can land inside a mark and leave the delimiter it opened as literal
  * characters, which is why a cut source had to be balanced before it was parsed; a tree cut
  * drops no delimiter, because a mark is on the node and the node either stays or goes. The rule
@@ -7,7 +8,46 @@
  * still makes, for a view that shows the head of a text it already holds whole.
  */
 
+import {
+  type BlockInlineLink,
+  type WordsPiece,
+  wordsPieceUnder,
+} from "@legion/contracts/dispatch-mentions";
+
 import type { DisplayTree } from "../../api/types";
+
+/** The blocks whose text is code, in which the document editor reads no reference, and nor do
+ *  the names a body reads before the engine draws it (`useRenderedMarkdown`): the node types
+ *  Proof's schema marks `code` - a fenced or indented code block and the document's front
+ *  matter. */
+export const CODE_BLOCKS: ReadonlySet<string> = new Set(["code_block", "frontmatter"]);
+/** The mark Proof's schema marks `code`, whose characters no reader reads a reference in. */
+export const CODE_MARK = "inlineCode";
+
+/** The names of the marks over a node of the server's reading, and the link among them. */
+export function treeMarks(node: DisplayTree): {
+  names: readonly string[];
+  link: BlockInlineLink | undefined;
+} {
+  const names: string[] = [];
+  let link: BlockInlineLink | undefined;
+  for (const mark of Array.isArray(node.marks) ? (node.marks as unknown[]) : []) {
+    if (typeof mark !== "object" || mark === null) continue;
+    const { attrs, type } = mark as { attrs?: { href?: unknown; title?: unknown }; type?: unknown };
+    if (typeof type !== "string") continue;
+    names.push(type);
+    if (type === "link") link = { href: attrs?.href, title: attrs?.title };
+  }
+  return { link, names };
+}
+
+/** The formatting over a text node whose marks are `names` (`wordsPieceUnder`), read by Proof's
+ *  schema, where `inlineCode` is the one mark that is code. */
+export function treePiece(names: readonly string[]): WordsPiece {
+  return wordsPieceUnder(
+    names.map((name) => ({ type: { name, spec: { code: name === CODE_MARK } } }))
+  );
+}
 
 /** A node's own characters, or `undefined` for a node that holds children instead. */
 function textOf(node: DisplayTree): string | undefined {
@@ -15,7 +55,7 @@ function textOf(node: DisplayTree): string | undefined {
 }
 
 /** A node's children, or `undefined` for a node that holds none. */
-function childrenOf(node: DisplayTree): readonly DisplayTree[] | undefined {
+export function childrenOf(node: DisplayTree): readonly DisplayTree[] | undefined {
   const content = node.content;
   if (!Array.isArray(content)) {
     return undefined;
