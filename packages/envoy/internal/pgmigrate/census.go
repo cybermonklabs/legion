@@ -256,11 +256,12 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     do block, a call, an extension statement, a drop with cascade, a statement of a kind it does
 //     not know, a statement that calls a function outside pg_catalog now, a write that fires a
 //     trigger that a pending migration creates, replaces or enables, a lock of a relation under a
-//     name a pending rename or set schema gave, or a drop constraint, drop column or alter column
-//     … type that keyPartners cannot read), one refusal wherever the database holds any relation
-//     of Held, failing closed and naming the unread kinds and every held relation present. A
-//     relation an earlier pending migration creates is not in the database the census reads, so it
-//     refuses no lock on it but those exclusiveReader cannot read;
+//     name a pending rename or set schema gave, a drop constraint, drop column or alter column …
+//     type that keyPartners cannot read, or a drop table that drop cannot read), one refusal
+//     wherever the database holds any relation of Held, failing closed and naming the unread kinds
+//     and every held relation present. A relation an earlier pending migration creates is not in
+//     the database the census reads, so it refuses no lock on it but those exclusiveReader cannot
+//     read;
 //   - a database that records no version but holds tables, which the runner would apply every
 //     migration over, on the first pending migration.
 //

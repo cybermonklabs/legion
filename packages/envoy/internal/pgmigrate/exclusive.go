@@ -169,11 +169,12 @@ type exclusiveReading struct {
 // to what the catalog holds under a name, so it also cannot read every lock of a drop constraint, a
 // drop column or an alter column … type that keyPartners cannot follow to its foreign keys
 // (pending names, pending foreign keys, detached partitions, absent names, and tables in or marked
-// as a partition or inheritance tree), nor of a statement that locks a relation under a name an
-// earlier pending statement gave by a rename or a set schema, a relation a truncate … cascade
-// reaches under such a name among them, whether or not the catalog holds a relation of that name
-// (pendingName). The census also does not read the body of a function or a trigger, so it refuses
-// as unread:
+// as a partition or inheritance tree), nor of a drop table of a table in or marked as such a tree
+// once a pending statement added a foreign key or detached a partition (drop), nor of a statement
+// that locks a relation under a name an earlier pending statement gave by a rename or a set
+// schema, a relation a truncate … cascade reaches under such a name among them, whether or not the
+// catalog holds a relation of that name (pendingName). The census also does not read the body of
+// a function or a trigger, so it refuses as unread:
 //
 //   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
 //     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
@@ -1559,11 +1560,17 @@ var dropWords = map[string]string{
 // is also a statement the census cannot read every lock of, and so is a drop of a table whose name
 // needs quotes, whose foreign keys the census does not follow (plainName), and a drop under a name
 // an earlier pending statement gave by a rename or a set schema, whose foreign keys the census
-// does not follow either (pendingName). A drop trigger, drop rule or drop policy if exists of one
-// that is not on its table takes no lock of the table, as PostgreSQL 18.7 showed, so the census
-// reads none where the catalog holds no such object, no earlier pending statement creates one
-// (onTable) and none gave the table its name (renamed): the idempotent drop before a create
-// trigger is that form.
+// does not follow either (pendingName). So too is a drop table or a drop foreign table of a table
+// in a partition or inheritance tree (inTree) once an earlier pending statement added a foreign key
+// or detached a partition: a key a pending statement adds to a partitioned table gives each
+// partition a copy, which keys holds on the partitioned table alone, and a drop of a partition a
+// pending detach detached drops its copy's triggers on the key's other table. On PostgreSQL 18.7 a
+// drop of a partition still attached took no lock there; the census does not tell the two apart
+// and reads both as unread, beside the locks it does read. A drop trigger, drop rule or drop
+// policy if exists of one that is not on its table takes no lock of the table, as PostgreSQL 18.7
+// showed, so the census reads none where the catalog holds no such object, no earlier pending
+// statement creates one (onTable) and none gave the table its name (renamed): the idempotent drop
+// before a create trigger is that form.
 func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	drop := node.GetDropStmt()
 	if drop == nil || !readable(node) {
@@ -1622,6 +1629,15 @@ func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclus
 		locks = append(locks, locksOf(targets, kind, otherForm)...)
 		if drop.GetRemoveType() != pg_query.ObjectType_OBJECT_TABLE && drop.GetRemoveType() != pg_query.ObjectType_OBJECT_FOREIGN_TABLE {
 			continue
+		}
+		if len(r.addedKeys) > 0 || r.detachedPartition {
+			in, err := r.inTree(v)
+			if err != nil {
+				return nil, nil, err
+			}
+			if in {
+				unread = append(unread, "the "+kind+" that names the relation "+v.sanitized()+", "+inTreeWords+" which can hold a copy of a foreign key that a pending statement added to a partitioned table, or keep one after a pending detach, that the census does not find (drop it in a later release, after the one that adds the key, changes the tree or detaches the partition),")
+			}
 		}
 		plain, err := r.plainName(v)
 		if err != nil {
@@ -1965,7 +1981,7 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 		return []string{"the " + kind + " that names the " + object + " " + pgx.Identifier{name}.Sanitize() + " of " + table.sanitized() + ", " + why}
 	}
 	const gave = "which the census does not find in the catalog under those names, as a pending statement renamed, moved or added it or its table (drop or change it in a later release, after the one that renames, moves or adds it),"
-	const tree = "a table in a partition or inheritance tree in the catalog or one the census reads as a changed tree (by a pending partition, inherit, or alter table only … enable trigger all or user), where a foreign key added to a partitioned table or kept on a detached partition can sit under that name unseen by the census (drop or change it in a later release, after the one that adds the key, changes the tree or detaches the partition, or leave out a drop of a name no release adds),"
+	const tree = inTreeWords + " where a foreign key added to a partitioned table or kept on a detached partition can sit under that name unseen by the census (drop or change it in a later release, after the one that adds the key, changes the tree or detaches the partition, or leave out a drop of a name no release adds),"
 	created := slices.Contains(r.created, table)
 	if !created && (slices.Contains(r.renamed, table.Relname) || r.given[givenKey(table, object, name)]) {
 		return nil, unread(gave), nil
@@ -2005,6 +2021,9 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 	}
 	return targets, unread(gave), nil
 }
+
+// inTreeWords name, in exclusiveReading.unread's words, a table that inTree answers yes for.
+const inTreeWords = "a table in a partition or inheritance tree in the catalog or one the census reads as a changed tree (by a pending partition, inherit, or alter table only … enable trigger all or user),"
 
 // inTree says whether table is in a partition or inheritance tree in the catalog (treeMemberQuery)
 // or is in pendingInh (tables whose tree a pending statement creates or changes, and tables named
