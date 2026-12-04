@@ -100,7 +100,7 @@ func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 //
 // Negative controls: at main 89873dee, where wakeOnSettlement wakes only OpenPhaseRole's worker,
 // every row fails at its first check, since the settlement queues no start row at all. With
-// settlementWaker waking the tree root's architect rather than the walked owner above the issue,
+// settlementWakers waking the tree root's architect rather than the walked owner above the issue,
 // the grandchild's rows fail, its start row being at LEGION-208. With tellChecks telling no
 // implementer where it woke the architect, every row fails on its role messages. With the
 // architect's task opening on "your pull request's head", every row fails on its task's text, and
@@ -227,10 +227,10 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
 // request wakes no architect. The row is a child in backlog with no architect of its own, whose
 // acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWaker's own check is what keeps
+// owner and of the tree root, both in the workflow, so settlementWakers' own check is what keeps
 // the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
 //
-// Negative control: without the InWorkflow check in settlementWaker, the settlement wakes the
+// Negative control: without the InWorkflow check in settlementWakers, the settlement wakes the
 // root's architect.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()

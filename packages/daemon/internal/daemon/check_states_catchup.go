@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The boot's catch-up of check states: the check.state_changed events Dispatch appended to an
@@ -86,8 +91,9 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 		if _, ok := w.checkStatesCaughtUp[issue.key]; ok {
 			continue
 		}
+		before := statesBefore{}
 		if _, err := w.readWithRetries(ctx, issue.key, "the check states of an issue", func(attempt context.Context) error {
-			return w.catchUpIssueStates(attempt, issue)
+			return w.catchUpIssueStates(attempt, issue, before)
 		}); err != nil {
 			return err
 		}
@@ -96,9 +102,26 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	return nil
 }
 
+// statesBefore is what the daemon held of one issue's checks at each head the issue's catch-up
+// read state events of, read before the catch-up applied the first of them there, by repository
+// and head. It outlives a retry of the issue's catch-up within one boot (catchUpCheckStates), so a
+// retry after the events applied still tells the failures they left standing.
+type statesBefore map[statesHead]workflow.StatesAt
+
+// statesHead is one head of one repository, a key of statesBefore.
+type statesHead struct{ repo, head string }
+
+// caughtUpState is one state event of an issue's log the catch-up applies: its sequence and its
+// decoded fact.
+type caughtUpState struct {
+	seq  int64
+	fact intake.Fact
+}
+
 // catchUpIssueStates reads issue's event log after its cursor, applies every check.state_changed
-// event in it, and raises the cursor to the last sequence it read, or to just below the lowest
-// sequence of a state event whose fact failed to apply.
+// event in it, tells the implementer of each failure the events left standing, and raises the
+// cursor to the last sequence it read, or to just below the lowest sequence of a state event whose
+// fact failed to apply.
 //
 // It treats each event as the live Dispatch consumer does. An event of any other type is passed
 // over before it is decoded: the issue's other events are the live consumer's and the asks'
@@ -108,12 +131,24 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 // just below it, so the next boot reads it again, as the live consumer retries it until it
 // applies; that matters once an outage outlasts the notification stream's retention, when the
 // event log is the only place the event is still held. Only the boot's own end (ctx) stops it.
-func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkStatesIssue) error {
+//
+// A live state event tells the implementer of a failed CI job at once (workflow's checkState).
+// Here a later event of the same log can replace that failure: a failure and then a pass of the
+// same check, both appended while the daemon was down, or read again after a way back reset the
+// cursor. So the events apply under workflow.CatchingUpStates, which tells nobody, and once all
+// of them are applied the engine tells each failure that stands and was not held before
+// (workflow's TellStandingCIFailures), in the transaction that raises the cursor. before is what
+// the daemon held at each head the events name before the first of them applied (statesBefore);
+// a head this attempt reads that before does not hold yet is read now, before any event of it
+// applies. A boot that stops after the events applied and before that transaction commits leaves
+// those failures untold: the next boot holds them already when it reads before.
+func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkStatesIssue, before statesBefore) error {
 	events, err := w.dispatch.EventsAfter(ctx, issue.key, issue.cursor)
 	if err != nil {
 		return fmt.Errorf("read the events of %s after %d: %w", issue.key, issue.cursor, err)
 	}
 	var read, failed int64
+	var states []caughtUpState
 	for _, event := range events {
 		var header struct {
 			Seq  int64  `json:"seq"`
@@ -134,13 +169,20 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkSta
 		if len(unread) > 0 {
 			w.log.Warn("boot catch-up read a state event with fields it took as unknown", "issue", issue.key, "seq", header.Seq, "unread", unread)
 		}
-		if err := w.applyCheckStateCatchUp(ctx, issue.key, header.Seq, fact); err != nil {
+		states = append(states, caughtUpState{seq: header.Seq, fact: fact})
+	}
+	if err := w.readStatesBefore(ctx, issue.key, states, before); err != nil {
+		return err
+	}
+	catchingUp := workflow.CatchingUpStates(ctx)
+	for _, state := range states {
+		if err := w.applyCheckStateCatchUp(catchingUp, issue.key, state.seq, state.fact); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
-			w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", issue.key, "seq", header.Seq, "error", err)
-			if failed == 0 || header.Seq < failed {
-				failed = header.Seq
+			w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", issue.key, "seq", state.seq, "error", err)
+			if failed == 0 || state.seq < failed {
+				failed = state.seq
 			}
 		}
 	}
@@ -148,11 +190,49 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkSta
 	if failed > 0 {
 		through = failed - 1
 	}
-	if through <= issue.cursor {
+	if len(before) == 0 && through <= issue.cursor {
 		return nil
 	}
+	heads := slices.SortedFunc(maps.Values(before), func(a, b workflow.StatesAt) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), strings.Compare(a.Head, b.Head))
+	})
 	return store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := w.engine.TellStandingCIFailures(ctx, tx, issue.key, heads); err != nil {
+			return err
+		}
+		if through <= issue.cursor {
+			return nil
+		}
 		return w.records.SetCheckStatesSeq(ctx, tx, issue.key, through)
+	})
+}
+
+// readStatesBefore adds to before what the daemon holds of issue's checks at each head that
+// states name and before does not hold yet, in one read-only transaction (statesBefore).
+func (w *workflowRuntime) readStatesBefore(ctx context.Context, issue string, states []caughtUpState, before statesBefore) error {
+	var unread []statesHead
+	for _, state := range states {
+		event, ok := state.fact.(intake.DispatchCheckState)
+		if !ok {
+			continue
+		}
+		at := statesHead{repo: event.Repo, head: event.Head}
+		if _, ok := before[at]; !ok && !slices.Contains(unread, at) {
+			unread = append(unread, at)
+		}
+	}
+	if len(unread) == 0 {
+		return nil
+	}
+	return store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, at := range unread {
+			held, err := w.records.HeadStates(ctx, tx, issue, at.repo, at.head)
+			if err != nil {
+				return fmt.Errorf("read the states of %s at %s of %s before its catch-up: %w", issue, at.head, at.repo, err)
+			}
+			before[at] = workflow.StatesAt{Repo: at.repo, Head: at.head, States: held.States}
+		}
+		return nil
 	})
 }
 

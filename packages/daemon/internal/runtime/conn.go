@@ -125,8 +125,10 @@ type Conn interface {
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
 	// AdoptWorkingCopy makes the agent's side set the author of its working copy, for a
-	// workspace the daemon cannot reach itself.
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, timeout time.Duration) error
+	// workspace the daemon cannot reach itself, making or moving a fix's working copy at
+	// adoption.FixFrom and moving the task's to adoption.MoveTo first, where it names them. The
+	// answer is the shim's echo of each member it acted on.
+	AdoptWorkingCopy(ctx context.Context, id GitIdentity, adoption Adoption, timeout time.Duration) (Adopted, error)
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
 	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude
@@ -157,6 +159,11 @@ type Conn interface {
 	// and its wait for the answer. The transport's own write bound can end the write sooner. A
 	// read of a shim that does not count fails at once.
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
+	// MakesFixCopy is whether the agent's shim said in its hello that it makes a fix's working
+	// copy (shimwire.Hello2.FixCopy): it makes or moves that copy beside its own workspace at an
+	// adoption's FixFrom, moves the task's working copy to MoveTo, and echoes each. A shim built
+	// before those members says nothing of them, and is answered false.
+	MakesFixCopy() bool
 	// Sequence is the order the connection was registered in: one registered later has a larger
 	// sequence, so a caller can tell a connection newer than another.
 	Sequence() uint64

@@ -401,9 +401,10 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // keeps its work is asked once, and its role is told once: a read after a turn that finds the same
 // work keeps the decline and tells nobody. A decline made while the project is paused, where the
 // release had stopped a role, records each such role as stopped by the pause rather than resuming
-// it, holds the pod and arms the open phase's worker's backstop as a cancel does, by the same rule
-// (pausedCancel, outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a
-// cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
+// it, holds the pod and arms the backstop of each worker of the open phase (workflow.OpenRoles,
+// the implementer of a running fix among them) as a cancel does, by the same rule (pausedCancel,
+// outbox.getsBackstop). Its hold carries the read's sentence as its detail, where a cancel's
+// carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
 func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
 	if err != nil {
@@ -455,9 +456,20 @@ func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	found = append(found,
 		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
 			"The daemon does not push for you.",
-		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
+		"Push the work that you keep, and abandon the work that you do not keep. "+keptWorkBranches(issue),
+		"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.")
 	return strings.Join(found, " ")
+}
+
+// keptWorkBranches says which branch each work a read found is pushed to: the issue's working copy
+// to legion/<KEY>; a step that runs beside a running fix to its own branch beside that fix, which
+// its task names, never to legion/<KEY>; and the fix's working copy, beside the workspace
+// (workspace.FixDir), to the fix's branch, by the fix's own worker. The worker a decline or a kept
+// pod tells can be a role beside the fix, and the read counts the fix's working copy too, so the
+// sentence names all three rather than legion/<KEY> alone.
+func keptWorkBranches(issue string) string {
+	return fmt.Sprintf("Work in the issue's working copy goes to legion/%s. A step that runs beside a running fix pushes to its own branch beside that fix, which its task names, and never to legion/%s. "+
+		"Work in the fix's working copy, beside the workspace, is the fix's: the fix's worker pushes it to the fix's branch.", issue, issue)
 }
 
 // workFound is what a read that found work found, in sentences, of a workspace that still holds it
@@ -507,8 +519,8 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
-			"You are told this once for this pod.", issue, issue))
+		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and have it push the work. %s "+
+			"You are told this once for this pod.", issue, keptWorkBranches(issue)))
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the

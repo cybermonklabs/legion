@@ -19,6 +19,10 @@ type CheckState struct {
 	Seq                                             int64 // the Dispatch event's sequence
 }
 
+// StateYes is the state of a check that passes at its head (CheckState.State), as Dispatch
+// publishes it: the one spelling the daemon reads a pass by.
+const StateYes = "yes"
+
 // HeadStates is what the daemon holds of an issue's checks at one head: the head's set of checks,
 // nil where no event has told it yet and empty where the head has no check, and the newest state of
 // each check it holds one of, by check id.

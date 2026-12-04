@@ -228,8 +228,8 @@ func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 			h := newHarnessOf(t, testerClaim())
 			h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 			implementing := true
-			h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
-				if issue != testerClaim().Issue || except != testerToken || !implementing {
+			h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
+				if issue != testerClaim().Issue || except != testerToken || copies != CopyIssue || !implementing {
 					return "", false
 				}
 				return testToken, true
@@ -500,7 +500,7 @@ func TestAPhaseTaskHeldByAnotherClaimsTurnSkipsAdoptionProbes(t *testing.T) {
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	implementing := true
-	h.deps.IssueInTurn = func(issue string, except claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(issue string, except claim.Token, _ WorkingCopies) (claim.Token, bool) {
 		if issue != testerClaim().Issue || except != testerToken || !implementing {
 			return "", false
 		}
@@ -555,7 +555,7 @@ func TestAPhaseTaskWaitsForASendThatStartsDuringAdoptionChecks(t *testing.T) {
 	h := newHarnessOf(t, testerClaim())
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return bot, nil }
 	otherSending := false
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(string, claim.Token, WorkingCopies) (claim.Token, bool) {
 		return testToken, otherSending
 	}
 	h.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
@@ -623,7 +623,7 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
 	reads := 0
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) {
+	h.deps.IssueInTurn = func(string, claim.Token, WorkingCopies) (claim.Token, bool) {
 		reads++
 		return testerToken, true
 	}

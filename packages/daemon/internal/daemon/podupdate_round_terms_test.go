@@ -64,7 +64,7 @@ func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
 		t.Fatal("the sweep queued no ask, so this case proves nothing")
 	}
 	for _, ask := range asks {
-		if want := supervise.UpdateTask(ask.Role, podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace)); ask.Text != want {
+		if want := supervise.UpdateTask(ask.Role, podUpdateRound, termsRestated, podUpdateStart.Add(podUpdateGrace), supervise.UpdatePush{}); ask.Text != want {
 			t.Errorf("the ask to the %s says:\n%s\nwant the restated terms:\n%s", ask.Role, ask.Text, want)
 		}
 	}

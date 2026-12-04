@@ -309,7 +309,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 					t.Fatalf("the base's batch holds CAPTURE-1 as %q under request %d, want main's batch under a request of its own", held, asked)
 				}
 			}
-			rig.w.queueMergeState("CAPTURE-1")
+			rig.w.queueMergeState("CAPTURE-1", false)
 
 			testwait.Eventually(t, "the push's read to record GitHub's CONFLICTING after the climb's first read", func() bool {
 				_, pr := capturePhase(t, rig.pool)
@@ -341,7 +341,7 @@ func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
 	rig.w.queueBaseRead(ghrepo.MustParse("acme/widgets"), "main", map[string]string{"CAPTURE-1": "code"}, false)
-	rig.w.queueMergeState("CAPTURE-1")
+	rig.w.queueMergeState("CAPTURE-1", false)
 
 	testwait.Eventually(t, "the climb's read, and the climb and the base's batch to end", func() bool {
 		running, waiting := ladders(rig.w)

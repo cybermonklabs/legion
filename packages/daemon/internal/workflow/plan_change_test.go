@@ -811,6 +811,23 @@ func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
 }
 
+// firstPlan settles the plan the first step of key's run walks, on its record as the store holds
+// it now, as that step does before its transition (Engine.planFirstStep), and starts nothing else
+// of the step: no branch row and no move. So the mark of the run as one that takes a fix is the
+// first step's own write (takeFirstPlan). A rig that stands its task where the issue already is
+// calls it after it seeds the plan rows. It runs no boot pass (factTx): the rig writes what the
+// store held before the daemon booted, and the boot comes before the test's first fact.
+func firstPlan(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return engine.planFirstStep(ctx, tx, *issue)
+	})
+}
+
 // planRowsOf is how many rows of key each of the three plan tables holds, of every generation:
 // issue_plans, plan_tasks and plan_steps.
 func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {

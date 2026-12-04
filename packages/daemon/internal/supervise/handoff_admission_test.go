@@ -246,7 +246,7 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
 	otherInTurn := new(bool)
-	h.deps.IssueInTurn = func(string, claim.Token) (claim.Token, bool) { return testerToken, *otherInTurn }
+	h.deps.IssueInTurn = func(string, claim.Token, WorkingCopies) (claim.Token, bool) { return testerToken, *otherInTurn }
 	h.restart()
 	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
 		RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7},

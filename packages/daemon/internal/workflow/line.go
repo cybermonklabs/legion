@@ -86,6 +86,11 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if err != nil || stored == nil {
 		return todaysWalk(), err
 	}
+	return storedWalk(issue, stored)
+}
+
+// storedWalk is the walk of issue's run on stored, its plan rows at the run's generation (walk).
+func storedWalk(issue record.Issue, stored *record.StoredPlan) (Walk, error) {
 	task, err := stored.Task()
 	if err != nil {
 		return Walk{}, fmt.Errorf("walk %s: %w", issue.Key, err)

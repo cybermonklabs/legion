@@ -81,7 +81,7 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 
 	var reads []string
 	engine := readsAfter(2 * time.Minute)
-	engine.cfg.ReadMergeState = func(key string) { reads = append(reads, key) }
+	engine.cfg.ReadMergeState = func(key string, _ bool) { reads = append(reads, key) }
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Claim: "reviewer-claim", Summary: "technical review finished, required CI cannot run",
 		Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
@@ -176,7 +176,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 			engine := readsAfter(time.Minute)
 			var reads []string
-			engine.cfg.ReadMergeState = func(key string) { reads = append(reads, key) }
+			engine.cfg.ReadMergeState = func(key string, _ bool) { reads = append(reads, key) }
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
 				Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
 				HandoffRecord: "review-1", HandoffVersion: 1})
@@ -229,7 +229,7 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	const key = "LEGION-208"
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
 	engine := readsAfter(time.Minute)
-	engine.cfg.ReadMergeState = func(string) {}
+	engine.cfg.ReadMergeState = func(string, bool) {}
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
 		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})

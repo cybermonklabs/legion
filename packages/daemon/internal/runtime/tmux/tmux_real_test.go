@@ -447,8 +447,8 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.Duration) error {
-	return errors.New("the stream stub does not adopt working copies")
+func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, runtime.Adoption, time.Duration) (runtime.Adopted, error) {
+	return runtime.Adopted{}, errors.New("the stream stub does not adopt working copies")
 }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
@@ -470,6 +470,9 @@ func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
 func (c *stubConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("the stream stub reads no model totals")
 }
+
+// MakesFixCopy answers that the stub makes no fix's working copy: it adopts no working copy at all.
+func (c *stubConn) MakesFixCopy() bool { return false }
 
 func (c *stubConn) awaitEvent(t *testing.T, want string) {
 	t.Helper()
