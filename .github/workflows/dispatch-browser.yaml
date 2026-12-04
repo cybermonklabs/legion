@@ -660,11 +660,7 @@ jobs:
         # Provisional: not yet measured; set above any expected time so the first runs are not cut.
         timeout-minutes: 25
         run: |
-          if [ "${{ inputs.visual-update }}" = true ]; then
-            "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}" --update-snapshots
-          else
-            "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}"
-          fi
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-visual-suite.sh" "${{ steps.connections.outputs.connections }}" ${{ inputs.visual-update && '--update-snapshots' || '' }}
         working-directory: packages/dispatch
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-jobs-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

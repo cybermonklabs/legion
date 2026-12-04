@@ -4,6 +4,7 @@ import { render, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { GONE_SESSION, listed, STALLED_SESSION } from "../issue-page/shared-controls-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import {
   RouteReachUnknownMarker,
@@ -16,19 +17,7 @@ function seededClient(): QueryClient {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(agentsQuery().queryKey, [
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "host",
-      last_activity: null,
-      last_seen: Date.now() - 3 * 60_000,
-      machine_id: "host",
-      open_asks: 0,
-      roles: ["reviewer"],
-      session_id: "session-stalled-02",
-      state: "unresponsive",
-      title: "Reviewer",
-    },
+    { ...listed(STALLED_SESSION, "Reviewer", "unresponsive"), roles: ["reviewer"] },
   ]);
   return client;
 }
@@ -40,7 +29,7 @@ test("each route marker says what reaches the route", () => {
       <UnresponsiveRouteMarker
         issue={{
           route: "role:reviewer",
-          route_holder: "session-stalled-02",
+          route_holder: STALLED_SESSION,
           route_status: "holder_unresponsive",
           route_status_reason: null,
         }}
@@ -56,7 +45,7 @@ test("each route marker says what reaches the route", () => {
       />
       <UnreachableRouteMarker
         issue={{
-          route: "session:session-gone-00003",
+          route: `session:${GONE_SESSION}`,
           route_holder: null,
           route_status: "no_holder",
           route_status_reason: null,

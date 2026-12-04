@@ -1441,9 +1441,10 @@ report holds rows no leg printed; the multiprocess job writes none for the same 
 job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
 red visual job fail the workflow.
 
-The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these runs of this job, in seconds. Later runs do not
-make this list stale: it names what the numbers were derived from, and a run that outran a
-budget fails the step by name, which is the signal to derive them again.
+The visual job's budgets before the provisional ones at the end of this section, its
+`timeout-minutes` and its browser step's, were measured, from these runs of this job, in seconds.
+Later runs do not make this list stale: it names what those numbers were derived from, and a run
+that outran a budget failed the step by name, which was the signal to derive them again.
 
   step                              job 128655164325  128661965627  128664453706  128713801668  128720753224  129152410516
   checkout                                         8             7             -             7             7             8
@@ -1501,7 +1502,8 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
+and both downloads summed to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s, and the job allowed
+15 minutes until the provisional budgets below.
 
 With the move to per-section baselines and per-section coverage, independence and granularity
 checks, the browser step's budget (25 minutes) and the job's budget (40 minutes) are provisional:
@@ -1540,7 +1542,7 @@ repository's own package, so it fails here and says so.
 THE STACK'S POSTGRES IMAGE, PULLED HERE FOR THE SAME REASON. e2e/harness-pool.ts's
 startStack starts the stack's PostgreSQL with a `docker run` of DISPATCH_E2E_PG_IMAGE, the
 digest the browser step exports (.github/scripts/dispatch-browser-visual-suite.sh), and a pull the runner had not made yet counts
-inside that step's 4 minutes. On #4129 (run 44215262087, job 134503540243) the step
+inside that step's budget. On #4129 (run 44215262087, job 134503540243) the step
 spent 120 s before the stack's first output, where five green visual jobs (134499880849,
 134479592234, 134451447710, 134451520100, 134547177192) spent 7 to 15 s, and the step ran
 past its budget at 250 s. Its log does not time the pull apart from the rest of that

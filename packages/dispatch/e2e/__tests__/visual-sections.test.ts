@@ -8,20 +8,27 @@
  *  test holds those cross-route and on-disk invariants on every pull request in
  *  `dispatch-ui-harness`. */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SHARED_CONTROL_HOLDERS } from "../../web/src/__tests__/shared-control-holders";
+import {
+  SHARED_CONTROL_HOLDERS,
+  shotSectionOf,
+} from "../../web/src/__tests__/shared-control-holders";
 import { phoneShotRoutes, reviewRoutes, shotRoutes } from "../review-routes";
 import {
+  ALL_SCHEMES,
   coveredIn,
   expectedShotsOf,
   fullPageLayouts,
+  LAYOUT_OWNER,
   type ShotSection,
   sectionShotPath,
+  shotOn,
   shotSections,
   unshotParts,
+  VISUAL_PROJECTS,
   type VisualProject,
 } from "../visual-sections";
 
@@ -30,7 +37,6 @@ const featuresRoot = join(dispatchRoot, "web", "src", "features");
 const legacyScreenshotsRoot = join(dispatchRoot, "e2e", "__screenshots__");
 
 const KEBAB_CASE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const VISUAL_PROJECTS: readonly VisualProject[] = ["visual", "visual-phone"];
 const SCAN_ONLY_ROUTES = [
   "issue-conversation",
   "issue-decisions",
@@ -53,26 +59,16 @@ function failIfAny(problems: readonly string[], heading: string): void {
 }
 
 function walkPngs(directory: string): string[] {
-  if (!existsSync(directory)) return [];
-  const found: string[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const full = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      found.push(...walkPngs(full));
-    } else if (entry.isFile() && entry.name.endsWith(".png")) {
-      found.push(full);
-    }
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(directory, { recursive: true, withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
-  return found;
-}
-
-function sectionsShotOn(
-  sections: readonly ShotSection[],
-  project: VisualProject
-): readonly ShotSection[] {
-  return sections.filter(
-    (section) => section.projects === undefined || section.projects.includes(project)
-  );
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".png"))
+    .map((entry) => join(entry.parentPath, entry.name));
 }
 
 describe("the visual review's section inventory", () => {
@@ -90,33 +86,24 @@ describe("the visual review's section inventory", () => {
     );
     const problems: string[] = [];
 
-    for (const route of shotRoutes) {
-      const sections = shotSections[route.name];
-      if (sections === undefined) {
-        problems.push(`${route.name} (visual): missing key in shotSections`);
-        continue;
-      }
-      if (
-        !layoutKeys.has(`${route.name} (visual)`) &&
-        sectionsShotOn(sections, "visual").length === 0
-      ) {
-        problems.push(`${route.name} (visual): has no section shot on visual and no layout`);
-      }
-    }
-
-    for (const route of phoneShotRoutes) {
-      const sections = shotSections[route.name];
-      if (sections === undefined) {
-        problems.push(`${route.name} (visual-phone): missing key in shotSections`);
-        continue;
-      }
-      if (
-        !layoutKeys.has(`${route.name} (visual-phone)`) &&
-        sectionsShotOn(sections, "visual-phone").length === 0
-      ) {
-        problems.push(
-          `${route.name} (visual-phone): has no section shot on visual-phone and no layout`
-        );
+    for (const [routes, project] of [
+      [shotRoutes, "visual"],
+      [phoneShotRoutes, "visual-phone"],
+    ] as const) {
+      for (const route of routes) {
+        const sections = shotSections[route.name];
+        if (sections === undefined) {
+          problems.push(`${route.name} (${project}): missing key in shotSections`);
+          continue;
+        }
+        if (
+          !layoutKeys.has(`${route.name} (${project})`) &&
+          !sections.some((section) => shotOn(section, project))
+        ) {
+          problems.push(
+            `${route.name} (${project}): has no section shot on ${project} and no layout`
+          );
+        }
       }
     }
 
@@ -170,8 +157,10 @@ describe("the visual review's section inventory", () => {
         );
       }
     }
-    if (!featureDirs.has("shell")) {
-      problems.push('fullPageLayouts: owner "shell" is not a directory under web/src/features');
+    if (!featureDirs.has(LAYOUT_OWNER)) {
+      problems.push(
+        `fullPageLayouts: owner "${LAYOUT_OWNER}" is not a directory under web/src/features`
+      );
     }
 
     failIfAny(problems, "section or unshot-part owners do not match web/src/features directories");
@@ -309,8 +298,9 @@ describe("the visual review's section inventory", () => {
 
     const problems: string[] = [];
     const checkRoute = (routeName: string, project: VisualProject): void => {
-      const sections = sectionsShotOn(shotSections[routeName] ?? [], project);
-      const headerSection = sections.find((section) => section.id === "issue-header");
+      const headerSection = (shotSections[routeName] ?? []).find(
+        (section) => section.id === "issue-header" && shotOn(section, project)
+      );
       if (headerSection === undefined) {
         problems.push(`${routeName} (${project}): missing issue-header section`);
         return;
@@ -320,7 +310,7 @@ describe("the visual review's section inventory", () => {
           `${routeName} (${project}): issue-header owner is "${headerSection.owner}", expected "issue"`
         );
       }
-      for (const scheme of ["light", "dark"] as const) {
+      for (const scheme of ALL_SCHEMES) {
         const expectedPath = `issue/__screenshots__/${project}/${routeName}-issue-header-${scheme}.png`;
         const match = expected.find(
           (shot) =>
@@ -403,13 +393,12 @@ describe("the visual review's section inventory", () => {
 
     const problems: string[] = [];
     for (const [key, entry] of shotEntries) {
-      const slash = entry.section.indexOf("/");
-      if (slash <= 0 || slash === entry.section.length - 1) {
+      const parsed = shotSectionOf(entry);
+      if (parsed === undefined) {
         problems.push(`${key}: section "${entry.section}" must be "<route>/<id>"`);
         continue;
       }
-      const route = entry.section.slice(0, slash);
-      const id = entry.section.slice(slash + 1);
+      const { route, id } = parsed;
       const sections = shotSections[route];
       if (sections === undefined) {
         problems.push(`${key}: route "${route}" in "${entry.section}" is not in shotSections`);
@@ -424,7 +413,6 @@ describe("the visual review's section inventory", () => {
   });
   // V10
   test("keeps each scan-only page unshot with its reason", () => {
-    requireNonEmpty(SCAN_ONLY_ROUTES.length, "required scan-only routes");
     requireNonEmpty(reviewRoutes.length, "reviewRoutes");
 
     const reviewed = reviewRoutes.filter((route) => route.kind === "reviewed");
@@ -464,7 +452,6 @@ describe("the visual review's section inventory", () => {
   // V11
   test("lists the Delivery and Pipeline headers as sections with their baselines", () => {
     const routes = ["delivery", "pipeline"] as const;
-    requireNonEmpty(routes.length, "header routes");
 
     const problems: string[] = [];
     for (const route of routes) {
@@ -481,7 +468,7 @@ describe("the visual review's section inventory", () => {
       if ((unshotParts[route] ?? []).some((part) => part.id === "header")) {
         problems.push(`${route}/header: listed as an unshot part`);
       }
-      for (const scheme of ["light", "dark"] as const) {
+      for (const scheme of ALL_SCHEMES) {
         const path = sectionShotPath("delivery", "visual", route, "header", scheme).join("/");
         if (!existsSync(join(featuresRoot, path))) {
           problems.push(`web/src/features/${path}: no committed baseline`);
@@ -532,7 +519,7 @@ describe("the visual review's section inventory", () => {
 
     const problems: string[] = [];
     for (const project of VISUAL_PROJECTS) {
-      const active = sectionsShotOn(issueSpecSections, project);
+      const active = issueSpecSections.filter((section) => shotOn(section, project));
       for (const id of ["decisions", "document"] as const) {
         const found = active.find((section) => section.id === id);
         if (found === undefined) {
@@ -543,7 +530,7 @@ describe("the visual review's section inventory", () => {
       }
     }
 
-    const deliveryDesktop = sectionsShotOn(deliverySections, "visual");
+    const deliveryDesktop = deliverySections.filter((section) => shotOn(section, "visual"));
     for (const id of ["kpis", "strip"] as const) {
       const found = deliveryDesktop.find((section) => section.id === id);
       if (found === undefined) {
@@ -572,7 +559,6 @@ describe("the visual review's section inventory", () => {
       { id: "page", project: "visual", route: "priorities-backlog" },
       { id: "main", project: "visual", route: "priority" },
     ];
-    requireNonEmpty(requiredWhole.length, "required whole sections");
 
     const wholeSections = Object.entries(shotSections).flatMap(([route, sections]) =>
       sections
@@ -589,8 +575,8 @@ describe("the visual review's section inventory", () => {
     }
 
     for (const { route, id, project } of requiredWhole) {
-      const found = sectionsShotOn(shotSections[route] ?? [], project).find(
-        (section) => section.id === id
+      const found = (shotSections[route] ?? []).find(
+        (section) => section.id === id && shotOn(section, project)
       );
       if (found === undefined) {
         problems.push(`${route}/${id} (${project}): section not found`);

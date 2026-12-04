@@ -134,9 +134,12 @@ import {
   unlistedShotViews,
 } from "./visual-guard";
 import {
+  ALL_SCHEMES,
   coveredIn,
   frameParts,
   fullPageLayouts,
+  LAYOUT_ID,
+  LAYOUT_OWNER,
   layoutShotPath,
   notFoundMessage,
   type RecordedShot,
@@ -145,14 +148,11 @@ import {
   shellParts,
   shotSections,
   unshotParts,
+  VISUAL_PROJECTS,
   type VisualProject,
   type VisualScheme,
 } from "./visual-sections";
 import { reviewSessions } from "./workspace";
-
-/** Both schemes in one row, as `e2e/accessibility.e2e.ts` reads them: a sign-in and a navigation
- *  paid once rather than twice, and each shot names its scheme. */
-const SCHEMES: readonly VisualScheme[] = ["light", "dark"];
 
 /** How many times a touch row grows its viewport to the page's height before it gives up: a
  *  page whose height follows its viewport's without end keeps the phone viewport instead and
@@ -217,9 +217,8 @@ function readVisualSeed(path: string): VisualSeed {
 }
 
 function projectOf(testInfo: TestInfo): VisualProject {
-  if (testInfo.project.name === "visual" || testInfo.project.name === "visual-phone") {
-    return testInfo.project.name;
-  }
+  const project = VISUAL_PROJECTS.find((name) => name === testInfo.project.name);
+  if (project !== undefined) return project;
   throw new Error(
     `Unexpected visual project ${JSON.stringify(testInfo.project.name)}: expected "visual" or "visual-phone".`
   );
@@ -285,14 +284,13 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
       // DeliveryPage.tsx and PipelinePage.tsx), and a measures card dates its claim the
       // same way, in a 2-digit hour and minute whose width does not move.
       //
-      // The `Generated ...` stamp is NOT masked by its header anymore: each stamp `div`
-      // carries `data-visual-stamp` (`DeliveryPage.tsx`, `PipelinePage.tsx`), and
-      // `e2e/visual-time.css` gives `[data-visual-stamp]` a fixed 28 rem by 1 rem box filled
-      // in `#ff00ff` with transparent text. Earlier, masking the stamp's own box drifted by
-      // 112 px on `delivery` and 128 px on `pipeline` because the date/time digits changed its
-      // width, and masking the whole header hid the heading and window control. Pinning the
-      // stamp's box in CSS holds the header row still while keeping the heading and window
-      // control compared in their section baselines.
+      // The `Generated ...` stamp is not masked. A mask paints the stamp's own box, and that
+      // box's width follows its date and time digits, by up to 112 px on `delivery` and 128 px
+      // on `pipeline`; a mask over the whole header would hide the heading and the window
+      // control. So each stamp `div` carries `data-visual-stamp` (`DeliveryPage.tsx`,
+      // `PipelinePage.tsx`), and `e2e/visual-time.css` gives `[data-visual-stamp]` a fixed
+      // 28 rem by 1 rem box filled in `#ff00ff` with transparent text: the header row holds
+      // still, and the heading and the window control stay compared in their section baselines.
       //
       // The rail's Inbox entry is masked too. The mask covers the whole link and not only
       // the number's pill, because the pill's width can move with the digit while the link is
@@ -425,7 +423,9 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
     const passedCoverage: VisualScheme[] = [];
     const recordedShots: RecordedShot[] = [];
 
-    for (const colorScheme of SCHEMES) {
+    // Both schemes in one row, as `e2e/accessibility.e2e.ts` reads them: a sign-in and a
+    // navigation paid once rather than twice, and each shot names its scheme.
+    for (const colorScheme of ALL_SCHEMES) {
       await page.emulateMedia({ colorScheme });
       // Before coverage checks and shots, so no baseline is taken of a loading skeleton, a 404 or
       // a page still resolving itself (`waitForRouteSettled`).
@@ -470,28 +470,25 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
         // C1, C2 and C3 run softly before the scheme's shots so one CI run reports every failure
         // across both schemes and still takes every shot; any soft failure still fails the row.
         let schemeCoverageOk = true;
+        /** Softly fails the row when `found` holds anything, naming the check and where it ran,
+         *  and marks this scheme's coverage as failed. */
+        const expectNone = (found: readonly string[], check: string): void => {
+          if (found.length > 0) schemeCoverageOk = false;
+          expect.soft(found, `${check} on ${route.name} (${project}, ${colorScheme})`).toEqual([]);
+        };
 
         // C1: unshot-part absence, forbidden section roots, coverage walk, and `settings` order.
         const presentUnshot = await findPresentUnshotParts(page, routeUnshotParts);
-        if (presentUnshot.length > 0) schemeCoverageOk = false;
-        expect
-          .soft(
-            presentUnshot.map(
-              (part) => `${part.id} (owner ${part.owner}, count ${part.count}: ${part.reason})`
-            ),
-            `C1 unshot parts drawn on ${route.name} (${project}, ${colorScheme})`
-          )
-          .toEqual([]);
+        expectNone(
+          presentUnshot.map(
+            (part) => `${part.id} (owner ${part.owner}, count ${part.count}: ${part.reason})`
+          ),
+          "C1 unshot parts drawn"
+        );
 
         // The route already settled under waitForRouteSettled (and settledPageHeight on touch rows) before C1 runs.
         const forbidden = await forbiddenSections(page, activeSections);
-        if (forbidden.length > 0) schemeCoverageOk = false;
-        expect
-          .soft(
-            forbidden,
-            `C1 forbidden section elements on ${route.name} (${project}, ${colorScheme})`
-          )
-          .toEqual([]);
+        expectNone(forbidden, "C1 forbidden section elements");
 
         const coveredLocators: readonly Locator[] = [
           ...shellParts(page),
@@ -503,48 +500,27 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
         ];
         // The route already settled under waitForRouteSettled (and settledPageHeight on touch rows) before C1 walks the DOM.
         const uncovered = await uncoveredParts(page, coveredLocators);
-        if (uncovered.length > 0) schemeCoverageOk = false;
-        expect
-          .soft(
-            uncovered,
-            `C1 uncovered painted elements on ${route.name} (${project}, ${colorScheme})`
-          )
-          .toEqual([]);
+        expectNone(uncovered, "C1 uncovered painted elements");
 
         if (route.name === "settings") {
           const misplaced = await sectionOrderOutOfOrder(page, activeSections);
-          if (misplaced.length > 0) schemeCoverageOk = false;
-          expect
-            .soft(
-              misplaced,
-              `C1 sections listed out of top-to-bottom order on ${route.name} (${project}, ${colorScheme})`
-            )
-            .toEqual([]);
+          expectNone(misplaced, "C1 sections listed out of top-to-bottom order");
         }
 
         // C2: section independence under 40 px margin-bottom and margin-right probes.
         const resized = await resizedNeighbours(page, activeSections);
-        if (resized.length > 0) schemeCoverageOk = false;
-        expect
-          .soft(
-            resized.map(
-              (entry) =>
-                `growing ${entry.grown} (${entry.axis}) changed ${entry.neighbour} ${entry.phase} ` +
-                `from ${entry.before.width}x${entry.before.height} to ${entry.measured.width}x${entry.measured.height}`
-            ),
-            `C2 section independence failed on ${route.name} (${project}, ${colorScheme})`
-          )
-          .toEqual([]);
+        expectNone(
+          resized.map(
+            (entry) =>
+              `growing ${entry.grown} (${entry.axis}) changed ${entry.neighbour} ${entry.phase} ` +
+              `from ${entry.before.width}x${entry.before.height} to ${entry.measured.width}x${entry.measured.height}`
+          ),
+          "C2 section independence failed"
+        );
 
         // C3: section granularity (no unsplit multi-part section without a `whole` reason).
         const multiPart = await multiPartSections(page, activeSections);
-        if (multiPart.length > 0) schemeCoverageOk = false;
-        expect
-          .soft(
-            multiPart,
-            `C3 sections holding multiple parts without a \`whole\` reason on ${route.name} (${project}, ${colorScheme})`
-          )
-          .toEqual([]);
+        expectNone(multiPart, "C3 sections holding multiple parts without a `whole` reason");
 
         if (schemeCoverageOk) {
           passedCoverage.push(colorScheme);
@@ -566,7 +542,7 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
             if (touchViewport !== null && !held) {
               // Checked after waitForRouteSettled, settledPageHeight and settledScrollTop right before capturing the section at the phone viewport.
               const box = await locator.boundingBox();
-              if (box !== null && box.height > touchViewport.height) {
+              if (box !== null) {
                 expect
                   .soft(
                     box.height,
@@ -607,9 +583,9 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
               await expect.soft(page).toHaveScreenshot([...layoutSegments], screenshotOptions);
             }
             recordedShots.push({
-              id: "layout",
+              id: LAYOUT_ID,
               kind: "layout",
-              owner: "shell",
+              owner: LAYOUT_OWNER,
               path: layoutSegments.join("/"),
               scheme: colorScheme,
             });

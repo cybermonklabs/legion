@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as ts from "typescript";
+
+import { literalText, testCalls } from "../../../e2e/tools/census/rule";
 
 /**
  * Classification of every key in `web/src/__tests__/shared-control-keys.txt` (captured from the
@@ -11,7 +14,7 @@ import * as ts from "typescript";
  * `OWN_MOUNT_PREFIX` (`"own:"`) for states that `EVERY_MOUNT` does not reach on its own.
  */
 
-export const OWN_MOUNT_PREFIX = "own:" as const;
+const OWN_MOUNT_PREFIX = "own:" as const;
 
 export function isOwnMount(mount: string): boolean {
   return mount.startsWith(OWN_MOUNT_PREFIX);
@@ -44,30 +47,16 @@ export type HolderEntry =
       readonly mount: string;
     }
   | {
-      readonly kind: "role";
+      readonly kind: "role" | "geometry";
       /** Path relative to `packages/dispatch`. */
       readonly file: string;
       readonly title: string;
       readonly state: string;
       readonly mount: string;
     }
-  | {
-      readonly kind: "geometry";
-      /** Path relative to `packages/dispatch`. */
-      readonly file: string;
-      readonly title: string;
-      readonly state: string;
-      readonly mount: string;
-    }
-  | {
+  | (ExportedConstant & {
       readonly kind: "colour";
       readonly element: string;
-      /** Path relative to `packages/dispatch`. */
-      readonly module: string;
-      /** Named export of `module`. */
-      readonly constant: string;
-      /** Property name when the export is an object or tuple. */
-      readonly property?: string;
       /** Additional exported constants on the same element (outside `NoTooltips`). */
       readonly also?: readonly ExportedConstant[];
       /** Colour constant(s) drawn inside `NoTooltips` when the component draws two sides. */
@@ -76,7 +65,9 @@ export type HolderEntry =
       readonly refusedAttr?: "aria-disabled" | "disabled";
       readonly state: string;
       readonly mount: string;
-    };
+    });
+
+type ShotEntry = Extract<HolderEntry, { readonly kind: "shot" }>;
 
 const CLASSES = "web/src/theme/classes.ts";
 const SHELL = "web/src/theme/shell-classes.ts";
@@ -1662,44 +1653,56 @@ export const SHARED_CONTROL_HOLDERS: Readonly<Record<string, HolderEntry>> = {
   },
 };
 
+/** The route and the section id a `shot` entry's `"<route>/<id>"` names; undefined where its
+ *  `section` has no `/`, or nothing before or after the first one. */
+export function shotSectionOf(
+  entry: ShotEntry
+): { readonly route: string; readonly id: string } | undefined {
+  const slash = entry.section.indexOf("/");
+  if (slash <= 0 || slash === entry.section.length - 1) return undefined;
+  return { id: entry.section.slice(slash + 1), route: entry.section.slice(0, slash) };
+}
+
+const dispatchRoot = join(import.meta.dir, "..", "..", "..");
+const titlesByFile = new Map<string, ReadonlySet<string> | undefined>();
+
+/** The literal titles of the tests declared in `relFile`, a path relative to `packages/dispatch`,
+ *  read once per file and process; undefined where no file is there. */
+export function titlesIn(relFile: string): ReadonlySet<string> | undefined {
+  if (!titlesByFile.has(relFile)) {
+    titlesByFile.set(relFile, readTestTitles(join(dispatchRoot, relFile)));
+  }
+  return titlesByFile.get(relFile);
+}
+
 /**
- * Reads every literal `test(...)` / `it(...)` title in `absoluteFilePath` using the TypeScript
- * compiler API. Handles `test(...)`, `it(...)`, and `.only`/`.skip` member forms with string or
- * no-substitution template literal first arguments.
+ * Reads the literal title (a string or a no-substitution template literal) of every test that
+ * `absoluteFilePath` declares, as the test census reads a test (`testCalls` of
+ * `e2e/tools/census/rule.ts`): a call of `test` or `it`, or of one of their modifiers (`.only`,
+ * `.skip`, `.todo`, `.failing` and the rest), with its title first and its body as a function after
+ * it. A `test.describe` or a `test.step` is no test. Undefined where no file is at the path.
  */
-export function readTestTitles(absoluteFilePath: string): ReadonlySet<string> {
-  // census: checks how source is written: reads test file AST to verify each classified holder row title still exists in its file
-  const sourceText = readFileSync(absoluteFilePath, "utf8");
+function readTestTitles(absoluteFilePath: string): ReadonlySet<string> | undefined {
+  let sourceText: string;
+  try {
+    // census: checks how source is written: reads test file AST to verify each classified holder row title still exists in its file
+    sourceText = readFileSync(absoluteFilePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
   const kind = absoluteFilePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(
     absoluteFilePath,
     sourceText,
     ts.ScriptTarget.Latest,
-    true,
+    false,
     kind
   );
   const titles = new Set<string>();
-
-  function isTestCall(expr: ts.Expression): boolean {
-    if (ts.isIdentifier(expr)) {
-      return expr.text === "test" || expr.text === "it";
-    }
-    if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
-      return expr.expression.text === "test" || expr.expression.text === "it";
-    }
-    return false;
+  for (const call of testCalls(sourceFile)) {
+    const title = literalText(call.arguments[0]);
+    if (title !== undefined) titles.add(title);
   }
-
-  function visit(node: ts.Node): void {
-    if (ts.isCallExpression(node) && isTestCall(node.expression) && node.arguments.length >= 2) {
-      const first = node.arguments[0];
-      if (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) {
-        titles.add(first.text);
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sourceFile);
   return titles;
 }

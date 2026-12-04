@@ -32,7 +32,6 @@ import type {
   ClaimHolderLiveness,
   Comment,
   Issue,
-  IssueClaim,
   IssueComponents,
   IssueDetails,
   UserIssueState,
@@ -87,8 +86,9 @@ import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
 import {
   architecture,
   CLAIMED_AT,
+  caseOf,
   classOf,
-  DECISIONS_ID,
+  decisionsEntry,
   doc,
   draw,
   FOCUS_VARIANTS,
@@ -105,7 +105,9 @@ import {
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
+  sessionClaim,
   settleReads,
+  specEntry,
   specRequest,
   splitToken,
   threadOf,
@@ -128,18 +130,6 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 // an option spends its wait in moments of that clock, which a load on the real one does not keep
 // pace with, so the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
-
-function specEntry(approval?: ArtifactApproval): StepEntry {
-  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
-}
-
-function decisionsEntry(approval?: ArtifactApproval): StepEntry {
-  return {
-    document: doc(DECISIONS_ID, "decisions.md", approval),
-    label: "Decisions",
-    step: "decisions",
-  };
-}
 
 function verificationEntry(approval?: ArtifactApproval): StepEntry {
   return {
@@ -285,13 +275,6 @@ async function markupOf(node: ReactNode, surface: Surface): Promise<string> {
   }
 }
 
-/** The element a control drew inside its `<div data-case>` of a mount, by selector. */
-function caseOf(view: RenderResult, name: string): HTMLElement {
-  const found = view.container.querySelector<HTMLElement>(`[data-case="${name}"]`);
-  if (found === null) throw new Error(`no case ${name}`);
-  return found;
-}
-
 function parentOf(element: Element): HTMLElement {
   const parent = element.parentElement;
   if (parent === null) throw new Error("the element has no parent");
@@ -300,10 +283,6 @@ function parentOf(element: Element): HTMLElement {
 
 function optionsOf(select: HTMLElement): string[][] {
   return [...(select as HTMLSelectElement).options].map((option) => [option.value, option.text]);
-}
-
-function sessionClaim(sessionId: string): IssueClaim {
-  return { actor: { id: sessionId, kind: "session" }, at: CLAIMED_AT };
 }
 
 /** A holder that missed its heartbeats ten minutes ago and keeps the claim twenty minutes more:
@@ -796,7 +775,7 @@ test("ApprovalChip at its defaults draws its two actions with no box around them
     "outside"
   );
   try {
-    const host = caseOf(view, "host");
+    const host = caseOf(view.container, "host");
     const chipBox = parentOf(within(host).getByRole("button", { name: /^Awaiting approval/ }));
     expect(parentOf(within(host).getByRole("button", { name: "Approve" }))).toBe(chipBox);
     expect(parentOf(within(host).getByRole("button", { name: "Request changes" }))).toBe(chipBox);
@@ -826,7 +805,7 @@ test("ApprovalSteps with layout contents adds no box of its own and keeps each e
       surface
     );
     try {
-      const line = caseOf(view, "line");
+      const line = caseOf(view.container, "line");
       /** Each element between `element` and the caller's line that draws a box of its own. */
       const boxesAbove = (element: Element) => {
         const boxes: Element[] = [];
@@ -971,7 +950,7 @@ test("inRow draws no label and the words of Details", async () => {
 
     // The claim is plain words in the ink, and no part of it is held whole.
     for (const name of ["held", "waiting", "free"]) {
-      const chip = within(caseOf(view, name)).getByTestId("issue-claim");
+      const chip = within(caseOf(view.container, name)).getByTestId("issue-claim");
       expect(classOf(chip)).toEqual(expect.arrayContaining(tokens(pageInkText)));
       expect(classOf(chip)).not.toContain("rounded-full");
       expect(classOf(chip)).not.toContain("whitespace-nowrap");
@@ -982,7 +961,7 @@ test("inRow draws no label and the words of Details", async () => {
       expect(words.filter((element) => classOf(element).includes("shrink-0"))).toEqual([]);
     }
     const takeableAt = waiting.takeable_at ?? "";
-    const comesFree = within(caseOf(view, "waiting")).getByTestId("issue-claim-takeable");
+    const comesFree = within(caseOf(view.container, "waiting")).getByTestId("issue-claim-takeable");
     expect(comesFree.textContent?.startsWith(`, ${CONTROL_LABELS.takeable} `)).toBe(true);
     const instant = comesFree.querySelector("time");
     expect(instant?.getAttribute("dateTime")).toBe(takeableAt);
@@ -992,15 +971,15 @@ test("inRow draws no label and the words of Details", async () => {
     expect(instant?.textContent).toContain(
       new Date(takeableAt).toLocaleTimeString(undefined, { timeStyle: "short" })
     );
-    expect(within(caseOf(view, "free")).getByTestId("issue-claim-takeable").textContent).toBe(
-      `, ${CONTROL_LABELS.takeable_now}`
-    );
+    expect(
+      within(caseOf(view.container, "free")).getByTestId("issue-claim-takeable").textContent
+    ).toBe(`, ${CONTROL_LABELS.takeable_now}`);
 
     // With nothing resolved the row reads "None", as every empty row of Details does: the page's
     // word, with its mark and in its quiet words, on a control named by that word and by what it
     // sets. With a repository the row draws it as text, on a control named by the repository and
     // by what it sets. No box is drawn until one of them is pressed.
-    const noRepository = within(caseOf(view, "no repository"));
+    const noRepository = within(caseOf(view.container, "no repository"));
     const none = noRepository.getByRole("button", {
       name: `${CONTROL_LABELS.none}, Repository of CORE-1`,
     });
@@ -1008,19 +987,20 @@ test("inRow draws no label and the words of Details", async () => {
     expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
     expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
     expect(noRepository.queryByRole("combobox")).toBeNull();
-    const repository = within(caseOf(view, "repository"));
+    const repository = within(caseOf(view.container, "repository"));
     expect(
       repository.getByRole("button", { name: "acme/api, Repository of CORE-2" }).textContent
     ).toBe("acme/api");
     expect(repository.queryByRole("combobox")).toBeNull();
 
-    const components = within(caseOf(view, "components")).getByTestId("issue-components");
+    const components = within(caseOf(view.container, "components")).getByTestId("issue-components");
     expect(within(components).getByText("Dispatch server")).toBeInTheDocument();
     expect(within(components).queryByText("dispatch-server")).toBeNull();
 
     expect(
-      within(caseOf(view, "no priority")).getByRole("button", { name: "Add a priority to CORE-4" })
-        .textContent
+      within(caseOf(view.container, "no priority")).getByRole("button", {
+        name: "Add a priority to CORE-4",
+      }).textContent
     ).toBe(CONTROL_LABELS.add_priority);
     expect(view.container.querySelector('[data-testid="issue-advances"]')).toBeNull();
   } finally {
@@ -1516,9 +1496,9 @@ function SpelledProbe(): ReactNode {
 /** How `view` spells the session nothing names: `label`, `sessionText` and the mention option's
  *  title, as `AuthorProbe` and `SpelledProbe` draw them. */
 function spelledNames(view: RenderResult): Record<string, string | null | undefined> {
-  const spelled = caseOf(view, "spelled, nameless");
+  const spelled = caseOf(view.container, "spelled, nameless");
   return {
-    label: caseOf(view, "author: nameless").querySelector("[data-label]")?.textContent,
+    label: caseOf(view.container, "author: nameless").querySelector("[data-label]")?.textContent,
     mentionTitle: spelled.querySelector("[data-mention-title]")?.textContent,
     sessionText: spelled.querySelector("[data-session-text]")?.textContent,
   };
@@ -1528,12 +1508,12 @@ function spelledNames(view: RenderResult): Record<string, string | null | undefi
  *  comma: the Unsubscribe dialog's question, opened by its control, and each route marker's words
  *  for a screen reader (`sr-only`). */
 async function namelessSentences(view: RenderResult): Promise<(string | undefined)[]> {
-  const subscribed = within(caseOf(view, "subscribed, nameless"));
+  const subscribed = within(caseOf(view.container, "subscribed, nameless"));
   await userEvent.setup().click(subscribed.getByRole("button", { name: "Unsubscribe" }));
   const dialog = await subscribed.findByRole("dialog", { name: "Unsubscribe" });
   return [
     dialog.querySelector("p"),
-    ...caseOf(view, "routes, nameless").querySelectorAll(".sr-only"),
+    ...caseOf(view.container, "routes, nameless").querySelectorAll(".sr-only"),
   ].map((element) => element?.textContent?.split(",")[0]);
 }
 
@@ -1636,9 +1616,9 @@ test("author names a session by its title and never by its short id", async () =
       expect(inside.container.querySelector(`[data-agent-state="running"]`)).not.toBeNull()
     );
     await settleReads();
-    const named = (name: string) => caseOf(inside, name).textContent;
+    const named = (name: string) => caseOf(inside.container, name).textContent;
     const authored = (name: string) =>
-      caseOf(inside, `author: ${name}`).querySelector("[data-author]")?.textContent;
+      caseOf(inside.container, `author: ${name}`).querySelector("[data-author]")?.textContent;
     expect(named("actor, listed")).toBe("Implementer");
     expect(named("id, listed")).toBe("Implementer");
     expect(named("actor, stamped")).toBe("Old planner");
@@ -1663,7 +1643,7 @@ test("author names a session by its title and never by its short id", async () =
       `. ${CONTROL_LABELS.unnamed_author} is not running right now`,
     ]);
     for (const name of ["subscribed, nameless", "routes, nameless"]) {
-      expect(caseOf(inside, name).textContent).not.toContain("session:");
+      expect(caseOf(inside.container, name).textContent).not.toContain("session:");
     }
     // The text that names the session keeps `main`'s short id inside too: a mention composed
     // here stores `@session <id>`, never the page's word, which would name nobody.
@@ -1683,7 +1663,7 @@ test("author names a session by its title and never by its short id", async () =
     );
     await settleReads();
     for (const [name, actor] of actors) {
-      const row = caseOf(outside, `author: ${name}`);
+      const row = caseOf(outside.container, `author: ${name}`);
       const author = row.querySelector("[data-author]")?.textContent;
       if (actor === undefined) {
         expect(author).toBe("");
@@ -1773,10 +1753,10 @@ test("outside NoTooltips a labelled CopyButton's words and a route marker's rout
     "outside"
   );
   try {
-    const words = within(caseOf(view, "copy")).getByText("session-1");
+    const words = within(caseOf(view.container, "copy")).getByText("session-1");
     expect(words.tagName).toBe("SPAN");
     expect(words).not.toHaveClass("[overflow-wrap:anywhere]");
-    const routes = [...caseOf(view, "route").querySelectorAll("span")].filter((span) =>
+    const routes = [...caseOf(view.container, "route").querySelectorAll("span")].filter((span) =>
       /^role:(reviewer|architect):$/.test(span.textContent ?? "")
     );
     expect(routes).toHaveLength(2);
@@ -2107,7 +2087,7 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
       expect(classOf(text())).toEqual(
         expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
       );
-      const row = caseOf(view, "row");
+      const row = caseOf(view.container, "row");
       const holding: string[] = [];
       for (let outer = text().parentElement; outer !== null && outer !== row; ) {
         holding.push(...holdsItsLine(outer));
@@ -2224,7 +2204,7 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
     );
     try {
       const scope = within(view.container);
-      const value = caseOf(view, "value");
+      const value = caseOf(view.container, "value");
       const line = value.firstElementChild;
       if (line === null) throw new Error("the value holds no control");
       const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });

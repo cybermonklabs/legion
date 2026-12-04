@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { chartBar } from "../../theme/classes";
-import { classOf, tokens } from "../issue-page/shared-controls-fixture";
 import { type SparkbarPoint, Sparkbars } from "./Sparkbars";
 import { type SpreadBarDay, SpreadBars } from "./SpreadBars";
 
@@ -17,13 +16,6 @@ function bars(svg: Element): Element[] {
 
 function titles(svg: Element): string[] {
   return Array.from(svg.querySelectorAll("title")).map((title) => title.textContent ?? "");
-}
-
-/** Checks that `element` was drawn and carries each token of `look`, the `chartBar` constant of
- *  its kind, so a bar drawn in another kind's colour fails. */
-function expectDrawnIn(element: Element | null | undefined, look: string): void {
-  if (element === null || element === undefined) throw new Error("the element was not drawn");
-  expect(classOf(element)).toEqual(expect.arrayContaining(tokens(look)));
 }
 
 const atLeast20 = (value: number) => value >= 20;
@@ -45,7 +37,7 @@ test("Sparkbars draws a bar per day and one dashed target line", () => {
   const lines = svg.querySelectorAll("line");
   expect(lines).toHaveLength(1);
   const line = lines[0];
-  expectDrawnIn(line, chartBar.targetLine);
+  expect(line).toHaveClass(chartBar.targetLine);
   expect(line?.getAttribute("stroke-dasharray")).toBe("3 2");
   // The scale's top is the largest of max, 1.25 x the target and the tallest bar: 25 here.
   expect(Number(line?.getAttribute("y1"))).toBeCloseTo(28 - (20 / 25) * 28);
@@ -55,9 +47,9 @@ test("Sparkbars colours a bar that meets the target met and one that misses it m
   render(<Sparkbars format={asNumber} max={0} met={atLeast20} points={points} target={20} />);
   const [meets, misses] = bars(screen.getByRole("img", { name: "per-day trend" }));
 
-  expectDrawnIn(meets, chartBar.met);
+  expect(meets).toHaveClass(chartBar.met);
   expect(meets?.getAttribute("height")).toBe("28");
-  expectDrawnIn(misses, chartBar.missed);
+  expect(misses).toHaveClass(chartBar.missed);
   expect(Number(misses?.getAttribute("height"))).toBeCloseTo((10 / 25) * 28);
 });
 
@@ -66,7 +58,7 @@ test("Sparkbars draws a one-pixel stub on a day with nothing to measure", () => 
   const svg = screen.getByRole("img", { name: "per-day trend" });
   const stub = bars(svg)[2];
 
-  expectDrawnIn(stub, chartBar.empty);
+  expect(stub).toHaveClass(chartBar.empty);
   expect(stub?.getAttribute("height")).toBe("1");
   expect(stub?.getAttribute("y")).toBe("27");
   expect(titles(svg)).toEqual([
@@ -82,7 +74,7 @@ test("Sparkbars without a target draws every bar neutral and no line", () => {
   const svg = screen.getByRole("img", { name: "per-day trend" });
 
   expect(bars(svg)).toHaveLength(2);
-  for (const bar of bars(svg)) expectDrawnIn(bar, chartBar.neutral);
+  for (const bar of bars(svg)) expect(bar).toHaveClass(chartBar.neutral);
   expect(svg.querySelectorAll("line")).toHaveLength(0);
   // With no target the top of the scale is max (30), above the tallest bar (25).
   expect(Number(bars(svg)[0]?.getAttribute("height"))).toBeCloseTo((25 / 30) * 28);
@@ -110,7 +102,7 @@ test("SpreadBars draws the p90 behind the median each day and one dashed target 
   expect(Number(median?.getAttribute("height"))).toBeCloseTo((30 / 80) * 36);
   const lines = svg.querySelectorAll("line");
   expect(lines).toHaveLength(1);
-  expectDrawnIn(lines[0], chartBar.targetLine);
+  expect(lines[0]).toHaveClass(chartBar.targetLine);
   expect(Number(lines[0]?.getAttribute("y1"))).toBeCloseTo(36 - (45 / 80) * 36);
 });
 
@@ -120,10 +112,10 @@ test("SpreadBars colours each bar met under the target and missed at or over it"
     screen.getByRole("img", { name: "per-day median and p90" })
   );
 
-  expectDrawnIn(p90Under, chartBar.metFaint);
-  expectDrawnIn(medianUnder, chartBar.met);
-  expectDrawnIn(p90Over, chartBar.missedFaint);
-  expectDrawnIn(medianOver, chartBar.missed);
+  expect(p90Under).toHaveClass(chartBar.metFaint);
+  expect(medianUnder).toHaveClass(chartBar.met);
+  expect(p90Over).toHaveClass(chartBar.missedFaint);
+  expect(medianOver).toHaveClass(chartBar.missed);
 });
 
 test("SpreadBars draws a stub on a day with nothing to measure, naming the noun and today", () => {
@@ -131,7 +123,7 @@ test("SpreadBars draws a stub on a day with nothing to measure, naming the noun 
   const svg = screen.getByRole("img", { name: "per-day median and p90" });
   const stub = bars(svg)[4];
 
-  expectDrawnIn(stub, chartBar.empty);
+  expect(stub).toHaveClass(chartBar.empty);
   expect(stub?.getAttribute("height")).toBe("1");
   expect(stub?.getAttribute("y")).toBe("35");
   expect(titles(svg)).toEqual([
@@ -148,8 +140,8 @@ test("SpreadBars without a target draws the neutral pair and no line", () => {
 
   const [p90, median] = bars(svg);
   expect(bars(svg)).toHaveLength(2);
-  expectDrawnIn(p90, chartBar.neutralFaint);
-  expectDrawnIn(median, chartBar.neutral);
+  expect(p90).toHaveClass(chartBar.neutralFaint);
+  expect(median).toHaveClass(chartBar.neutral);
   expect(svg.querySelectorAll("line")).toHaveLength(0);
   expect(titles(svg)).toEqual(["2026-09-25: median 30m, p90 40m, 4 merges"]);
 });

@@ -17,8 +17,15 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import { phoneShotRoutes } from "./review-routes";
 
-export type VisualProject = "visual" | "visual-phone";
-export type VisualScheme = "light" | "dark";
+/** The Playwright projects that shoot the visual review: the desktop rows, then the phone rows. */
+export const VISUAL_PROJECTS = ["visual", "visual-phone"] as const;
+export type VisualProject = (typeof VISUAL_PROJECTS)[number];
+/** The colour schemes a row draws, in the order it shoots them. */
+export const ALL_SCHEMES = ["light", "dark"] as const;
+export type VisualScheme = (typeof ALL_SCHEMES)[number];
+/** The id and owning feature a full-page layout shot is recorded and stored under. */
+export const LAYOUT_ID = "layout";
+export const LAYOUT_OWNER = "shell";
 
 export interface ShotSection {
   /** Kebab-case section id, unique within its route. */
@@ -75,7 +82,6 @@ export interface VisualShotsRecord {
   readonly shots: readonly RecordedShot[];
 }
 
-const ALL_SCHEMES: readonly VisualScheme[] = ["light", "dark"];
 const phoneShotRouteNames: ReadonlySet<string> = new Set(
   phoneShotRoutes.map((route) => route.name)
 );
@@ -906,6 +912,12 @@ export function notFoundMessage(page: Page): Locator {
     .filter({ has: page.getByRole("heading", { level: 1, name: "Page not found" }) });
 }
 
+/** Whether `project` shoots `section`: a section that names no projects is shot in every project
+ *  that shoots its route. */
+export function shotOn(section: Pick<ShotSection, "projects">, project: VisualProject): boolean {
+  return section.projects === undefined || section.projects.includes(project);
+}
+
 /** The sections of `sections` that a visual row covers and shoots in `project` and `scheme`. */
 export function coveredIn(
   sections: readonly ShotSection[],
@@ -914,7 +926,7 @@ export function coveredIn(
 ): readonly ShotSection[] {
   return sections.filter(
     (section) =>
-      (section.projects === undefined || section.projects.includes(project)) &&
+      shotOn(section, project) &&
       (section.schemes === undefined || section.schemes.includes(scheme))
   );
 }
@@ -936,7 +948,7 @@ export function layoutShotPath(
   route: string,
   scheme: VisualScheme
 ): readonly string[] {
-  return ["shell", "__screenshots__", project, `layout-${route}-${scheme}.png`];
+  return [LAYOUT_OWNER, "__screenshots__", project, `${LAYOUT_ID}-${route}-${scheme}.png`];
 }
 
 /** Every baseline comparison that `sections` and `layouts` require, with its resolved feature path. */
@@ -947,7 +959,7 @@ export function expectedShotsOf(
   const shots: ExpectedShot[] = [];
   for (const [route, routeSections] of Object.entries(sections)) {
     const routeProjects: readonly VisualProject[] = phoneShotRouteNames.has(route)
-      ? ["visual", "visual-phone"]
+      ? VISUAL_PROJECTS
       : ["visual"];
     for (const section of routeSections) {
       const projects = section.projects ?? routeProjects;
@@ -970,9 +982,9 @@ export function expectedShotsOf(
   for (const layout of layouts) {
     for (const scheme of ALL_SCHEMES) {
       shots.push({
-        id: "layout",
+        id: LAYOUT_ID,
         kind: "layout",
-        owner: "shell",
+        owner: LAYOUT_OWNER,
         path: layoutShotPath(layout.project, layout.route, scheme),
         project: layout.project,
         route: layout.route,

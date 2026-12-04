@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
@@ -12,8 +12,8 @@ import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import {
   isOwnMount,
-  readTestTitles,
   SHARED_CONTROL_HOLDERS,
+  titlesIn,
 } from "../../__tests__/shared-control-holders";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -2883,7 +2883,7 @@ test("inside NoTooltips the repository's clear control is described by what its 
         ).toEqual([]);
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
       } else {
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(shellClasses.dangerText)));
+        expect(refusal).toHaveClass(shellClasses.dangerText);
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(false);
       }
     } finally {
@@ -3380,7 +3380,7 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 
   await readDrawn(componentsWithPicker, "outside", (view) => {
     for (const trigger of triggers(view, "outside")) {
-      expect(classOf(trigger)).toEqual(expect.arrayContaining(tokens(secondaryButtonCompact)));
+      expect(trigger).toHaveClass(secondaryButtonCompact);
     }
   });
 });
@@ -3679,7 +3679,6 @@ test("every page colour pair of the ON_PAGE tables is registered in CONTRAST_CHE
 // `mountHolders` row must still exist in its file, and every non-own classification `mount` must
 // name a mount of `EVERY_MOUNT`. Own-mount ids are prefixed with `OWN_MOUNT_PREFIX` (`"own:"`).
 test("names a holder for every shared-control mount", () => {
-  const dispatchRoot = join(import.meta.dir, "..", "..", "..", "..");
   const everyMountNames = new Set(EVERY_MOUNT.map((mount) => mount.name));
   expect(everyMountNames.size).toBeGreaterThan(0);
 
@@ -3695,17 +3694,6 @@ test("names a holder for every shared-control mount", () => {
       );
     }
   }
-
-  const titleCache = new Map<string, ReadonlySet<string>>();
-  const titlesIn = (relFile: string): ReadonlySet<string> | undefined => {
-    const cached = titleCache.get(relFile);
-    if (cached !== undefined) return cached;
-    const fullPath = join(dispatchRoot, relFile);
-    if (!existsSync(fullPath)) return undefined;
-    const titles = readTestTitles(fullPath);
-    titleCache.set(relFile, titles);
-    return titles;
-  };
 
   for (const [mountName, holder] of Object.entries(mountHolders)) {
     if (!everyMountNames.has(mountName)) {

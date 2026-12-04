@@ -15,8 +15,10 @@ import {
   type ExportedConstant,
   type HolderEntry,
   type OnPageColour,
-  readTestTitles,
+  type PageTokenColour,
   SHARED_CONTROL_HOLDERS,
+  shotSectionOf,
+  titlesIn,
 } from "../../__tests__/shared-control-holders";
 import { ApiError } from "../../api/client";
 import {
@@ -28,14 +30,7 @@ import {
   usersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  ArchitectureSource,
-  ArtifactApproval,
-  Ask,
-  IssueClaim,
-  IssueComponents,
-  IssueDetails,
-} from "../../api/types";
+import type { ArchitectureSource, Ask, IssueComponents, IssueDetails } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
@@ -53,7 +48,6 @@ import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
-import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
@@ -72,9 +66,9 @@ import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 import {
   architecture,
-  CLAIMED_AT,
+  caseOf,
   classOf,
-  DECISIONS_ID,
+  decisionsEntry,
   doc,
   GONE_SESSION,
   idlePriorityWrite,
@@ -86,7 +80,9 @@ import {
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
+  sessionClaim,
   settleReads,
+  specEntry,
   threadOf,
   tokens,
   undraw,
@@ -105,12 +101,20 @@ const STATIC_MODULES: Readonly<Record<string, Record<string, unknown>>> = {
 };
 const moduleCache = new Map<string, Record<string, unknown>>(Object.entries(STATIC_MODULES));
 
-async function loadModule(relPath: string): Promise<Record<string, unknown>> {
+/** The module at `relPath`, a path relative to `packages/dispatch`, imported once; undefined
+ *  where no file is there. */
+async function loadModule(relPath: string): Promise<Record<string, unknown> | undefined> {
   const cached = moduleCache.get(relPath);
   if (cached !== undefined) return cached;
   const fullPath = join(dispatchRoot, relPath);
-  // Runtime-selected module path from a classification entry in shared-control-holders.ts.
-  const loaded = (await import(fullPath)) as Record<string, unknown>;
+  let loaded: Record<string, unknown>;
+  try {
+    // Runtime-selected module path from a classification entry in shared-control-holders.ts.
+    loaded = (await import(fullPath)) as Record<string, unknown>;
+  } catch (error) {
+    if (!existsSync(fullPath)) return undefined;
+    throw error;
+  }
   moduleCache.set(relPath, loaded);
   return loaded;
 }
@@ -120,11 +124,10 @@ async function resolveExportedConstant(
 ): Promise<
   { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string }
 > {
-  const fullPath = join(dispatchRoot, ref.module);
-  if (!existsSync(fullPath)) {
+  const mod = await loadModule(ref.module);
+  if (mod === undefined) {
     return { ok: false, reason: `module "${ref.module}" does not exist` };
   }
-  const mod = await loadModule(ref.module);
   if (!Object.hasOwn(mod, ref.constant)) {
     return { ok: false, reason: `constant "${ref.constant}" is not exported by "${ref.module}"` };
   }
@@ -145,9 +148,7 @@ async function resolveExportedConstant(
   return { ok: true, value: raw };
 }
 
-function isPageTokenColour(
-  colour: OnPageColour
-): colour is { readonly pageColor: string; readonly prefix: string } {
+function isPageTokenColour(colour: OnPageColour): colour is PageTokenColour {
   return "pageColor" in colour;
 }
 
@@ -239,26 +240,15 @@ test("classifies every key of the deleted table and names a holder that exists",
 
   const visualInventory = readVisualInventory();
   const expectedShots = visualInventory.expected;
-  const titleCache = new Map<string, ReadonlySet<string>>();
-  const titlesIn = (relFile: string): ReadonlySet<string> | undefined => {
-    const cached = titleCache.get(relFile);
-    if (cached !== undefined) return cached;
-    const fullPath = join(dispatchRoot, relFile);
-    if (!existsSync(fullPath)) return undefined;
-    const titles = readTestTitles(fullPath);
-    titleCache.set(relFile, titles);
-    return titles;
-  };
 
   for (const [key, entry] of Object.entries(SHARED_CONTROL_HOLDERS)) {
     if (entry.kind === "shot") {
-      const slash = entry.section.indexOf("/");
-      if (slash <= 0 || slash === entry.section.length - 1) {
+      const parsed = shotSectionOf(entry);
+      if (parsed === undefined) {
         problems.push(`shot "${key}": section "${entry.section}" must be "<route>/<id>"`);
         continue;
       }
-      const route = entry.section.slice(0, slash);
-      const id = entry.section.slice(slash + 1);
+      const { route, id } = parsed;
       const sectionIds = visualInventory.sections[route];
       if (sectionIds === undefined || !sectionIds.includes(id)) {
         problems.push(`shot "${key}": "${entry.section}" is not in shotSections`);
@@ -287,11 +277,7 @@ test("classifies every key of the deleted table and names a holder that exists",
         problems.push(`${entry.kind} "${key}": test "${entry.title}" not found in "${entry.file}"`);
       }
     } else if (entry.kind === "colour") {
-      const primary = await resolveExportedConstant({
-        constant: entry.constant,
-        module: entry.module,
-        property: entry.property,
-      });
+      const primary = await resolveExportedConstant(entry);
       if (!primary.ok) {
         problems.push(`colour "${key}": ${primary.reason}`);
       }
@@ -416,22 +402,6 @@ function drawSeeded(
   );
 }
 
-function specEntry(approval?: ArtifactApproval): StepEntry {
-  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
-}
-
-function decisionsEntry(approval?: ArtifactApproval): StepEntry {
-  return {
-    document: doc(DECISIONS_ID, "decisions.md", approval),
-    label: "Decisions",
-    step: "decisions",
-  };
-}
-
-function sessionClaim(sessionId: string): IssueClaim {
-  return { actor: { id: sessionId, kind: "session" }, at: CLAIMED_AT };
-}
-
 function componentsIssue(
   components: IssueComponents,
   key = "CORE-1"
@@ -457,12 +427,6 @@ function blockAsk(id: string, blockId: string, question: string): Ask {
   };
 }
 
-function caseOf(container: HTMLElement, name: string): HTMLElement {
-  const el = container.querySelector<HTMLElement>(`[data-case="${name}"]`);
-  if (el === null) throw new Error(`missing test case container "${name}"`);
-  return el;
-}
-
 async function checkColour(
   key: string,
   surface: Surface,
@@ -484,42 +448,24 @@ async function checkColour(
   surfaces.add(surface);
 
   const actualClasses = classOf(element);
-  if (surface === "outside") {
-    const refs: ExportedConstant[] = [
-      { constant: entry.constant, module: entry.module, property: entry.property },
-      ...(entry.also ?? []),
-    ];
-    for (const ref of refs) {
-      const resolved = await resolveExportedConstant(ref);
-      if (!resolved.ok) {
-        failures.push(`${key} (outside): ${resolved.reason}`);
-        continue;
-      }
-      try {
-        expect(classOf(element)).toEqual(expect.arrayContaining(tokens(resolved.value)));
-      } catch {
-        const label = ref.property === undefined ? ref.constant : `${ref.constant}.${ref.property}`;
-        const missing = tokens(resolved.value).filter((token) => !actualClasses.includes(token));
-        failures.push(
-          `${key} (outside): expected ${label} (${resolved.value}), missing tokens [${missing.join(", ")}] in "${actualClasses.join(" ")}"`
-        );
-      }
+  const colours: readonly { readonly colour: OnPageColour; readonly label: string }[] =
+    surface === "outside"
+      ? [entry, ...(entry.also ?? [])].map((ref) => ({
+          colour: ref,
+          label: ref.property === undefined ? ref.constant : `${ref.constant}.${ref.property}`,
+        }))
+      : asArray(entry.onPage).map((colour) => ({ colour, label: "onPage" }));
+  for (const { colour, label } of colours) {
+    const resolved = await resolveOnPageColour(colour);
+    if (!resolved.ok) {
+      failures.push(`${key} (${surface}): ${resolved.reason}`);
+      continue;
     }
-  } else {
-    for (const pageColour of asArray(entry.onPage)) {
-      const resolved = await resolveOnPageColour(pageColour);
-      if (!resolved.ok) {
-        failures.push(`${key} (inside): ${resolved.reason}`);
-        continue;
-      }
-      try {
-        expect(classOf(element)).toEqual(expect.arrayContaining(tokens(resolved.value)));
-      } catch {
-        const missing = tokens(resolved.value).filter((token) => !actualClasses.includes(token));
-        failures.push(
-          `${key} (inside): expected onPage (${resolved.value}), missing tokens [${missing.join(", ")}] in "${actualClasses.join(" ")}"`
-        );
-      }
+    const missing = tokens(resolved.value).filter((token) => !actualClasses.includes(token));
+    if (missing.length > 0) {
+      failures.push(
+        `${key} (${surface}): expected ${label} (${resolved.value}), missing tokens [${missing.join(", ")}] in "${actualClasses.join(" ")}"`
+      );
     }
   }
 

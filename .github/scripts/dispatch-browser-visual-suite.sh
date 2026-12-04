@@ -38,22 +38,12 @@ usage() {
   exit 1
 }
 
-update_flag=""
-case "$#" in
-  1)
-    connections=$1
-    ;;
-  2)
-    connections=$1
-    if [ "$2" != "--update-snapshots" ]; then
-      usage "$@"
-    fi
-    update_flag=$2
-    ;;
-  *)
-    usage "$@"
-    ;;
+case "$#:${2-}" in
+  1: | 2:--update-snapshots) ;;
+  *) usage "$@" ;;
 esac
+connections=$1
+shift
 
 # $RUNNER_TEMP holds everything this step writes, the run directory of the stack
 # e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
@@ -74,8 +64,4 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # worker (e2e/playwright.config.ts), since two comparisons drawing at once on one
 # machine is the contention that makes one read a half-drawn frame, so a second stack
 # would stand idle.
-if [ -n "$update_flag" ]; then
-  e2e/visual-run.sh "$update_flag"
-else
-  e2e/visual-run.sh
-fi
+e2e/visual-run.sh "$@"

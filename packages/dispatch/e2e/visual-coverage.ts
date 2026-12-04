@@ -109,7 +109,6 @@ export interface ResizedNeighbour {
 }
 
 interface CoverageHelpers {
-  readonly describeNode: (el: CoverageNode) => string;
   readonly isRenderedVisible: (box: CoverageBox, style: CoverageStyle) => boolean;
   readonly findUncovered: (
     root: CoverageNode,
@@ -191,16 +190,21 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     return false;
   };
 
+  /** Whether `style` hides an element and everything inside it: `display: none`, `opacity` at
+   *  or below 0, or a clip to an empty box. */
+  const hidesSubtree = (style: CoverageStyle): boolean => {
+    if (style.display === "none") return true;
+    const opacity = Number.parseFloat(style.opacity);
+    if (!Number.isNaN(opacity) && opacity <= 0) return true;
+    return isClippedEmpty(style.clip, style.clipPath);
+  };
+
   /** Rendered visibility only: box > 1 px each way, not `display: none`, not `visibility: hidden`,
    *  `opacity > 0`, and not clipped to an empty box. `aria-hidden` is never treated as hidden. */
   const isRenderedVisible = (box: CoverageBox, style: CoverageStyle): boolean => {
     if (box.width <= 1 || box.height <= 1) return false;
-    if (style.display === "none") return false;
     if (style.visibility === "hidden" || style.visibility === "collapse") return false;
-    const opacity = Number.parseFloat(style.opacity);
-    if (!Number.isNaN(opacity) && opacity <= 0) return false;
-    if (isClippedEmpty(style.clip, style.clipPath)) return false;
-    return true;
+    return !hidesSubtree(style);
   };
 
   const isTransparentColor = (value: string): boolean => {
@@ -241,19 +245,22 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     ) ||
     hasVisibleBorderSide(style.borderLeftStyle, style.borderLeftWidth, style.borderLeftColor);
 
+  /** `text` with each run of whitespace made one space and both ends trimmed. */
+  const collapse = (text: string | null | undefined): string =>
+    (text ?? "").replace(/\s+/g, " ").trim();
+
   const nonBlankDirectTexts = (el: CoverageNode): string[] => {
     const texts: string[] = [];
     for (let i = 0; i < el.childNodes.length; i++) {
       const child = el.childNodes[i];
       if (child === undefined || child.nodeType !== 3) continue;
-      const trimmed = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+      const trimmed = collapse(child.textContent);
       if (trimmed !== "") texts.push(trimmed);
     }
     return texts;
   };
 
-  const collapsedText = (el: CoverageNode): string =>
-    (el.textContent ?? "").replace(/\s+/g, " ").trim();
+  const collapsedText = (el: CoverageNode): string => collapse(el.textContent);
 
   const resolveLabelledBy = (ids: string): string => {
     if (typeof document === "undefined") return "";
@@ -261,7 +268,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     for (const id of ids.trim().split(/\s+/)) {
       if (id === "") continue;
       const target = document.getElementById(id);
-      const text = (target?.textContent ?? "").replace(/\s+/g, " ").trim();
+      const text = collapse(target?.textContent);
       if (text !== "") parts.push(text);
     }
     return parts.join(" ");
@@ -269,7 +276,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
   const accessibleNameOf = (el: CoverageNode): string => {
     // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
-    const ariaLabel = (el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+    const ariaLabel = collapse(el.getAttribute("aria-label"));
     if (ariaLabel !== "") return ariaLabel;
     // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
     const labelledBy = (el.getAttribute("aria-labelledby") ?? "").trim();
@@ -280,7 +287,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     const tag = el.tagName.toUpperCase();
     if (tag === "IMG") {
       // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
-      const alt = (el.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
+      const alt = collapse(el.getAttribute("alt"));
       if (alt !== "") return alt;
     }
     if (tag === "FIELDSET") {
@@ -307,9 +314,13 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     return "";
   };
 
-  const roleOf = (el: CoverageNode, hasName: boolean): string => {
+  /** The role an element's `role` attribute names, lower-cased; empty where it names none. */
+  const explicitRole = (el: CoverageNode): string =>
     // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
-    const explicit = (el.getAttribute("role") ?? "").trim().toLowerCase();
+    (el.getAttribute("role") ?? "").trim().toLowerCase();
+
+  const roleOf = (el: CoverageNode, hasName: boolean): string => {
+    const explicit = explicitRole(el);
     if (explicit !== "") return explicit;
     const tag = el.tagName.toUpperCase();
     switch (tag) {
@@ -400,10 +411,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
     const subtreePaints = (node: CoverageNode): boolean => {
       const style = styleOf(node);
-      if (style.display === "none") return false;
-      const opacity = Number.parseFloat(style.opacity);
-      if (!Number.isNaN(opacity) && opacity <= 0) return false;
-      if (isClippedEmpty(style.clip, style.clipPath)) return false;
+      if (hidesSubtree(style)) return false;
       if (isRenderedVisible(boxOf(node), style) && paintsItself(node, style)) return true;
       for (let i = 0; i < node.children.length; i++) {
         const child = node.children[i];
@@ -412,16 +420,14 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
       return false;
     };
 
+    /** Reports a frame's own non-blank direct text; `walk` has already left out a frame that
+     *  `hidesSubtree`. */
     const reportDirectFrameTexts = (
       node: CoverageNode,
       style: CoverageStyle,
       out: string[]
     ): void => {
-      if (style.display === "none") return;
       if (style.visibility === "hidden" || style.visibility === "collapse") return;
-      const opacity = Number.parseFloat(style.opacity);
-      if (!Number.isNaN(opacity) && opacity <= 0) return;
-      if (isClippedEmpty(style.clip, style.clipPath)) return;
       for (const text of nonBlankDirectTexts(node)) {
         out.push(`${describeNode(node)} text "${text.slice(0, 60)}"`);
       }
@@ -432,10 +438,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     const walk = (node: CoverageNode, isRoot: boolean): void => {
       if (covered.has(node)) return;
       const style = styleOf(node);
-      if (style.display === "none") return;
-      const opacity = Number.parseFloat(style.opacity);
-      if (!Number.isNaN(opacity) && opacity <= 0) return;
-      if (isClippedEmpty(style.clip, style.clipPath)) return;
+      if (hidesSubtree(style)) return;
 
       if (isRoot || holdsCovered.has(node)) {
         // Frame: its own background and border are not reported, but non-blank direct text is,
@@ -471,8 +474,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
   const isPartElement = (el: CoverageNode): boolean => {
     if (Object.hasOwn(PART_TAGS, el.tagName.toUpperCase())) return true;
-    const role = (el.getAttribute("role") ?? "").trim().toLowerCase();
-    return Object.hasOwn(PART_ROLES, role);
+    return Object.hasOwn(PART_ROLES, explicitRole(el));
   };
 
   const LIST_OR_TABLE_TAGS: Record<string, true> = {
@@ -489,8 +491,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
   const isListOrTableElement = (el: CoverageNode): boolean => {
     if (Object.hasOwn(LIST_OR_TABLE_TAGS, el.tagName.toUpperCase())) return true;
-    const role = (el.getAttribute("role") ?? "").trim().toLowerCase();
-    return Object.hasOwn(LIST_OR_TABLE_ROLES, role);
+    return Object.hasOwn(LIST_OR_TABLE_ROLES, explicitRole(el));
   };
   const topLevelParts = (
     root: CoverageNode,
@@ -565,7 +566,6 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
   if (op === undefined) {
     return {
-      describeNode,
       findForbiddenSections,
       findUncovered,
       isRenderedVisible,
@@ -603,7 +603,6 @@ const helpers = coverageRuntime();
 // `page.evaluate` resolves its `PageFunction<Arg, string[]>` overload without wrapping or copying.
 const runCoverageInPage: (op: CoverageOp) => string[] = coverageRuntime;
 
-export const describeNode = helpers.describeNode;
 export const isRenderedVisible = helpers.isRenderedVisible;
 export const findUncovered = helpers.findUncovered;
 export const topLevelParts = helpers.topLevelParts;
@@ -642,13 +641,15 @@ export function checkSectionGranularity(
 }
 
 /** Pure C2 independence check: probes each section with `margin-bottom` and `margin-right` via
- *  `measureAfterMargin` and returns every neighbour whose box size changed during the probe or
- *  failed to return to its original size afterward. */
-export async function findResizedNeighbours(
-  sections: readonly Pick<ShotSection, "id">[],
+ *  `measureAfterMargin`, which is handed the section's id, the axis and the section itself, and
+ *  returns every neighbour whose box size changed during the probe or failed to return to its
+ *  original size afterward. */
+export async function findResizedNeighbours<S extends Pick<ShotSection, "id">>(
+  sections: readonly S[],
   measureAfterMargin: (
     sectionId: string,
-    axis: MarginAxis
+    axis: MarginAxis,
+    section: S
   ) => Promise<MarginMeasurement> | MarginMeasurement,
   tolerancePx = 0.5
 ): Promise<ResizedNeighbour[]> {
@@ -657,7 +658,7 @@ export async function findResizedNeighbours(
   const resized: ResizedNeighbour[] = [];
   for (const section of sections) {
     for (const axis of axes) {
-      const { before, during, after } = await measureAfterMargin(section.id, axis);
+      const { before, during, after } = await measureAfterMargin(section.id, axis, section);
       for (const other of sections) {
         if (other.id === section.id) continue;
         const start = before[other.id];
@@ -674,31 +675,23 @@ export async function findResizedNeighbours(
           });
           continue;
         }
-        if (
-          Math.abs(mid.width - start.width) > tolerancePx ||
-          Math.abs(mid.height - start.height) > tolerancePx
-        ) {
-          resized.push({
-            axis,
-            before: start,
-            grown: section.id,
-            measured: mid,
-            neighbour: other.id,
-            phase: "during",
-          });
-        }
-        if (
-          Math.abs(end.width - start.width) > tolerancePx ||
-          Math.abs(end.height - start.height) > tolerancePx
-        ) {
-          resized.push({
-            axis,
-            before: start,
-            grown: section.id,
-            measured: end,
-            neighbour: other.id,
-            phase: "after",
-          });
+        for (const [phase, measured] of [
+          ["during", mid],
+          ["after", end],
+        ] as const) {
+          if (
+            Math.abs(measured.width - start.width) > tolerancePx ||
+            Math.abs(measured.height - start.height) > tolerancePx
+          ) {
+            resized.push({
+              axis,
+              before: start,
+              grown: section.id,
+              measured,
+              neighbour: other.id,
+              phase,
+            });
+          }
         }
       }
     }
@@ -830,7 +823,6 @@ export async function resizedNeighbours(
         resolved.push({ handle, id: section.id });
       }
     }
-    const handleById = new Map(resolved.map((entry) => [entry.id, entry.handle]));
     const readSizes = async (): Promise<Record<string, SectionSize>> =>
       page.evaluate(
         (entries) => {
@@ -844,42 +836,34 @@ export async function resizedNeighbours(
         resolved.map((entry) => ({ el: entry.handle, id: entry.id }))
       );
 
-    return await findResizedNeighbours(
-      resolved.map((entry) => ({ id: entry.id })),
-      async (sectionId, axis) => {
-        const target = handleById.get(sectionId);
-        if (target === undefined) {
-          const sizes = await readSizes();
-          return { after: sizes, before: sizes, during: sizes };
-        }
-        const before = await readSizes();
-        const saved = await target.evaluate((el, prop) => {
-          const value = el.style.getPropertyValue(prop);
-          const priority = el.style.getPropertyPriority(prop);
-          el.style.setProperty(prop, "40px");
-          return { priority, value };
-        }, axis);
-        let during: Record<string, SectionSize>;
-        try {
-          await nextFrames(page);
-          during = await readSizes();
-        } finally {
-          await target.evaluate(
-            (el, restore) => {
-              if (restore.value === "") {
-                el.style.removeProperty(restore.prop);
-              } else {
-                el.style.setProperty(restore.prop, restore.value, restore.priority);
-              }
-            },
-            { priority: saved.priority, prop: axis, value: saved.value }
-          );
-        }
+    return await findResizedNeighbours(resolved, async (_sectionId, axis, { handle: target }) => {
+      const before = await readSizes();
+      const saved = await target.evaluate((el, prop) => {
+        const value = el.style.getPropertyValue(prop);
+        const priority = el.style.getPropertyPriority(prop);
+        el.style.setProperty(prop, "40px");
+        return { priority, value };
+      }, axis);
+      let during: Record<string, SectionSize>;
+      try {
         await nextFrames(page);
-        const after = await readSizes();
-        return { after, before, during };
+        during = await readSizes();
+      } finally {
+        await target.evaluate(
+          (el, restore) => {
+            if (restore.value === "") {
+              el.style.removeProperty(restore.prop);
+            } else {
+              el.style.setProperty(restore.prop, restore.value, restore.priority);
+            }
+          },
+          { priority: saved.priority, prop: axis, value: saved.value }
+        );
       }
-    );
+      await nextFrames(page);
+      const after = await readSizes();
+      return { after, before, during };
+    });
   } finally {
     await disposeHandles(resolved.map((entry) => entry.handle));
   }
