@@ -80,6 +80,9 @@ func IsStoredStatement(node proto.Message) bool {
 
 // CheckStoredStatement refuses unruled statement kinds, not expression nodes.
 func CheckStoredStatement(node proto.Message) error {
+	if stmt, ok := node.(*pg.SelectStmt); ok && stmt.IntoClause != nil {
+		return fmt.Errorf("SELECT INTO has no rule in a stored body")
+	}
 	if kind := StatementKind(node); kind != "" && !IsStoredStatement(node) {
 		return fmt.Errorf("statement kind %s has no rule in a stored body", kind)
 	}
@@ -154,26 +157,22 @@ func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, 
 	if !ok {
 		return name, nil, CallUnreadable, Builtin{}
 	}
-	kind, writes, builtin, _ := ResolveFunction(name, functions, LookupBuiltin, false)
+	kind, writes, builtin := ResolveFunction(name, functions, LookupBuiltin, false)
 	return name, writes, kind, builtin
 }
 
 // ResolveFunction resolves a name against the caller's public functions and
 // builtins. The migration and catalog readers give relation-changing builtin
 // rules precedence; the Go SQL analyzer keeps the public function precedence.
-func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool), objectRules bool) (CallKind, T, Builtin, pg.ObjectType) {
-	object := pg.ObjectType_OBJECT_TYPE_UNDEFINED
-	if objectRules {
-		object = ObjectCall(name)
-	}
-	if object == pg.ObjectType_OBJECT_TYPE_UNDEFINED && name.MayBePublic() {
+func ResolveFunction[T any](name FunctionName, public map[string]T, lookup func(FunctionName) (Builtin, bool), objectRules bool) (CallKind, T, Builtin) {
+	if name.MayBePublic() && (!objectRules || ObjectCall(name) == pg.ObjectType_OBJECT_TYPE_UNDEFINED) {
 		if recorded, ok := public[name.Name]; ok {
-			return CallRecorded, recorded, Builtin{}, object
+			return CallRecorded, recorded, Builtin{}
 		}
 	}
 	var zero T
 	if builtin, ok := lookup(name); ok {
-		return CallBuiltin, zero, builtin, object
+		return CallBuiltin, zero, builtin
 	}
-	return CallUnresolved, zero, Builtin{}, object
+	return CallUnresolved, zero, Builtin{}
 }

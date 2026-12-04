@@ -162,7 +162,7 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(writes, fn.writes)
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
-			callKind, callees, b, _ := sqltree.ResolveFunction(call, public, builtin, true)
+			callKind, callees, b := sqltree.ResolveFunction(call, public, builtin, true)
 			if callKind == sqltree.CallRecorded {
 				queue = append(queue, callees...)
 				continue

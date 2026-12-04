@@ -83,7 +83,8 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 				kinds["DoStmt"] = true
 			}
 		}
-		w := writeReader{ownership: &ownership{}, ownerJudge: grammarJudge{}, functions: functions}
+		empty := &tables.Set{}
+		w := writeReader{ownership: &ownership{baseSet: empty, headSet: empty}, ownerJudge: grammarJudge{}, functions: functions}
 		w.report = func(node protoreflect.ProtoMessage, err error) error {
 			if kind := sqltree.StatementKind(node); kind != "" {
 				kinds[kind] = true
@@ -93,7 +94,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 				subtypes[n.Subtype] = true
 			case *pg.FuncCall:
 				name, _ := sqltree.CallName(n)
-				kind, _, builtin, _ := sqltree.ResolveFunction(name, functions, sqltree.LookupBuiltin, true)
+				kind, _, builtin := sqltree.ResolveFunction(name, functions, sqltree.LookupBuiltin, true)
 				calls[name] = true
 				if kind == sqltree.CallBuiltin && builtin.Volatility == sqltree.Volatile {
 					volatile[builtin.FunctionName] = true

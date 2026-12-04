@@ -10,6 +10,8 @@ import (
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 // Routine definitions are immutable between snapshots. Read bodies only if a call reaches one.
@@ -95,6 +97,54 @@ func (h *objectHistory) takeRoutine(target *pg.ObjectWithArgs) *routineDefinitio
 	return nil
 }
 
+func (h *objectHistory) renameRoutine(n *pg.RenameStmt) {
+	if !functionObject(n.RenameType) || n.RenameType == pg.ObjectType_OBJECT_PROCEDURE {
+		return
+	}
+	if definition := h.takeRoutine(n.Object.GetObjectWithArgs()); definition != nil {
+		h.putRoutine(n.Newname, definition)
+	}
+}
+
+func (h *objectHistory) moveRoutine(n *pg.AlterObjectSchemaStmt) {
+	if functionObject(n.ObjectType) && n.ObjectType != pg.ObjectType_OBJECT_PROCEDURE && n.Newschema != "public" {
+		h.takeRoutine(n.Object.GetObjectWithArgs())
+	}
+}
+
+func (h *objectHistory) dropRoutines(n *pg.DropStmt) {
+	if functionObject(n.RemoveType) && n.RemoveType != pg.ObjectType_OBJECT_PROCEDURE {
+		for _, target := range n.Objects {
+			h.takeRoutine(target.GetObjectWithArgs())
+		}
+	}
+}
+
+func readAddedRoutines(m pgmigrate.Migration, histories objectHistories) error {
+	parsed, err := pgquery.Parse(m.SQL)
+	if err != nil {
+		return fmt.Errorf("read routine definitions in %s: %w", m.Name, err)
+	}
+	for _, stmt := range parsed.Stmts {
+		name, definition := newRoutine(stmt, m.SQL)
+		for _, history := range [2]*objectHistory{histories.base, histories.head} {
+			if definition != nil {
+				history.putRoutine(name, definition)
+				continue
+			}
+			switch n := stmt.Stmt.Node.(type) {
+			case *pg.Node_RenameStmt:
+				history.renameRoutine(n.RenameStmt)
+			case *pg.Node_AlterObjectSchemaStmt:
+				history.moveRoutine(n.AlterObjectSchemaStmt)
+			case *pg.Node_DropStmt:
+				history.dropRoutines(n.DropStmt)
+			}
+		}
+	}
+	return nil
+}
+
 func (w migrationJudge) checkRoutineSequences(name sqltree.FunctionName) error {
 	found := false
 	for _, history := range [2]*objectHistory{w.history.base, w.history.head} {
@@ -124,7 +174,7 @@ func (w migrationJudge) checkRoutineSequences(name sqltree.FunctionName) error {
 				}
 			}
 			for _, call := range references.calls {
-				kind, callees, _, _ := sqltree.ResolveFunction(call, history.routines, sqltree.LookupBuiltin, true)
+				kind, callees, _ := sqltree.ResolveFunction(call, history.routines, sqltree.LookupBuiltin, true)
 				switch kind {
 				case sqltree.CallRecorded:
 					queue = append(queue, callees...)

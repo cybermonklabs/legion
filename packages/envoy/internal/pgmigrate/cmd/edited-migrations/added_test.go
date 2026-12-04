@@ -251,6 +251,9 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"unruled statement", `create foreign data wrapper scratch no handler;`, "statement kind CreateFdwStmt has no rule"},
 		{"unruled ALTER TABLE subtype", `alter foreign table issues options (add sample 'value');`, "ALTER TABLE subtype AT_GenericOptions has no rule"},
 		{"unruled statement in DO", `do $$ begin execute 'create foreign data wrapper scratch no handler'; end $$;`, "statement kind CreateFdwStmt has no rule"},
+		{"SQL SELECT INTO creates a table in a stored body", `create function scratch() returns void language sql as $$ select 1 into scratch; $$;`, "SELECT INTO has no rule in a stored body"},
+		{"PLpgSQL SELECT INTO assigns a variable", `create function scratch() returns int language plpgsql as $$ declare value int; begin select 1 into value; return value; end $$;`, ""},
+		{"top-level SELECT INTO creates a table", `select 1 into scratch; comment on table scratch is 'fixture';`, ""},
 		{"volatile builtin with no rule", `select pg_terminate_backend(1);`, "volatile built-in pg_catalog.pg_terminate_backend has no rule"},
 		{"unruled volatile call in a function argument default", `create function scratch(flag boolean default pg_terminate_backend(1)) returns boolean language sql as $$ select flag $$;`, "volatile built-in pg_catalog.pg_terminate_backend has no rule"},
 		{"immutable builtin", `select lower('x');`, ""},
@@ -383,6 +386,11 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"replace graph_edges", "graph", `create or replace view graph_edges as select key as name from issues union all select type from events;`, `create or replace view "graph_edges"`, `; the view's owner rewrites it in that migration`},
 		{"drop graph_edges", "graph", `drop view graph_edges;`, `drop view "graph_edges"`, ""},
 		{"rename graph_edges and comment on the new name", "graph", `alter view graph_edges rename to renamed_edges; comment on view renamed_edges is 'renamed';`, `rename view "graph_edges"`, ""},
+		{"rename graph_edges with alter table", "graph", `alter table graph_edges rename to renamed_edges; comment on view renamed_edges is 'renamed';`, `rename view "graph_edges"`, ""},
+		{"move graph_edges with alter table", "graph", `alter table graph_edges set schema scratch; comment on view scratch.graph_edges is 'moved';`, `set schema of view "graph_edges"`, ""},
+		{"create trigger on graph_edges", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_priority_members_recompute();`, `create trigger on view "graph_edges"`, ""},
+		{"create trigger on graph_edges with an issues function", "graph", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, `create trigger on view "graph_edges"`, ""},
+		{"drop trigger on graph_edges", "graph", `drop trigger scratch on graph_edges;`, `drop trigger on view "graph_edges"`, ""},
 		{"set view option", "graph", `alter view graph_edges set (security_invoker = true);`, `alter view "graph_edges"`, ""},
 		{"reset view option", "graph", `alter view graph_edges reset (security_invoker);`, `alter view "graph_edges"`, ""},
 		{"comment on view", "graph", `comment on view graph_edges is 'edges';`, `comment on view "graph_edges"`, ""},
@@ -438,6 +446,13 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		})
 	}
 	changed := fixture
+	changed.ViewOwners = maps.Clone(fixture.ViewOwners)
+	changed.ViewOwners["issues_edges"] = "issues"
+	t.Run("alter table view rename onto another owner's name", func(t *testing.T) {
+		checkTestMigrationWithBase(t, fixtureHistory, &fixture, &changed,
+			"-- owner: graph\nalter table graph_edges rename to issues_edges;",
+			`owner "graph" cannot rename view "issues_edges", owned by "issues"`)
+	})
 	changed.ViewOwners = map[string]string{"graph_edges": "issues", "graph_rollup": "graph"}
 	changed.SequenceOwners = map[string]string{"merge_window_queue_requests": "issues"}
 	changed.TypeOwners = map[string]string{"edge_kind": "issues", "edge_name": "graph"}
@@ -450,6 +465,80 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &changed, "-- owner: issues\n"+row.sql, row.diagnostic)
 		})
 	}
+}
+
+func TestStoredBodyCallsUseRoutineDefinitionsInMigrationOrder(t *testing.T) {
+	t.Parallel()
+	records := loadTestRecords(t)
+	records.FunctionOwners["fixture_caller"] = "issues"
+	records.FunctionOwners["fixture_callee"] = "issues"
+	history := loadTestMigrations(t, map[string]string{"0001_fixtures.up.sql": `
+		create table issues (id int);
+		create sequence merge_window_queue_requests;
+		create sequence fixture_seq owned by issues.id;
+	`})
+	const caller = `-- owner: issues
+		create function fixture_caller() returns bigint language plpgsql as $$
+			begin return fixture_callee(); end $$;`
+	const callee = `-- owner: issues
+		create function fixture_callee() returns bigint language sql as $$
+			select nextval('fixture_seq') $$;`
+	t.Run("recursive call", func(t *testing.T) {
+		checkTestMigrationWithBase(t, history, records, records, `-- owner: issues
+			create function fixture_caller(n int) returns bigint language plpgsql as $$
+				begin
+					if n = 0 then return nextval('fixture_seq'); end if;
+					return fixture_caller(n-1);
+				end $$;`, "")
+	})
+	t.Run("call to a definition later in the same file", func(t *testing.T) {
+		checkTestMigrationWithBase(t, history, records, records, caller+"\n"+callee, "")
+	})
+	t.Run("call to a definition later in the same file that advances a foreign sequence", func(t *testing.T) {
+		checkTestMigrationWithBase(t, history, records, records, caller+`
+			create function fixture_callee() returns bigint language sql as $$
+				select nextval('merge_window_queue_requests') $$;`,
+			`owner "issues" cannot nextval on sequence "merge_window_queue_requests", owned by "deploys"`)
+	})
+	const second = "20000000000002_second.up.sql"
+	for _, row := range []struct{ name, first, second, refusedFile, refusal string }{
+		{"call to a definition in an earlier added file", callee, caller, "", ""},
+		{"call before the added file with the definition", caller, callee, testFile, "no definition in the migration history"},
+		{"call to an earlier added function that advances a foreign sequence", `-- owner: deploys
+			create function fixture_callee() returns bigint language sql as $$
+				select nextval('merge_window_queue_requests') $$;`, caller, second,
+			`owner "issues" cannot nextval on sequence "merge_window_queue_requests", owned by "deploys"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			set := *records
+			set.FunctionOwners = maps.Clone(records.FunctionOwners)
+			if strings.HasPrefix(row.first, "-- owner: deploys") {
+				set.FunctionOwners["fixture_callee"] = "deploys"
+			}
+			migrations := loadTestMigrations(t, map[string]string{testFile: row.first, second: row.second})
+			head := append(append([]pgmigrate.Migration(nil), history...), migrations...)
+			result := checkAddedMigrations(testDir, history, head, migrations, &set, &set, nil)
+			if row.refusedFile == "" {
+				if len(result.paths) != 2 || len(result.refusals) != 0 {
+					t.Fatalf("paths = %v, refusals = %v, want both files accepted", result.paths, result.refusals)
+				}
+			} else {
+				want := testDir + "/" + row.refusedFile + ": "
+				if len(result.paths) != 1 || len(result.refusals) != 1 ||
+					!strings.HasPrefix(result.refusals[0].Error(), want) || !strings.Contains(result.refusals[0].Error(), row.refusal) {
+					t.Fatalf("paths = %v, refusals = %v, want one refusal saying %q", result.paths, result.refusals, row.refusal)
+				}
+			}
+		})
+	}
+	t.Run("call to a definition in an earlier admitted file", func(t *testing.T) {
+		migrations := loadTestMigrations(t, map[string]string{testFile: callee, second: caller})
+		head := append(append([]pgmigrate.Migration(nil), history...), migrations...)
+		result := checkAddedMigrations(testDir, history, head, migrations, records, records, map[string]bool{testDir + "/" + testFile: true})
+		if len(result.admitted) != 1 || len(result.paths) != 1 || len(result.refusals) != 0 {
+			t.Fatalf("admitted = %v, paths = %v, refusals = %v, want the second file accepted", result.admitted, result.paths, result.refusals)
+		}
+	})
 }
 
 func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {

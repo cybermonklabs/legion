@@ -31,11 +31,7 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 				continue
 			}
 			count++
-			end := len(migration.SQL)
-			if stmt.StmtLen != 0 {
-				end = int(stmt.StmtLocation + stmt.StmtLen)
-			}
-			sql := migration.SQL[stmt.StmtLocation:end]
+			sql := statementSource(stmt, migration.SQL)
 			// A function declared earlier in the file is visible to the view.
 			// Relation bindings still come from before the migration.
 			withRoutines := history
@@ -48,10 +44,10 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 				}
 			}
 			before := objectHistories{withRoutines, withRoutines}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, records, records, functions, before); err != nil {
+			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, records, records, functions, before.clone()); err != nil {
 				t.Errorf("%s under graph: %v", migration.Name, err)
 			}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: issues\n" + sql}, records, records, functions, before); err == nil ||
+			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: issues\n" + sql}, records, records, functions, before.clone()); err == nil ||
 				!strings.Contains(err.Error(), `owner "issues" cannot`) || !strings.Contains(err.Error(), `view "graph_edges", owned by "graph"`) {
 				t.Errorf("%s under issues: got %v, want a refusal naming graph_edges and both owners", migration.Name, err)
 			}

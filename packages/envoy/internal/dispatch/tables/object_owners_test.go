@@ -3,6 +3,7 @@ package tables_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/fstest"
 
@@ -31,22 +32,27 @@ func TestEveryViewSequenceAndTypeHasOneOwner(t *testing.T) {
 				create sequence attached_sequence owned by entries.id;
 				create type entry_kind as enum ('first');
 				create type entry_pair as (id bigint, label text);
-				create domain entry_name as text check (length(value) > 0);`)
+				create domain entry_name as text check (length(value) > 0);
+				create domain entry_labels as text[];`)
 			return err
 		})
 		live := readObjectInventory(t, ctx, db.Pool)
 		const views = "views: [materialized_view, plain_view]\n"
 		const sequences = "sequences: [free_sequence]\n"
-		const types = "types: [entry_kind, entry_name, entry_pair]\n"
+		const types = "types: [entry_kind, entry_labels, entry_name, entry_pair]\n"
 		const all = views + sequences + types
 		for _, row := range []struct{ name, alpha, beta, diagnostic string }{
 			{"all listed", all, "", ""},
+			{"view listed by a different owner than its table", "views: [materialized_view]\n" + sequences + types, "views: [plain_view]\n",
+				`view "plain_view" is listed by "beta" but reads tables owned by "alpha"`},
+			{"missing owner for domain over an array", views + sequences + "types: [entry_kind, entry_name, entry_pair]\n", "",
+				"types and domains without owner files: entry_labels"},
 			{"missing view owner", sequences + types, "", "views without owner files: materialized_view, plain_view"},
 			{"missing sequence owner", views + types, "", "sequences without owner files: free_sequence"},
-			{"missing type and domain owners", views + sequences, "", "types and domains without owner files: entry_kind, entry_name, entry_pair"},
+			{"missing type and domain owners", views + sequences, "", "types and domains without owner files: entry_kind, entry_labels, entry_name, entry_pair"},
 			{"view absent from catalog", "views: [gone_view, materialized_view, plain_view]\n" + sequences + types, "", "owner entries without catalog views: gone_view"},
 			{"sequence absent from catalog", views + "sequences: [free_sequence, gone_sequence]\n" + types, "", "owner entries without catalog sequences: gone_sequence"},
-			{"type absent from catalog", views + sequences + "types: [entry_kind, entry_name, entry_pair, gone_type]\n", "", "owner entries without catalog types and domains: gone_type"},
+			{"type absent from catalog", views + sequences + "types: [entry_kind, entry_labels, entry_name, entry_pair, gone_type]\n", "", "owner entries without catalog types and domains: gone_type"},
 			{"column already owns the sequence", views + "sequences: [attached_sequence, entries_counter_seq, entries_id_seq, free_sequence]\n" + types, "", "sequences listed in owner files but owned by a column: attached_sequence, entries_counter_seq, entries_id_seq"},
 			{"duplicate view", all, "views: [plain_view]\n", `owners/beta.yaml: view "plain_view" is already named in owners/alpha.yaml`},
 			{"duplicate sequence", all, "sequences: [free_sequence]\n", `owners/beta.yaml: sequence "free_sequence" is already named in owners/alpha.yaml`},
@@ -60,6 +66,7 @@ func TestEveryViewSequenceAndTypeHasOneOwner(t *testing.T) {
 				}
 				set, err := tables.LoadRecords(fstest.MapFS{}, owners)
 				if err == nil {
+					set.Records["entries"] = tables.Record{Table: "entries", Owner: "alpha"}
 					err = live.check(set)
 				}
 				wantError(t, err, row.diagnostic)
@@ -73,10 +80,10 @@ func TestEveryViewSequenceAndTypeHasOneOwner(t *testing.T) {
 		if err := live.check(set); err != nil {
 			t.Fatal(err)
 		}
+		if owner := set.ViewOwners["graph_edges"]; owner != "graph" {
+			t.Errorf("graph_edges owner = %q, want graph", owner)
+		}
 		for _, view := range live.views {
-			if view.Query == "" {
-				t.Errorf("no catalog query for view %s", view.Name)
-			}
 			t.Logf("view %s: %s", view.Name, set.ViewOwners[view.Name])
 		}
 		for _, seq := range live.sequences {
@@ -115,9 +122,14 @@ func readObjectInventory(t *testing.T, ctx context.Context, db catalogstore.DB) 
 }
 
 func (live objectInventory) check(set *tables.Set) error {
+	var viewOwnershipErrors []error
 	views := make(map[string]bool, len(live.views))
 	for _, view := range live.views {
 		views[view.Name] = true
+		listed := set.ViewOwners[view.Name]
+		if owner := viewTableOwner(view.Tables, set.Records); listed != "" && owner != "" && owner != listed {
+			viewOwnershipErrors = append(viewOwnershipErrors, fmt.Errorf("view %q is listed by %q but reads tables owned by %q", view.Name, listed, owner))
+		}
 	}
 	sequences := make(map[string]bool, len(live.sequences))
 	for _, seq := range live.sequences {
@@ -129,7 +141,19 @@ func (live objectInventory) check(set *tables.Set) error {
 	}
 	return errors.Join(checkObjectOwnerList("views", views, set.ViewOwners),
 		checkObjectOwnerList("sequences", sequences, set.SequenceOwners),
-		checkObjectOwnerList("types and domains", types, set.TypeOwners))
+		checkObjectOwnerList("types and domains", types, set.TypeOwners), errors.Join(viewOwnershipErrors...))
+}
+
+func viewTableOwner(names []string, records map[string]tables.Record) string {
+	var owner string
+	for _, name := range names {
+		next := records[name].Owner
+		if next == "" || owner != "" && next != owner {
+			return ""
+		}
+		owner = next
+	}
+	return owner
 }
 
 // A false catalog entry is a sequence with a column owner, not a missing sequence.

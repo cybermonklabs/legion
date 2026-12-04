@@ -14,7 +14,7 @@ func (w *writeReader) createTable(n *pg.CreateStmt) error {
 			return err
 		}
 	}
-	return w.check(relationOf(n.Relation), w.head, true)
+	return w.check(relationOf(n.Relation), w.headSet.Records, true)
 }
 
 func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
@@ -375,7 +375,7 @@ func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
 			}
 		}
 	}
-	return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname), w.head)
+	return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname), w.headSet.Records)
 }
 
 func (w *writeReader) createStatistics(n *pg.CreateStatsStmt) error {
@@ -438,17 +438,23 @@ func (w *writeReader) rename(n *pg.RenameStmt) error {
 		from := relationOf(n.Relation)
 		return w.moveListed("rename", n.RenameType, from, inSchema(from, n.Newname))
 	}
+	if tableObject(n.RenameType) && n.Relation != nil {
+		from := relationOf(n.Relation)
+		if w.isView(from) {
+			return w.moveListed("rename", pg.ObjectType_OBJECT_VIEW, from, inSchema(from, n.Newname))
+		}
+	}
 	if viewObject(n.RelationType) || n.Relation != nil && w.isView(relationOf(n.Relation)) {
 		return w.changeListed("rename member of", pg.ObjectType_OBJECT_VIEW, relationOf(n.Relation), false)
 	}
 	if n.Relation != nil && n.RelationType != pg.ObjectType_OBJECT_TYPE {
 		if tableObject(n.RenameType) {
 			rel := relationOf(n.Relation)
-			if err := w.check(rel, w.base, false); err != nil {
+			if err := w.check(rel, w.baseSet.Records, false); err != nil {
 				return err
 			}
 			rel.name = n.Newname
-			return w.check(rel, w.head, true)
+			return w.check(rel, w.headSet.Records, true)
 		}
 		return w.write(n.Relation)
 	}
@@ -478,11 +484,16 @@ func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
 	}
 	if tableObject(n.ObjectType) {
 		rel := relationOf(n.Relation)
-		if err := w.check(rel, w.base, false); err != nil {
+		if w.isView(rel) {
+			to := rel
+			to.schema = n.Newschema
+			return w.moveListed("set schema of", pg.ObjectType_OBJECT_VIEW, rel, to)
+		}
+		if err := w.check(rel, w.baseSet.Records, false); err != nil {
 			return err
 		}
 		rel.schema = n.Newschema
-		return w.check(rel, w.head, true)
+		return w.check(rel, w.headSet.Records, true)
 	}
 	return w.alterObject("set schema of", n.ObjectType, n.Relation, n.Object)
 }
@@ -505,7 +516,7 @@ func (w *writeReader) drop(n *pg.DropStmt) error {
 			err = w.changeListed("drop", n.RemoveType, objectRelation(target, false), false)
 		case tableObject(n.RemoveType):
 			table := objectRelation(target, false)
-			err = w.check(table, w.base, false)
+			err = w.check(table, w.baseSet.Records, false)
 			if err == nil && n.RemoveType == pg.ObjectType_OBJECT_TABLE {
 				err = w.checkChildren("drop", "table", table, table, true)
 			}

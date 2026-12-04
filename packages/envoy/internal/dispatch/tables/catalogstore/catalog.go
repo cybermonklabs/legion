@@ -93,17 +93,11 @@ type BuiltinFunction = sqltree.BuiltinFunction
 func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
 	// The C collation sorts the catalog's letters in volatility order: i < s < v.
 	rows, err := db.Query(ctx, `
-		select n.nspname::text collate "C" as schema, p.proname::text collate "C" as name,
-		       max(p.provolatile::text collate "C") as volatility
-		from pg_catalog.pg_proc p
-		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'pg_catalog'
-		   or exists (
-		        select 1 from pg_catalog.pg_depend d
-		        where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid
-		          and d.objsubid = 0 and d.refclassid = 'pg_catalog.pg_extension'::regclass
-		          and d.deptype = 'e'
-		   )
+		select n.nspname::text collate "C" as schema, obj.proname::text collate "C" as name,
+		       max(obj.provolatile::text collate "C") as volatility
+		from pg_catalog.pg_proc obj
+		join pg_catalog.pg_namespace n on n.oid = obj.pronamespace
+		where n.nspname = 'pg_catalog' or `+extensionMember+`
 		group by schema, name
 		order by schema, name`)
 	return collect[BuiltinFunction](rows, err, "built-in and extension functions")

@@ -28,20 +28,19 @@ func (r relation) String() string {
 type writeReader struct {
 	*ownership
 	ownerJudge
-	functions map[string][]string
-	report    func(protoreflect.ProtoMessage, error) error
+	functions     map[string][]string
+	deferredCalls []sqltree.FunctionName
+	report        func(protoreflect.ProtoMessage, error) error
 }
 
 type ownership struct {
-	owner                        string
-	base, head                   map[string]tables.Record
-	baseFunctions, headFunctions map[string]string
-	baseObjects, headObjects     *tables.Set
-	created                      map[relation]bool
-	createdFunctions             map[relation]bool
-	localObjects                 map[tableObjectName]bool
-	history                      objectHistories
-	triggers                     map[triggerKey]relation
+	owner            string
+	baseSet, headSet *tables.Set
+	created          map[relation]bool
+	createdFunctions map[relation]bool
+	localObjects     map[tableObjectName]bool
+	history          objectHistories
+	triggers         map[triggerKey]relation
 }
 
 type ownerJudge interface {
@@ -104,7 +103,7 @@ func (w *writeReader) tableChange(action, kind string, object, table relation) e
 	if w.isView(table) {
 		return w.changeListed(action, pg.ObjectType_OBJECT_VIEW, table, false)
 	}
-	return w.checkTableOwner(action, kind, object, table, w.tableOwner(table, w.head))
+	return w.checkTableOwner(action, kind, object, table, w.tableOwner(table, w.headSet.Records))
 }
 
 func (w *writeReader) checkTableOwner(action, kind string, object, table relation, owner string) error {
@@ -143,8 +142,8 @@ func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object r
 	}
 	before := w.history.base.tables[bindingBefore.table]
 	after := w.history.head.tables[bindingAfter.table]
-	oldOwner := w.historyOwner(before, w.base, w.head)
-	newOwner := w.historyOwner(after, w.head, w.base)
+	oldOwner := w.historyOwner(before, w.baseSet.Records, w.headSet.Records)
+	newOwner := w.historyOwner(after, w.headSet.Records, w.baseSet.Records)
 	kindName := objectKind(kind)
 	if oldOwner == newOwner && (before.name == after.name || newOwner == w.owner) {
 		return tableDiagnostic(w.checkOwner(action, kindName, object, newOwner), kindName, object, after.name)
@@ -196,7 +195,7 @@ func (w migrationJudge) liveObject(kind pg.ObjectType, name relation) bool {
 // partitionsOnly limits the check to declarative partitions, not ordinary inheritance.
 func (w migrationJudge) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
 	for i, history := range [2]*objectHistory{w.history.base, w.history.head} {
-		first, second := w.base, w.head
+		first, second := w.baseSet.Records, w.headSet.Records
 		if i == 1 {
 			first, second = second, first
 		}
@@ -238,10 +237,10 @@ func (w migrationJudge) checkChildren(action, kind string, object, parent relati
 
 func (w *writeReader) functionOwner(name relation) string {
 	if name.catalog == "" && name.schema == "public" {
-		if owner := w.baseFunctions[name.name]; owner != "" {
+		if owner := w.baseSet.FunctionOwners[name.name]; owner != "" {
 			return owner
 		}
-		if owner := w.headFunctions[name.name]; owner != "" {
+		if owner := w.headSet.FunctionOwners[name.name]; owner != "" {
 			return owner
 		}
 	}
@@ -252,6 +251,9 @@ func (w *writeReader) functionOwner(name relation) string {
 }
 
 func (w *writeReader) triggerChange(action string, trigger, table, function relation, records map[string]tables.Record) error {
+	if w.isView(table) {
+		return w.changeListed(action+" trigger on", pg.ObjectType_OBJECT_VIEW, table, false)
+	}
 	owner := w.tableOwner(table, records)
 	if owner == w.owner || w.functionOwner(function) == w.owner {
 		return nil
@@ -265,10 +267,10 @@ type triggerKey struct {
 }
 
 func (w *writeReader) priorTrigger(table, trigger relation) (relation, map[string]tables.Record) {
-	records := w.base
+	records := w.baseSet.Records
 	if table.catalog == "" && table.schema == "public" {
 		if _, ok := records[table.name]; !ok {
-			records = w.head
+			records = w.headSet.Records
 		}
 	}
 	if function, ok := w.triggers[triggerKey{table, trigger.name}]; ok {
@@ -309,7 +311,7 @@ func (w *writeReader) noteTrigger(table relation, name string, function relation
 }
 
 func (w *writeReader) write(rel *pg.RangeVar) error {
-	return w.check(relationOf(rel), w.head, false)
+	return w.check(relationOf(rel), w.headSet.Records, false)
 }
 
 type sqlMode uint8
@@ -345,14 +347,14 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 			if err := w.visit(n.CreateFunctionStmt, mode); err != nil {
 				return err
 			}
-			if err := w.readBody(stmt, sql, storedBody); err != nil {
-				return err
-			}
 			if mode == migrationFile {
 				if name, definition := newRoutine(stmt, sql); definition != nil {
 					w.history.base.putRoutine(name, definition)
 					w.history.head.putRoutine(name, definition)
 				}
+			}
+			if err := w.readBody(stmt, sql, storedBody); err != nil {
+				return err
 			}
 		case *pg.Node_DoStmt:
 			if err := w.readBody(stmt, sql, migrationBlock); err != nil {
@@ -364,6 +366,13 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 			}
 			if mode == migrationFile {
 				w.note(stmt.Stmt)
+			}
+		}
+	}
+	if mode == migrationFile {
+		for _, name := range w.deferredCalls {
+			if err := w.checkRoutineSequences(name); err != nil {
+				return fmt.Errorf("cannot read SQL body: %w", err)
 			}
 		}
 	}
@@ -400,14 +409,14 @@ func (w *writeReader) visit(node protoreflect.ProtoMessage, mode sqlMode) error 
 			return w.report(node, err)
 		}
 	}
-	return w.report(node, w.checkNode(node))
+	return w.report(node, w.checkNode(node, mode))
 }
 
 func ruleError(_ protoreflect.ProtoMessage, err error) error {
 	return err
 }
 
-func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
+func (w *writeReader) checkNode(node protoreflect.ProtoMessage, mode sqlMode) error {
 	switch n := node.(type) {
 	case *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
 		return fmt.Errorf("DROP OWNED and REASSIGN OWNED have no statically readable targets")
@@ -504,7 +513,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.SecLabelStmt:
 		return w.namedChange("set security label on", n.Objtype, n.Object)
 	case *pg.FuncCall:
-		return w.call(n)
+		return w.call(n, mode)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:
 		return fmt.Errorf("cannot read the body executed by %s", sqltree.StatementKind(node))
 	}
@@ -517,32 +526,42 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	return nil
 }
 
-func (w *writeReader) call(fn *pg.FuncCall) error {
+func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	name, ok := sqltree.CallName(fn)
 	if !ok {
 		return fmt.Errorf("unreadable SQL function name")
 	}
-	kind, writes, builtin, objectKind := sqltree.ResolveFunction(name, w.functions, sqltree.LookupBuiltin, true)
-	if objectKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
-		return w.changeRelationArgument(name.Name, objectKind, fn)
+	if targetKind := sqltree.ObjectCall(name); targetKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
+		return w.changeRelationArgument(name.Name, targetKind, fn)
 	}
+	// Relation-changing builtins have already taken precedence over public names.
+	kind, writes, builtin := sqltree.ResolveFunction(name, w.functions, sqltree.LookupBuiltin, false)
 	switch kind {
 	case sqltree.CallUnresolved:
 		if name.MayBePublic() && w.createdFunctions[relation{schema: "public", name: name.Name}] {
-			return w.checkRoutineSequences(name)
+			return w.checkCalledRoutine(name, mode)
 		}
 		return fmt.Errorf("unresolved SQL function %s", name)
 	case sqltree.CallRecorded:
 		for _, table := range writes {
-			if err := w.check(relation{schema: "public", name: table}, w.head, false); err != nil {
+			if err := w.check(relation{schema: "public", name: table}, w.headSet.Records, false); err != nil {
 				return err
 			}
 		}
-		return w.checkRoutineSequences(name)
+		return w.checkCalledRoutine(name, mode)
 	case sqltree.CallBuiltin:
 		_, err := sqltree.BuiltinCallRule(builtin)
 		return err
 	}
+	return nil
+}
+
+func (w *writeReader) checkCalledRoutine(name sqltree.FunctionName, mode sqlMode) error {
+	if mode != storedBody {
+		return w.checkRoutineSequences(name)
+	}
+	// A stored body can refer to a function declared later in the file.
+	w.deferredCalls = append(w.deferredCalls, name)
 	return nil
 }
 

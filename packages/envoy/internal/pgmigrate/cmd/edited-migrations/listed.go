@@ -51,7 +51,7 @@ func declaredOwner(set *tables.Set, kind pg.ObjectType, name relation) string {
 // A single declaration can register a previously unlisted object or survive a
 // removal from the head. Two declarations must agree, not transfer ownership.
 func (w *ownership) listedOwners(kind pg.ObjectType, name relation) (base, head string) {
-	return declaredOwner(w.baseObjects, kind, name), declaredOwner(w.headObjects, kind, name)
+	return declaredOwner(w.baseSet, kind, name), declaredOwner(w.headSet, kind, name)
 }
 
 func (w *ownership) isView(name relation) bool {
@@ -164,7 +164,7 @@ func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
 		return w.changeListed("create", n.Objtype, name, true)
 	}
-	return w.check(name, w.head, true)
+	return w.check(name, w.headSet.Records, true)
 }
 
 func (w *writeReader) createInto(n *pg.IntoClause) error {
@@ -172,7 +172,7 @@ func (w *writeReader) createInto(n *pg.IntoClause) error {
 	if w.isView(name) {
 		return nil // The CreateTableAsStmt rule checks a materialized view.
 	}
-	return w.check(name, w.head, true)
+	return w.check(name, w.headSet.Records, true)
 }
 
 func sequenceColumnChange(err error) error {

@@ -79,7 +79,7 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 	}
 	for i, j := 0, 0; i < len(base) || j < len(head); {
 		if j < len(head) && versions[head[j].Version] {
-			j++ // Another added file's declarations are not part of either history.
+			j++ // Added files are judged separately in version order.
 			continue
 		}
 		switch {
@@ -114,7 +114,9 @@ func readObjectHistories(base, head, added []pgmigrate.Migration) (objectHistori
 		}
 	}
 	if after == nil {
-		after = before
+		// Relation bindings are shared until cloned for judging a file.
+		head := *before
+		after = &head
 	}
 	return objectHistories{base: before, head: after}, nil
 }
@@ -226,10 +228,6 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 		case typeObject(n.RenameType):
 			name := nameTarget(n.Object)
 			h.moveType(name, inSchema(name, n.Newname))
-		case functionObject(n.RenameType) && n.RenameType != pg.ObjectType_OBJECT_PROCEDURE:
-			if definition := h.takeRoutine(n.Object.GetObjectWithArgs()); definition != nil {
-				h.putRoutine(n.Newname, definition)
-			}
 		case n.RenameType == pg.ObjectType_OBJECT_TABCONSTRAINT:
 			id := h.names[from]
 			if h.constraints[constraintName{id, n.Subname}] {
@@ -240,6 +238,8 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			if binding := h.objects[index]; binding.constraint && binding.table == id {
 				h.moveObject(index, inSchema(from, n.Newname))
 			}
+		default:
+			h.renameRoutine(n)
 		}
 	case *pg.Node_AlterObjectSchemaStmt:
 		n := stmt.AlterObjectSchemaStmt
@@ -255,11 +255,15 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			to := name
 			to.schema = n.Newschema
 			h.moveType(name, to)
-		} else if functionObject(n.ObjectType) && n.ObjectType != pg.ObjectType_OBJECT_PROCEDURE && n.Newschema != "public" {
-			h.takeRoutine(n.Object.GetObjectWithArgs())
+		} else {
+			h.moveRoutine(n)
 		}
 	case *pg.Node_DropStmt:
 		n := stmt.DropStmt
+		if functionObject(n.RemoveType) {
+			h.dropRoutines(n)
+			return
+		}
 		for _, target := range n.Objects {
 			name := objectRelation(target, false)
 			if n.RemoveType == indexObject || n.RemoveType == sequenceObject {
@@ -268,8 +272,6 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 				h.dropTable(h.names[name])
 			} else if typeObject(n.RemoveType) {
 				delete(h.types, nameTarget(target))
-			} else if functionObject(n.RemoveType) && n.RemoveType != pg.ObjectType_OBJECT_PROCEDURE {
-				h.takeRoutine(target.GetObjectWithArgs())
 			}
 		}
 	}

@@ -32,9 +32,7 @@ func readObjectTargets(ctx context.Context, db DB) (map[relationMutation]objectT
 		select 'sequence', n.nspname, obj.relname, coalesce(tn.nspname, ''), coalesce(t.relname, '')
 		from pg_catalog.pg_class obj
 		join pg_catalog.pg_namespace n on n.oid = obj.relnamespace
-		left join pg_catalog.pg_depend d on d.objid = obj.oid
-		  and d.classid = 'pg_catalog.pg_class'::regclass and d.objsubid = 0
-		  and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')
+		left join pg_catalog.pg_depend d on `+ownedSequenceColumn+`
 		left join pg_catalog.pg_class t on t.oid = d.refobjid
 		left join pg_catalog.pg_namespace tn on tn.oid = t.relnamespace
 		where obj.relkind = 'S' and (t.oid is not null or n.nspname = 'public')`)

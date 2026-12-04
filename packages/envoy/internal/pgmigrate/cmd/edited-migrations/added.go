@@ -46,6 +46,8 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 	readHistory := sync.OnceValues(func() (objectHistories, error) {
 		return readObjectHistories(baseHistory, headHistory, migrations)
 	})
+	var pendingAdmitted []pgmigrate.Migration
+	var admittedHistoryErr error
 	for _, migration := range migrations {
 		file := path.Join(dir, migration.Name)
 		var tags []string
@@ -55,8 +57,25 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 		} else {
 			var objects objectHistories
 			objects, err = readHistory()
+			if err == nil && admittedHistoryErr == nil {
+				for _, prior := range pendingAdmitted {
+					if admittedHistoryErr = readAddedRoutines(prior, objects); admittedHistoryErr != nil {
+						break
+					}
+				}
+				pendingAdmitted = pendingAdmitted[:0]
+			}
 			if err == nil {
-				tags, err = checkAddedMigration(migration, base, head, functions, objects)
+				err = admittedHistoryErr
+			}
+			if err == nil {
+				current := objects.clone()
+				tags, err = checkAddedMigration(migration, base, head, functions, current)
+				if err == nil {
+					// Only routine definitions carry over between added files.
+					objects.base.routines = current.base.routines
+					objects.head.routines = current.head.routines
+				}
 			}
 		}
 		if err != nil {
@@ -65,6 +84,7 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 		}
 		if admitted[file] {
 			result.admitted = append(result.admitted, file)
+			pendingAdmitted = append(pendingAdmitted, migration)
 		} else {
 			result.paths = append(result.paths, file)
 		}
@@ -126,12 +146,7 @@ func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, 
 	if err != nil {
 		return nil, fmt.Errorf("parse SQL: %w", err)
 	}
-	state := &ownership{
-		owner: owner, base: base.Records, head: head.Records,
-		baseFunctions: base.FunctionOwners, headFunctions: head.FunctionOwners,
-		baseObjects: base, headObjects: head,
-		history: history.clone(),
-	}
+	state := &ownership{owner: owner, baseSet: base, headSet: head, history: history}
 	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: functions, report: ruleError}
 	if err := reader.readParsedSQL(migration.SQL, parsed, migrationFile); err != nil {
 		return nil, err

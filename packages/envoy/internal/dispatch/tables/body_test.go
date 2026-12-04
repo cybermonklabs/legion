@@ -69,6 +69,18 @@ func TestTheCatalogReaderReadsEachCapturedShape(t *testing.T) {
 		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "truncate_entries", "sql", sql)}, nil)[1]
 		wantError(t, result.Err, "unreadable body of truncate_entries: TRUNCATE CASCADE")
 	})
+	t.Run("SQL SELECT INTO creates a table", func(t *testing.T) {
+		const sql = `create function scratch() returns void language sql as $$ select 1 into scratch; $$`
+		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "scratch", "sql", sql)}, nil)[1]
+		wantError(t, result.Err, "SELECT INTO has no rule in a stored body")
+	})
+	t.Run("PLpgSQL SELECT INTO assigns a variable", func(t *testing.T) {
+		const sql = `create function scratch() returns int language plpgsql as $$
+			declare value int;
+			begin select 1 into value; return value; end $$`
+		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "scratch", "plpgsql", sql)}, nil)[1]
+		checkEffects(t, result, nil, nil, nil)
+	})
 	for _, tc := range []struct{ name, statement, kind string }{
 		{"procedure call in a stored body", `call p()`, "CallStmt"},
 		{"DDL in a stored body", `create index scratch on entries (id)`, "IndexStmt"},
