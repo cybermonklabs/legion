@@ -1767,8 +1767,8 @@ const outputs = [
 const repoRoot = resolve(import.meta.dir, "../../..");
 
 /** The gofmt of the Go toolchain `packages/envoy` selects: its go.work and go.mod name the version,
- * which GOTOOLCHAIN follows. It answers null only where that module is not in the tree (the Envoy
- * image's web stage copies no `packages/envoy/go.mod`) or where no `go` is installed to ask; where
+ * which GOTOOLCHAIN follows. It answers null only where that module is not in the tree around
+ * this script or where no `go` is installed to ask; where
  * both are there and the toolchain cannot be selected, it throws rather than fall back, since the
  * gofmt on PATH is a version nothing pins. `go list -m` loads the workspace, so it refuses a `go`
  * older than those files name where GOTOOLCHAIN=local forbids the switch, a case in which
@@ -1803,8 +1803,8 @@ function moduleGofmt(): string | null {
 
 // The formatter is the toolchain's, so the Go written here carries the formatting of the version
 // docs/contracts.md names rather than whichever gofmt a PATH happens to hold. The gofmt on PATH
-// formats in the two cases above alone: a tree without `packages/envoy/go.mod`, which is the
-// Envoy image's web stage today, and a host with no `go`.
+// formats in the two cases above alone: a tree without `packages/envoy/go.mod` and a host with no
+// `go`. Both images' stages that run `bun run contracts` copy that module and its workspace.
 const fmt = moduleGofmt() ?? Bun.which("gofmt");
 // A flag that is missing its value, or an unknown one, throws here before anything is written,
 // so a mistyped call never falls back to writing every output into the tree.
