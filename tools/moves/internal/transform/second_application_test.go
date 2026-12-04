@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// r4Map is a file_rename of each source to its destination (pairs), read by every file of the
+// pairsMap is a file_rename of each source to its destination (pairs), read by every file of the
 // tree that reads names.
-func r4Map(id string, reads []string, pairs ...string) manifest.Manifest {
+func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 	m := manifest.Manifest{ID: id, Kind: manifest.FileRename, Reads: reads}
 	for i := 0; i+1 < len(pairs); i += 2 {
 		m.Sources = append(m.Sources, pairs[i])
@@ -26,11 +26,10 @@ func r4Map(id string, reads []string, pairs ...string) manifest.Manifest {
 	return m
 }
 
-// R4 of dispatch://INFRA-7733/spec (#second-application): a file_rename refuses a tree on which a
-// path it moves lands at or under a source of the map, with moved-under-source naming the path
-// at its new place and that source, for Go files and every other file; the same map on a tree
-// with no such path moves; and on a tree it moves, the map applied to its own result gives the
-// same tree. The file uses only what the base commit already has, so it compiles there alone.
+// A file_rename refuses a tree on which a path it moves lands at or under a source of the map,
+// with moved-under-source naming the path at its new place and that source, for Go files and
+// every other file; the same map on a tree with no such path moves; and on a tree it moves, the
+// map applied to its own result gives the same tree.
 func TestRenameSecondApplication(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -48,14 +47,14 @@ func TestRenameSecondApplication(t *testing.T) {
 				"a/x.go": "package a\n",
 				"b/y.ts": "import { x } from \"../a/x\";\n",
 			},
-			m:     r4Map("20261210130000-chain", []string{"b/**"}, "a", "b", "b", "c"),
+			m:     pairsMap("20261210130000-chain", []string{"b/**"}, "a", "b", "b", "c"),
 			place: "b/x.go", source: "b",
 		},
 		// a/b to a on a tree that holds a/b/b/x.ts: it lands at a/b/x.ts, under the source a/b.
 		{
 			name:  "flatten_onto_same_name",
 			files: map[string]string{"a/b/b/x.ts": "export const x = 1;\n"},
-			m:     r4Map("20261210130000-flatten", nil, "a/b", "a"),
+			m:     pairsMap("20261210130000-flatten", nil, "a/b", "a"),
 			place: "a/b/x.ts", source: "a/b",
 		},
 		// a.ts to b.ts beside b.ts to a.ts: b.ts lands at a.ts, the first source; new places are
@@ -63,7 +62,7 @@ func TestRenameSecondApplication(t *testing.T) {
 		{
 			name:  "swapped_files",
 			files: map[string]string{"a.ts": "export const a = 1;\n", "b.ts": "export const b = 2;\n"},
-			m:     r4Map("20261210130000-swap", nil, "a.ts", "b.ts", "b.ts", "a.ts"),
+			m:     pairsMap("20261210130000-swap", nil, "a.ts", "b.ts", "b.ts", "a.ts"),
 			place: "a.ts", source: "a.ts",
 		},
 	} {
@@ -100,7 +99,7 @@ func TestRenameSecondApplication(t *testing.T) {
 	// a/b to a on a tree that holds no a/b/b moves, with no refusal.
 	t.Run("flatten_allowed", func(t *testing.T) {
 		r, dir, tree := repo(t, map[string]string{"a/b/x.ts": "export const x = 1;\n"})
-		got, err := transform.Apply(ctx, r, tree, r4Map("20261210130000-flatten", nil, "a/b", "a"))
+		got, err := transform.Apply(ctx, r, tree, pairsMap("20261210130000-flatten", nil, "a/b", "a"))
 		if err != nil {
 			t.Fatalf("Apply = %v, want a/b/x.ts moved to a/x.ts", err)
 		}
@@ -131,7 +130,7 @@ func TestRenameSecondApplication(t *testing.T) {
 				"main.ts":        "import { x } from \"./a/b/x\";\n",
 				"cmd/use/use.go": "package main\n\nimport \"example.com/m/a/b\"\n\nvar _ = b.N\n",
 			},
-			m:    r4Map("20261210130000-flatten", []string{"main.ts", "a/**"}, "a/b", "a"),
+			m:    pairsMap("20261210130000-flatten", []string{"main.ts", "a/**"}, "a/b", "a"),
 			want: map[string]string{"main.ts": "import { x } from \"./a/x\";\n"},
 		},
 		{
@@ -144,7 +143,7 @@ func TestRenameSecondApplication(t *testing.T) {
 				"web/src/main.ts":                  "import { roving } from \"./features/shell/roving\";\n",
 				"cmd/use/use.go":                   "package main\n\nimport \"example.com/m/web/src/features/shell\"\n\nvar _ = shell.N\n",
 			},
-			m: r4Map("20261210130000-shell", []string{"web/src/**"}, "web/src/features/shell", "web/src/lib/shell"),
+			m: pairsMap("20261210130000-shell", []string{"web/src/**"}, "web/src/features/shell", "web/src/lib/shell"),
 			want: map[string]string{
 				"web/src/main.ts":             "import { roving } from \"./lib/shell/roving\";\n",
 				"web/src/lib/shell/roving.ts": "import { peer } from \"../../features/peer\";\n\nexport const roving = () => peer;\n",

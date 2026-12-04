@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// The rows of R1 and R2 of dispatch://INFRA-7733/spec (#specifiers, #resolution). Each row plants
-// a tree, applies one file_rename to it with transform.Apply, and requires either the whole moved
-// tree, file by file (the files it names with their exact bytes, every other file moved or left
-// with its blob and mode unchanged), or the refusal and the two lines refuse.Print writes for it.
-// The file uses only what the base commit already has, so it compiles there alone.
+// The rows of the specifier pass: the specifiers it rewrites and how it resolves them. Each
+// row plants a tree, applies one file_rename to it with transform.Apply, and requires either the
+// whole moved tree, file by file (the files it names with their exact bytes, every other file
+// moved or left with its blob and mode unchanged), or the refusal and the two lines refuse.Print
+// writes for it.
 
 // tsRow is one row: the tree it plants, the map, and what the move must give.
 type tsRow struct {
@@ -271,8 +271,8 @@ func tsModules(extra map[string]string, paths ...string) map[string]string {
 	return files
 }
 
-// R1: the move of web/src/features/shell to web/src/lib/shell, with reads web/src/**, the tree
-// every R1 row plants, and the trailing import every hazard row ends with.
+// The move of web/src/features/shell to web/src/lib/shell, with reads web/src/**, the tree every
+// row of TestRenameTypeScript plants, and the trailing import every hazard row ends with.
 const (
 	tsRovingPath    = "web/src/features/shell/roving.ts"
 	tsRoving        = "export const roving = () => \"roving\";\nexport type Roving = ReturnType<typeof roving>;\n"
@@ -289,9 +289,9 @@ func tsShellMap() manifest.Manifest {
 	}
 }
 
-// tsImporter is a row of R1's move whose tree holds roving.ts and one more file at p that does not
-// move and holds before: the row requires after there, or its blob unchanged where after is
-// before.
+// tsImporter is a row of the shell move whose tree holds roving.ts and one more file at p that
+// does not move and holds before: the row requires after there, or its blob unchanged where after
+// is before.
 func tsImporter(name, p, before, after string) tsRow {
 	row := tsRow{name: name, m: tsShellMap(), files: map[string]string{tsRovingPath: tsRoving, p: before}}
 	if after != before {
@@ -300,7 +300,7 @@ func tsImporter(name, p, before, after string) tsRow {
 	return row
 }
 
-// The rows of R1 and the files they read: each form, quote and suffix, which files are read,
+// The rows of the specifiers the pass rewrites: each form, quote and suffix, which files are read,
 // a moving file and a moving target, the form a rewrite keeps, the order of the two text passes,
 // imports of files that are no module, a second application, hazards from real files and planted
 // ones, and decoys that only look like a specifier.
@@ -316,7 +316,7 @@ func TestRenameTypeScript(t *testing.T) {
 	}
 }
 
-// R1: one row per form, each an importer under web/src/features/inbox/ of the moved roving.ts,
+// One row per form, each an importer under web/src/features/inbox/ of the moved roving.ts,
 // rewritten in its own form.
 func tsForms() []tsRow {
 	return []tsRow{
@@ -329,7 +329,7 @@ func tsForms() []tsRow {
 		tsImporter("forms/side_effect_import", tsPane,
 			tsLines(`import "../shell/roving";`),
 			tsLines(`import "../../lib/shell/roving";`)),
-		// R1's `import … from "s"`, with the defer phase.
+		// The form `import … from "s"`, with the defer phase.
 		tsImporter("forms/import_defer", tsPane,
 			tsLines(`import defer * as ns from "../shell/roving";`),
 			tsLines(`import defer * as ns from "../../lib/shell/roving";`)),
@@ -384,7 +384,7 @@ func tsForms() []tsRow {
 	}
 }
 
-// R1: s is a string in single or double quotes, or a template literal with no substitution; an
+// s is a string in single or double quotes, or a template literal with no substitution; an
 // escaped literal is resolved by its value and written with no escape.
 func tsQuotes() []tsRow {
 	return []tsRow{
@@ -403,7 +403,7 @@ func tsQuotes() []tsRow {
 	}
 }
 
-// R1: an importer of each of the eight suffixes that reads selects is read and rewritten; a .css
+// An importer of each of the eight suffixes that reads selects is read and rewritten; a .css
 // and a .md file holding the same text are not read.
 func tsSuffixes() []tsRow {
 	var rows []tsRow
@@ -416,7 +416,7 @@ func tsSuffixes() []tsRow {
 	)
 }
 
-// R1: which files the pass reads.
+// Which files the pass reads.
 func tsReads() []tsRow {
 	outsideReads := tsShellMap()
 	outsideReads.Reads = nil
@@ -446,7 +446,7 @@ func tsReads() []tsRow {
 	}
 }
 
-// R1: the file moves, its target moves, both move, or neither does.
+// The file moves, its target moves, both move, or neither does.
 func tsMoves() []tsRow {
 	keyword := manifest.Manifest{
 		ID: "20261210120000-use", Kind: manifest.FileRename,
@@ -511,7 +511,7 @@ func tsMoves() []tsRow {
 	}
 }
 
-// R1: the rewrite keeps the specifier's form, and its new path starts with ./ or ../.
+// The rewrite keeps the specifier's form, and its new path starts with ./ or ../.
 func tsForm() []tsRow {
 	shellIndex := func(name, before, after string) tsRow {
 		return tsRow{
@@ -562,7 +562,7 @@ func tsForm() []tsRow {
 	}
 }
 
-// R1: only the specifier rewrite changes a relative specifier, also in a file non_go_targets
+// Only the specifier rewrite changes a relative specifier, also in a file non_go_targets
 // selects; rewriteText still rewrites the rest of such a file.
 func tsNonGoTargets() []tsRow {
 	both := tsShellMap()
@@ -611,7 +611,7 @@ func tsNonGoTargets() []tsRow {
 	}
 }
 
-// R1: imports of files that are no module.
+// Imports of files that are no module.
 func tsAssets() []tsRow {
 	asset := func(name, file, before, after string) tsRow {
 		return tsRow{
@@ -641,7 +641,7 @@ func tsAssets() []tsRow {
 	}
 }
 
-// R1: the map applied to its own result changes nothing, after a first application that rewrote
+// The map applied to its own result changes nothing, after a first application that rewrote
 // specifiers; with_non_go_targets also has rewriteText run on a moved file and on a file whose
 // specifier spells a source path.
 func tsSecondApply() []tsRow {
@@ -766,12 +766,12 @@ import { maxDirectiveNesting } from './directive-container.js';
 import { markdownSource } from './typed-block-drawing.js';
 `
 
-// R1: text inside a comment, a string, a template, JSX text or a regular expression is no
-// specifier, and the scanner reads past each to the trailing import. Each hazard row plants its
-// text in web/src/features/inbox/<row><suffix>, followed by the trailing import, and requires
-// every relative specifier of R1's forms in it rewritten (the trailing import, and the one inside
-// JSX or a substitution where the row holds one) and every other byte unchanged. The excerpts'
-// own specifiers name no file of the tree and stay.
+// Text inside a comment, a string, a template, JSX text or a regular expression is no specifier,
+// and the scanner reads past each to the trailing import. Each hazard row plants its text in
+// web/src/features/inbox/<row><suffix>, followed by the trailing import, and requires every
+// relative specifier in it, in any of the forms tsForms covers, rewritten (the trailing import,
+// and the one inside JSX or a substitution where the row holds one) and every other byte
+// unchanged. The excerpts' own specifiers name no file of the tree and stay.
 func tsHazards() []tsRow {
 	hazard := func(name, suffix, before, after string) tsRow {
 		return tsImporter("hazards/"+name, "web/src/features/inbox/"+name+suffix, before+tsTrailing, after+tsTrailingMoved)
@@ -965,7 +965,7 @@ func tsHazards() []tsRow {
 	}
 }
 
-// R1: text that only looks like a specifier changes nothing; each decoy file keeps its blob.
+// Text that only looks like a specifier changes nothing; each decoy file keeps its blob.
 func tsDecoys() []tsRow {
 	decoy := func(name, p, text string) tsRow { return tsImporter("decoys/"+name, p, text, text) }
 	return []tsRow{
@@ -998,7 +998,7 @@ func tsDecoys() []tsRow {
 	}
 }
 
-// R2: a move of each source to its destination (pairs), read by every file of src.
+// tsSrcMap is a move of each source to its destination (pairs), read by every file of src.
 func tsSrcMap(pairs ...string) manifest.Manifest {
 	m := manifest.Manifest{ID: "20261210140000-resolve", Kind: manifest.FileRename, Reads: []string{"src/**"}, Writes: []string{"src"}}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -1008,8 +1008,9 @@ func tsSrcMap(pairs ...string) manifest.Manifest {
 	return m
 }
 
-// The rows of R2: the candidates of a specifier, read from R2's table, each with only the file of
-// its rule in the tree; the second resolution and the nearest form; and the refusals.
+// The rows of resolution: the candidates of a specifier, read from the candidate table, each with
+// only the file of its rule in the tree; the second resolution and the nearest form; and the
+// refusals.
 func TestRenameTypeScriptResolution(t *testing.T) {
 	lab := newTSLab(t)
 	for _, rows := range [][]tsRow{
@@ -1022,7 +1023,7 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 	}
 }
 
-// tsCandidate is a row of R2's candidates: the tree holds only the candidate file and src/main.ts,
+// tsCandidate is a candidate row: the tree holds only the candidate file and src/main.ts,
 // which imports it as specifier; the move takes the candidate into src/moved/ under its own name,
 // and main.ts must hold moved, in the specifier's own form.
 func tsCandidate(name, candidate, specifier, moved string) tsRow {
@@ -1034,7 +1035,7 @@ func tsCandidate(name, candidate, specifier, moved string) tsRow {
 	}
 }
 
-// R2: the file P itself, after the specifier's ?… or #… suffix is removed.
+// The file P itself, after the specifier's ?… or #… suffix is removed.
 func tsFile() []tsRow {
 	return []tsRow{
 		tsCandidate("file/styles_css", "styles.css", "./styles.css", "./moved/styles.css"),
@@ -1044,8 +1045,8 @@ func tsFile() []tsRow {
 	}
 }
 
-// tsEndingTable is R2's table: for each ending E a specifier's path ends in, the endings its stem
-// S takes, in R2's order.
+// tsEndingTable is the candidate table: for each ending E a specifier's path ends in, the endings
+// its stem S takes, in the order resolution tries them.
 var tsEndingTable = []struct {
 	endings, candidates []string
 }{
@@ -1058,7 +1059,7 @@ var tsEndingTable = []struct {
 	{[]string{".css"}, []string{".d.css.ts"}},
 }
 
-// R2: one row per entry of the table, ending/<E>/<candidate>: ./a<E> names a<candidate>.
+// One row per entry of the table, ending/<E>/<candidate>: ./a<E> names a<candidate>.
 func tsEndings() []tsRow {
 	var rows []tsRow
 	for _, line := range tsEndingTable {
@@ -1071,7 +1072,7 @@ func tsEndings() []tsRow {
 	return rows
 }
 
-// R2: E is the first named ending P ends in, or the text from P's last dot on. Each row also
+// E is the first named ending P ends in, or the text from P's last dot on. Each row also
 // plants a file that the wrong split would name, and moves it elsewhere, so that reading it would
 // give a second text.
 func tsEndingRule() []tsRow {
@@ -1095,10 +1096,11 @@ func tsEndingRule() []tsRow {
 	}
 }
 
-// tsAddedEndings are the ten endings R2 adds to P, and puts after index under the directory P.
+// tsAddedEndings are the ten endings resolution adds to P, and puts after index under the
+// directory P.
 var tsAddedEndings = []string{".tsx", ".jsx", ".ts", ".mts", ".cts", ".mjs", ".js", ".cjs", ".json", ".d.ts"}
 
-// R2: P with each of the ten endings added.
+// P with each of the ten endings added.
 func tsAppended() []tsRow {
 	var rows []tsRow
 	for _, e := range tsAddedEndings {
@@ -1123,8 +1125,8 @@ func tsAppended() []tsRow {
 	)
 }
 
-// R2: index with each of the ten endings under the directory P; the specifier keeps naming the
-// directory.
+// The file index with each of the ten endings under the directory P; the specifier keeps
+// naming the directory.
 func tsIndex() []tsRow {
 	var rows []tsRow
 	for _, e := range tsAddedEndings {
@@ -1138,7 +1140,7 @@ func tsIndex() []tsRow {
 	return rows
 }
 
-// R2: the directory P where it holds a package.json, and no index; the source is the directory
+// The directory P where it holds a package.json, and no index; the source is the directory
 // itself, so the directory target moves.
 func tsPackageDirectory() []tsRow {
 	return []tsRow{{
@@ -1152,7 +1154,7 @@ func tsPackageDirectory() []tsRow {
 	}}
 }
 
-// R2: a specifier that ends in "/", or whose last part is "." or "..", names a directory and has
+// A specifier that ends in "/", or whose last part is "." or "..", names a directory and has
 // only its index and package directory for candidates. Each row plants the file a file reading
 // would name beside the directory, which does not move, so reading it would give a second text.
 func tsDirectories() []tsRow {
@@ -1184,7 +1186,7 @@ func tsDirectories() []tsRow {
 	}
 }
 
-// R2: new URL(s, import.meta.url) names a file, and also the directory P where the tree holds a
+// A new URL(s, import.meta.url) names a file, and also the directory P where the tree holds a
 // file under it.
 func tsURLs() []tsRow {
 	dotdot := tsSrcMap("a/b/c/main.ts", "x/y/z/main.ts")
@@ -1232,7 +1234,7 @@ func tsURLs() []tsRow {
 	}
 }
 
-// R1's nearest form, where the old form cannot name the new target, and R2's second resolution of
+// The nearest form, where the old form cannot name the new target, and the second resolution of
 // the text it writes.
 func tsNearest() []tsRow {
 	return []tsRow{
@@ -1266,7 +1268,7 @@ func tsNearest() []tsRow {
 	}
 }
 
-// R2: each candidate the tree holds is a target; targets that give two texts, and a moved tree in
+// Each candidate the tree holds is a target; targets that give two texts, and a moved tree in
 // which a specifier names other targets than the new paths of its old ones, are refused.
 func tsAmbiguous() []tsRow {
 	main := func(specifier string) map[string]string {
@@ -1315,7 +1317,7 @@ func tsAmbiguous() []tsRow {
 	}
 }
 
-// R2: a specifier with no candidate, which the move gives none, is left as it is, also in a file
+// A specifier with no candidate, which the move gives none, is left as it is, also in a file
 // that moves.
 func tsMissing() []tsRow {
 	return []tsRow{{

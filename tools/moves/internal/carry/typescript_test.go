@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The history of R3 of dispatch://INFRA-7733/spec (#carry). B holds roving.ts under the moved
+// The history of a TypeScript carry over a move. B holds roving.ts under the moved
 // directory, peer.ts beside it and main.ts, which imports roving.ts; U is the move of
 // web/src/features/shell to web/src/lib/shell, made as a move pull request makes it; the branch H
 // adds pane.ts, an importer of roving.ts, adds added.ts under the moved directory, which imports
@@ -108,7 +108,7 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 	}
 }
 
-// R3: a branch that adds an importer of a moved file and a file under the moved directory carries
+// A branch that adds an importer of a moved file and a file under the moved directory carries
 // clean over the move, in a git checkout and in a jj workspace, colocated and not, with both
 // files' specifiers at the new paths; a map whose reads is empty still rewrites the branch's new
 // file under the moved directory, which moves.

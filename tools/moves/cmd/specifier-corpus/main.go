@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"os"
 	"os/exec"
@@ -87,7 +88,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 
 	var out bytes.Buffer
 
-	// Set (a): every non-symlink blob of head's tree with one of R1's eight suffixes.
+	// Set (a): every non-symlink blob of head's tree with one of the eight specifier suffixes.
 	headEntries, err := r.LsTree(ctx, headOID)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "specifier-corpus list: ls-tree %s: %v\n", headOID, err)
@@ -108,15 +109,8 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		}
 		seen := map[fileKey]bool{}
 		sc := bufio.NewScanner(bytes.NewReader(rawPRs))
-		lineNo := 0
-		for sc.Scan() {
-			lineNo++
-			line := strings.TrimRight(sc.Text(), "\r")
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			fields := strings.Split(line, "\t")
-			if len(fields) != 3 || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+		for lineNo, fields := range tsvLines(sc) {
+			if fields == nil {
 				_, _ = fmt.Fprintf(stderr, "specifier-corpus list: %s:%d: expected <number>\\t<headRefOid>\\t<baseRefOid>\n", *prFile, lineNo)
 				return 2
 			}
@@ -184,6 +178,28 @@ type listItem struct {
 	path   string
 }
 
+// tsvLines yields the number and the fields of each line sc reads that is not blank: the three
+// non-empty tab-separated fields of a line of the pull-requests file or of the list, or nil for a
+// line that holds anything else. A trailing "\r" is dropped. The caller reads sc.Err after the
+// loop.
+func tsvLines(sc *bufio.Scanner) iter.Seq2[int, []string] {
+	return func(yield func(int, []string) bool) {
+		for n := 1; sc.Scan(); n++ {
+			line := strings.TrimRight(sc.Text(), "\r")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			fields := strings.Split(line, "\t")
+			if len(fields) != 3 || slices.Contains(fields, "") {
+				fields = nil
+			}
+			if !yield(n, fields) {
+				return
+			}
+		}
+	}
+}
+
 func runDefault(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("specifier-corpus", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -222,15 +238,8 @@ func runDefault(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	setCounts := map[string]int{}
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimRight(sc.Text(), "\r")
-		if line == "" {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 || fields[0] == "" || fields[1] == "" || fields[2] == "" {
+	for lineNo, fields := range tsvLines(sc) {
+		if fields == nil {
 			_, _ = fmt.Fprintf(stderr, "specifier-corpus: stdin line %d: expected <set>\\t<commit>\\t<path>\n", lineNo)
 			return 2
 		}
@@ -343,21 +352,20 @@ func readBlobsBatch(ctx context.Context, r *gitx.Repo, items []listItem) (map[st
 	return blobs, nil
 }
 
-type specifierJSON struct {
-	Set    string                  `json:"set"`
-	Commit string                  `json:"commit"`
-	Path   string                  `json:"path"`
-	Start  int                     `json:"start"`
-	End    int                     `json:"end"`
-	Form   transform.SpecifierForm `json:"form"`
-	Text   string                  `json:"text"`
-}
-
-type refusedJSON struct {
-	Set     string `json:"set"`
-	Commit  string `json:"commit"`
-	Path    string `json:"path"`
-	Refused string `json:"refused"`
+// record is a line of scanner.jsonl or typescript.jsonl: a specifier a file holds, the reason the
+// scanner refused the file, or a diagnostic TypeScript gave for it. A specifier's line holds all
+// four of its fields, none of which is ever zero (its literal follows its form's keyword, and its
+// text holds its quotes); the line of a refusal or a diagnostic holds none of them.
+type record struct {
+	Set        string                  `json:"set"`
+	Commit     string                  `json:"commit"`
+	Path       string                  `json:"path"`
+	Start      int                     `json:"start,omitempty"`
+	End        int                     `json:"end,omitempty"`
+	Form       transform.SpecifierForm `json:"form,omitempty"`
+	Text       string                  `json:"text,omitempty"`
+	Refused    string                  `json:"refused,omitempty"`
+	Diagnostic string                  `json:"diagnostic,omitempty"`
 }
 
 func writeScannerJSONL(outPath string, items []listItem, blobs map[string][]byte) error {
@@ -378,7 +386,7 @@ func writeScannerJSONL(outPath string, items []listItem, blobs map[string][]byte
 			if errors.As(scanErr, &refusal) {
 				reason = refusal.Reason
 			}
-			if err := enc.Encode(refusedJSON{
+			if err := enc.Encode(record{
 				Set:     it.set,
 				Commit:  it.commit,
 				Path:    it.path,
@@ -390,7 +398,7 @@ func writeScannerJSONL(outPath string, items []listItem, blobs map[string][]byte
 			continue
 		}
 		for _, sp := range specs {
-			if err := enc.Encode(specifierJSON{
+			if err := enc.Encode(record{
 				Set:    it.set,
 				Commit: it.commit,
 				Path:   it.path,
@@ -487,29 +495,11 @@ type fileKey struct {
 	path   string
 }
 
-type specKey struct {
-	Start int
-	End   int
-	Form  transform.SpecifierForm
-	Text  string
-}
-
+// fileRecords are the lines of one file: its specifiers, sorted, its refusals and its diagnostics.
 type fileRecords struct {
-	specs       []specKey
+	specs       []record
 	refused     []string
 	diagnostics []string
-}
-
-type rawRecord struct {
-	Set        string                  `json:"set"`
-	Commit     string                  `json:"commit"`
-	Path       string                  `json:"path"`
-	Start      int                     `json:"start"`
-	End        int                     `json:"end"`
-	Form       transform.SpecifierForm `json:"form"`
-	Text       string                  `json:"text"`
-	Refused    string                  `json:"refused"`
-	Diagnostic string                  `json:"diagnostic"`
 }
 
 func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
@@ -530,7 +520,7 @@ func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
 		if line == "" {
 			continue
 		}
-		var rec rawRecord
+		var rec record
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			return nil, 0, fmt.Errorf("%s:%d: %w", p, lineNo, err)
 		}
@@ -545,12 +535,7 @@ func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
 		} else if rec.Diagnostic != "" {
 			fr.diagnostics = append(fr.diagnostics, rec.Diagnostic)
 		} else {
-			fr.specs = append(fr.specs, specKey{
-				Start: rec.Start,
-				End:   rec.End,
-				Form:  rec.Form,
-				Text:  rec.Text,
-			})
+			fr.specs = append(fr.specs, rec)
 			specCount++
 		}
 	}
@@ -563,8 +548,8 @@ func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
 	return res, specCount, nil
 }
 
-func sortSpecs(s []specKey) {
-	slices.SortFunc(s, func(a, b specKey) int {
+func sortSpecs(s []record) {
+	slices.SortFunc(s, func(a, b record) int {
 		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), cmp.Compare(a.Form, b.Form), strings.Compare(a.Text, b.Text))
 	})
 }
@@ -631,7 +616,7 @@ func compareFiles(scannerPath, tsPath string, knownSetCounts map[string]int, std
 	for _, k := range allKeys {
 		sr := scanMap[k]
 		tr := tsMap[k]
-		var sSpecs, tSpecs []specKey
+		var sSpecs, tSpecs []record
 		var sRefused, tDiags []string
 		if sr != nil {
 			sSpecs = sr.specs

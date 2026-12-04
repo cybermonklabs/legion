@@ -11,23 +11,23 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// The specifier pass of a file_rename (dispatch://INFRA-7733/spec, R1 and R2): each relative
-// TypeScript or JavaScript specifier that ScanSpecifiers finds in a file the map's reads select,
-// or in a file the move moves, is resolved as Bun and TypeScript 5.9.3 resolve it, written again
-// from the file's new directory to its targets' new paths in its own form, and resolved again in
-// the moved tree, which must give exactly those new paths.
+// The specifier pass of a file_rename: each relative TypeScript or JavaScript specifier that
+// ScanSpecifiers finds in a file the map's reads select, or in a file the move moves, is resolved
+// as Bun and TypeScript 5.9.3 resolve it, written again from the file's new directory to its
+// targets' new paths in its own form, and resolved again in the moved tree, which must give
+// exactly those new paths.
 
 // specSuffixes are the suffixes of the files the pass reads.
 var specSuffixes = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 
 // SpecifierFile reports whether e is a file the specifier pass reads: a blob that is no symbolic
-// link, and whose path has one of R1's eight suffixes (HasSpecifierSuffix).
+// link, and whose path has one of the eight specifier suffixes (HasSpecifierSuffix).
 func SpecifierFile(e gitx.Entry) bool {
 	return e.Type == "blob" && e.Mode != "120000" && HasSpecifierSuffix(e.Path)
 }
 
-// HasSpecifierSuffix reports whether p ends in one of R1's eight suffixes: .ts, .tsx, .mts, .cts,
-// .js, .jsx, .mjs or .cjs.
+// HasSpecifierSuffix reports whether p ends in one of the eight specifier suffixes: .ts, .tsx,
+// .mts, .cts, .js, .jsx, .mjs or .cjs.
 func HasSpecifierSuffix(p string) bool {
 	return slices.ContainsFunc(specSuffixes, func(x string) bool { return strings.HasSuffix(p, x) })
 }
@@ -36,8 +36,8 @@ func HasSpecifierSuffix(p string) bool {
 // E: E is the first of them that it ends in, or else the text from its last dot on.
 var specNamedEndings = []string{".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx", ".json"}
 
-// specStemLines is R2's table: for each line, the endings E it holds and the endings the stem S
-// takes for them. Any other E takes S, then ".d", then E, then ".ts".
+// specStemLines is the candidate table: for each line, the endings E it holds and the endings the
+// stem S takes for them. Any other E takes S, then ".d", then E, then ".ts".
 var specStemLines = []struct{ endings, stem []string }{
 	{[]string{".ts", ".d.ts", ".js"}, []string{".ts", ".tsx", ".d.ts", ".js", ".jsx"}},
 	{[]string{".tsx", ".jsx"}, []string{".tsx", ".ts", ".d.ts", ".jsx", ".js"}},
@@ -46,15 +46,15 @@ var specStemLines = []struct{ endings, stem []string }{
 	{[]string{".json"}, []string{".d.json.ts", ".json"}},
 }
 
-// specAddedEndings are the ten endings R2 adds to the path P, and puts after index under the
-// directory P.
+// specAddedEndings are the ten endings resolution adds to the path P, and puts after index under
+// the directory P.
 var specAddedEndings = []string{".tsx", ".jsx", ".ts", ".mts", ".cts", ".mjs", ".js", ".cjs", ".json", ".d.ts"}
 
 // specJSEndings is the ending a specifier that writes JavaScript endings gives a TypeScript file,
 // where the ending it wrote before cannot name the file's new name: .mjs for .mts.
 var specJSEndings = map[string]string{".ts": ".js", ".tsx": ".jsx", ".d.ts": ".js", ".mts": ".mjs", ".d.mts": ".mjs", ".cts": ".cjs", ".d.cts": ".cjs"}
 
-// specKind is the candidate rule of R2 that named a target.
+// specKind is the candidate rule of resolution that named a target.
 type specKind uint8
 
 const (
@@ -148,8 +148,9 @@ func newSpecTree(paths []string) specTree {
 	return t
 }
 
-// resolve returns the targets in t of the specifier v read from the directory dir, in R2's order
-// of candidates; url is set for new URL(v, import.meta.url). A path above the root names nothing.
+// resolve returns the targets in t of the specifier v read from the directory dir, in the order
+// resolution tries its candidates; url is set for new URL(v, import.meta.url). A path above the
+// root names nothing.
 func (t specTree) resolve(dir string, v specValue, url bool) []specTarget {
 	p := path.Join(dir, v.rel)
 	if p == ".." || strings.HasPrefix(p, "../") {
