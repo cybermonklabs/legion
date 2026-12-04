@@ -369,7 +369,9 @@ func (mount callerMount) name() string { return mount.method + " " + mount.patte
 
 // writes is whether a call of the mount can change what a later call finds: every row but a GET
 // the read class says writes nothing (readWritesNothing), which only its caller's own proof and
-// the server's caches are written for, and no socket, whose upgrade writes nothing.
+// the server's caches are written for, and no socket, whose upgrade writes nothing. One of those
+// caches does change a later answer, the listener's answer such a GET stores, so each mount is
+// sent once it has expired (expireListenerAnswer).
 func (mount callerMount) writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != readWritesNothing)
 }
@@ -802,15 +804,17 @@ func (run *callerRun) count(pass, label string) {
 }
 
 // answers sends mount's valid request on world, served as server names, as each kind of caller
-// in turn, and takes each answer (take). A mount that writes is sent a target made fresh for
-// each caller that follows an answer which may have changed the last one (leavesItsTarget), so no
-// caller finds what another's call changed. Outside capture each request goes through the
-// mount's probe chain first (callerMount.probed, probeKind), which writes nothing, so the real
-// chain then finds what the probe chain found; and on a server with Deps.LegionStatusScope on, a
-// Legion daemon's route is sent the person's token and the shared token through the probe chain
-// alone, since the table holds no row of them there (pass (d)).
+// in turn, and takes each answer (take), once the listener's answer the world stores has expired
+// (expireListenerAnswer). A mount that writes is sent a target made fresh for each caller that
+// follows an answer which may have changed the last one (leavesItsTarget), so no caller finds what
+// another's call changed. Outside capture each request goes through the mount's probe chain first
+// (callerMount.probed, probeKind), which writes nothing, so the real chain then finds what the
+// probe chain found; and on a server with Deps.LegionStatusScope on, a Legion daemon's route is
+// sent the person's token and the shared token through the probe chain alone, since the table
+// holds no row of them there (pass (d)).
 func (run *callerRun) answers(t *testing.T, world *callerRigWorld, server callerServer, mount callerMount) {
 	t.Helper()
+	world.expireListenerAnswer(t)
 	request, send, daemon := mount.on(t, world)
 	var chain http.Handler
 	if !run.capture {
@@ -845,6 +849,21 @@ func (run *callerRun) answers(t *testing.T, world *callerRigWorld, server caller
 		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.status, reply.code, reply.challenge, reply.connection
 		answer.Refusal = mount.refusal(kind, reply, daemon)
 		run.take(t, answer)
+	}
+}
+
+// expireListenerAnswer makes the listener's answer world stores (route_roster) one past its
+// expires_at. A GET that writes nothing stores a fresh one where it reads who is running (an
+// agents list, an issue's routes, the inbox: readRouteRoster), and until routeRosterTTL has passed
+// the session content rule judges each session the answer lists by the projects listed for it
+// (access.SessionContentClause). sweepTargetSession's files then answer 200 to a credential that
+// lists sweepTarget alone, which a world with no fresh answer answers 404: there the rule judges
+// the session by rlsOwner, the person it is tied to, who sees sweepHush too. So every mount is
+// sent on an expired answer, whichever mounts its world was sent before it and however soon.
+func (w *callerRigWorld) expireListenerAnswer(t *testing.T) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(t.Context(), `update route_roster set expires_at = now() - interval '1 minute'`); err != nil {
+		t.Fatalf("expire the stored listener answer: %v", err)
 	}
 }
 
@@ -1332,11 +1351,13 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 // the command.
 //
 // No call changes what another mount's call finds: a mount that writes has a world of its own
-// for each server, a clone of sweep-full, and the mounts that write nothing share one
-// (callerMount.writes). One world a lane for the writes too, each write's target made fresh, was
-// measured and is slower: the world grows with every write, and its issue creates and searches
-// slow until their statements time out. The mounts are dealt to as many lanes as go test runs
-// tests at once (callerLanesFor), and each lane sends its mounts one after another.
+// for each server, a clone of sweep-full, the mounts that write nothing share one
+// (callerMount.writes), and each mount is sent once the listener's answer a read before it may
+// have stored has expired (expireListenerAnswer). One world a lane for the writes too, each
+// write's target made fresh, was measured and is slower: the world grows with every write, and
+// its issue creates and searches slow until their statements time out. The mounts are dealt to as
+// many lanes as go test runs tests at once (callerLanesFor), and each lane sends its mounts one
+// after another.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
