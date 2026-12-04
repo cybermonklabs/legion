@@ -657,8 +657,9 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
-	// SourceMapReadsAtCapacity is a source map read that took none of the slots of the reads one
-	// process runs at once within its wait (GET /api/v2/source-maps/{file}).
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 

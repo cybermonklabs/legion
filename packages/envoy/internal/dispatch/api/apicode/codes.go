@@ -638,8 +638,9 @@ var (
 	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
 	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
-	// SourceMapsBusy is a source map read that took none of the slots of the reads one process
-	// runs at once within its wait (GET /api/v2/source-maps/{file}). It carries Retry-After.
+	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
+	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
+	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 )
 

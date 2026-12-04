@@ -53,7 +53,7 @@ const (
 	// answers, which names GET /api/v2/issues/{key}/step-tasks, and serving the row at /api/v1 too
 	// would collide with it. A row with no older /api/v1 answer takes the zero value instead, but
 	// for one whose own requirement names its /api/v2 path as the only path that answers it:
-	// GET /api/v2/source-maps/{file} is such a row (dispatch://INFRA-7738/spec#b-served-maps).
+	// GET /api/v2/source-maps/{file} is such a row.
 	onlyV2
 )
 

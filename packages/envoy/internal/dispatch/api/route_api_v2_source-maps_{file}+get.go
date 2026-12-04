@@ -6,8 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The row is served at /api/v2 alone, though no /api/v1 route answers a map: no path but this one
-// answers a map (dispatch://INFRA-7738/spec#b-served-maps), and /api/v1 is deprecated.
+// The row is served at /api/v2 alone: no /api/v1 path serves a map, and /api/v1 is deprecated.
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/source-maps/{file}", Auth: authAny, Versions: onlyV2,
@@ -21,8 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"application/json, Cache-Control private, no-cache, and an ETag that is the quoted lower-case hex " +
 			"SHA-256 of the map's bytes; If-None-Match naming that tag answers 304 and no body. 404 " +
 			"SOURCE_MAP_NOT_FOUND for a name that is no chunk's map and for one no build stored. A process reads " +
-			"at most 4 maps at once, and a read that cannot start within 3 s answers 503 SOURCE_MAPS_BUSY with " +
-			"Retry-After: 1.",
+			"at most 4 maps at once; a read that cannot start within 3 s, and one whose read of the database does " +
+			"not end within 3 s, answer 503 SOURCE_MAPS_BUSY with Retry-After: 1.",
 		Handler:  s.getSourceMap,
 		Resource: "source-maps", Kind: kindBytes, Key: "{file}",
 		Shape: routeShape{

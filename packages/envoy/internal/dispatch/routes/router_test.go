@@ -1461,10 +1461,11 @@ func TestStaticHandlerServesBuiltAssets(t *testing.T) {
 
 // The web build writes each chunk's hidden source map into dist/source-maps, beside dist/assets,
 // and no path the static handler serves answers one, to a signed-in person or to anyone else:
-// /source-maps and every path below it are a 404 before any file is looked for, and a chunk's map
-// under /assets/ is a 404 too, since the build writes none into dist/assets and the store holds
-// every map under source-maps/, never assets/. A map is read at GET /api/v2/source-maps/{file}
-// alone (dispatch://INFRA-7738/spec#b-served-maps).
+// /source-maps and every path below it are a 404 before any file is looked for, and so is every
+// path whose last element ends in .map, in any case, before any file or the asset store is looked
+// at. A map left in dist/assets or at the dist's root, or published under assets/ by another build,
+// would otherwise be served to anyone as a file of the build. A map is read at
+// GET /api/v2/source-maps/{file} alone.
 func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	t.Parallel()
 	const sourceMap = `{"version":3,"sources":["packages/dispatch/web/src/main.tsx"]}`
@@ -1473,6 +1474,9 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 		"index.html":                      "<!doctype html>",
 		"assets/index-a1b2c3.js":          "console.log(1)",
 		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked.js.map":            sourceMap,
+		"assets/leaked-case.js.MAP":       sourceMap,
+		"leaked.js.map":                   sourceMap,
 	} {
 		path := filepath.Join(dist, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -1482,7 +1486,10 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	store := &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": sourceMap}}
+	store := &fakeAssetStore{assets: map[string]string{
+		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked-store.js.map":      sourceMap,
+	}}
 	sessions := &memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
 		options.WebDistDir = dist
@@ -1507,15 +1514,27 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 		t.Fatalf("the chunk itself: status %d body %q, want 200 and the chunk: the rig serves its dist", chunk.Code, chunk.Body.String())
 	}
 	const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
-	for _, path := range []string{"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/index-a1b2c3.js.map"} {
+	for _, path := range []string{
+		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/index-a1b2c3.js.map",
+		"/assets/leaked.js.map", "/assets/leaked-case.js.MAP", "/assets/leaked-store.js.map", "/leaked.js.map",
+	} {
 		for _, signedIn := range []bool{true, false} {
 			if response := get(path, signedIn); response.Code != http.StatusNotFound || response.Body.String() != notFound {
 				t.Errorf("%s (signed in: %t): status %d body %q, want 404 STATIC_NOT_FOUND", path, signedIn, response.Code, response.Body.String())
 			}
 		}
 	}
+	// A page of the app whose last element ends in .map is still the app's page: a person's login
+	// is an email, and .map is a domain.
+	for _, path := range []string{"/people/someone@example.map", "/issues/ACME-1/artifact/route.map"} {
+		if response := get(path, true); response.Code != http.StatusOK || response.Body.String() != "<!doctype html>" {
+			t.Errorf("%s: status %d body %q, want 200 and the app's page", path, response.Code, response.Body.String())
+		}
+	}
 	for _, keys := range store.calls {
-		if slices.ContainsFunc(keys, func(key string) bool { return strings.HasPrefix(key, "source-maps/") }) {
+		if slices.ContainsFunc(keys, func(key string) bool {
+			return strings.HasPrefix(key, "source-maps/") || strings.EqualFold(filepath.Ext(key), ".map")
+		}) {
 			t.Errorf("the static handler asked the store for %q, a map's key", keys)
 		}
 	}

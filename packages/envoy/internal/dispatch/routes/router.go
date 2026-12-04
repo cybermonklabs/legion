@@ -732,7 +732,7 @@ var assetRoots = []string{"/assets"}
 
 // sourceMapRoots hold the web build's hidden source maps (dist/source-maps), which the static
 // handler never serves: a map is read at GET /api/v2/source-maps/{file}, by a signed-in caller,
-// from the maps every build stored (dispatch://INFRA-7738/spec#b-served-maps).
+// from the maps every build stored.
 var sourceMapRoots = []string{"/source-maps"}
 
 const (
@@ -754,12 +754,18 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
 		return
 	}
-	// The dist holds source-maps/ beside assets/, and every file below the dist would otherwise go
-	// to whoever asks, so /source-maps and every path below it are a 404 to every caller before any
-	// file is looked for. A map is never served under /assets/ either: the build writes none into
-	// dist/assets, and the store holds every map under source-maps/, never assets/, so
-	// /assets/<chunk>.js.map finds no file here and none in the store below.
-	if isReservedPath(normalized, sourceMapRoots) {
+	// No path of the static handler answers a source map, to any caller: a map is read at GET
+	// /api/v2/source-maps/{file} alone. The dist holds source-maps/ beside assets/, and every file
+	// below the dist would otherwise go to whoever asks, so /source-maps and every path below it
+	// are a 404 before any file is looked for. So is every other path whose last element ends in
+	// .map, in any case, before any file or the asset store is looked at: the build writes no map
+	// into dist/assets, but a map left there would be published under assets/ with the build's
+	// assets (dashboard.Publish) and served to anyone, from the dist or from the store, with the
+	// immutable asset's Cache-Control (assetCacheControl). A page of the app is the one exception
+	// (isBrowserRoute): a person's page or an issue's item can end in .map, since a login is an
+	// email and .map is a domain, and the build writes no file under those paths.
+	if isReservedPath(normalized, sourceMapRoots) ||
+		(strings.EqualFold(filepath.Ext(normalized), ".map") && !isBrowserRoute(normalized)) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}

@@ -439,6 +439,40 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 	}
 }
 
+// The exception for a source map holds only beside a chunk stored with this build's bytes, as the
+// compressed copy's does: the map of a chunk that is itself a collision maps other code than the
+// stored map does, so it is a collision of its own, and both are named. This is the control of
+// TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision, whose map is kept with no log.
+func TestPublishNamesTheSourceMapOfACollidingChunk(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	firstMap := []byte(`{"version":3,"file":"clash-0.js","sources":["src/clash.ts"],"mappings":"AAAA"}`)
+	first := writeDist(t, map[string][]byte{
+		"index.html":                 page("/assets/index-k1.js", "k1"),
+		"assets/index-k1.js":         []byte("console.log('k1')"),
+		"assets/clash-0.js":          []byte("the first build's bytes"),
+		"source-maps/clash-0.js.map": firstMap,
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":                 page("/assets/index-k2.js", "k2"),
+		"assets/index-k2.js":         []byte("console.log('k2')"),
+		"assets/clash-0.js":          []byte("the second build's bytes"),
+		"source-maps/clash-0.js.map": []byte(`{"version":3,"file":"clash-0.js","sources":["src/clash.ts"],"mappings":";AAAA"}`),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"assets/clash-0.js", "source-maps/clash-0.js.map"}
+	if paths := errorRecords(t, logs); !slices.Equal(paths, want) {
+		t.Errorf("ERROR records for %q, want %q", paths, want)
+	}
+	requireAsset(t, NewStore(pool), "source-maps/clash-0.js.map", firstMap)
+}
+
 // publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
 // start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {

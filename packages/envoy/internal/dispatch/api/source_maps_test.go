@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,10 +25,11 @@ import (
 // fakeDashboardAssets answers from files by key, as the router's adapter of dashboard.Store
 // answers the API what the builds published (routes.BuildAppContext), and a key it does not hold
 // with ErrDashboardAssetNotFound. It records every key it is asked for, in order. hold, where set,
-// runs at the start of every read with the read's key, and the read waits for it to return.
+// runs at the start of every read with the read's context and key, and the read waits for it to
+// return; an error it returns is the read's answer.
 type fakeDashboardAssets struct {
 	files map[string][]byte
-	hold  func(ctx context.Context, key string)
+	hold  func(ctx context.Context, key string) error
 
 	mu   sync.Mutex
 	read []string
@@ -38,7 +40,9 @@ func (f *fakeDashboardAssets) DashboardAsset(ctx context.Context, key string) ([
 	f.read = append(f.read, key)
 	f.mu.Unlock()
 	if f.hold != nil {
-		f.hold(ctx, key)
+		if err := f.hold(ctx, key); err != nil {
+			return nil, err
+		}
 	}
 	content, held := f.files[key]
 	if !held {
@@ -256,7 +260,10 @@ func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 // A process runs at most maxSourceMapReads map reads at once. With that many held in the store, the
 // next read waits sourceMapReadWait on the server's clock and is answered 503 SOURCE_MAPS_BUSY with
 // Retry-After: 1, having asked the store nothing; once the held reads end, each is answered its
-// map, and the next read takes a slot they gave back.
+// map, and the next read takes a slot they gave back. The held reads' own bounds on their store
+// calls (sourceMapStoreReadTimeout) pass in the same move of the clock, so the store holds each
+// until the test releases it, whatever its context says, and then answers it its map: a held read
+// that ended at the move would give its slot back while the fifth read still waited for one.
 func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	t.Parallel()
 	entered := make(chan string, maxSourceMapReads+1)
@@ -265,12 +272,10 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	releaseAll := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(releaseAll)
 	assets := holdingSourceMap(storedSourceMapName)
-	assets.hold = func(ctx context.Context, key string) {
+	assets.hold = func(_ context.Context, key string) error {
 		entered <- key
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		<-release
+		return nil
 	}
 	fake := clocktest.New(time.Now())
 	rig := newSourceMapRig(t, assets, fake)
@@ -289,9 +294,9 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 		testwait.Receive(t, "a held read to reach the store", entered)
 	}
 
-	// The fifth read's wait is due sourceMapReadWait from the fake's moment, which stands still; a
-	// timer of the server's own that happens to be due then is counted first, so the move waits
-	// for the read's wait itself.
+	// The fifth read's wait is due sourceMapReadWait from the fake's moment, which stands still; the
+	// held reads' bounds on their store calls, and any timer of the server's own, that are due then
+	// are counted first, so the move waits for the read's wait itself.
 	due := fake.Now().Add(sourceMapReadWait)
 	armedAtDue := 0
 	for _, at := range fake.Armed() {
@@ -325,5 +330,81 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	}
 	if after := rig.read(t, storedSourceMapName, caller, ""); after.Code != http.StatusOK || after.Body.String() != storedSourceMap {
 		t.Fatalf("a read after the held ones ended answered %d %s, want 200 and the map", after.Code, after.Body.String())
+	}
+}
+
+// A read whose store call does not end within sourceMapStoreReadTimeout on the server's clock, while
+// its caller still waits, is answered 503 SOURCE_MAPS_BUSY with Retry-After: 1 once the clock
+// passes that bound, as a read that took no slot in time is. The store answers such a call with
+// its context's error, as a Postgres read does. The read gives its slot back as it returns: then
+// maxSourceMapReads reads held in the store at once each reach it, which each can do only in a
+// slot of its own, and once released each is answered its map.
+func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
+	t.Parallel()
+	entered := make(chan string, maxSourceMapReads)
+	release := make(chan struct{})
+	var once sync.Once
+	releaseAll := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	// One stall: the first read to reach the store takes it, and every later read is held until
+	// the test releases it.
+	stall := make(chan struct{}, 1)
+	stall <- struct{}{}
+	assets := holdingSourceMap(storedSourceMapName)
+	assets.hold = func(ctx context.Context, key string) error {
+		entered <- key
+		select {
+		case <-stall:
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return errors.New("the test released the stalled read before its bound passed")
+			}
+		default:
+		}
+		<-release
+		return nil
+	}
+	fake := clocktest.New(time.Now())
+	rig := newSourceMapRig(t, assets, fake)
+	caller := rig.callers[0]
+
+	stalled := make(chan *httptest.ResponseRecorder, 1)
+	request := rig.request(t, storedSourceMapName, caller, "")
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		stalled <- response
+	}()
+	testwait.Receive(t, "the stalled read to reach the store", entered)
+	// The read armed its bound before it called the store, so the bound is pending now.
+	fake.Advance(sourceMapStoreReadTimeout)
+	busy := testwait.Receive(t, "the stalled read's answer", stalled)
+	requireSourceMapRefusal(t, "a read whose store call passed its bound", busy, http.StatusServiceUnavailable, apicode.SourceMapsBusy)
+	if got := busy.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("the 503 carries Retry-After %q, want 1", got)
+	}
+
+	answers := make(chan *httptest.ResponseRecorder, maxSourceMapReads)
+	for range maxSourceMapReads {
+		request := rig.request(t, storedSourceMapName, caller, "")
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			answers <- response
+		}()
+	}
+	for range maxSourceMapReads {
+		testwait.Receive(t, "a later read to reach the store, in a slot of its own", entered)
+	}
+	releaseAll()
+	for range maxSourceMapReads {
+		if held := testwait.Receive(t, "a later read's answer", answers); held.Code != http.StatusOK || held.Body.String() != storedSourceMap {
+			t.Fatalf("a later read answered %d %s once released, want 200 and the map", held.Code, held.Body.String())
+		}
+	}
+	if read := len(assets.keysRead()); read != 1+maxSourceMapReads {
+		t.Fatalf("the store was asked %d times, want %d: the stalled read and each later one", read, 1+maxSourceMapReads)
 	}
 }

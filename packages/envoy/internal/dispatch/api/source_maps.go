@@ -50,7 +50,12 @@ const (
 	// SOURCE_MAPS_BUSY: the router's bound on one read of the asset store
 	// (retainedAssetFetchTimeout in routes/assets.go).
 	sourceMapReadWait = 3 * time.Second
-	// sourceMapsBusyRetryAfterSeconds is the Retry-After of that 503.
+	// sourceMapStoreReadTimeout bounds a read's call to the store: the call holds the read's slot
+	// while it runs, and the store sets no statement_timeout of its own. It is the router's bound
+	// on one read of the asset store (retainedAssetFetchTimeout in routes/assets.go).
+	sourceMapStoreReadTimeout = 3 * time.Second
+	// sourceMapsBusyRetryAfterSeconds is the Retry-After of the 503 SOURCE_MAPS_BUSY a read past
+	// either bound answers.
 	sourceMapsBusyRetryAfterSeconds = 1
 )
 
@@ -71,8 +76,11 @@ const sourceMapCacheControl = "private, no-cache"
 // builds answer one name with the same bytes. The ETag is the quoted lower-case hex SHA-256 of
 // those bytes, and an If-None-Match that names it is answered 304. A name that is no chunk's map,
 // one no build stored, and every name on a server with no store (the Go test rigs) are 404
-// SOURCE_MAP_NOT_FOUND; a read that cannot start within sourceMapReadWait, while
-// maxSourceMapReads hold every slot, is 503 SOURCE_MAPS_BUSY.
+// SOURCE_MAP_NOT_FOUND. A read that cannot start within sourceMapReadWait, while
+// maxSourceMapReads hold every slot, and one whose store call runs past sourceMapStoreReadTimeout
+// while its caller still waits, are 503 SOURCE_MAPS_BUSY. A read whose caller went away, while it
+// waited for a slot or while the store read, is answered as any failure of a request its client
+// closed is (accesslog.ClosedByClient).
 func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -95,17 +103,21 @@ func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, ended)
 			return
 		}
-		busy := errorf(apicode.SourceMapsBusy, "%d source map reads run now, the most this server runs at once; try again in %d second",
-			maxSourceMapReads, sourceMapsBusyRetryAfterSeconds)
-		busy.retryAfter = sourceMapsBusyRetryAfterSeconds
-		s.writeHandlerError(w, r, busy)
+		s.writeSourceMapsBusy(w, r, fmt.Sprintf("%d source map reads run now, the most this server runs at once", maxSourceMapReads))
 		return
 	}
 	// The slot is held until the answer is written, since the map is held in memory until then.
 	defer s.sourceMapReads.Release(1)
-	content, err := s.deps.DashboardAssets.DashboardAsset(r.Context(), sourceMapKeyPrefix+file)
+	read, cancelRead := s.clock().WithTimeout(r.Context(), sourceMapStoreReadTimeout)
+	content, err := s.deps.DashboardAssets.DashboardAsset(read, sourceMapKeyPrefix+file)
+	pastBound := errors.Is(read.Err(), context.DeadlineExceeded) && r.Context().Err() == nil
+	cancelRead()
 	if errors.Is(err, ErrDashboardAssetNotFound) {
 		writeError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("no dashboard build stored a source map named %q", file))
+		return
+	}
+	if err != nil && pastBound {
+		s.writeSourceMapsBusy(w, r, fmt.Sprintf("the store did not answer the read of the source map %q within %s", file, sourceMapStoreReadTimeout))
 		return
 	}
 	if err != nil {
@@ -119,4 +131,14 @@ func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(content)
+}
+
+// writeSourceMapsBusy answers a read 503 SOURCE_MAPS_BUSY with Retry-After, why saying which bound
+// it passed: the wait for a slot, or the store call's. Its caller does the same in both cases, it
+// tries again shortly, so both are one 503, as the router answers both of its own cases for
+// another build's asset with one (refuseRetainedAssetAtCap in routes/router.go).
+func (s *server) writeSourceMapsBusy(w http.ResponseWriter, r *http.Request, why string) {
+	busy := errorf(apicode.SourceMapsBusy, "%s; try again in %d second", why, sourceMapsBusyRetryAfterSeconds)
+	busy.retryAfter = sourceMapsBusyRetryAfterSeconds
+	s.writeHandlerError(w, r, busy)
 }
