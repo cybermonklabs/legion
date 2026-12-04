@@ -349,6 +349,7 @@ export function renderReport(
     "",
     "## Coverage",
     "",
+    "- A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.",
     ...formatCoverage(summary.coverage).map((note) => `- ${md(note)}`),
     "",
     "## Read-only source queries",
