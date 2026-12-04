@@ -89,7 +89,7 @@ const RATCHET_ADVICE =
   "the baseline only shrinks: remove the new copy or mark it, then write the baseline again with `bun run check:clones --update-baseline`";
 
 /** A baseline as jscpd writes it: `{"version": 1, "fingerprints": {"<fingerprint>": <count>}}`. */
-export interface Baseline {
+interface Baseline {
   readonly version: 1;
   readonly fingerprints: ReadonlyMap<string, number>;
 }
@@ -139,6 +139,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+/** `text` parsed as JSON, or why it is not JSON. */
+function parseJson(text: string): { value: unknown } | { why: string } {
+  try {
+    return { value: JSON.parse(text) };
+  } catch (error) {
+    return { why: `it is not JSON (${oneLine(String(error))})` };
+  }
 }
 
 /** A GitHub error annotation, `::error file=<path>,line=<n>::<message>`, escaped as the runner
@@ -193,13 +202,10 @@ function findJscpd(top: string): string | null {
 }
 
 /** A baseline's text read as jscpd writes it, or why it is not one. */
-export function parseBaseline(text: string): Baseline | string {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    return `it is not JSON (${oneLine(String(error))})`;
-  }
+function parseBaseline(text: string): Baseline | string {
+  const parsed = parseJson(text);
+  if ("why" in parsed) return parsed.why;
+  const { value } = parsed;
   if (!isObject(value)) return "it is not a JSON object";
   const keys = Object.keys(value).sort();
   if (keys.join(",") !== "fingerprints,version") {
@@ -219,7 +225,7 @@ export function parseBaseline(text: string): Baseline | string {
 
 /** What a baseline holds, as the ratchet's line prints it: `none`, or the sum of its counts with
  *  its count of fingerprints. */
-export function describeBaseline(baseline: Baseline | null): string {
+function describeBaseline(baseline: Baseline | null): string {
   if (baseline === null) return "none";
   let clones = 0;
   for (const count of baseline.fingerprints.values()) clones += count;
@@ -229,7 +235,7 @@ export function describeBaseline(baseline: Baseline | null): string {
 /** The ratchet: one fault for each fingerprint of the head that the base does not hold, and one
  *  for each the head counts more times than the base does. Fewer or lower entries pass, and a
  *  base with no baseline (null) passes any head. */
-export function compareBaselines(base: Baseline | null, head: Baseline): string[] {
+function compareBaselines(base: Baseline | null, head: Baseline): string[] {
   if (base === null) return [];
   const faults: string[] = [];
   for (const [fingerprint, count] of head.fingerprints) {
@@ -245,12 +251,9 @@ export function compareBaselines(base: Baseline | null, head: Baseline): string[
 
 /** jscpd's json report, or why it is not one this script reads. */
 function parseReport(text: string): Report | string {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    return `it is not JSON (${oneLine(String(error))})`;
-  }
+  const parsed = parseJson(text);
+  if ("why" in parsed) return parsed.why;
+  const { value } = parsed;
   if (!isObject(value) || !isObject(value.statistics) || !isObject(value.statistics.total)) {
     return "it has no statistics.total";
   }

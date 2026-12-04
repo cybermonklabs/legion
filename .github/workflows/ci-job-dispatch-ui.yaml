@@ -117,11 +117,9 @@ jobs:
       # a new copy of code of 50 tokens or more in the production sources of the dashboard
       # (packages/dispatch/web/src) and the proof editor (packages/proof-editor/src), a
       # jscpd:ignore-start mark whose line gives no reason, and any growth of the committed
-      # baseline, packages/dispatch/web/scripts/jscpd-baseline.json. Its ratchet reads the base's
-      # baseline at the payload's merge_group.base_sha on a merge group, at the merge ref's first
-      # parent on a pull request and on large-pr-lanes.yaml's approval-time run (event
-      # pull_request_review), and at HEAD itself on a schedule or workflow_dispatch run, which
-      # names no base; it fetches a base the one-commit checkout lacks, without blobs.
+      # baseline, packages/dispatch/web/scripts/jscpd-baseline.json, against the base's: the
+      # script's header, part (3), says which commit is the base on each event and how a base the
+      # one-commit checkout lacks is fetched.
       # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure.
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}
