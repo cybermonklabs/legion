@@ -1,5 +1,12 @@
 import { mintAgentToken } from "./api";
-import { chartReading, DEPLOY_500, FAILURE_501, openTimeline } from "./delivery-chart";
+import {
+  chartInstance,
+  chartReading,
+  DEPLOY_500,
+  FAILURE_501,
+  openTimeline,
+  shownTimeRange,
+} from "./delivery-chart";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
@@ -195,6 +202,130 @@ test("dragging the zoom slider zooms without setting a brush window", async ({ b
   await expect(page).not.toHaveURL(/[?&](ws|we)=/);
   await expect(page.getByText("2 PRs in current filter/window")).toBeVisible();
   await context.close();
+});
+
+/** The 28-day custom window the next row opens (`isCustomWindow` accepts it, `lib/window.ts`):
+ *  the timeline shows its last five days on first paint (`INITIAL_VISIBLE_MS`, `Timeline.tsx`),
+ *  which it sets through `setOption` and fires no `datazoom` event for. */
+const LONG_WINDOW = { from: "2024-05-05T00:00:00Z", to: "2024-06-02T00:00:00Z" };
+const DAY_MS = 86_400_000;
+
+// SLOW(>=2s): the Delivery fixture opened three times on a 28-day window, each paint read back
+// from the chart, with three presses and two reloads.
+test("the timeline's controls work on a long window's first paint, before any zoom", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const buttons = {
+      brush: page.getByRole("button", {
+        exact: true,
+        name: "Set the brush window to the shown range",
+      }),
+      earlier: page.getByRole("button", { exact: true, name: "Show earlier on the timeline" }),
+      later: page.getByRole("button", { exact: true, name: "Show later on the timeline" }),
+      zoomOut: page.getByRole("button", { exact: true, name: "Zoom out of the timeline" }),
+    } as const;
+    /** Runs `navigate` and waits for the chart to paint run 500's deploy at the size of its
+     *  host, as `openTimeline` does for the one-day window it opens. */
+    const painted = async (navigate: () => Promise<unknown>) => {
+      await navigate();
+      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+      await page.getByTestId("delivery-chart").scrollIntoViewIfNeeded();
+      await expect
+        .poll(async () => {
+          const reading = await chartReading(page, DEPLOY_500);
+          return { painted: reading?.position != null, tookItsHost: reading?.tookItsHost === true };
+        })
+        .toEqual({ painted: true, tookItsHost: true });
+    };
+    const end = Date.parse(LONG_WINDOW.to);
+    const lastFiveDays = { start: end - 5 * DAY_MS, end };
+    const held = (button: typeof buttons.later) =>
+      expect(button).toHaveAttribute("aria-disabled", "true");
+    const live = (button: typeof buttons.later) =>
+      expect(button).not.toHaveAttribute("aria-disabled", "true");
+
+    // T4: the first paint shows the window's last five days, set through `setOption`, and no
+    // button has been pressed: Earlier and Zoom out have somewhere to go, Later has none.
+    await painted(() =>
+      page.goto(
+        `/delivery?from=${encodeURIComponent(LONG_WINDOW.from)}&to=${encodeURIComponent(LONG_WINDOW.to)}`
+      )
+    );
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    await live(buttons.earlier);
+    await live(buttons.zoomOut);
+    await held(buttons.later);
+
+    // T5: Show earlier moves the range back by half its span, the span kept.
+    await buttons.earlier.click();
+    await expect
+      .poll(() => shownTimeRange(page), { message: "the range after Show earlier" })
+      .toEqual({ start: lastFiveDays.start - 2.5 * DAY_MS, end: lastFiveDays.end - 2.5 * DAY_MS });
+    await live(buttons.later);
+
+    // T6: after a reload, Zoom out doubles the span about its midpoint, shifted in from the end
+    // the doubled range passes and clamped to the window.
+    await painted(() => page.reload());
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    await buttons.zoomOut.click();
+    await expect
+      .poll(() => shownTimeRange(page), { message: "the range after Zoom out" })
+      .toEqual({ start: end - 10 * DAY_MS, end });
+
+    // T8: with the slider's two handles met at one time, which the driver does with the chart's
+    // own action, the brush button writes the range the plot draws, read here before the press
+    // (after it the page hands the written brush back as the timeline's window).
+    await painted(() => page.reload());
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    const met = Date.parse("2024-05-31T00:00:00Z");
+    const chart = await chartInstance(page);
+    try {
+      await chart.evaluate((instance, at) => {
+        if (instance === null) throw new Error("no chart");
+        instance.dispatchAction({ type: "dataZoom", startValue: at, endValue: at });
+      }, met);
+      await expect
+        .poll(() =>
+          chart.evaluate((instance) => {
+            const option = instance?.getOption() as
+              | { dataZoom?: { startValue?: number; endValue?: number }[] }
+              | undefined;
+            return [option?.dataZoom?.[0]?.startValue, option?.dataZoom?.[0]?.endValue];
+          })
+        )
+        .toEqual([met, met]);
+      // The times at the plot grid's top and bottom offsets (8 and the height less 8), cut to
+      // whole milliseconds as `brushWindow` cuts them.
+      const drawn = await chart.evaluate((instance) => {
+        if (instance === null) throw new Error("no chart");
+        const at = (y: number) => Math.trunc(instance.convertFromPixel({ yAxisIndex: 0 }, y));
+        return [at(8), at(instance.getHeight() - 8)];
+      });
+      expect(drawn[0], "the plot draws a range around the one time").not.toBe(drawn[1]);
+      await buttons.brush.click();
+      await expect
+        .poll(
+          () => {
+            const params = new URL(page.url()).searchParams;
+            const at = (name: string) => {
+              const value = params.get(name);
+              return value === null ? null : Date.parse(value);
+            };
+            return { we: at("we"), ws: at("ws") };
+          },
+          { message: "the address's brush window" }
+        )
+        .toEqual({ we: Math.max(...drawn), ws: Math.min(...drawn) });
+    } finally {
+      await chart.dispose();
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 test("on a phone a finger dragged along the chart sets a brush window and moves nothing else @phone @phone-only", async ({

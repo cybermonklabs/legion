@@ -862,7 +862,7 @@ export function DeliveryPage(): ReactNode {
             {new Date(data.window.to).toLocaleDateString()}
             {state.brush === null ? null : (
               <button
-                className={`ml-3 underline ${linkText}`}
+                className={`ml-3 inline-flex min-h-[24px] min-w-[24px] items-center underline ${linkText}`}
                 onClick={() => setState({ ...state, brush: null })}
                 type="button"
               >

@@ -14,10 +14,12 @@ import { TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 export const DEPLOY_500 = { series: "Deploys", x: 0.15, at: "2024-06-01T01:40:00Z" };
 export const FAILURE_501 = { series: "Pipeline failures", x: 0.85, at: "2024-06-01T12:20:00Z" };
 
-/** The members of the chart's ECharts instance these helpers call. */
+/** The members of the chart's ECharts instance these helpers, and the rows that drive the chart
+ *  with its own action, call. */
 export interface TimelineChart {
   convertFromPixel: (finder: { yAxisIndex: number }, value: number) => number;
   convertToPixel: (finder: { seriesName: string }, value: number[]) => number[];
+  dispatchAction: (action: object) => void;
   getDom: () => HTMLElement;
   getHeight: () => number;
   getOption: () => unknown;

@@ -1,0 +1,749 @@
+{
+  "captured": "datazoom-after-slider-drag",
+  "echarts": "6.1.0",
+  "isUndefined": false,
+  "option": {
+    "animation": false,
+    "aria": {
+      "enabled": true,
+      "label": {
+        "description": "Delivery timeline, 6/1/2024, 12:00:00 AM to 6/2/2024, 12:00:00 AM: 1 production deploys, 1 pipeline failures, 2 merged pull requests, 0 waiting to deploy at the start. The List view holds the same pull requests as a table, each deployed one linking its deploy.",
+        "enabled": true,
+        "general": {
+          "withTitle": "This is a chart about \"{title}\"",
+          "withoutTitle": "This is a chart"
+        },
+        "series": {
+          "single": {
+            "prefix": "",
+            "withName": " with type {seriesType} named {seriesName}.",
+            "withoutName": " with type {seriesType}."
+          },
+          "multiple": {
+            "prefix": ". It consists of {seriesCount} series count.",
+            "withName": " The {seriesId} series is a {seriesType} representing {seriesName}.",
+            "withoutName": " The {seriesId} series is a {seriesType}.",
+            "separator": {
+              "middle": "",
+              "end": ""
+            }
+          }
+        },
+        "data": {
+          "allData": "The data is as follows: ",
+          "partialData": "The first {displayCnt} items are: ",
+          "withName": "the data for {name} is {value}",
+          "withoutName": "{value}",
+          "separator": {
+            "middle": ", ",
+            "end": ". "
+          }
+        }
+      },
+      "decal": {
+        "decals": [
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "dashArrayX": [1, 0],
+            "dashArrayY": [2, 5],
+            "symbolSize": 1,
+            "rotation": 0.5235987755982988
+          },
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "symbol": "circle",
+            "dashArrayX": [[8, 8], [0, 8, 8, 0]],
+            "dashArrayY": [6, 0],
+            "symbolSize": 0.8
+          },
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "dashArrayX": [1, 0],
+            "dashArrayY": [4, 3],
+            "rotation": -0.7853981633974483
+          },
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "dashArrayX": [[6, 6], [0, 6, 6, 0]],
+            "dashArrayY": [6, 0]
+          },
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "dashArrayX": [[1, 0], [1, 6]],
+            "dashArrayY": [1, 0, 6, 0],
+            "rotation": 0.7853981633974483
+          },
+          {
+            "color": "rgba(0, 0, 0, 0.2)",
+            "symbol": "triangle",
+            "dashArrayX": [[9, 9], [0, 9, 9, 0]],
+            "dashArrayY": [7, 2],
+            "symbolSize": 0.75
+          }
+        ],
+        "show": false
+      }
+    },
+    "darkMode": "auto",
+    "colorBy": "series",
+    "color": [
+      "#5070dd",
+      "#b6d634",
+      "#505372",
+      "#ff994d",
+      "#0ca8df",
+      "#ffd10a",
+      "#fb628b",
+      "#785db0",
+      "#3fbe95"
+    ],
+    "gradientColor": ["rgba(212,220,247,1)", "#5070dd"],
+    "textStyle": {
+      "fontFamily": "sans-serif",
+      "fontSize": 12,
+      "fontStyle": "normal",
+      "fontWeight": "normal"
+    },
+    "stateAnimation": {
+      "duration": 300,
+      "easing": "cubicOut"
+    },
+    "animationDuration": 1000,
+    "animationDurationUpdate": 500,
+    "animationEasing": "cubicInOut",
+    "animationEasingUpdate": "cubicInOut",
+    "animationThreshold": 2000,
+    "progressiveThreshold": 3000,
+    "progressive": 400,
+    "hoverLayerThreshold": 3000,
+    "useUTC": false,
+    "axisPointer": [
+      {
+        "show": "auto",
+        "z": 50,
+        "type": "line",
+        "snap": false,
+        "triggerTooltip": true,
+        "triggerEmphasis": true,
+        "value": null,
+        "status": null,
+        "link": [],
+        "animation": null,
+        "animationDurationUpdate": 200,
+        "lineStyle": {
+          "color": "#b7b9be",
+          "width": 1,
+          "type": "dashed"
+        },
+        "shadowStyle": {
+          "color": "rgba(129,130,136,0.2)"
+        },
+        "label": {
+          "show": true,
+          "formatter": null,
+          "precision": "auto",
+          "margin": 3,
+          "color": "#fff",
+          "padding": [5, 7, 5, 7],
+          "backgroundColor": "#536298",
+          "borderColor": null,
+          "borderWidth": 0,
+          "borderRadius": 3
+        },
+        "handle": {
+          "show": false,
+          "icon": "M10.7,11.9v-1.3H9.3v1.3c-4.9,0.3-8.8,4.4-8.8,9.4c0,5,3.9,9.1,8.8,9.4h1.3c4.9-0.3,8.8-4.4,8.8-9.4C19.5,16.3,15.6,12.2,10.7,11.9z M13.3,24.4H6.7v-1.2h6.6z M13.3,22H6.7v-1.2h6.6z M13.3,19.6H6.7v-1.2h6.6z",
+          "size": 45,
+          "margin": 50,
+          "color": "#8292cc",
+          "throttle": 40
+        }
+      }
+    ],
+    "tooltip": [
+      {
+        "trigger": "item",
+        "confine": true,
+        "extraCssText": "white-space: normal; overflow-wrap: anywhere; max-width: min(24rem, 90%);",
+        "z": 60,
+        "show": true,
+        "showContent": true,
+        "triggerOn": "mousemove|click|mousewheel",
+        "alwaysShowContent": false,
+        "renderMode": "auto",
+        "showDelay": 0,
+        "hideDelay": 100,
+        "transitionDuration": 0.4,
+        "displayTransition": true,
+        "enterable": false,
+        "backgroundColor": "#fff",
+        "shadowBlur": 10,
+        "shadowColor": "rgba(0, 0, 0, .2)",
+        "shadowOffsetX": 1,
+        "shadowOffsetY": 2,
+        "borderRadius": 4,
+        "borderWidth": 1,
+        "defaultBorderColor": "#b7b9be",
+        "padding": null,
+        "axisPointer": {
+          "type": "line",
+          "axis": "auto",
+          "animation": "auto",
+          "animationDurationUpdate": 200,
+          "animationEasingUpdate": "exponentialOut",
+          "crossStyle": {
+            "color": "#9ea0a5",
+            "width": 1,
+            "type": "dashed",
+            "textStyle": {}
+          }
+        },
+        "textStyle": {
+          "color": "#6d6e73",
+          "fontSize": 14
+        }
+      }
+    ],
+    "yAxis": [
+      {
+        "type": "time",
+        "min": 1717200000000,
+        "max": 1717286400000,
+        "axisLine": {
+          "lineStyle": {
+            "color": "#cbd5e1",
+            "width": 1,
+            "type": "solid"
+          },
+          "show": "auto",
+          "onZero": "auto",
+          "onZeroAxisIndex": null,
+          "symbol": ["none", "none"],
+          "symbolSize": [10, 15],
+          "breakLine": true
+        },
+        "axisLabel": {
+          "color": "#64748b",
+          "fontSize": 10,
+          "formatter": {
+            "year": "{yyyy}",
+            "month": "{MMM} {d}",
+            "day": "{MMM} {d}",
+            "hour": "{MMM} {d} {HH}:{mm}",
+            "minute": "{HH}:{mm}",
+            "second": "{HH}:{mm}:{ss}",
+            "millisecond": "{HH}:{mm}:{ss}",
+            "none": "{MMM} {d} {HH}:{mm}"
+          },
+          "rich": {
+            "primary": {
+              "fontWeight": "bold"
+            }
+          },
+          "show": true,
+          "inside": false,
+          "rotate": 0,
+          "showMinLabel": null,
+          "showMaxLabel": null,
+          "margin": 8,
+          "textMargin": [0, 3]
+        },
+        "splitLine": {
+          "lineStyle": {
+            "color": "#e2e8f0",
+            "width": 1,
+            "type": "solid"
+          },
+          "show": false,
+          "showMinLine": true,
+          "showMaxLine": true
+        },
+        "splitNumber": 6,
+        "boundaryGap": [0, 0],
+        "axisTick": {
+          "show": "auto",
+          "inside": false,
+          "length": 5,
+          "lineStyle": {
+            "width": 1
+          }
+        },
+        "minorTick": {
+          "show": false,
+          "splitNumber": 5,
+          "length": 3,
+          "lineStyle": {}
+        },
+        "minorSplitLine": {
+          "show": false,
+          "lineStyle": {
+            "color": "#f4f7fd",
+            "width": 1
+          }
+        },
+        "show": true,
+        "z": 0,
+        "inverse": false,
+        "name": "",
+        "nameLocation": "end",
+        "nameRotate": null,
+        "nameTruncate": {
+          "maxWidth": null,
+          "ellipsis": "...",
+          "placeholder": "."
+        },
+        "nameTextStyle": {},
+        "nameGap": 15,
+        "silent": false,
+        "triggerEvent": false,
+        "tooltip": {
+          "show": false
+        },
+        "axisPointer": {},
+        "splitArea": {
+          "show": false,
+          "areaStyle": {
+            "color": ["rgba(234,237,245,0.5)", "rgba(255,255,255,0)"]
+          }
+        },
+        "breakArea": {
+          "show": true,
+          "itemStyle": {
+            "color": "#fff",
+            "borderColor": "#b7b9be",
+            "borderWidth": 1,
+            "borderType": [3, 3],
+            "opacity": 0.6
+          },
+          "zigzagAmplitude": 4,
+          "zigzagMinSpan": 4,
+          "zigzagMaxSpan": 20,
+          "zigzagZ": 100,
+          "expandOnClick": true
+        },
+        "breakLabelLayout": {
+          "moveOverlap": "auto"
+        },
+        "offset": 0
+      }
+    ],
+    "xAxis": [
+      {
+        "type": "value",
+        "min": 0,
+        "max": 2,
+        "show": false,
+        "boundaryGap": [0, 0],
+        "axisLine": {
+          "show": "auto",
+          "onZero": "auto",
+          "onZeroAxisIndex": null,
+          "lineStyle": {
+            "color": "#54555a",
+            "width": 1,
+            "type": "solid"
+          },
+          "symbol": ["none", "none"],
+          "symbolSize": [10, 15],
+          "breakLine": true
+        },
+        "axisTick": {
+          "show": "auto",
+          "inside": false,
+          "length": 5,
+          "lineStyle": {
+            "width": 1
+          }
+        },
+        "splitNumber": 5,
+        "minorTick": {
+          "show": false,
+          "splitNumber": 5,
+          "length": 3,
+          "lineStyle": {}
+        },
+        "minorSplitLine": {
+          "show": false,
+          "lineStyle": {
+            "color": "#f4f7fd",
+            "width": 1
+          }
+        },
+        "z": 0,
+        "inverse": false,
+        "name": "",
+        "nameLocation": "end",
+        "nameRotate": null,
+        "nameTruncate": {
+          "maxWidth": null,
+          "ellipsis": "...",
+          "placeholder": "."
+        },
+        "nameTextStyle": {},
+        "nameGap": 15,
+        "silent": false,
+        "triggerEvent": false,
+        "tooltip": {
+          "show": false
+        },
+        "axisPointer": {},
+        "axisLabel": {
+          "show": true,
+          "inside": false,
+          "rotate": 0,
+          "showMinLabel": null,
+          "showMaxLabel": null,
+          "margin": 8,
+          "fontSize": 12,
+          "color": "#54555a",
+          "textMargin": [0, 3]
+        },
+        "splitLine": {
+          "show": true,
+          "showMinLine": true,
+          "showMaxLine": true,
+          "lineStyle": {
+            "color": "#dbdee4",
+            "width": 1,
+            "type": "solid"
+          }
+        },
+        "splitArea": {
+          "show": false,
+          "areaStyle": {
+            "color": ["rgba(234,237,245,0.5)", "rgba(255,255,255,0)"]
+          }
+        },
+        "breakArea": {
+          "show": true,
+          "itemStyle": {
+            "color": "#fff",
+            "borderColor": "#b7b9be",
+            "borderWidth": 1,
+            "borderType": [3, 3],
+            "opacity": 0.6
+          },
+          "zigzagAmplitude": 4,
+          "zigzagMinSpan": 4,
+          "zigzagMaxSpan": 20,
+          "zigzagZ": 100,
+          "expandOnClick": true
+        },
+        "breakLabelLayout": {
+          "moveOverlap": "auto"
+        },
+        "offset": 0
+      }
+    ],
+    "grid": [
+      {
+        "left": 80,
+        "right": 44,
+        "top": 8,
+        "bottom": 8,
+        "show": false,
+        "z": 0,
+        "containLabel": false,
+        "outerBoundsMode": "auto",
+        "outerBounds": {
+          "left": 0,
+          "right": 0,
+          "top": 0,
+          "bottom": 0
+        },
+        "outerBoundsContain": "all",
+        "outerBoundsClampWidth": "25%",
+        "outerBoundsClampHeight": "25%",
+        "backgroundColor": "rgba(0,0,0,0)",
+        "borderWidth": 1,
+        "borderColor": "#b7b9be"
+      }
+    ],
+    "series": [
+      {
+        "name": "Waiting to deploy",
+        "type": "line",
+        "data": [
+          [0.15, 1717200000000],
+          [0.85, 1717203600000],
+          [0.15, 1717206000000],
+          [0.85, 1717210800000],
+          [0.85, 1717286400000]
+        ],
+        "showSymbol": false,
+        "step": "end",
+        "lineStyle": {
+          "color": "#f59e0b",
+          "width": 1.5,
+          "type": "solid"
+        },
+        "silent": true,
+        "z": 1,
+        "coordinateSystem": "cartesian2d",
+        "legendHoverLink": true,
+        "clip": true,
+        "label": {
+          "position": "top"
+        },
+        "endLabel": {
+          "show": false,
+          "valueAnimation": true,
+          "distance": 8
+        },
+        "emphasis": {
+          "scale": true,
+          "label": {}
+        },
+        "smooth": false,
+        "smoothMonotone": null,
+        "symbol": "emptyCircle",
+        "symbolSize": 6,
+        "symbolRotate": null,
+        "showAllSymbol": "auto",
+        "connectNulls": false,
+        "sampling": "none",
+        "animationEasing": "linear",
+        "progressive": 0,
+        "hoverLayerThreshold": null,
+        "universalTransition": {
+          "divideShape": "clone"
+        },
+        "triggerLineEvent": false,
+        "triggerEvent": false
+      },
+      {
+        "name": "Deploys",
+        "type": "scatter",
+        "data": [
+          {
+            "value": [0.15, 1717206000000],
+            "id": 500,
+            "kind": "deploy",
+            "tip": "Run #500: 1 PR(s) shipped",
+            "symbolSize": 14
+          }
+        ],
+        "itemStyle": {
+          "color": "#22c55e",
+          "borderColor": "#ffffff",
+          "borderWidth": 1,
+          "opacity": 0.8
+        },
+        "z": 3,
+        "coordinateSystem": "cartesian2d",
+        "legendHoverLink": true,
+        "symbolSize": 10,
+        "large": false,
+        "largeThreshold": 2000,
+        "emphasis": {
+          "scale": true,
+          "label": {}
+        },
+        "clip": true,
+        "select": {
+          "itemStyle": {
+            "borderColor": "#3c3c41"
+          }
+        },
+        "universalTransition": {
+          "divideShape": "clone"
+        },
+        "label": {}
+      },
+      {
+        "name": "Pipeline failures",
+        "type": "scatter",
+        "symbol": "triangle",
+        "data": [
+          {
+            "value": [0.85, 1717244400000],
+            "id": 501,
+            "kind": "failure",
+            "tip": "Run #501 failed: integration tests"
+          }
+        ],
+        "itemStyle": {
+          "color": "#ef4444",
+          "borderColor": "#ffffff",
+          "borderWidth": 1,
+          "opacity": 0.8
+        },
+        "symbolSize": 12,
+        "z": 3,
+        "coordinateSystem": "cartesian2d",
+        "legendHoverLink": true,
+        "large": false,
+        "largeThreshold": 2000,
+        "emphasis": {
+          "scale": true,
+          "label": {}
+        },
+        "clip": true,
+        "select": {
+          "itemStyle": {
+            "borderColor": "#3c3c41"
+          }
+        },
+        "universalTransition": {
+          "divideShape": "clone"
+        },
+        "label": {}
+      },
+      {
+        "name": "PR merges",
+        "type": "scatter",
+        "data": [
+          {
+            "value": [1.392, 1717203600000],
+            "id": "acme/widgets#1",
+            "kind": "pr",
+            "tip": "acme/widgets#1: feat: a shipped widget",
+            "symbol": "circle",
+            "symbolSize": 7,
+            "itemStyle": {
+              "color": "#38bdf8"
+            }
+          },
+          {
+            "value": [1.398, 1717210800000],
+            "id": "acme/widgets#2",
+            "kind": "pr",
+            "tip": "acme/widgets#2: fix: a waiting widget",
+            "symbol": "diamond",
+            "symbolSize": 9,
+            "itemStyle": {
+              "color": "#38bdf8"
+            }
+          }
+        ],
+        "z": 2,
+        "coordinateSystem": "cartesian2d",
+        "legendHoverLink": true,
+        "symbolSize": 10,
+        "large": false,
+        "largeThreshold": 2000,
+        "itemStyle": {
+          "opacity": 0.8
+        },
+        "emphasis": {
+          "scale": true,
+          "label": {}
+        },
+        "clip": true,
+        "select": {
+          "itemStyle": {
+            "borderColor": "#3c3c41"
+          }
+        },
+        "universalTransition": {
+          "divideShape": "clone"
+        },
+        "label": {}
+      }
+    ],
+    "thumbnail": [],
+    "visualMap": [],
+    "legend": [],
+    "markArea": [],
+    "markLine": [],
+    "markPoint": [],
+    "brush": [],
+    "dataZoom": [
+      {
+        "type": "inside",
+        "yAxisIndex": 0,
+        "zoomOnMouseWheel": false,
+        "moveOnMouseWheel": true,
+        "moveOnMouseMove": false,
+        "startValue": 1717200000000,
+        "endValue": 1717264800000,
+        "z": 4,
+        "filterMode": "filter",
+        "start": 0,
+        "end": 75,
+        "disabled": false,
+        "zoomLock": false,
+        "preventDefaultMouseMove": true,
+        "throttle": 20
+      },
+      {
+        "type": "slider",
+        "yAxisIndex": 0,
+        "right": 4,
+        "width": 12,
+        "showDetail": false,
+        "brushSelect": false,
+        "startValue": 1717200000000,
+        "endValue": 1717264800000,
+        "z": 4,
+        "filterMode": "filter",
+        "start": 0,
+        "end": 75,
+        "show": true,
+        "top": "ph",
+        "height": "ph",
+        "left": null,
+        "bottom": null,
+        "borderColor": "#e0e4f2",
+        "borderRadius": 0,
+        "backgroundColor": "rgba(0,0,0,0)",
+        "dataBackground": {
+          "lineStyle": {
+            "color": "#a1aed9",
+            "width": 0.5
+          },
+          "areaStyle": {
+            "color": "#c0c9e6",
+            "opacity": 0.2
+          }
+        },
+        "selectedDataBackground": {
+          "lineStyle": {
+            "color": "#8292cc",
+            "width": 0.5
+          },
+          "areaStyle": {
+            "color": "#c0c9e6",
+            "opacity": 0.3
+          }
+        },
+        "fillerColor": "rgba(135,175,274,0.2)",
+        "handleIcon": "path://M-9.35,34.56V42m0-40V9.5m-2,0h4a2,2,0,0,1,2,2v21a2,2,0,0,1-2,2h-4a2,2,0,0,1-2-2v-21A2,2,0,0,1-11.35,9.5Z",
+        "handleSize": "100%",
+        "handleStyle": {
+          "color": "#fff",
+          "borderColor": "#c0c9e6"
+        },
+        "moveHandleSize": 7,
+        "moveHandleIcon": "path://M-320.9-50L-320.9-50c18.1,0,27.1,9,27.1,27.1V85.7c0,18.1-9,27.1-27.1,27.1l0,0c-18.1,0-27.1-9-27.1-27.1V-22.9C-348-41-339-50-320.9-50z M-212.3-50L-212.3-50c18.1,0,27.1,9,27.1,27.1V85.7c0,18.1-9,27.1-27.1,27.1l0,0c-18.1,0-27.1-9-27.1-27.1V-22.9C-239.4-41-230.4-50-212.3-50z M-103.7-50L-103.7-50c18.1,0,27.1,9,27.1,27.1V85.7c0,18.1-9,27.1-27.1,27.1l0,0c-18.1,0-27.1-9-27.1-27.1V-22.9C-130.9-41-121.8-50-103.7-50z",
+        "moveHandleStyle": {
+          "color": "#8292cc",
+          "opacity": 0.5
+        },
+        "showDataShadow": "auto",
+        "realtime": true,
+        "zoomLock": false,
+        "textStyle": {
+          "color": "#6d6e73"
+        },
+        "brushStyle": {
+          "color": "#a1aed9",
+          "opacity": 0.3
+        },
+        "emphasis": {
+          "handleLabel": {
+            "show": true
+          },
+          "handleStyle": {
+            "borderColor": "#8292cc"
+          },
+          "moveHandleStyle": {
+            "opacity": 0.8
+          }
+        },
+        "defaultLocationEdgeGap": 15,
+        "throttle": 20
+      }
+    ]
+  }
+}
