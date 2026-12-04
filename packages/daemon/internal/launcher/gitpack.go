@@ -104,33 +104,36 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // pack packs the loose refs under refs/jj of the clone where this pass asks for it, at the end of
 // a pass whose walk answered (sweep), with mu held: a pass under the first pass's rule at one loose
 // ref or more, "whatever their count", and a clock pass at gitPackThreshold, or at one after a
-// pack that did not succeed (packFailed). A pass with nothing loose starts no git, and writes
-// nothing where the command's guard holds: the count follows no link, so it finds nothing through
-// a symlinked refs/jj or a symlinked directory under it, while git would follow it, so a pass with
-// nothing counted asks workspace.PackRefsCommand, which refuses a symlink under refs, and its
-// refusal is a pack that did not start, with its line, as every other refusal is. ctx is the
-// container's context; bounded is the pass's, which the launcher's own first pass packs under
-// (gitLockFirstPassBound), while every other pack gets a bound of its own, gitPackBound, from ctx.
-// A pack whose bound has ended before it could start does not start, and is a pack that did not
-// succeed.
+// pack that did not succeed (packFailed). The command's guard (workspace.PackRefsCommand) runs
+// first, so the launcher reads nothing under the git directory, its count of the loose refs
+// included, before the guard has refused each path there that leads outside it (spec v16 R4): the
+// count's walk follows no link below refs/jj, but its path reaches refs/jj through a symlinked
+// .git/refs, and whether a clock pass then wrote a line would tell whether the link's target held
+// gitPackThreshold entries. A refused guard is a pack that did not start, with its line, as every
+// other refusal is, and the next pass reads the clone again, guard first. A pass past the guard
+// with nothing loose starts no git and writes nothing. ctx is the container's context; bounded is
+// the pass's, which the launcher's own first pass packs under (gitLockFirstPassBound), while every
+// other pack gets a bound of its own, gitPackBound, from ctx. A pack whose bound has ended before
+// it could start does not start, and is a pack that did not succeed.
 //
-// The command is workspace.PackRefsCommand's, asked for right before the start, so the layout
-// guard holds the clone at that start; the program is the sweep's git. git runs as the child of
-// the pack's init, `legion launcher pack-refs` (packLaunch, PackRefs), which the sweep starts in a
-// user, mount, PID and IPC namespace of its own (applyRoleNamespace) built over the sweep's cover
-// and the volume's reviews directory (workspace.ReviewRootOf), with git's argv, its environment
-// and the clone, through the sweep's start, the launcher's pid guard (newGitLockSweep), in a
-// process group of its own whose stop at its bound's end is SIGTERM to the group, then SIGKILL
-// after procgroup.StopGrace where the group is still there (procgroup.Configure): git's handler
-// removes its own lock files on the SIGTERM, one of the five signals it is set for, and none runs
-// on the SIGKILL (diedUnhandled). The init passes on every one of the five it is sent to git, and
-// the SIGKILL that ends it ends git with its namespace. In a microVM pod (microVM) the init is
-// cloned with no PID namespace and told --microvm, so that SIGKILL does not reach git, in a process
-// group of its own, and nothing ends with the init: the sweep's start holds the init's user
-// namespace right after it (holdRoleNamespace), ending an init whose namespace it cannot hold with
-// what that init started (endUnheldRoleInit), and once the init has ended the sweep kills every
-// process left in that namespace or one nested under it (sweepUserNamespace) before it reads git's
-// end and the files the pack left.
+// The command is that first call's, and workspace.KeepPackDirectories, right before the start,
+// runs the same guard again (guardPackClone), so the layout guard holds the clone at that start;
+// the program is the sweep's git. git runs as the child of the pack's init, `legion launcher
+// pack-refs` (packLaunch, PackRefs), which the sweep starts in a user, mount, PID and IPC
+// namespace of its own (applyRoleNamespace) built over the sweep's cover and the volume's reviews
+// directory (workspace.ReviewRootOf), with git's argv, its environment and the clone, through the
+// sweep's start, the launcher's pid guard (newGitLockSweep), in a process group of its own whose
+// stop at its bound's end is SIGTERM to the group, then SIGKILL after procgroup.StopGrace where
+// the group is still there (procgroup.Configure): git's handler removes its own lock files on the
+// SIGTERM, one of the five signals it is set for, and none runs on the SIGKILL (diedUnhandled).
+// The init passes on every one of the five it is sent to git, and the SIGKILL that ends it ends
+// git with its namespace. In a microVM pod (microVM) the init is cloned with no PID namespace and
+// told --microvm, so that SIGKILL does not reach git, in a process group of its own, and nothing
+// ends with the init: the sweep's start holds the init's user namespace right after it
+// (holdRoleNamespace), ending an init whose namespace it cannot hold with what that init started
+// (endUnheldRoleInit), and once the init has ended the sweep kills every process left in that
+// namespace or one nested under it (sweepUserNamespace) before it reads git's end and the files
+// the pack left.
 // How git ended is the init's report of git's own wait status (packEnd), not the init's end: the
 // init exits 0 after it reports, whichever way git ended.
 //
@@ -149,14 +152,22 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // removal of the files that pack left (cleanUpAfter), which is told whether git runs no handler
 // for that signal (diedUnhandled); an exit of 0 after which no process was left clears it.
 func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
+	failed := func(format string, args ...any) {
+		s.packFailed, s.packSame = true, false
+		s.log("launcher: the pack of the refs under refs/jj of the clone %q "+format, append([]any{s.ws.Clone}, args...)...)
+	}
+	// The guard before the count, which would read the target of a symlinked .git/refs.
+	args, env, dir, err := workspace.PackRefsCommand(s.ws)
+	if err != nil {
+		failed("did not start: %q", err.Error())
+		return
+	}
 	gitDir := filepath.Join(s.ws.Clone, ".git")
 	jjRefs := filepath.Join(gitDir, "refs", "jj")
 	before := looseRefsUnder(jjRefs)
 	switch {
 	case before == 0:
-		if _, _, _, err := workspace.PackRefsCommand(s.ws); err == nil {
-			return
-		}
+		return
 	case kind == clockPass && before < gitPackThreshold && !s.packFailed:
 		return
 	}
@@ -166,10 +177,6 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		bound = gitPackBound
 		packCtx, cancel = s.bounded(ctx, bound)
 		defer cancel()
-	}
-	failed := func(format string, args ...any) {
-		s.packFailed, s.packSame = true, false
-		s.log("launcher: the pack of the refs under refs/jj of the clone %q "+format, append([]any{s.ws.Clone}, args...)...)
 	}
 	if packCtx.Err() != nil {
 		why := fmt.Sprintf("its bound of %s ended before it", bound)
@@ -182,13 +189,10 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		failed("did not start: %q", why)
 		return
 	}
-	args, env, dir, err := workspace.PackRefsCommand(s.ws)
-	if err == nil {
-		// The file that keeps refs/jj/keep from emptying when the pack prunes its last keep ref, so
-		// the prune cannot remove that directory between a jj's making of it and its lock there
-		// (workspace.KeepPackDirectories).
-		err = workspace.KeepPackDirectories(s.ws)
-	}
+	// The file that keeps refs/jj/keep from emptying when the pack prunes its last keep ref, so
+	// the prune cannot remove that directory between a jj's making of it and its lock there
+	// (workspace.KeepPackDirectories). Its write runs the guard again, right before the start.
+	err = workspace.KeepPackDirectories(s.ws)
 	var reviews string
 	if err == nil {
 		reviews, err = workspace.ReviewRootOf(s.ws.Dir)

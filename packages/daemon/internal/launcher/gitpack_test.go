@@ -1299,6 +1299,64 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 	}
 }
 
+// A clock pass over a clone whose .git/refs is a symlink to a directory outside it starts no git
+// and writes the pack's line that it did not start, naming the link, whatever that directory
+// holds: the layout guard runs before the count of the loose refs under refs/jj, so the launcher
+// reads nothing through the link (spec v16 R4). Each row's directory holds, in jj/keep, keep refs
+// at the clone's commit: one short of gitPackThreshold in one row, gitPackThreshold in the other.
+// Each row's pass leaves that directory as it was and sets packFailed, and once each row's log
+// names its clone by one placeholder the two logs are the same. Before the guard ran first, the
+// count read through the link: the row one short wrote no line and the other wrote the refusal,
+// so whether a line came told whether the link's target held 64 entries. The rows are serial, so
+// the test compares their logs once both have run.
+func TestRefPackCountFollowsNoLink(t *testing.T) {
+	t.Parallel()
+	logs := map[int]string{}
+	for _, n := range []int{gitPackThreshold - 1, gitPackThreshold} {
+		t.Run(fmt.Sprintf("%d keep refs through the link", n), func(t *testing.T) {
+			c := newPackClone(t)
+			git, started := recordingGit(t)
+			log := &lockedBuffer{}
+			s := c.sweep(log, procRoot(t, os.Getpid()))
+			s.git = git
+			refs := filepath.Join(c.gitDir, "refs")
+			outside := filepath.Join(namespaceScratch(t, ""), "refs")
+			if err := os.Rename(refs, outside); err != nil {
+				t.Fatal(err)
+			}
+			keep := filepath.Join(outside, "jj", "keep")
+			if err := os.MkdirAll(keep, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i := range n {
+				if err := os.WriteFile(filepath.Join(keep, "k"+strconv.Itoa(i)), []byte(c.commit+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(outside, refs); err != nil {
+				t.Fatal(err)
+			}
+			// What a count through the link reads: the n refs this row wrote, the clone's own being
+			// packed (newPackClone).
+			c.requireLoose(log, n)
+			before := fixturegit.Snapshot(t, outside)
+			s.pass(context.Background(), false)
+			logs[n] = strings.ReplaceAll(log.String(), s.ws.Clone, "<clone>")
+			requireNoStart(t, started, log)
+			fixturegit.RequireUnchanged(t, "a clock pass over a clone whose .git/refs links to it", outside, before)
+			if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q did not start: ", s.ws.Clone), refs+" is a symlink") {
+				t.Fatalf("a clock pass over a symlinked .git/refs, %d keep refs through it, wrote no line saying the pack did not start, naming %s:\n%s", n, refs, log.String())
+			}
+			if !s.packFailed {
+				t.Fatalf("a clock pass whose guard refused the pack left packFailed clear; the log:\n%s", log.String())
+			}
+		})
+	}
+	if short, at := logs[gitPackThreshold-1], logs[gitPackThreshold]; short != at {
+		t.Fatalf("what a clock pass over a symlinked .git/refs wrote depends on what the link's target holds:\n%d keep refs there:\n%s\n%d keep refs there:\n%s", gitPackThreshold-1, short, gitPackThreshold, at)
+	}
+}
+
 // The pack itself over the inventory's second axis: the launcher's own first pass of the sweep
 // (serve) — its walk and removals (workspace.GitLocksOf, decide), the dot-file's write
 // (workspace.KeepPackDirectories), the layout guard (workspace.PackRefsCommand) and git pack-refs
