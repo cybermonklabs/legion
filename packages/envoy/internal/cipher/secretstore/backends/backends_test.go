@@ -140,7 +140,7 @@ func loadListing() (string, []listedPackage, error) {
 	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
 	dir, err := testcheckout.Path(moduleRoot)
 	if err != nil {
-		return listing{}, err
+		return "", nil, err
 	}
 	cmd.Dir = dir
 	out, err := cmd.Output()
