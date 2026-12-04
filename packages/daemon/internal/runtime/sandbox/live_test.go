@@ -1,10 +1,8 @@
 //go:build e2e
 
-// The Stage 4a live proof (LEGION-208 Stage 4 plan, Task 4.7): this package's runtime driven on a
-// real cluster through the Legion daemon's own restricted identity, with the devbox's admin
-// identity only for what an operator does beside it — exec, PVC reads, a Secret's hash, the
-// namespace list. scripts/e2e/stage4a-sandbox-runtime.sh builds it with `-tags e2e`, runs it, and
-// owns the run's inputs, its teardown, and the namespace comparison; see scripts/e2e/README.md.
+// The Stage 4a live proof: this package's runtime driven on a real cluster through the Legion
+// daemon's own restricted identity, with the operator's admin identity only for what an operator
+// does beside it — exec, PVC reads, a Secret's hash, the namespace list. Build it with `-tags e2e`.
 //
 // Each check prints what it observed, each line naming the identity that observed it, and then
 // `CHECK <name>: PASS`. The first check that does not hold prints `CHECK <name>: FAIL: <why>` and
@@ -16,7 +14,7 @@
 // pod's resident roles each append their own launches to the same file, and a check reads only its
 // own claim's lines back out of it (roleIncarnations); a pod replacement leaves a fresh, empty one.
 // Continuity across a pod replacement is the session table's instead. Every runtime of the run keeps
-// sessions in the scratch Postgres the script started (session_store postgres, liveSessionsSecretKey),
+// sessions in the scratch Postgres the caller started (session_store postgres, liveSessionsSecretKey),
 // the harness records each claim's session there as `legion sessions import` copies one
 // (recordSession), and every resume names that recorded path, which the role launcher looks up in the
 // table — never on the disk — before any child runs.
@@ -76,7 +74,7 @@ type liveCheck struct {
 
 // liveChecks are the harness's checks, in the order they run: the one list of them, which a
 // development run's entry point is checked against. namespace-clean, the last check of the proof,
-// is the script's: it compares the namespace after the teardown, outside the harness.
+// is the caller's: it compares the namespace after the teardown, outside the harness.
 var liveChecks = []liveCheck{
 	{"identity", (*liveRig).checkIdentity, nil},
 	{"installed", (*liveRig).checkInstalled, nil},
@@ -207,7 +205,7 @@ func (r *liveRig) liveResources() PodResources {
 }
 
 // The run's one provider key: the variable its agents' Oh My Pi gets, and the key of the providers
-// Secret (ProvidersSecretName) the script creates for the run, holding a value no model route reads.
+// Secret (ProvidersSecretName) the caller creates for the run, holding a value no model route reads.
 const (
 	liveProviderKey        = "STAGE4A_PROVIDER_KEY"
 	liveProvidersSecretKey = "stage4a"
@@ -218,7 +216,7 @@ const (
 )
 
 // fixtureConfigMap is the ConfigMap the operator fixture's pod.yml names; each run creates its own
-// copy, named for its project (LEGION_E2E_OPERATOR_CONFIGMAP), since Stage 4b's driver shares the
+// copy, named for its project (LEGION_E2E_OPERATOR_CONFIGMAP), since another run may share the
 // namespace and a common name would let one run delete another's route.
 const fixtureConfigMap = "legion-operator-route"
 
@@ -229,7 +227,7 @@ const fixtureConfigMap = "legion-operator-route"
 // role carries across a pod replacement is its session, which the table holds (recordSession).
 var stubAgent = []string{"/bin/sh", "-c", `printf '%s:%s/%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" >>"$LEGION_E2E_MARKER" && exec sleep infinity`, "stage4a-stub"}
 
-// liveEnv is what the script hands the harness.
+// liveEnv is what the caller hands the harness.
 type liveEnv struct {
 	runtimeKubeconfig, runtimeContext, operatorContext string
 	namespace, project, claimProject, image            string
@@ -243,7 +241,7 @@ type liveEnv struct {
 	podReachability                             string
 	streamHost, streamAdvertiseHost, streamPort string
 	// appTokenCommand is LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND: lib/github-apps.sh's own
-	// app_token_command for appSecret, the secrets broker's github-app secret, which the script
+	// app_token_command for appSecret, the secrets broker's github-app secret, which the caller
 	// hands the harness so no copy of the broker client's command lives here; resolveApp's token
 	// manager runs it with `sh -c` for every lease.
 	appID, appSecret, appTokenCommand string
@@ -280,7 +278,7 @@ type liveEnv struct {
 	// copy of the ConfigMap it names.
 	operatorPodFile, operatorConfigMap string
 	// The agent-secrets checks' inputs: the production broker, the sha256 of the automatic rule's
-	// dummy value, the checkout's agent-secrets binary, and the token file the script mints for
+	// dummy value, the checkout's agent-secrets binary, and the token file the caller mints for
 	// LEGION_E2E_AGENT_SECRETS_ACCOUNT, which the harness logs in with as the daemon does, no
 	// person approving it. No check here waits on a person:
 	// secrets-approval-ask asserts its pending request's approver is one owner rather than the
@@ -290,25 +288,24 @@ type liveEnv struct {
 	agentSecretsURL, agentSecretsAutoSHA, agentSecretsBin, agentSecretsTokenFile string
 	// agentSecretsAudience is the audience the run enrolls its pods for, the one the namespace's
 	// daemons use (deploymentBrokerAudience), read through the operator context once a broker URL
-	// is set; the script mints the run's login token for the same one.
+	// is set; the caller mints the run's login token for the same one.
 	agentSecretsAudience string
-	// The scratch Postgres the script started, which every pod of the run keeps its sessions in:
-	// the file holding its URL at streamAdvertiseHost, which the script also wrote into the
+	// The scratch Postgres the caller started, which every pod of the run keeps its sessions in:
+	// the file holding its URL at streamAdvertiseHost, which the caller also wrote into the
 	// providers Secret under liveSessionsSecretKey for every pod to dial as it dials the worker
 	// stream, and the address it listens on there. sessionDSNLocalFile holds the same database's
-	// URL at streamHost instead — loopback under bridge, where the script's own docker container
-	// actually binds, reachable from the devbox the harness runs on even though
-	// streamAdvertiseHost (the bridge's cluster-DNS name) is not — for the harness's own direct
-	// connection in writeSession, never handed to a pod.
+	// URL at streamHost instead — loopback under bridge, reachable from the host the harness runs
+	// on even though streamAdvertiseHost (the bridge's cluster-DNS name) is not — for the harness's
+	// own direct connection in writeSession, never handed to a pod.
 	sessionDSNFile, sessionDBAddress, sessionDSNLocalFile string
-	// The stale-plugin-install checkpoint's own inputs: the devbox paths of this checkout's packed
+	// The stale-plugin-install checkpoint's own inputs: the local paths of this checkout's packed
 	// pi-legion and pi-envoy and their versions. Its negative control names the published
-	// pi-legion@9.6.1 by exact version — no devbox path of its own — so bun resolves it from the
+	// pi-legion@9.6.1 by exact version — no local path of its own — so bun resolves it from the
 	// registry inside the pod. Read with os.Getenv, unlike the rest of liveEnv: unset skips the
 	// checkpoint with a clear message, never a refusal to start, so an older invocation of the
-	// script still runs every checkpoint it knows (stalePluginBlocked).
+	// caller still runs every checkpoint it knows (stalePluginBlocked).
 	piLegionTarball, piEnvoyTarball, piLegionVersion, piEnvoyVersion string
-	// previous-layout's own inputs: the previous release's fixture harness the script built from
+	// previous-layout's own inputs: the previous release's fixture harness the caller built from
 	// LEGION_E2E_PREVIOUS_IMAGE's revision (testdata/previouslayout), and that release's worker image by digest, which
 	// it runs on. Read with os.Getenv, as the plugin inputs are (previousLayoutBlocked).
 	previousHarness, previousImage string
@@ -319,7 +316,7 @@ func readLiveEnv(t *testing.T) liveEnv {
 	get := func(name string) string {
 		value := os.Getenv(name)
 		if value == "" {
-			fmt.Printf("CHECK identity: FAIL: %s is unset; the harness refuses to start (scripts/e2e/stage4a-sandbox-runtime.sh sets it)\n", name)
+			fmt.Printf("CHECK identity: FAIL: %s is unset; the harness refuses to start\n", name)
 			t.FailNow()
 		}
 		return value
@@ -751,7 +748,7 @@ type liveRig struct {
 	requests           map[claim.Token]string
 	// sessionStore is where every runtime of the run keeps its sessions (Options.SessionStore,
 	// runtime.kubernetes.session_store postgres): liveSessionsSecretKey, the providers Secret key
-	// holding the scratch database's URL the script wrote there, from the rig's first runtime on.
+	// holding the scratch database's URL the caller wrote there, from the rig's first runtime on.
 	// The daemon loads no store that keeps sessions on the issue's disk, so there is no run of this
 	// harness without a database.
 	sessionStore ompsessions.Store
@@ -847,7 +844,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		note("operator", "the namespace's daemons enroll their pods for the broker audience %s, and so does the run", r.env.agentSecretsAudience)
 	}
 	if agentSecretsBlockReason(env.agentSecretsURL, env.agentSecretsAutoSHA, env.agentSecretsBin, env.agentSecretsTokenFile) == "" {
-		// The run logs in as the daemon does, with the ServiceAccount token the script minted; no
+		// The run logs in as the daemon does, with the ServiceAccount token the caller minted; no
 		// person approves it, and the client keeps logging in for as long as the run lasts.
 		client := &cipher.Client{URL: env.agentSecretsURL, TokenFile: env.agentSecretsTokenFile, Log: r.log}
 		if err := client.Start(r.ctx); err != nil {
@@ -1088,7 +1085,7 @@ func (r *liveRig) stopRuntime() {
 	r.rt, r.ln, r.stop = nil, nil, nil
 }
 
-// recordSandbox appends a Sandbox name to the script's record before the Sandbox can exist, so
+// recordSandbox appends a Sandbox name to the caller's record before the Sandbox can exist, so
 // the teardown deletes it by its exact name whatever happens next.
 func (r *liveRig) recordSandbox(name string) error {
 	f, err := os.OpenFile(r.env.record, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -1293,9 +1290,9 @@ func (r *liveRig) recordSession(c *liveClaim) error {
 
 // writeSession puts content in the scratch database's session table at path, last written at
 // written, as `legion sessions import` copies a session file (ompsessions.Import), through the
-// URL file the script wrote for the harness's own direct use (sessionDSNLocalFile, dialable from
-// the devbox this process runs on — never sessionDSNFile, the pod-advertised address a bridge-mode
-// devbox cannot resolve; liveEnv's doc has the reasoning).
+// URL file the caller wrote for the harness's own direct use (sessionDSNLocalFile, dialable from
+// the host this process runs on — never sessionDSNFile, the pod-advertised address the host cannot
+// resolve in bridge mode; liveEnv's doc has the reasoning).
 func (r *liveRig) writeSession(path, content string, written time.Time) error {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 	defer cancel()
@@ -1506,14 +1503,14 @@ func (r *liveRig) awaitHelloAgain(c *liveClaim, since time.Time) (registration, 
 // node it runs on (from the node's EC2NodeClass, read as the operator) — Karpenter's EC2NodeClass
 // CRD is an AWS concept, meaningless off it. Under bridge, there is no node-level diagnostic to
 // read (the pod reaches a Service, not the devbox's own address), so the message instead points at
-// the reverse-tunnel bridge (scripts/e2e/lib/bridge-tunnel.sh), whose chisel client or kubectl
-// port-forward dying is what a network-path failure there actually means. This keys off
+// the reverse-tunnel bridge, whose chisel client or kubectl port-forward dying is what a
+// network-path failure there actually means. This keys off
 // podReachability, not runtimeIdentityKind or platform: the diagnostic is about how the pod was
 // told to reach the devbox, which is independent of how the runtime authenticates or which
 // platform the cluster runs.
 func (r *liveRig) networkPathFailure(pod *corev1.Pod) error {
 	if r.env.podReachability != "aws-private-ip" {
-		return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached tcp://%s:%s within %s; check that the reverse-tunnel bridge is still up (its chisel client and kubectl port-forward processes, and the bridge pod's log, scripts/e2e/lib/bridge-tunnel.sh)",
+		return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached tcp://%s:%s within %s; check that the reverse-tunnel bridge is still up (its chisel client and kubectl port-forward processes, and the bridge pod's log)",
 			pod.Name, pod.UID, pod.Spec.NodeName, r.env.streamAdvertiseHost, r.env.streamPort, liveBootTimeout)
 	}
 	nodeClass, err := r.kubectl("get", "node", pod.Spec.NodeName, "-o", `jsonpath={.metadata.labels.karpenter\.k8s\.aws/ec2nodeclass}`)

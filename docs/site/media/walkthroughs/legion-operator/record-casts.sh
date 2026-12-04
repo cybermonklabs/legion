@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Records the Legion section's two terminal casts, `state.cast` and `controller.cast` beside this
 # file, which the `legion-state` and `legion-controller` walkthroughs render. Both come from one
-# local Go daemon in the shape scripts/e2e/controller-start-tmux.sh builds: this checkout's `legion`
+# local Go daemon: this checkout's `legion`
 # on a scratch PostgreSQL 18, a NATS server and an Envoy listener of its own, and this checkout's two
 # plugins in an Oh My Pi profile under the run's own HOME. Every name on screen is example data: the
 # project is SHOP, its one running claim is the architect of SHOP-2, and the model the agents are
