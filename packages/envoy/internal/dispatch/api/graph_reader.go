@@ -42,9 +42,9 @@ func (s *server) requestReader(w http.ResponseWriter, r *http.Request) (model.Ac
 //     into the document every reader of that document reads;
 //   - a comment list (answerCommentList, and the pages of it /api/v2 answers,
 //     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers, and validated, under
-//     its owner's content validator (commentListETag), made of no reader, beside the reader's sight
-//     (listAnswerKey): its rows are read alike for every reader, so its bytes are a function of
-//     what those two name;
+//     its owner's content validator (commentListValidator), made of no reader, beside the
+//     reader's sight (listAnswerKey): its rows are read alike for every reader, so its bytes are
+//     a function of what those two name;
 //   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.

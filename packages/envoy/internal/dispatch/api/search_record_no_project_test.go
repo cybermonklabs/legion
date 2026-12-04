@@ -15,16 +15,15 @@ import (
 )
 
 // A search record that names no project is a search over every project its maker saw, so while a
-// project is private only its maker and a reader who sees every project of the deployment see it
-// (dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232), through the read route
-// (searchRecordSeenSQL, read as the owner) and through search_records' policy as dispatch_app
-// (dispatch_search_record_visible) alike. In the RLS world, where HUSH and VEIL are private, alice
-// sees every project, bob, a full member, sees neither, and liam is a limited member. Alice, bob
-// and the shared token each made a search of no project. Through the route, alice reads all three,
-// bob his own alone and liam none; through the policy, which gives a person's record to its maker
-// alone, alice reads hers and the shared token's, bob his own alone. Once both projects are public,
-// bob sees every project, and the route gives him all three and the policy every row, as before a
-// project could be private.
+// project is private only its maker and a reader who sees every project of the deployment see it,
+// through the read route (searchRecordSeenSQL, read as the owner) and through search_records'
+// policy as dispatch_app (dispatch_search_record_visible) alike. In the RLS world, where HUSH and
+// VEIL are private, alice sees every project, bob, a full member, sees neither, and liam is a
+// limited member. Alice, bob and the shared token each made a search of no project. Through the
+// route, alice reads all three, bob his own alone and liam none; through the policy, which gives a
+// person's record to its maker alone, alice reads hers and the shared token's, bob his own alone.
+// Once both projects are public, bob sees every project, and the route gives him all three and the
+// policy every row.
 func TestASearchOfNoProjectIsSeenByItsMakerAndAReaderOfEveryProject(t *testing.T) {
 	t.Parallel()
 	w := newRLSWorld(t)

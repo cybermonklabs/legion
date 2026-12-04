@@ -694,10 +694,10 @@ type artifactCommentsV2Query struct {
 // those of /api/v1's comment lists (commentListRoute), whose bodies for the same document differ.
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list,
-// under a line
-// naming the version, so no validator one version gave matches the other's answer.
-func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+// artifactCommentsV2Validator is commentListValidator for one page of a document's /api/v2 comment
+// list, under a line naming the version, so no validator one version gave matches the other's
+// answer.
+func (s *server) artifactCommentsV2Validator(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
@@ -720,7 +720,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	content := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+	content := s.artifactCommentsV2Validator(artifact.ID, basis, query, trees)
 	kept, answered := s.keptListAnswer(w, r, artifactCommentsV2Route, artifact.ID, content)
 	if answered {
 		return

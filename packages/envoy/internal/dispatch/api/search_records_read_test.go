@@ -395,7 +395,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // project, an issue of HIDDEN, a private project of alice's, a comment alice keeps to herself (a
 // node reserved for its author), and a comment bob deletes once the search has answered; alice
 // opens the two issues. A search that names no project is seen, while a project is private, only
-// by its maker and a reader who sees every project (dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232).
+// by its maker and a reader who sees every project.
 // Dave, a full member whom HIDDEN's access list names, so a reader of every project, reads the
 // record with alice's words, caller and client, the two issues with their kind, id, address, owner
 // and title, in the results and as opened hits, and each comment by its rank alone, with no kind,

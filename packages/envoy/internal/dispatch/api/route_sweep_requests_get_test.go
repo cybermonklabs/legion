@@ -1,9 +1,9 @@
 package api
 
 // route_sweep_requests_get_test.go is the GET family of the sweep's request builders
-// (sweepRequests, plan A2): every GET row of both versions and every GET test hook, each sent as
-// its read drive sends it (readRowDrives, getWriteDrives), with each $name of the drive's target
-// filled from the sweep world's TGT items.
+// (sweepRequests): every GET row of both versions and every GET test hook, each sent as its read
+// drive sends it (readRowDrives, getWriteDrives), with each $name of the drive's target filled
+// from the sweep world's TGT items.
 
 import (
 	"cmp"

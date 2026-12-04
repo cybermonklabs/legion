@@ -1,21 +1,21 @@
 package api
 
-// route_sweep_world_test.go is the world TestNoRouteGivesAReaderAPrivateProjectItMayNotSee reads
-// (INFRA-7328, plan A2): three seeded templates, the five readers of spec R2 and the control
-// credentials, and every item the sweep reads, each with the statement that answers whether a
-// viewer reads it.
+// route_sweep_world_test.go is the world TestNoRouteGivesAReaderAPrivateProjectItMayNotSee reads:
+// three seeded templates, the five readers (sweepReaderRoles) and the control credentials, and
+// every item the sweep reads, each with the statement that answers whether a viewer reads it.
 //
 // The world is built on the row-security world's people (seedRLSPeople) in three keyed templates.
 // sweep-visible holds what every reader may read, and the private project HUSH, so both worlds
 // hold a private project and run the policies' same path (AnyPrivate). sweep-full is a file copy of
 // sweep-visible with the hidden rows added (storetest.OpenFromTemplate), so each visible row has
-// one id in both: the private project TGT with one item of each kind R2 names, and the items whose
-// row-security rule has a part of the item's own beside its project's. sweep-stripped is a file
-// copy of sweep-full with TGT's rows and every item no reader may read deleted
-// (seedSweepStrippedTemplate), for the comparison of spec R3. Each seed writes through
-// the API a server built on the template serves, and fills the projections (search, backlinks,
-// embeddings) before the template closes. A world is a clone of one template with a server of its
-// own, whose clock is a clocktest.Fake set to one moment for every world of the test binary.
+// one id in both: the private project TGT with one item of each kind sweepItemKinds names, and the
+// items whose row-security rule has a part of the item's own beside its project's. sweep-stripped
+// is a file copy of sweep-full with TGT's rows and every item no reader may read deleted
+// (seedSweepStrippedTemplate), for the comparison of answers with and without the hidden rows
+// (compareHiddenRowWorlds). Each seed writes through the API a server built on the template serves,
+// and fills the projections (search, backlinks, embeddings) before the template closes. A world is
+// a clone of one template with a server of its own, whose clock is a clocktest.Fake set to one
+// moment for every world of the test binary.
 
 import (
 	"bytes"
@@ -120,7 +120,7 @@ const sweepSessionsJSON = `[` +
 	`{"session_id":"` + sweepListedSession + `","title":"The ` + sweepListedWord + ` agent",` +
 	`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000,"projects":["` + sweepListed + `"]}]`
 
-// sweepReaderRoles are the five readers of spec R2, in its words; the world holds one credential
+// sweepReaderRoles are the five readers the sweep reads as; the world holds one credential
 // for each (sweepWorld.readers).
 var sweepReaderRoles = []string{
 	"a full member whom the private project's access list does not name",
@@ -130,7 +130,7 @@ var sweepReaderRoles = []string{
 	"the shared agent token",
 }
 
-// sweepItemKinds are the kinds of item spec R2 names, each of which sweepTarget holds one of
+// sweepItemKinds are the kinds of item the sweep hides, each of which sweepTarget holds one of
 // (sweepWorld.targetItems).
 var sweepItemKinds = []string{
 	"issue", "project document", "document versions", "issue document", "comment", "reply",
@@ -139,9 +139,9 @@ var sweepItemKinds = []string{
 	"session working a TGT issue",
 }
 
-// sweepParentChainKinds are the three parent chains of INFRA-7285's check c-reader-rows, which
-// the hidden rows hold (sweepWorld.parentChains): a priority one issue states reaches the issues
-// under it, so each chain crosses between TGT and LIST.
+// sweepParentChainKinds are the three parent chains the hidden rows hold (sweepWorld.parentChains):
+// a priority one issue states reaches the issues under it, so each chain crosses between TGT and
+// LIST.
 var sweepParentChainKinds = []string{
 	"a TGT issue states a priority over a LIST issue",
 	"a LIST issue states a priority over a TGT issue",
@@ -257,7 +257,7 @@ type sweepWorld struct {
 	// records' read names (getValues), which holds the template's records and none a request of
 	// the sweep makes, each of which is its own caller's and no row of TGT.
 	searchedFrom, searchedThrough time.Time
-	// readers is the credential of each reader of R2, by its role (sweepReaderRoles).
+	// readers is the credential of each reader, by its role (sweepReaderRoles).
 	readers map[string]sweepCredential
 	// The control credentials, each a caller that reads its target and may make its operation:
 	// rlsOwner's browser sign-in, which holds person and approve; her personal token listing TGT,
@@ -273,7 +273,7 @@ type sweepWorld struct {
 type sweepWorldOptions struct {
 	// full clones sweep-full; a world of sweep-visible holds no hidden row. stripped clones
 	// sweep-stripped, a copy of sweep-full with TGT's rows and the items no reader may read
-	// deleted as the owner while every other value stays fixed (spec R3, decision 3e75ff43).
+	// deleted as the owner while every other value stays fixed.
 	// stripped takes precedence over full when set.
 	full     bool
 	stripped bool
@@ -599,7 +599,7 @@ func (w *sweepWorld) listedControls() []sweepItem {
 	}
 }
 
-// targetItems is TGT's item of each kind R2 names, by kind (sweepItemKinds). A world of
+// targetItems is TGT's item of each kind the sweep hides, by kind (sweepItemKinds). A world of
 // sweep-visible names none of them.
 func (w *sweepWorld) targetItems() map[string]sweepItem {
 	rows, first := w.hidden, ""
@@ -673,10 +673,10 @@ func (w *sweepWorld) ownRuleItems() map[store.RowSecurityClass]sweepItem {
 	}
 }
 
-// sweepParentChain is one parent chain of INFRA-7285's check c-reader-rows: the chain's TGT issue,
-// which no reader reads, the chain's LIST issues, which every reader reads, and the statement,
-// read as the owner, that the chain is stored: each parent it names, and the priority its top
-// states.
+// sweepParentChain is one parent chain the hidden rows hold (sweepParentChainKinds): the chain's
+// TGT issue, which no reader reads, the chain's LIST issues, which every reader reads, and the
+// statement, read as the owner, that the chain is stored: each parent it names, and the priority
+// its top states.
 type sweepParentChain struct {
 	hidden sweepItem
 	listed []sweepItem
@@ -870,8 +870,7 @@ type keptIssueState struct {
 }
 
 // stripSweepHidden removes every row of project TGT and every item no reader may read from a
-// clone of sweep-full, as the owner, holding every other row and value fixed (spec R3, decision
-// dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa).
+// clone of sweep-full, as the owner, holding every other row and value fixed.
 //
 // The tables to strip are discovered from the catalog (information_schema.columns) and ordered by
 // foreign-key dependencies (pg_constraint), with user triggers disabled on every public table for
@@ -886,8 +885,8 @@ type keptIssueState struct {
 //   - delivery_settings: the single deployment settings row whose deploy_repo names acme/wombat
 //     (sweepPublic: every reader reads GET /api/v1/settings/delivery and GET /api/v2/settings/delivery).
 //   - events on LIST-4..LIST-7: LIST-4's and LIST-7's issue.updated events whose stored payload
-//     names a TGT parent (kept by decision 3e75ff43 and masked to parent: null on read by
-//     maskHiddenIssueEvents), and LIST-5's and LIST-6's child.added and child.status events whose
+//     names a TGT parent (kept, and masked to parent: null on read by maskHiddenIssueEvents), and
+//     LIST-5's and LIST-6's child.added and child.status events whose
 //     stored payload names a TGT child (left out of each page by servedEventsCondition and of each
 //     live frame by maskHiddenIssueEvents because the child issue is gone/unseen, keeping LIST-5's
 //     and LIST-6's last_seq and last_event_at fixed).
@@ -1037,7 +1036,7 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 	}
 
 	// Null out cross-project links from kept rows into TGT rows before deleting TGT rows:
-	// a readable issue's parent_key naming a TGT issue is a private link (decision 3e75ff43).
+	// a readable issue's parent_key naming a TGT issue is a private link.
 	exec("kept issues.parent_key naming TGT",
 		`update issues set parent_key = null where project_key <> $1 and parent_key = any($2)`,
 		sweepTarget, tgtIssues)
@@ -1119,7 +1118,7 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 			continue
 		case "events":
 			// Delete TGT's project/issue/artifact events and no-owner events of TGT's hidden
-			// sessions/messages. Keep LIST-4..LIST-7's own events (decision 3e75ff43).
+			// sessions/messages. Keep LIST-4..LIST-7's own events.
 			// LIST-8's own events, which name TGT-3 its parent, stay with them.
 			exec(table, `
 				delete from events
@@ -1656,8 +1655,8 @@ func seedSweepVisible(t *testing.T, s sweepSeeder) {
 }
 
 // seedSweepHidden writes the hidden rows on a copy of sweep-visible: TGT, public while its items
-// are written and then made private with rlsOwner its owner and nobody on its list, holding an
-// item of each kind R2 names (sweepItemKinds) and the rows each counted read counts for rlsOwner;
+// are written and then made private with rlsOwner its owner and nobody on its list, holding an item
+// of each kind the sweep hides (sweepItemKinds) and the rows each counted read counts for rlsOwner;
 // the items whose rule has a part of the item's own (ownRuleItems); and rlsOwner's personal token
 // listing TGT.
 func seedSweepHidden(t *testing.T, s sweepSeeder) {
@@ -1889,9 +1888,9 @@ func sweepGoingRequest(t *testing.T, server *rlsServer, project, words string, a
 // searchRecord is rlsOwner's search of TGT for words through GET /api/v2/search-results, and
 // answers the id of its record, which the answer carries as search_id. The server stores the
 // record once the search has answered, on its background work (storeSearchRecord), which settle
-// waits for. The search names TGT, so its record is TGT's (searchRecordSeenSQL): a record that
-// names no project is of no project, and every open reader reads it, the words its caller typed
-// with it, by the search records' own rule (dispatch://INFRA-5536).
+// waits for. The search names TGT, so its record is TGT's (searchRecordSeenSQL), where a record
+// that names no project is of no project, which its own rule gives to its maker and to a reader who
+// sees every project.
 func (s sweepSeeder) searchRecord(t *testing.T, words string) string {
 	t.Helper()
 	answered := s.asOK(t, rlsOwner, http.MethodGet, "/api/v2/search-results?"+url.Values{"q": {words}, "project": {sweepTarget}}.Encode(), nil, http.StatusOK)

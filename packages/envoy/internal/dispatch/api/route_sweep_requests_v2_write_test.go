@@ -1,10 +1,10 @@
 package api
 
 // route_sweep_requests_v2_write_test.go is the /api/v2 write family of the sweep's request
-// builders (sweepRequests, plan A2): every mutating /api/v2 mount, driven from TestV2RouteTour's
-// step setups (tourSteps) with the tour steered at the sweep world's private project TGT, hidden
-// session sweepTargetSession and repository sweepTargetRepo, plus the four INFRA-979 writes
-// mounted at both versions (sweepBothVersionWrites).
+// builders (sweepRequests): every mutating /api/v2 mount, driven from TestV2RouteTour's step setups
+// (tourSteps) with the tour steered at the sweep world's private project TGT, hidden session
+// sweepTargetSession and repository sweepTargetRepo, plus the four writes mounted at both versions
+// (sweepBothVersionWrites).
 
 import (
 	"bytes"
@@ -75,7 +75,7 @@ func sweepMultipart(t *testing.T, upload tourUpload) ([]byte, string) {
 }
 
 // sweepControlFor answers the control credential that both reads TGT and may make the write at
-// mount (plan A2): TGT's daemon on daemon routes, the session a delivery reached or an
+// mount: TGT's daemon on daemon routes, the session a delivery reached or an
 // own-session upload names, alice's personal token listing TGT on handoffs, the CI results token
 // on spec check results, and alice's browser sign-in on every other write.
 func sweepControlFor(w *sweepWorld, mount string) sweepCredential {
@@ -130,8 +130,7 @@ func sweepExpandPath(t *testing.T, pattern string, values map[string]string, que
 }
 
 // sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: each v2 write
-// tourSteps drives, plus the four INFRA-979 writes mounted at both versions
-// (sweepBothVersionWrites).
+// tourSteps drives, plus the four writes mounted at both versions (sweepBothVersionWrites).
 func sweepV2WriteRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	chosen := map[string]tourStep{}
@@ -341,7 +340,7 @@ func sweepTourBodyTarget(mount string, body any, twin bool) (any, string) {
 	}
 }
 
-// sweepBothVersionWrites returns the request builders for the four INFRA-979 writes mounted at
+// sweepBothVersionWrites returns the request builders for the four writes mounted at
 // both /api/v1 and /api/v2: PUT /projects/{key}/controller, PUT and DELETE
 // /projects/{key}/legion/daemon and PUT /settings/delivery.
 func sweepBothVersionWrites(version apiVersion) map[string]sweepRequest {

@@ -144,7 +144,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 // A /api/v1 write that a layer answers before reading its body, whose body runs past the route's
 // limit, is answered 413 in place of that layer's answer (the drain, api/body_drain.go), and that
 // 413 is a /api/v1 answer: it carries Deprecation, the Link to its successor and,
-// while the end is ahead, Sunset (R3.1, R3.4). The caller is a signed-in person, whom the route's
+// while the end is ahead, Sunset. The caller is a signed-in person, whom the route's
 // caller rule admits: a caller it refuses is answered 401, which the drain keeps. The query's NUL
 // is refused before the store is read, so the write needs no store.
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {

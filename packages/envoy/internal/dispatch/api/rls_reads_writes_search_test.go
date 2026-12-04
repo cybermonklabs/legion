@@ -320,8 +320,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
 	// bob, who sees OPEN and LIST, reads none of them; lena, a limited member HUSH's list names
 	// through her group, reads HUSH's alone. Alice alone also reads the items of no project (''),
-	// since while a project is private they reach only a viewer who sees every project
-	// (dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa).
+	// since while a project is private they reach only a viewer who sees every project.
 	t.Run("search_coverage_totals_count_only_the_projects_the_viewer_sees", func(t *testing.T) {
 		ctx := context.Background()
 		fillCoverageCounts(t, w.database)
@@ -361,11 +360,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 	// An item of no project counts under project_key '', whose rows pass, while a project is
-	// private, only a viewer who sees every project (dispatch_viewer_sees_every_project,
-	// dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa), never bob, an open viewer
-	// who does not see HUSH, nor a limited member's credential: while HUSH and VEIL are private, the
-	// window of a message on no issue, written as its writer writes one (embeddings_enqueue_window),
-	// moves alice's message blocks by one and bob's and lena's by none.
+	// private, only a viewer who sees every project (dispatch_viewer_sees_every_project), never
+	// bob, an open viewer who does not see HUSH, nor a limited member's credential: while HUSH and
+	// VEIL are private, the window of a message on no issue, written as its writer writes one
+	// (embeddings_enqueue_window), moves alice's message blocks by one and bob's and lena's by
+	// none.
 	t.Run("search_coverage_totals_count_an_item_of_no_project_for_a_reader_of_every_project_only", func(t *testing.T) {
 		ctx := context.Background()
 		fillCoverageCounts(t, w.database)

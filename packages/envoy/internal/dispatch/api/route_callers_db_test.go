@@ -1,13 +1,12 @@
 package api
 
-// route_callers_db_test.go holds the router to the answer the base gives each kind of caller
-// (INFRA-7328, plan A3 and B8): TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends every
-// mount's valid request (sweepRequests) as each kind of caller, on the sweep's world
-// (route_sweep_world_test.go), and holds each answer to its row of
-// testdata/caller_answers_base.json, the table captured from the base's own code. It sends each
-// request through the mount's chain with its handler replaced too, and reads which layers it
-// passed (callerProbe), and it sends each refused caller's request made malformed. Run with
-// -capture-caller-answers, it writes that table in place of reading it.
+// route_callers_db_test.go holds the router to the answer the base gives each kind of caller:
+// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit sends every mount's valid request
+// (sweepRequests) as each kind of caller, on the sweep's world (route_sweep_world_test.go), and
+// holds each answer to its row of testdata/caller_answers_base.json, the table captured from the
+// base's own code. It sends each request through the mount's chain with its handler replaced too,
+// and reads which layers it passed (callerProbe), and it sends each refused caller's request made
+// malformed. Run with -capture-caller-answers, it writes that table in place of reading it.
 
 import (
 	"bytes"
@@ -520,9 +519,9 @@ const (
 // callerRefusalRules is how each row's refusal was decided, which the table carries beside its
 // rows. The base has no caller gate, so each kind is read off the check of the base's code that
 // gives the answer, by the answer's status and code, the route's declaration and the caller's
-// kind (callerMount.refusal), and off the part of a caller rule that takes that check over (plan
-// B4): the early part, which reads the credential alone, or the late part, which reads a session
-// or an actor the body names.
+// kind (callerMount.refusal), and off the part of a caller rule that takes that check over: the
+// early part, which reads the credential alone, or the late part, which reads a session or an actor
+// the body names.
 var callerRefusalRules = map[string]string{
 	refusalEarly: "The base refuses the caller for its credential alone, in a check that the early part of a caller rule takes over and " +
 		"that reads nothing the request names in its query, its body or its path ids: every 401, which is optionalActor's refusal " +
@@ -774,8 +773,8 @@ type callerRun struct {
 	counts   map[string]map[string]int
 }
 
-// The passes of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit (plan B8), each a subtest of
-// that name once every mount has been sent.
+// The passes of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, each a subtest of that name
+// once every mount has been sent.
 const (
 	passBase      = "pass (a): each answer is the base's"
 	passProbes    = "pass (b): the caller gate's probe and the handler's"
@@ -900,20 +899,19 @@ type decidedAnswer struct {
 	decision string
 }
 
-// answersFixedByDecision are the rows of the table whose answer this pull request changes to fix a
-// leak the sweep found at the base, each with its decided answer. The table keeps the base's
-// answer, as captured. A workload's service-account token names a service and sees no private
-// project, so the base refused its going question of the sweep's private project 404, where its
-// question of a key no project holds is recorded 201: it is now recorded alike (item 7 of the
-// decision).
+// answersFixedByDecision are the rows of the table whose answer a leak fix changes, a leak the
+// sweep found at the base, each with its decided answer. The table keeps the base's answer, as
+// captured. A workload's service-account token names a service and sees no private project, so the
+// base refused its going question of the sweep's private project 404, where its question of a key
+// no project holds is recorded 201: the leak fix records both alike.
 var answersFixedByDecision = map[callerRow]decidedAnswer{
 	{"/api/v1/going/requests", http.MethodPost, "off", "service-account", "off"}: {http.StatusCreated, "", goingDecision},
 	{"/api/v2/going-requests", http.MethodPost, "off", "service-account", "off"}: {http.StatusCreated, "", goingDecision},
 }
 
-// goingDecision is the decision that records a going question of a project its asker may not see
+// goingDecision is the leak fix that records a going question of a project its asker may not see
 // as one of a key no project holds.
-const goingDecision = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 7)"
+const goingDecision = "that records a going question of a project its asker may not see as one of a key no project holds"
 
 // where names the row's mount, caller and server in words.
 func (answer callerAnswer) where() string {
@@ -1197,7 +1195,7 @@ func (mount callerMount) malformed(send sweepSend) []callerMalformed {
 // caller's refusal, and no layer that reads the query, the body or a path id, and no handler,
 // ran. A caller only a late part of its rule refuses (late) was refused after a body decoder ran
 // and before the handler (seen, its valid request's), and its request with a malformed body is
-// answered 400 by that decoder, as R1 allows. The results token's rule is late and reads no body
+// answered 400 by that decoder. The results token's rule is late and reads no body
 // (gateCallerRuleLate): a caller it refuses was refused with no body decoder run, and its request
 // with a malformed body is answered the same refusal.
 func (run *callerRun) judgeMalformed(t *testing.T, world *callerRigWorld, chain http.Handler, where string, mount callerMount, kind capturedCaller, built sweepSend, want callerAnswer, seen callerSeen) {
@@ -1297,15 +1295,14 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 	run.count(passOwners, fmt.Sprintf("%s as %s, LegionStatusScope %s", rule.Kind, kind.id, callerSetting(server.legionStatusScope)))
 }
 
-// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base
-// gives each kind of caller, and to its caller rule, which the router enforces before the handler
-// (spec R1 of INFRA-7328, plan A3 and B8). The mounts are read from the code (callerMounts): each
-// row of the route table, the test hooks among them, and the two sockets. Each is sent its valid
-// request, the one its entry of sweepRequests builds for its control credential, as each kind of
-// caller (capturedCallers), on a server that mounts it, a test hook on one with the test hooks on
-// and every other mount on one with them off, and as each Legion daemon on such a server with
-// Deps.LegionStatusScope on too (callerServers). Once every mount has been sent, each pass is a
-// subtest of its own:
+// TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base gives
+// each kind of caller, and to its caller rule, which the router enforces before the handler. The
+// mounts are read from the code (callerMounts): each row of the route table, the test hooks among
+// them, and the two sockets. Each is sent its valid request, the one its entry of sweepRequests
+// builds for its control credential, as each kind of caller (capturedCallers), on a server that
+// mounts it, a test hook on one with the test hooks on and every other mount on one with them off,
+// and as each Legion daemon on such a server with Deps.LegionStatusScope on too (callerServers).
+// Once every mount has been sent, each pass is a subtest of its own:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate and Connection must be its row's of
 //     testdata/caller_answers_base.json; a mount or a caller with no row fails, and so does a row
@@ -1538,14 +1535,13 @@ func (rig *callerRig) routeIndexes(t *testing.T) map[string][]byte {
 	return indexes
 }
 
-// TestTheRouteIndexesAnswerAsAtTheBase holds GET /api/v1 and GET /api/v2, on a server with the
-// test hooks off and on, to the bodies the base answered, byte for byte (plan B9 of INFRA-7328):
-// the four captured beside the table of the base's answers (callerRouteIndexPath, routeIndexes).
-// A route's caller rule took the place of its Auth and OAuthScopes, and the indexes render the
-// rule as the auth and the scopes the base rendered (callerRule.auth, callerRule.scopes), so
+// TestTheRouteIndexesAnswerAsAtTheBase holds GET /api/v1 and GET /api/v2, on a server with the test
+// hooks off and on, to the bodies the base answered, byte for byte: the four captured beside the
+// table of the base's answers (callerRouteIndexPath, routeIndexes). The indexes render a route's
+// caller rule as the auth and the scopes the base rendered (callerRule.auth, callerRule.scopes), so
 // nothing an index lists changes, but the description of a route whose answer a decided leak fix
-// changed (indexDescriptionsDecided), which says what the route now answers: every other field of
-// that route, and every other route whole, is the base's.
+// changed (indexDescriptionsDecided), which says what the route answers: every other field of that
+// route, and every other route whole, is the base's.
 func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	indexes := newCallerRig(t).routeIndexes(t)
@@ -1563,8 +1559,8 @@ func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 	}
 }
 
-// indexDescriptionsDecided are the routes whose description this pull request changes, each with
-// the decision whose leak fix changed what the route answers, and which its description now says.
+// indexDescriptionsDecided are the routes whose description differs from the base's, each with the
+// leak fix that changed what the route answers, which its description says.
 var indexDescriptionsDecided = map[string]string{
 	"DELETE /api/v1/delivery/session-groups/{id}":              sessionGroupDecision,
 	"PATCH /api/v1/delivery/session-groups/{id}":               sessionGroupDecision,
@@ -1576,12 +1572,11 @@ var indexDescriptionsDecided = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": appInstallationDecision,
 }
 
-// The decisions of the leak fixes that changed what a route answers (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472
-// decides items 6 and 7; item 2, the App's installation, is a leak whose fix it kept as described).
+// The leak fixes that changed what a route answers.
 const (
-	sessionGroupDecision    = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 6)"
-	deployDecision          = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 7)"
-	appInstallationDecision = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 2)"
+	sessionGroupDecision    = "that refuses a write of a session group that holds a session its writer may not see"
+	deployDecision          = "that answers a deploy of a repository no project its caller sees holds 404"
+	appInstallationDecision = "that answers a repository its caller may not see as one the App is not installed on"
 )
 
 // indexDifferences names each difference between the captured index want and the answered index
@@ -1660,8 +1655,8 @@ func compactJSON(value any) string {
 	return string(encoded)
 }
 
-// requireTheBaseRows fails t unless rows hold the answers the base's own tests assert (plan A3),
-// on a server with the test hooks off: a capture that differs from one of them is wrong.
+// requireTheBaseRows fails t unless rows hold the answers the base's own tests assert, on a server
+// with the test hooks off: a capture that differs from one of them is wrong.
 //
 //   - PUT /api/v1/issues/{key}/steps/{id}: a person's sign-in is 403 STEP_WRITER, and the
 //     project's daemon is answered 200 (TestAWriteThatNamesAnotherSessionIsRefused). That test's

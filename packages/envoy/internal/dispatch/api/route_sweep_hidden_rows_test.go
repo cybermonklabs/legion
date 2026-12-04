@@ -1,6 +1,6 @@
 package api
 
-// route_sweep_hidden_rows_test.go is spec R3 of INFRA-7328 (plan C3, check c-d-counts): for every
+// route_sweep_hidden_rows_test.go is the sweep's comparison of hidden rows: for every
 // GET mount of both versions, the whole answer to each of the five readers is the same on
 // sweep-stripped (sweep-full with TGT's rows and the items no reader may read deleted as the owner)
 // and on sweep-full, with the clock, upstream fakes and every other value held fixed; for alice,
@@ -27,8 +27,8 @@ import (
 
 // hiddenRowsIndependent is each GET mount of a deployment whose answer reads no row of the hidden
 // fixture, with the code that shows why: it answers success and the same bytes in sweep-stripped and
-// sweep-full for alice. Every other GET of the fixture has C2's positive control (sweepJudge.control)
-// or one of the named-family difference checks below.
+// sweep-full for alice. Every other GET of the fixture has the sweep's positive control
+// (sweepJudge.control) or one of the named-family difference checks below.
 var hiddenRowsIndependent = func() map[string]string {
 	const (
 		index     = "routeIndex (routes_index.go) builds the route index in memory from the route table and reads no row"
@@ -224,7 +224,7 @@ func comparableHeaders(header http.Header) http.Header {
 	return cloned
 }
 
-// hiddenRowNamedQuery is one additional GET request exercising a named family of R3 (priorities
+// hiddenRowNamedQuery is one additional GET request exercising a named family (priorities
 // with counts and fault lists, Inbox counts, search totals and order, backlink counts, project and
 // issue lists with totals, order and a page past the first at page size 2, and the near-copy
 // records of LIST, one of which names a TGT parent). Each query is checked for full equality
@@ -235,7 +235,7 @@ type hiddenRowNamedQuery struct {
 	diff   func(t *testing.T, visible, full *httptest.ResponseRecorder) string
 }
 
-// hiddenRowNamedQueries is the requests covering every named family of R3 on visible and full.
+// hiddenRowNamedQueries is the requests covering every named family on visible and full.
 func hiddenRowNamedQueries(w *sweepWorld) []hiddenRowNamedQuery {
 	listed := w.visible.listIssues[0]
 	listedRef := url.QueryEscape("dispatch://" + listed)
@@ -688,13 +688,13 @@ func diffIssuePage(label string, vTotal, fTotal int, vKeys, fKeys []string) stri
 const hiddenRowsPerPair = 72
 
 // compareHiddenRowWorlds is the subtest "hidden rows change no answer" of
-// TestNoRouteGivesAReaderAPrivateProjectItMayNotSee (spec R3, plan C3, check c-d-counts):
+// TestNoRouteGivesAReaderAPrivateProjectItMayNotSee:
 //   - Every GET mount of both versions (and every named-family query) is answered for each of the
 //     five readers on sweep-stripped and sweep-full, with the same clock, upstream fakes and kept
 //     rows; status, headers (all but Date and the validators sweepUncompared names) and body must be
-//     equal, array order kept, with only sweepUncompared and the per-mount R3 residual
+//     equal, array order kept, with only sweepUncompared and the per-mount residual
 //     (sweepHiddenRowUncomparedByMount, logged in sweepHiddenRowResiduals) blanked. For any mount
-//     with a per-mount R3 residual, neither answer may carry a marker of TGT or any hidden item.
+//     with a per-mount residual, neither answer may carry a marker of TGT or any hidden item.
 //   - For alice, who may read the hidden rows, each named family's counted or ordered field differs
 //     between sweep-stripped and sweep-full.
 //   - Each GET listed in hiddenRowsIndependent answers success and the same raw bytes in both

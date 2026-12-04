@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestADeployOfARepositoryNoProjectTheCallerSeesHoldsIsNotFound (INFRA-7328, the architect's
-// decision dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472): a deploy of a
+// TestADeployOfARepositoryNoProjectTheCallerSeesHoldsIsNotFound: a deploy of a
 // repository only a private project the caller may not see holds, and one of a repository no
 // project holds, answer alike, 404 NOT_FOUND, on both versions, and record nothing; a deploy of a
 // repository a project the caller sees holds is recorded.

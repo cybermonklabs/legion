@@ -122,8 +122,8 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 // hiddenIssueAnswersAsMissing reports whether the /api/v1 subscriber routes answer key as an
 // issue that no session follows, without asking the listener: where the listener is configured
 // and the request's viewer reads no issue of that key, whether none exists or the caller may not
-// read it. With no listener the route's own refusal of that stands for every key, as the base's
-// did. It writes a failed read itself and answers false.
+// read it. With no listener the route's own refusal of that stands for every key. It writes a
+// failed read itself and answers false.
 func (s *server) hiddenIssueAnswersAsMissing(w http.ResponseWriter, r *http.Request, key string) (hidden, ok bool) {
 	if s.deps.Envoy == nil {
 		return false, true

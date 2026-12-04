@@ -13,8 +13,8 @@ type routeIndexV2Query struct {
 }
 
 // routeIndexV2Entry is the public shape of a route in GET /api/v2: its routeIndexEntry, Auth and
-// Scopes its caller rule's (callerRule.auth, callerRule.scopes), and the declarations of R1 a
-// client reads to call it. A route that declares none of them answers them empty.
+// Scopes its caller rule's (callerRule.auth, callerRule.scopes), and the declarations a client
+// reads to call it. A route that declares none of them answers them empty.
 type routeIndexV2Entry struct {
 	Method      string   `json:"method"`
 	Path        string   `json:"path"`

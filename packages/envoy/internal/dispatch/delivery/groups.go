@@ -56,8 +56,8 @@ var ErrSessionGroupEmpty = errors.New("a session group holds at least one sessio
 // ErrSessionGroupHoldsUnseen is a write of a group that holds a session the writer may not see. A
 // group belongs to no project, but its memberships are rows of its sessions: deleting the group, or
 // changing it, would delete or change the membership of a session the writer may not see, which no
-// write of a reader may do (INFRA-7328's R2). So the write is refused, and only a writer who sees
-// every member writes the group (refuseUnseenMembers).
+// write of a reader may do. So the write is refused, and only a writer who sees every member writes
+// the group (refuseUnseenMembers).
 var ErrSessionGroupHoldsUnseen = errors.New("the session group holds a session you may not see, so only someone who sees every session it holds may change or delete it")
 
 // SessionInGroupError is a session another group already holds: a session belongs to at most one

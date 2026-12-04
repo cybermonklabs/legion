@@ -1,9 +1,9 @@
 package api
 
 // route_sweep_requests_v1_write_test.go is the /api/v1 write family of the sweep's request
-// builders (sweepRequests, plan A2): the 71 /api/v1 writes reused from sessionActorWrites, the
-// remaining 41 /api/v1 writes (reusing w.tour helpers, the fake secrets broker and the CI results
-// token), for all 112 mutating /api/v1 mounts.
+// builders (sweepRequests): the 71 /api/v1 writes reused from sessionActorWrites, the remaining 41
+// /api/v1 writes (reusing w.tour helpers, the fake secrets broker and the CI results token), for
+// all 112 mutating /api/v1 mounts.
 
 import (
 	"cmp"
@@ -37,7 +37,7 @@ func sweepV1WriteRequests() map[string]sweepRequest {
 		}
 		requests[mount] = sweepActorWrite(mount, route, write)
 	}
-	// Shared INFRA-979 writes (overwrites PUT /projects/{key}/legion/daemon and PUT
+	// The writes mounted at both versions (overwrites PUT /projects/{key}/legion/daemon and PUT
 	// /settings/delivery with the TGT-preserving builders, and adds DELETE .../legion/daemon).
 	for mount, req := range sweepBothVersionWrites(apiV1) {
 		requests[mount] = req

@@ -31,10 +31,9 @@ const (
 	asOfPackagePath  = "github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to its declaration (R1 of
-// dispatch://INFRA-7328/spec), each read from the code: every row of the route table, with the
-// test hooks off ((&server{}).routes()) and on, at each version it mounts at, and every socket of
-// socketMounts.
+// TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to its declaration, each read
+// from the code: every row of the route table, with the test hooks off ((&server{}).routes()) and
+// on, at each version it mounts at, and every socket of socketMounts.
 //
 // The subtest callers prints each declaration's method, whole pattern, caller rule and owner
 // rules, and the counts of each version. It checks the declarations against what register mounts

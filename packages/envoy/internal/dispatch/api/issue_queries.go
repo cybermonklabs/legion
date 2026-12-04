@@ -1136,9 +1136,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // routeStatus left out where the request names one. parent is the request's ?parent= filter, ""
 // for none: one that names an issue the viewer may not read matches no issue, as one that names
 // a key no issue holds does, so the listing answers none and counts none. The one statement that
-// asks which parents the viewer may not read asks of it too (readerHiddenIssues). A route_status
-// read cuts its page itself from what is left, since that filter runs here, after the read. It
-// writes a refusal itself and answers false.
+// asks which parents the viewer may not read asks of it too (leaveOutHiddenListingParents). A
+// route_status read cuts its page itself from what is left, since that filter runs here, after the
+// read. It writes a refusal itself and answers false.
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, parent string,
 ) ([]model.IssueSummary, int, bool) {

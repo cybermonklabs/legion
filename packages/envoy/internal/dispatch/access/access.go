@@ -60,9 +60,8 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // (null for a credential that names none), $2 whether the credential is a broker token, $3 whether
 // it is an agent credential rather than a browser, and $4 its list of projects (null or empty for
 // none). A person no people row holds reads as a full member, whatever the credential: a member is
-// full unless marked limited, as people.member_kind defaults to 'full' (INFRA-3862's R2), so such a
-// person sees every public project, which the policies' open arm (dispatch_sees_project) passes its
-// open viewer too.
+// full unless marked limited, as people.member_kind defaults to 'full', so such a person sees every
+// public project, which the policies' open arm (dispatch_sees_project) passes its open viewer too.
 //
 // A project passes by the one formula: the person sees it (store.PersonSeesProjectSQL; a
 // credential of no person has no person's limit) and it is public, or the credential's list names

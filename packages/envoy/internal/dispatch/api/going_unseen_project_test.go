@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAQuestionOfAnUnseenProjectIsRecordedAsOneOfAKeyNoProjectHolds (INFRA-7328, the architect's
-// decision dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472): rlsMember does not
+// TestAQuestionOfAnUnseenProjectIsRecordedAsOneOfAKeyNoProjectHolds: rlsMember does not
 // see rlsHush, a private project, so his question of it is recorded as his question of NOPE, a key
 // no project holds, is: 201 on both versions, the run naming the key he asked of, stored of no
 // project with the key in asked_project, so no row of rlsHush is written and going_requests'

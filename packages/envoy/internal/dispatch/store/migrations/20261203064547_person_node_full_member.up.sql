@@ -1,5 +1,5 @@
 -- 20261203064547_person_node_full_member.up.sql — graph_nodes' rule reads a person no people row
--- holds as a full member, as every other arm of the access rule does (INFRA-7328).
+-- holds as a full member, as every other arm of the access rule does.
 --
 -- dispatch_node_visible (20261128165628_row_security_functions) judges a person's node by
 -- access.PersonClause over the node's id: the person passes a viewer that is open, that is the

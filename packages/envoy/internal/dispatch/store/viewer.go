@@ -251,7 +251,7 @@ type ViewerDigest [sha256.Size]byte
 // (settingValues): the projects it sees, its person, whether it is open, its session, whether the
 // deployment holds a private project, and its credential, each value hashed after its length, so
 // no two lists of values hash one input. Those six values are everything a row-security policy
-// reads of a request: the D2 reader functions are the only readers of the settings
+// reads of a request: the viewer reader functions are the only readers of the settings
 // (viewerSettingsSelect), and the fast path every policy opens with (readsEveryRow) is two of
 // them. So two requests of one digest are passed the same rows by every policy, and a change of
 // any setting a policy reads changes the digest. A viewer whose settings cannot be sent reads no

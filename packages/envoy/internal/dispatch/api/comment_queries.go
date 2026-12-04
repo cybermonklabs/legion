@@ -62,8 +62,8 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // meet once its last_seq reaches the one the old list was read at. A database restored under a
 // running process starts both counters again, and gives it the same reading. Either way its
 // reader would be answered 304, or written the old issue's comments this server kept. The feed
-// hashes the same stamp for the same reason (eventFeedETag). A document's list needs none, since
-// its owner is a uuid that never comes back.
+// hashes the same stamp for the same reason (eventFeedValidator). A document's list needs none,
+// since its owner is a uuid that never comes back.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // content validator and the reader's sight, and the subject the display tree read is logged
@@ -98,7 +98,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		content := s.commentListETag(owner, artifactFilter, basis, trees, page)
+		content := s.commentListValidator(owner, artifactFilter, basis, trees, page)
 		kept, answered := s.keptListAnswer(w, r, commentListRoute, name, content)
 		if answered {
 			return
@@ -141,8 +141,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	s.writeListAnswer(w, key, encoded, ownerHeld)
 }
 
-// commentListBasis is what a comment list's validator is built on (commentListETag), with whether
-// a row holds the list's owner at all.
+// commentListBasis is what a comment list's validator is built on (commentListValidator), with
+// whether a row holds the list's owner at all.
 type commentListBasis struct {
 	watermark int64     // the list's own counter, which every write the list shows raises
 	lastSeq   int64     // the newest event sequence of the list's owner
@@ -186,14 +186,14 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return basis, nil
 }
 
-// commentListETag is a comment list answer's content validator: the list it is of and its basis
+// commentListValidator is a comment list answer's content validator: the list it is of and its basis
 // (commentListBasis), closed with the lines both lists' validators carry (listETag): one line per
 // part, then the hash of them. The list goes out under an ETag that adds the reader's sight to it
 // (listAnswerETag) and is kept under both (listAnswerKey). Unlike the feed's, it names its owner,
 // so two lists standing at one count never share a validator. An issue's key alone does not name
 // it, since a new issue takes the key of one gone (answerCommentList), so its created_at is
-// written beside the key as eventFeedETag writes it.
-func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+// written beside the key as eventFeedValidator writes it.
+func (s *server) commentListValidator(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.lastSeq)

@@ -1,6 +1,6 @@
 -- 20261203144126_search_record_of_no_project.up.sql — a search record that names no project
 -- passes, while a project is private, only its maker and a viewer who sees every project of the
--- deployment (INFRA-7328, dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232).
+-- deployment.
 --
 -- dispatch_search_record_visible (20261202081226_row_security_controllers_search_records) gave a
 -- record whose filters name no project to every open viewer and to its own maker. A search with no

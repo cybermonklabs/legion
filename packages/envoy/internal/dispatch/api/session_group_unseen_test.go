@@ -7,14 +7,13 @@ import (
 	"testing"
 )
 
-// TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee (INFRA-7328, the architect's
-// decision dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472): a session group
+// TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee: a session group
 // belongs to no project, but its memberships are rows of its sessions, so a write of a group that
 // holds a session its writer may not see would change or delete a row she may not see. rlsOwner
 // does not see sendsHidden while rlsHush is private (newHiddenReadsWorld), so her delete and her
 // edit of a group that holds it answer 409 SESSION_GROUP_HOLDS_UNSEEN on both versions, name no
 // session, and leave the group and each membership as the owner reads them. Once the group holds
-// only sessions she sees, her edit and her delete answer as they always have.
+// only sessions she sees, her edit and her delete write.
 func TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee(t *testing.T) {
 	t.Parallel()
 	w := newHiddenReadsWorld(t)

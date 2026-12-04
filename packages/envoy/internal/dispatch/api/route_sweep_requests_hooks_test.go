@@ -1,9 +1,9 @@
 package api
 
 // route_sweep_requests_hooks_test.go is the write test-hook family of the sweep's request
-// builders (sweepRequests, plan A2/A3): every mutating test hook (mounted only under
-// Deps.TestHooksEnabled, never by a deployment), at both its /api/v1 path and its /api/v2/_test/
-// path (testHookV2Pattern).
+// builders (sweepRequests): every mutating test hook (mounted only under Deps.TestHooksEnabled,
+// never by a deployment), at both its /api/v1 path and its /api/v2/_test/ path
+// (testHookV2Pattern).
 
 import (
 	"net/http"

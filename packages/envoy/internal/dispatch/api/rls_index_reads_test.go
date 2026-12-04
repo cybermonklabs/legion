@@ -1801,7 +1801,7 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		return
 	case indexFormOwnerRead:
 		if !ownerReadAt(t, at) {
-			t.Errorf("%s is recorded as an owner read of D5, and its function neither calls store.AsOwner, store.AsOwnerIn or "+
+			t.Errorf("%s is recorded as an owner read, and its function neither calls store.AsOwner, store.AsOwnerIn or "+
 				"store.QueueAsOwner nor runs inside the owner section of one", at)
 		}
 		return

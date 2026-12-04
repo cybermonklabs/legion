@@ -508,7 +508,7 @@ func outsideProjectScopeError(covers string) *apiError {
 // (sessionAddressing), whatever OAuth scopes the row's caller rule implies: the agent marks of
 // PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope, and a broker
 // token of one session that holds it is still refused 403 SESSION_SCOPE for another session's
-// agent mark (c-authority of dispatch://INFRA-4071).
+// agent mark.
 //
 // A row whose path names a session and whose caller rule is callerPerson passes whatever session
 // the credential proved, because those rows are the person's own writes into someone else's

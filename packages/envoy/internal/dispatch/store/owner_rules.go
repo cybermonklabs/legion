@@ -10,18 +10,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// OwnerRule names one owner operation a request may make (R1 of dispatch://INFRA-7328/spec): a
-// read or a write that sees what the request's caller cannot, through AsOwner, AsOwnerIn or
-// QueueAsOwner, or a statement that calls one of OwnerLookups. Each route of the API declares the
-// rules its handler may run (the API's routeDecl.OwnerRules and routeRow.OwnerRules), and the
-// request's context carries them (WithOwnerRules): each operation checks its rule against them
-// before it runs, and fails with ErrOwnerRuleNotNamed where they do not name it.
+// OwnerRule names one owner operation a request may make: a read or a write that sees what the
+// request's caller cannot, through AsOwner, AsOwnerIn or QueueAsOwner, or a statement that calls
+// one of OwnerLookups. Each route of the API declares the rules its handler may run (the API's
+// routeDecl.OwnerRules and routeRow.OwnerRules), and the request's context carries them
+// (WithOwnerRules): each operation checks its rule against them before it runs, and fails with
+// ErrOwnerRuleNotNamed where they do not name it.
 type OwnerRule string
 
 // The rules of the reads and writes a request makes as the owner through AsOwner, AsOwnerIn and
-// QueueAsOwner (plan D5's list of INFRA-6168), each with its reason: what it reads or writes as the
-// owner and why the request role cannot. A function that serves two rules takes the rule from its
-// caller as a parameter of type OwnerRule.
+// QueueAsOwner, each with its reason: what it reads or writes as the owner and why the request
+// role cannot. A function that serves two rules takes the rule from its caller as a parameter of
+// type OwnerRule.
 const (
 	// OwnerIssueAncestors is the cycle and depth rules' read of an issue's ancestors
 	// (refs.IssueAncestors).
@@ -70,21 +70,17 @@ const (
 	OwnerParentEvent OwnerRule = "parent-event"
 	// OwnerPriorityDescent is the priority inheritance's descent: every issue under a written issue
 	// that takes its priority from it, in any project, so a write that moves what the issue passes
-	// down reaches each of them, seen or not
-	// (refs.IssueInheritingDescendantRows,
-	// dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990).
+	// down reaches each of them, seen or not (refs.IssueInheritingDescendantRows).
 	OwnerPriorityDescent OwnerRule = "priority-descent"
 	// OwnerInheritedPriorityEvent is the issue.updated a priority move appends on a descendant the
 	// caller does not see: the descendant read as the owner and its event appended as the owner,
 	// the hidden issue's bookkeeping of the caller's own write, answered and published nowhere (api's
-	// queueInheritedPriorityEvents, through appendAsOwnerAfterWrites;
-	// dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990).
+	// queueInheritedPriorityEvents, through appendAsOwnerAfterWrites).
 	OwnerInheritedPriorityEvent OwnerRule = "inherited-priority-event"
-	// OwnerPriorityStanding is the p0 checks' read of the priority an issue resolves to (J2 of
-	// dispatch://INFRA-5793): the walk reads the chain whole, as the walks that decide whether a
-	// write makes work P0 do, so a new child under a public child of a private P0 root still needs
-	// p0; a key whose project the caller does not see answers as a missing one, and a refusal names
-	// no more than it names on main (api's readIssuePriorityStanding).
+	// OwnerPriorityStanding is the p0 checks' read of the priority an issue resolves to: the walk
+	// reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new
+	// child under a public child of a private P0 root still needs p0; a key whose project the caller
+	// does not see answers as a missing one (api's readIssuePriorityStanding).
 	OwnerPriorityStanding OwnerRule = "priority-standing"
 	// OwnerSessionSight is a session's sight of an issue's project, judged in a message's
 	// transaction where the session is known only there, a person's reply inheriting its thread's
@@ -191,8 +187,8 @@ const (
 	// projects' arm of a project its writer owns, and every other statement of the create runs under
 	// the request role.
 	OwnerProjectCreatedEvent OwnerRule = "project-created-event"
-	// OwnerSearchRecords is the search records route's reader rule (searchRecordSeenSQL, main's
-	// #6508): the page of search_records, the check of its after and the opened hits of the page's
+	// OwnerSearchRecords is the search records route's reader rule (searchRecordSeenSQL): the page
+	// of search_records, the check of its after and the opened hits of the page's
 	// records, whose rule reads the projects the reader does not see - a private project a record's
 	// filters name, and every project of the deployment for a record whose search named more
 	// projects than it keeps - which the policy of projects hides from the request role, while the

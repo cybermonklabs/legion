@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestOwnerReadsAreTheListedRules (plan D5 of INFRA-6168, R3; R1 of dispatch://INFRA-7328/spec):
-// every call of store.AsOwner, store.AsOwnerIn or store.QueueAsOwner in the module's non-test Go
-// files names its rule, and the rules are the ones the declarations name. A call names a
-// store.OwnerRule constant of internal/dispatch/store/owner_rules.go, whose comment is the rule's
-// reason, or a parameter of type store.OwnerRule of the function that makes it, which that
-// function's callers bind with such a constant. The rules a request may run are read from the
-// declarations alone - each route's OwnerRules, each socket's (socketMounts) and each layer's
-// (layerOwnerRules) - so no second list holds them.
+// TestOwnerReadsAreTheListedRules: every call of store.AsOwner, store.AsOwnerIn or
+// store.QueueAsOwner in the module's non-test Go files names its rule, and the rules are the ones
+// the declarations name. A call names a store.OwnerRule constant of
+// internal/dispatch/store/owner_rules.go, whose comment is the rule's reason, or a parameter of
+// type store.OwnerRule of the function that makes it, which that function's callers bind with such
+// a constant. The rules a request may run are read from the declarations alone - each route's
+// OwnerRules, each socket's (socketMounts) and each layer's (layerOwnerRules) - so no second list
+// holds them.
 //
 // It fails for a call that names no rule, since a read or write as the owner whose rule nobody
 // wrote is one nobody judged; for a rule a declaration names that no constant holds; and for a

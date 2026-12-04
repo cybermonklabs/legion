@@ -1,7 +1,7 @@
 package api
 
-// route_sweep_test.go is the sweep of spec R2 of INFRA-7328: every mount a deployment serves, of
-// both versions, and both sockets, called as each of five readers of other projects
+// route_sweep_test.go is the sweep: every mount a deployment serves, of both versions, and both
+// sockets, called as each of five readers of other projects
 // (TestNoRouteGivesAReaderAPrivateProjectItMayNotSee). Its world is route_sweep_world_test.go's.
 
 import (
@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sweepCall is what a request builder answers for one mount on one world (plan A2, "The request
-// builders").
+// sweepCall is what a request builder answers for one mount on one world.
 type sweepCall struct {
 	// hidden is the mount's request naming the hidden item: TGT's, or a LIST item a rule of its own
 	// hides. A write's builds a fresh target on each call, with a new Idempotency-Key where the
@@ -44,8 +43,8 @@ type sweepRequest func(t *testing.T, w *sweepWorld) sweepCall
 
 // sweepRequests is the request builder of each mount a deployment serves, keyed "<METHOD> <whole
 // pattern>" as register mounts it: each mount of the table with the test hooks off, and each test
-// hook, which the caller capture sends too (plan A3). It is built once, when it is first read,
-// from each family's builders (sweepGETRequests, sweepV1WriteRequests, sweepV2WriteRequests,
+// hook, which the caller capture sends too. It is built once, when it is first read, from each
+// family's builders (sweepGETRequests, sweepV1WriteRequests, sweepV2WriteRequests,
 // sweepWriteHookRequests), so a family read off another registry reads it whole: readRowDrives is
 // completed by an init of its own (read_class_drive_v2_test.go). The inventory fails for each mount
 // of the table with the test hooks off it does not hold, for each entry whose call names no control
@@ -188,7 +187,7 @@ type sweepMountTable struct {
 	routes, sockets []string
 	reads, writes   map[apiVersion]int
 	// hooks is each row the table holds only with the test hooks on (readOnlyTable), in the
-	// table's order: no deployment serves one, and the caller capture sends each (plan A3).
+	// table's order: no deployment serves one, and the caller capture sends each.
 	hooks []string
 	// views is each view kind of GET /ws/live: the delivery hub's (deliveryLiveKinds) and the
 	// server's own (liveKinds).
@@ -254,28 +253,28 @@ func sweepNamesAMount(table sweepMountTable, key string) bool {
 	return slices.Contains(table.routes, key) || slices.Contains(table.hooks, key)
 }
 
-// TestNoRouteGivesAReaderAPrivateProjectItMayNotSee is spec R2 of INFRA-7328: every mount a
-// deployment serves, of both versions, and both sockets, called as each of five readers that read
-// LIST and not TGT (plan A1, A2, C2). Its subtests are the inventory, which lists every mount and
-// socket view from the code and fails for each one the sweep does not call with a control and a
-// missing twin, and for each reader, item kind, parent chain of INFRA-7285's check c-reader-rows
-// and row-security class the world does not hold; the sight, which proves on the world, before
-// any route runs, that each reader reads each LIST control and no hidden item and that each
-// control credential reads its items; the mounts, a subtest of each mount, each reader's calls in
-// it, by family (sweepMountRows); the sockets, a subtest of each view of GET /ws/live and of the
-// document socket (sweepSocketRows); and hidden rows change no answer (spec R3,
-// compareHiddenRowWorlds), which compares every GET mount of both versions on sweep-stripped and
-// sweep-full for each of the five readers and checks alice's named-family differences. The
-// inventory's mount part reads no database, and runs before any world is seeded; the mounts, the
-// sockets and hidden rows change no answer run at once after the sight, their worlds sweepSlots'
-// at a time. The test logs what it does not compare (sweepUncompared and sweepHiddenRowResiduals).
+// TestNoRouteGivesAReaderAPrivateProjectItMayNotSee is the sweep: every mount a deployment serves,
+// of both versions, and both sockets, called as each of five readers that read LIST and not TGT.
+// Its subtests are the inventory, which lists every mount and socket view from the code and fails
+// for each one the sweep does not call with a control and a missing twin, and for each reader,
+// item kind, parent chain (sweepParentChainKinds) and row-security class the world does not hold;
+// the sight, which proves on the world, before any route runs, that each reader reads each LIST
+// control and no hidden item and that each control credential reads its items; the mounts, a
+// subtest of each mount, each reader's calls in it, by family (sweepMountRows); the sockets, a
+// subtest of each view of GET /ws/live and of the document socket (sweepSocketRows); and hidden
+// rows change no answer (compareHiddenRowWorlds), which compares every GET mount of both versions
+// on sweep-stripped and sweep-full for each of the five readers and checks alice's named-family
+// differences. The inventory's mount part reads no database, and runs before any world is seeded;
+// the mounts, the sockets and hidden rows change no answer run at once after the sight, their
+// worlds sweepSlots' at a time. The test logs what it does not compare (sweepUncompared and
+// sweepHiddenRowResiduals).
 func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	t.Parallel()
 	for _, field := range append(slices.Clone(sweepUncompared), sweepCreatedFields) {
 		t.Logf("not compared: %s: %s", field.path, field.reason)
 	}
 	for _, field := range sweepHiddenRowResiduals {
-		t.Logf("R3 residual: %s: %s", field.path, field.reason)
+		t.Logf("hidden-row residual: %s: %s", field.path, field.reason)
 	}
 	t.Run("inventory", sweepInventory)
 	t.Run("sight", sweepSight)
@@ -308,7 +307,7 @@ func (s sweepSlots) run(t *testing.T, name string, f func(t *testing.T)) {
 	t.Run(name, f)
 }
 
-// sweepInventory is the inventory subtest (plan A1).
+// sweepInventory is the inventory subtest.
 func sweepInventory(t *testing.T) {
 	table := sweepMounts(t)
 	t.Logf("a deployment with the test hooks off mounts %d routes at /api/v1 (%d GET, %d writes) and %d at /api/v2 (%d GET, %d writes): %d mounts, beside %d sockets (%s), and GET /ws/live serves %d views (%s); the test hooks add %d rows",
@@ -382,7 +381,7 @@ func sweepInventory(t *testing.T) {
 	}
 	for _, role := range sweepReaderRoles {
 		if reader, ok := world.readers[role]; !ok || reader.present == nil {
-			t.Errorf("the world holds no credential for the reader of R2 %q", role)
+			t.Errorf("the world holds no credential for the reader %q", role)
 		}
 	}
 	for _, control := range []struct {
@@ -401,9 +400,9 @@ func sweepInventory(t *testing.T) {
 		item, ok := target[kind]
 		switch {
 		case !ok || !item.named():
-			t.Errorf("TGT holds no seeded item of the kind %q of R2", kind)
+			t.Errorf("TGT holds no seeded item of the kind %q", kind)
 		case !world.holds(t, item):
-			t.Errorf("TGT's item of the kind %q of R2, %s, is not stored", kind, item.what)
+			t.Errorf("TGT's item of the kind %q, %s, is not stored", kind, item.what)
 		}
 	}
 	for kind := range target {
@@ -417,9 +416,9 @@ func sweepInventory(t *testing.T) {
 		items := append([]sweepItem{chain.hidden, chain.stored}, chain.listed...)
 		switch {
 		case !ok || !chain.hidden.named() || !chain.stored.named() || len(chain.listed) == 0:
-			t.Errorf("the hidden rows hold no parent chain %q of INFRA-7285's check c-reader-rows", kind)
+			t.Errorf("the hidden rows hold no parent chain %q", kind)
 		case slices.ContainsFunc(items, func(item sweepItem) bool { return !item.named() || !world.holds(t, item) }):
-			t.Errorf("the parent chain %q of INFRA-7285's check c-reader-rows is not stored: its TGT issue, its LIST issues and its links (%s)", kind, chain.stored.what)
+			t.Errorf("the parent chain %q is not stored: its TGT issue, its LIST issues and its links (%s)", kind, chain.stored.what)
 		}
 	}
 	classes := map[store.RowSecurityClass]bool{}
@@ -456,12 +455,12 @@ func sweepInventory(t *testing.T) {
 	}
 }
 
-// sweepSight is the sight subtest (plan A2): before any route runs, it reads on the world, as
-// dispatch_app under each caller's own viewer (the viewer the server resolves for the caller's
-// request), each LIST control and each hidden item, and proves each reader reads every control
-// and no hidden item, and each control credential reads the items it is the control of. The LIST
-// issues of each parent chain are controls, and its TGT issue a hidden item. Each hidden item is
-// first read as the owner, so a read that finds nothing finds a row that is there.
+// sweepSight is the sight subtest: before any route runs, it reads on the world, as dispatch_app
+// under each caller's own viewer (the viewer the server resolves for the caller's request), each
+// LIST control and each hidden item, and proves each reader reads every control and no hidden item,
+// and each control credential reads the items it is the control of. The LIST issues of each parent
+// chain are controls, and its TGT issue a hidden item. Each hidden item is first read as the owner,
+// so a read that finds nothing finds a row that is there.
 func sweepSight(t *testing.T) {
 	world := newSweepWorld(t, true)
 	target, own := world.targetItems(), world.ownRuleItems()

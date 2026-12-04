@@ -353,10 +353,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 // /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
-// the query that pages it, read as read names it, under a line naming the version, so no
-// validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// eventFeedV2Validator is eventFeedValidator for the /api/v2 feed: the issue, its newest event
+// sequence and the query that pages it, read as read names it, under a line naming the version,
+// so no validator one version gave matches the other's answer.
+func (s *server) eventFeedV2Validator(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -392,7 +392,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	content := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	content := s.eventFeedV2Validator(lastSeq, createdAt, read, trees)
 	kept, answered := s.keptListAnswer(w, r, eventFeedV2Route, key, content)
 	if answered {
 		return

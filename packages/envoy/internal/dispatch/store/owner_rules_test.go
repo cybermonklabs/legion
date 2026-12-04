@@ -66,8 +66,8 @@ type ownerLookupBenchmarkStatement struct {
 // ownerLookupBenchmarkStatements is the statements of testdata/owner_lookup_statements: the
 // statements of the API's listPriorities (priorityReadQuery), readIssueListing
 // (listIssuesPageQuery), a search's keyword scan (searchQuery) and a read of the issue listing at
-// a cut, a route of as_of kind asOfAnswers (listIssuesPageQueryAtCut), as each was at INFRA-7328's
-// head, the last bound at a cut as asof.Bind emits it for the request pool.
+// a cut, a route of as_of kind asOfAnswers (listIssuesPageQueryAtCut), each copied from what the
+// code sends, the last bound at a cut as asof.Bind emits it for the request pool.
 func ownerLookupBenchmarkStatements(b *testing.B) []ownerLookupBenchmarkStatement {
 	b.Helper()
 	read := func(name string) string {

@@ -2,10 +2,10 @@
 // own writes do not reach: the answer a key kept before the delete, which a repeat of the key
 // would replay (answerEndedByDelete, request_keys.go), and a conditional read whose validator was
 // given before the delete, which would answer 304 over the deleted text (referencesETag,
-// commentListETag, eventFeedETag). The kept answer is ended whatever time its delete began, and
-// only where it holds the deleted text: a refusal, and a success that holds none of it, are
-// replayed as they were kept, and the replay of one it ends says whether the request wrote. The
-// references validator moves for every change of its answer, a rename of a cited document on
+// commentListValidator, eventFeedValidator). The kept answer is ended whatever time its delete
+// began, and only where it holds the deleted text: a refusal, and a success that holds none of it,
+// are replayed as they were kept, and the replay of one it ends says whether the request wrote.
+// The references validator moves for every change of its answer, a rename of a cited document on
 // another issue included.
 package api
 

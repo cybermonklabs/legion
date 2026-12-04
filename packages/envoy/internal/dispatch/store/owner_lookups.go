@@ -4,8 +4,7 @@ package store
 // of three classes, with the reason it is there (TestEverySecurityDefinerFunctionIsClassed). Such a
 // function runs as the role that owns it, the login that owns the tables, so the rows it reads pass
 // no policy of the request role: what limits its answer is the policy or the statement that calls
-// it. The classes are the architect's decision on INFRA-7328
-// (dispatch://INFRA-7328/comment/8aabb8e8-dce3-4a35-b109-b414703ef8a1).
+// it.
 
 // SecurityDefiner is one SECURITY DEFINER function of a class that names no owner operation: its
 // name in pg_proc, and why it is in its class.

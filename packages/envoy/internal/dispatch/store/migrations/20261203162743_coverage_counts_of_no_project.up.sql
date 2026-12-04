@@ -1,6 +1,5 @@
 -- 20261203162743_coverage_counts_of_no_project.up.sql — the search coverage counts of no project
--- reach, while a project is private, only a viewer who sees every project of the deployment
--- (INFRA-7328, dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa, B).
+-- reach, while a project is private, only a viewer who sees every project of the deployment.
 --
 -- search_coverage_project_counts and search_coverage_project_deltas (class PC,
 -- 20261128230940_row_security_merged_tables) hold a row of project_key '' for the items of no

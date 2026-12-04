@@ -326,7 +326,7 @@ func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A write of an issue whose parent or a blocker is an issue its writer may not read keeps that
 // link where the write does not name the field. A write that names parent runs as it does where
 // no hidden parent stands, and one that names blocked_by replaces the blockers its writer sees and
-// keeps each hidden one, since a client sends back the whole list it read (dispatch://INFRA-7328/comment/a3969a12-a285-4e22-ae5a-46b8fa171a7c):
+// keeps each hidden one, since a client sends back the whole list it read:
 // rlsMember retitles the rlsList issue under the hidden parent and the rlsOpen issue the hidden
 // parent blocks, and rlsOwner reads both links still stored; then rlsMember clears the parent and
 // names a blocked_by of none, and rlsOwner reads the parent gone and the hidden blocker alone left.

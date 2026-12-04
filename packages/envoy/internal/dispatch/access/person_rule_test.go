@@ -18,7 +18,7 @@ const (
 	personRuleLimitedUnlisted = "limited-unlisted@other.example"
 )
 
-// TestThePersonRuleReadsAPersonNoPeopleRowHoldsAsAFullMember (INFRA-7328): a person no people row
+// TestThePersonRuleReadsAPersonNoPeopleRowHoldsAsAFullMember: a person no people row
 // holds is a full member in the person rule too, as VisibleProjectsSQL reads such a person for
 // every credential, so their node reaches every reader a full member's node on no access list
 // reaches. The rule's two forms are held to it: graph_nodes' policy, which judges a person's node

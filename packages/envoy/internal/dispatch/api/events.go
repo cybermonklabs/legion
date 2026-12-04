@@ -45,9 +45,9 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // reader's sight: every append to this feed advances the issue's last_seq in the append's own
 // transaction (events.Broker), so the issue row this is the feed of, that column, the paging query
 // that chooses the page and the variant lines both lists' validators carry are the whole of what
-// decides the page's content (eventFeedETag), and the reader's sight (listAnswerSight) decides
-// which of its rows and counts that reader is given. The feed's validator is therefore read before
-// the page is: a reader holding the ETag, which adds the sight to the content validator
+// decides the page's content (eventFeedValidator), and the reader's sight (listAnswerSight)
+// decides which of its rows and counts that reader is given. The feed's validator is therefore
+// read before the page is: a reader holding the ETag, which adds the sight to the content validator
 // (listAnswerETag), is answered 304 for one short statement, and one that is not is answered from
 // the bytes kept under that content validator and that sight when the cache holds them, having
 // built, encoded and compressed nothing (list_answers.go).
@@ -120,7 +120,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		content := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		content := s.eventFeedValidator(lastSeq, createdAt, options, trees)
 		kept, answered := s.keptListAnswer(w, r, eventFeedRoute, r.PathValue("key"), content)
 		if answered {
 			return
@@ -154,8 +154,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
-// eventFeedETag is the content validator of one page of an issue's activity feed: a hash of what
-// the page is made of - the issue whose feed it is, that issue's newest event sequence and the
+// eventFeedValidator is the content validator of one page of an issue's activity feed: a hash of
+// what the page is made of - the issue whose feed it is, that issue's newest event sequence and the
 // query that pages it - closed with the lines both lists' validators carry (listETag): one line
 // per part, then the hash of them. The page goes out under an ETag that adds the reader's sight to
 // it (listAnswerETag) and is kept under both (listAnswerKey). It names no issue key: a validator
@@ -170,10 +170,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // one's (packages/dispatch/e2e/seed.ts) - and it is the reading a restored database gives a
 // process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
 // the comment list's validator hashes it beside its own counters, which a new issue under the key
-// reaches again too (commentListETag). It is the same fact, read the same way, that tells the
+// reaches again too (commentListValidator). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+func (s *server) eventFeedValidator(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)

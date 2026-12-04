@@ -98,8 +98,8 @@ type goingRunState struct {
 // holds, or one no project holds - is recorded alike: of no project, which going_requests' policy
 // gives to its asker alone, with the key in asked_project, which every read answers as its
 // project. So the asker is answered the same for both, and no row of a project the asker may not
-// see is written (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472). Whether the
-// asker sees the project is read under the request's viewer, in the insert itself.
+// see is written. Whether the asker sees the project is read under the request's viewer, in the
+// insert itself.
 //
 // The insert is made in a transaction of the shared pool rather than as a bare statement, because
 // the POST that calls it is a keyed write: the commit step marks the request's Idempotency-Key

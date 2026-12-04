@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAnUnseenRepositoryReadsAsOneTheAppIsNotInstalledOn (INFRA-7328, R2): the App's installation
+// TestAnUnseenRepositoryReadsAsOneTheAppIsNotInstalledOn: the App's installation
 // on a repository only a private project holds is that project's to know, so a caller who does
 // not see the project is answered installed false on both versions, as for a repository the App
 // is not installed on, and GitHub is not asked. rlsHush is private and holds acme/hush as its

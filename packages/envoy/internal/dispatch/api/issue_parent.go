@@ -657,7 +657,7 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // (blockedByNotFound, issueProject). The list replaces the stored blockers the viewer sees, and
 // keeps each one it does not see: the delete runs under the request's viewer, whose row security
 // leaves a link to a hidden blocker standing, since a client writes back the list it read and
-// must not cut a link its writer cannot see (dispatch://INFRA-7328/comment/a3969a12-a285-4e22-ae5a-46b8fa171a7c).
+// must not cut a link its writer cannot see.
 // A person who sees both issues removes such a blocker (issue_parent_sight.go).
 //
 // caller is the one project the request's credential names, empty for a credential that names

@@ -1,5 +1,5 @@
 -- 20261203201347_member_kind_announced.up.sql — a change of a person's member kind notifies
--- dispatch_access_changed (INFRA-7328, R5).
+-- dispatch_access_changed.
 --
 -- A person's member kind (people.member_kind, 'full' where no row holds the person) decides what
 -- every credential of that person sees: a limited member reads only the projects an access list

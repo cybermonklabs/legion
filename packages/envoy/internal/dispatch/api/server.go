@@ -1446,7 +1446,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the as_of gate, so a query key the route does not declare is refused 400
-		// QUERY_KEY_UNKNOWN before any lookup or write (R4).
+		// QUERY_KEY_UNKNOWN before any lookup or write.
 		handler = s.readV2Query(decoder, handler)
 	}
 	// Outside every layer above, so a request that sends as_of to a row that holds no history, or

@@ -11,8 +11,7 @@
 --                                 before this migration.
 --
 -- The API answers and reads the question's project as coalesce(asked_project, project), so a
--- question of a project its asker may not see is answered as a question of a key no project holds
--- (INFRA-7328, dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472).
+-- question of a project its asker may not see is answered as a question of a key no project holds.
 --
 -- No stored row can fail the statement: the column is nullable with no default, so the statement
 -- writes the catalog alone, and the census answers 0. The release before this migration reads and

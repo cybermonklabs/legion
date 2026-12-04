@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestEverySecurityDefinerFunctionIsClassed (R1 of dispatch://INFRA-7328/spec): every SECURITY
+// TestEverySecurityDefinerFunctionIsClassed: every SECURITY
 // DEFINER function of schema public in a freshly migrated database is in exactly one of
 // RowSecurityRules, OwnerLookups and OwnerMachinery, and every name the three lists hold is such a
 // function. A function in no list fails, since a function that reads as the tables' owner and that

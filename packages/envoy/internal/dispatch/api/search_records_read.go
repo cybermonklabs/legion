@@ -82,9 +82,8 @@ func realCallerSQL(alias string) string {
 // sees it, judged now: a flag set when it was stored would go stale once a project turned private.
 // A record that names none is a search over every project its maker saw, private ones included, so
 // only its maker and a reader who sees every project of the deployment see it, as the record that
-// cannot name the rest (dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232). With
-// no project private every open reader sees every project, so it passes every open reader, as
-// before a project could be private; never a restricted member's other than her own.
+// cannot name the rest. With no project private every open reader sees every project, so it passes
+// every open reader; never a restricted member's other than her own.
 // search_records' policy holds the same rule (dispatch_search_record_visible, migration
 // 20261203144126_search_record_of_no_project), and the maker is matched as its strict match does
 // (searchRecordMakerSQL).

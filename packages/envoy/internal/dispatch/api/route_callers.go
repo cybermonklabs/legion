@@ -1,6 +1,6 @@
 package api
 
-// route_callers.go is who may call each route (R1 of dispatch://INFRA-7328/spec): the caller rule
+// route_callers.go is who may call each route: the caller rule
 // every row of the route table and each socket beside it declares (routeDecl.Caller,
 // routeRow.Caller), the sockets' own declarations (socketMounts), and the router's enforcement of
 // the rule. register refuses a table in which a route or a socket states no rule
@@ -153,9 +153,8 @@ func (rule callerRule) auth() string {
 // kind. The caller gate enforces them (gateCallerRule), and GET /api/v1, GET /api/v2, the OpenAPI
 // documents and `envoy-dispatch routes` list them.
 //
-// The routes whose rule implies any are the routes Dispatch refused every bearer token on until
-// INFRA-1017, and two scopes decide them now: `person`, "this credential acts as its person",
-// which every one of them needs, and `approve`, the right to settle what a person settles, which
+// Two scopes decide the routes whose rule implies any: `person`, "this credential acts as its
+// person", which all of them need, and `approve`, the right to settle what a person settles, which
 // the routes that decide a credential, a sign-in, a review, a decision's Keep or a token need as
 // well. A person's browser holds both and `p0` besides, which no route needs: a write that makes
 // work P0 needs it, and the write itself checks it, since a route's declaration names a route and
@@ -456,8 +455,8 @@ func (s *server) admittedCaller(w http.ResponseWriter, r *http.Request) (actor m
 }
 
 // gateCallerRuleLate is the late part of the route's caller rule: the part of the two Legion
-// daemon rules and of callerOwnSession that judges the writer a body names, which R1 lets run once
-// the body is read and before the handler, and the results token's rule and the follower rule,
+// daemon rules and of callerOwnSession that judges the writer a body names, which runs once the
+// body is read and before the handler, and the results token's rule and the follower rule,
 // which wait for the project check. routeHandler wraps every row in it after the body is read
 // where the decoder reads it (readV2Body, gateV2Authorities), inside the project check
 // (withinProjectScope), and outside the keyed layer and the upload's spool, so a writer it refuses
@@ -467,9 +466,9 @@ func (s *server) admittedCaller(w http.ResponseWriter, r *http.Request) (actor m
 // The results token's rule and the follower rule refuse a caller its credential, or its own
 // session against the path's, already tells apart, but they run here and not in the early gate
 // because the project check answers first: a credential that names another project than the
-// path's object is answered 403 PROJECT_SCOPE before the rule judges it (dispatch://INFRA-7328, "No
-// answer to a valid request changes"). The early gate cannot tell that credential apart without
-// the path's project, which the project check reads. By the rule's kind:
+// path's object is answered 403 PROJECT_SCOPE before the rule judges it, so no answer to a valid
+// request changes. The early gate cannot tell that credential apart without the path's project,
+// which the project check reads. By the rule's kind:
 //
 //   - callerLegionDaemon and callerRoleHolderDaemon build the actor the write records from the
 //     caller and that member as the handler builds it (recordedActor, which requireActor and

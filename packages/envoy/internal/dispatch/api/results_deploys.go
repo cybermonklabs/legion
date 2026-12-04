@@ -165,11 +165,9 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 // deployRepositoryKnown reports whether a project the request's viewer sees holds repo: as its
 // default repository, or as the repository of one of its issues, read under the viewer's row
 // security. A repository only a project the caller may not see holds, and one no project holds,
-// answer alike, 404, which is what row security answered the deploy of the first before
-// (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472): a deploy of the second was
-// recorded, 201, and so told the caller the repository was nobody's, which the first's 404 then
-// told apart. It is read before GitHub is asked about the commit, so a repository the caller may
-// not see is never read from GitHub on its behalf.
+// answer alike, 404: a deploy of the second recorded 201 would tell the caller the repository was
+// nobody's, which the first's 404 would then tell apart. It is read before GitHub is asked about
+// the commit, so a repository the caller may not see is never read from GitHub on its behalf.
 func deployRepositoryKnown(ctx context.Context, q queryer, repo string) (bool, error) {
 	var known bool
 	err := q.QueryRow(ctx, `select exists (select 1 from projects where default_repo = $1)

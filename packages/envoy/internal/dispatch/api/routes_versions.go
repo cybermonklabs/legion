@@ -310,7 +310,7 @@ type authorityWhere struct {
 	Name string
 }
 
-// authorityRule is the authority one value of a request needs (R1.8), beside the scopes the
+// authorityRule is the authority one value of a request needs, beside the scopes the
 // route's caller rule implies (callerRule.scopes), which every request to it needs: a body
 // member's value (`state` `accepted` needs `person`), a body member's presence, where Value is
 // empty (`default_assignee` needs `person`), a query value (`waiting_on` `me` needs `person`; a
@@ -441,7 +441,7 @@ type routeRow struct {
 	List listBounds
 
 	// Authorities are the scopes one value of a request needs beside the scopes the route's
-	// caller rule implies (callerRule.scopes) (R1.8).
+	// caller rule implies (callerRule.scopes).
 	Authorities []authorityRule
 	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
 	// CreatesCredentialStates marks only the listed states of a route that takes several.

@@ -135,11 +135,11 @@ func ownerRulesProbeRead(ctx context.Context) func(q store.Queryer) error {
 	}
 }
 
-// TestAnOwnerOperationTheRouteDoesNotNameFails (R1 of dispatch://INFRA-7328/spec): an owner
-// operation that the mounted route's declaration does not name fails when it runs, before any
-// statement of it is sent, and one it names runs. Each operation of ownerRulesOperations runs inside
-// the handler of a route mounted as register mounts one (routeHandler), and once with no owner
-// rules on its context, as the server's own work:
+// TestAnOwnerOperationTheRouteDoesNotNameFails: an owner operation that the mounted route's
+// declaration does not name fails when it runs, before any statement of it is sent, and one it
+// names runs. Each operation of ownerRulesOperations runs inside the handler of a route mounted as
+// register mounts one (routeHandler), and once with no owner rules on its context, as the server's
+// own work:
 //
 //   - on a route that names each of its rules (store.OwnerProjectOf, store.OwnerSessionTie,
 //     dispatch_issue_backlog_move's and store.OwnerAsOfShadows), it runs and sends its statement;

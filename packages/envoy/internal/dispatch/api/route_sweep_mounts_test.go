@@ -1,9 +1,9 @@
 package api
 
-// route_sweep_mounts_test.go holds the sweep's subtests of each mount for each reader (plan C2):
-// each mount a deployment serves, called on a world of the reader's own as the reader, with the
-// hidden item, with its missing-id twin, and as the control credential, and each answer judged by
-// what spec R2 asks of it.
+// route_sweep_mounts_test.go holds the sweep's subtests of each mount for each reader: each mount a
+// deployment serves, called on a world of the reader's own as the reader, with the hidden item,
+// with its missing-id twin, and as the control credential, and each answer judged by what the
+// sweep asks of it.
 
 import (
 	"bytes"
@@ -41,10 +41,8 @@ type sweepUncomparedField struct{ path, reason string }
 
 // sweepPositionsResidual is the reason a log position is left out: event ids and log positions are
 // one sequence over every project, so a gap between two ids a reader sees counts the events between
-// them it does not see. dispatch://INFRA-3862/spec accepts that residual (Design, "Accepted
-// residuals"), and spec R2 of INFRA-7328 names it (Design, "What the test does not compare").
-const sweepPositionsResidual = "a position of the one event sequence over every project, an accepted residual " +
-	"(dispatch://INFRA-3862/spec, Design, \"Accepted residuals\")"
+// them it does not see, a residual the access rule accepts.
+const sweepPositionsResidual = "a position of the one event sequence over every project, a residual the access rule accepts"
 
 // sweepUncompared is every member the sweep does not compare, each with its reason: the event ids
 // and the log positions, the time of a read and each validator made from them, and the two members
@@ -69,38 +67,36 @@ var sweepUncompared = []sweepUncomparedField{
 	{"header ETag", "a validator made of the log position and the time of the read with the content: the sweep compares the content it validates"},
 }
 
-// sweepHiddenRowResiduals names the two residuals the architect decided for spec R3's comparison
-// of answers with and without TGT's hidden rows (logged beside sweepUncompared):
+// sweepHiddenRowResiduals names the two residuals of the comparison of answers with and without
+// TGT's hidden rows (compareHiddenRowWorlds; logged beside sweepUncompared):
 //   - A readable issue's updated_at, last_seq and last_event_at, which a write by someone who sees
-//     both issues moved (decision dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa, C).
-//     Because R3's "without" world is built by stripping TGT's rows from sweep-full with every other
-//     value held fixed, these fields compare equal and are NOT blanked out of the comparison.
+//     both issues moved. Because the "without" world is built by stripping TGT's rows from
+//     sweep-full with every other value held fixed, these fields compare equal and are NOT blanked
+//     out of the comparison.
 //   - The installed field of GET /api/v1/github/app-installation/{owner}/{repo} and
-//     GET /api/v2/repositories/{owner}/{repo}/app-installation (decision
-//     dispatch://INFRA-7328/comment/d65b48be-8999-44cc-93e6-259381683f5a, group A; proxy rule in
-//     dispatch://INFRA-6668, R2): a repository only a hidden project names answers installed: false
-//     (without asking GitHub), whereas once the hidden project is stripped, no project names the
-//     repository and the route answers GitHub's own fact (installed: true). Only the installed field
-//     of those two routes is left out of R3's comparison; the rest of each answer is compared and
-//     checked to name no hidden project or item.
+//     GET /api/v2/repositories/{owner}/{repo}/app-installation: a repository only a hidden project
+//     names answers installed: false (without asking GitHub), whereas once the hidden project is
+//     stripped, no project names the repository and the route answers GitHub's own fact
+//     (installed: true), as the GitHub proxy's rule answers for a repository no project names. Only
+//     the installed field of those two routes is left out of the comparison; the rest of each
+//     answer is compared and checked to name no hidden project or item.
 var sweepHiddenRowResiduals = []sweepUncomparedField{
 	{
 		"a readable issue's updated_at, last_seq and last_event_at (compared equal on sweep-stripped)",
-		"a value of the readable issue that a write by someone who sees both issues moved " +
-			"(dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa, C): held fixed by " +
+		"a value of the readable issue that a write by someone who sees both issues moved: held fixed by " +
 			"stripping sweep-full rather than blanked from the comparison",
 	},
 	{
 		"installed on GET /api/v1/github/app-installation/{owner}/{repo} and GET /api/v2/repositories/{owner}/{repo}/app-installation",
 		"a repository only a hidden project names answers installed: false without asking GitHub, " +
-			"while a repository no project names answers GitHub's fact (proxy rule dispatch://INFRA-6668, R2; " +
-			"accepted residual dispatch://INFRA-7328/comment/d65b48be-8999-44cc-93e6-259381683f5a, group A); " +
+			"while a repository no project names answers GitHub's fact, as the GitHub proxy's rule answers it; " +
 			"the rest of each answer is compared and holds no hidden project or item",
 	},
 }
 
-// sweepHiddenRowUncomparedByMount is the per-mount JSON members left out of R3's comparison alone,
-// for the named residuals in sweepHiddenRowResiduals that differ between sweep-stripped and sweep-full.
+// sweepHiddenRowUncomparedByMount is the per-mount JSON members left out of the hidden-row
+// comparison alone, for the named residuals in sweepHiddenRowResiduals that differ between
+// sweep-stripped and sweep-full.
 var sweepHiddenRowUncomparedByMount = map[string]map[string]bool{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       {"installed": true},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {"installed": true},
@@ -173,8 +169,8 @@ func sweepComparable(body []byte) []byte {
 // sweepNoMarker is each GET that names no item and whose control answer holds no marker of a hidden
 // item, with the code that shows why no row of TGT can give it one: its answer is a constant, the
 // caller's own identity, the secrets broker's relayed answer, a deployment setting, the server's
-// machinery, or counts that carry no item's id or text (which spec R3's comparison holds). A GET
-// that names an item and holds no marker is held instead to its control's answer differing from
+// machinery, or counts that carry no item's id or text (which the hidden-row comparison holds). A
+// GET that names an item and holds no marker is held instead to its control's answer differing from
 // the control's answer for the missing id (sweepJudge.control).
 var sweepNoMarker = func() map[string]string {
 	const (
@@ -188,9 +184,9 @@ var sweepNoMarker = func() map[string]string {
 		settings   = "a deployment setting, one row of the deployment's own: no project's content"
 		configured = "the server's own configuration (configuredNewIssue, Deps.Answerer): no row"
 		counts     = "counts of related checks over the projects the reader sees, by kind and outcome, which name no item: " +
-			"spec R3's comparison of answers with and without the hidden rows holds them"
+			"the comparison of answers with and without the hidden rows holds them"
 		coverage = "counts of search coverage over the items the reader sees, by kind, which name no item: " +
-			"spec R3's comparison of answers with and without the hidden rows holds them"
+			"the comparison of answers with and without the hidden rows holds them"
 	)
 	return map[string]string{
 		"GET /api/v1":                            index,
@@ -269,18 +265,18 @@ var sweepNoRowEffect = map[string]string{
 // hidden id names an item of no project, which the twin's comparison cannot hold to a missing
 // id's answer. A priority belongs to no project and passes every open viewer
 // (store.RowSecurityPriorities), so an open reader edits or deletes it while a missing id is 404;
-// its hidden TGT issue tuples and counts are judged by R3's comparison (C3). A session group
+// its hidden TGT issue tuples and counts are judged by the hidden-row comparison. A session group
 // belongs to no project and passes every reader (delivery_session_groups, store.RowSecurityNone):
 // its write refuses a writer who may not see one of its sessions 409 SESSION_GROUP_HOLDS_UNSEEN
-// and writes nothing, where a missing id is 404 (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472,
-// item 6, which TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee holds). The sweep
+// and writes nothing, where a missing id is 404, which
+// TestAGroupWriteRefusesAGroupThatHoldsASessionItsWriterMayNotSee holds. The sweep
 // holds such a write's answers to no marker and to no change of TGT's rows, as every write's, and
 // leaves out the comparison of the two.
 var sweepNotHidden = map[string]string{
-	"PATCH /api/v1/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
-	"DELETE /api/v1/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
-	"PATCH /api/v2/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
-	"DELETE /api/v2/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by R3's comparison (C3)",
+	"PATCH /api/v1/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by the hidden-row comparison",
+	"DELETE /api/v1/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by the hidden-row comparison",
+	"PATCH /api/v2/priorities/{id}":               "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by the hidden-row comparison",
+	"DELETE /api/v2/priorities/{id}":              "a priority belongs to no project and passes every open viewer (store.RowSecurityPriorities); its TGT issue tuples and counts are judged by the hidden-row comparison",
 	"PATCH /api/v1/delivery/session-groups/{id}":  sweepSessionGroupNotHidden,
 	"DELETE /api/v1/delivery/session-groups/{id}": sweepSessionGroupNotHidden,
 	"PATCH /api/v2/session-groups/{id}":           sweepSessionGroupNotHidden,
@@ -289,7 +285,7 @@ var sweepNotHidden = map[string]string{
 
 // sweepSessionGroupNotHidden is the reason sweepNotHidden gives each write of a session group.
 const sweepSessionGroupNotHidden = "a session group belongs to no project and passes every reader (store.RowSecurityNone); " +
-	"a write of one that holds a session its writer may not see answers 409 SESSION_GROUP_HOLDS_UNSEEN and writes nothing (decision 44075918, item 6)"
+	"a write of one that holds a session its writer may not see answers 409 SESSION_GROUP_HOLDS_UNSEEN and writes nothing"
 
 // sweepEffectMachinery is each table the digest of a control's effect leaves out, with its reason:
 // a table every request, or the server on its own, writes, so a change in it is no effect of the
@@ -1035,8 +1031,8 @@ func (j *sweepJudge) probed(route apiRoute) (http.Handler, *atomic.Bool) {
 	return mux, ran
 }
 
-// mount is the subtest of one mount for each of the five readers, who share the judge's world
-// (plan C2): each reader's call of the hidden item and of its missing twin, judged by (b) and (c),
+// mount is the subtest of one mount for each of the five readers, who share the judge's world:
+// each reader's call of the hidden item and of its missing twin, judged by (b) and (c),
 // one reader after another, with the digest of TGT's rows read before the first reader's calls and
 // after each reader's for a write (d), then the control's call (a). Every reader's requests are
 // built before any reader sends one, so no build stands between one reader's digest after and the
@@ -1391,7 +1387,7 @@ var sweepFamilies = []sweepFamily{
 	{"writes of /api/v2", func(route apiRoute) bool { return route.Method != http.MethodGet && route.Version == apiV2 }, 8, false},
 }
 
-// sweepReaderNames is each reader of R2 by the short name its subtests carry.
+// sweepReaderNames is each reader (sweepReaderRoles) by the short name its subtests carry.
 var sweepReaderNames = map[string]string{
 	sweepReaderRoles[0]: "bob",
 	sweepReaderRoles[1]: "liam",
@@ -1400,12 +1396,12 @@ var sweepReaderNames = map[string]string{
 	sweepReaderRoles[4]: "the shared token",
 }
 
-// sweepMountRows is the subtest of each mount for each reader (plan C2), by family. A family's
-// mounts are dealt to worlds, clones of sweep-full, perWorld to a world, and the five readers share
-// each world: each mount is sent by one reader after another and then by its control, in the
-// table's order (sweepJudge.mount), so the digest of TGT's rows around one reader's calls holds no
-// other call's write. Each world first shows that digest moves on a known change. A world shared
-// so judges each reader as a world of its own would, in every family:
+// sweepMountRows is the subtest of each mount for each reader, by family. A family's mounts are
+// dealt to worlds, clones of sweep-full, perWorld to a world, and the five readers share each
+// world: each mount is sent by one reader after another and then by its control, in the table's
+// order (sweepJudge.mount), so the digest of TGT's rows around one reader's calls holds no other
+// call's write. Each world first shows that digest moves on a known change. A world shared so
+// judges each reader as a world of its own would, in every family:
 //   - A reader's two calls, of the hidden item and of its missing twin, follow one another, so
 //     whatever the calls before them left in the world, another reader's among them, both read it.
 //   - No reader's call leaves another reader a marker to be answered: the digest after each

@@ -1,8 +1,8 @@
 package api
 
-// route_sweep_sockets_test.go holds the sweep's socket rows (sweepSockets, plan C2): each view of
-// GET /ws/live and GET /ws/doc/{room}, subscribed by rlsOwner, who reads TGT, and by rlsMember, who
-// does not, in each order, each judged by what spec R2 asks of a frame and a replayed event.
+// route_sweep_sockets_test.go holds the sweep's socket rows (sweepSockets): each view of GET
+// /ws/live and GET /ws/doc/{room}, subscribed by rlsOwner, who reads TGT, and by rlsMember, who does
+// not, in each order, each judged by what the sweep asks of a frame and a replayed event.
 
 import (
 	"encoding/json"

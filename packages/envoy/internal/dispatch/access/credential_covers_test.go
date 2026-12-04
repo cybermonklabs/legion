@@ -112,8 +112,8 @@ type listRuleWorld struct {
 // holds (newbie@), a personal token of unrecorded@, and a token of no person; each token with
 // every list of none, one and two of the five projects, and the list of the three private ones.
 // What each person sees is stated here (personSees), apart from every form of the rule: a person no
-// people row holds is a full member, whatever the credential (INFRA-3862's R2: a member is full
-// unless marked limited), so newbie@ and unrecorded@ see every public project and no private one.
+// people row holds is a full member, whatever the credential (a member is full unless marked
+// limited), so newbie@ and unrecorded@ see every public project and no private one.
 //
 // unrecorded@'s personal token is a caller a request can present: agent_tokens.owner references no
 // table (0017_agent_tokens), people was made empty after it and copied no owner in (0068_people),
@@ -199,7 +199,7 @@ func (w listRuleWorld) sees(c listRuleCaller, project string) bool {
 	return !w.private[project] || slices.Contains(c.listed, project) || c.browser
 }
 
-// TestTheListRuleIsOneInGoAndSQL (plan D8, R1): the list rule is one formula, which its Go form
+// TestTheListRuleIsOneInGoAndSQL: the list rule is one formula, which its Go form
 // (Credential.Sees, through CredentialCovers) and its SQL form (VisibleProjectsSQL, through
 // Resolve) both answer: a caller sees project P when its person sees P and P is public, or its
 // list names P, or it is the person's browser; a caller of no person sees P when P is public or its
@@ -207,12 +207,11 @@ func (w listRuleWorld) sees(c listRuleCaller, project string) bool {
 // member's. A person sees P when P's owner is the person, P's access list names the person, P's
 // list names a group the person is a member of (a limited member too), or P is public and the
 // person is a full member, so a limited member sees no public project whose list does not name it,
-// whatever its credential lists (the architect's ruling on departure 6).
+// whatever its credential lists.
 //
 // The callers and what each person sees are listRuleCases', and both forms are held to the
 // formula over them (listRuleWorld.sees). With no private project no list decides anything a
-// caller reads: each caller sees what its person sees, and Resolve still answers Lists as before
-// (R9).
+// caller reads: each caller sees what its person sees, and Resolve still answers Lists as before.
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	ctx := context.Background()
 	world := listRuleCases(t)
@@ -406,7 +405,7 @@ const matrixSeed = `
 	insert into search_opened_hits (search_id, rank, kind, item_id) values (md5('search:{K}')::uuid, 1, 'issue', '{K}');
 `
 
-// TestTheRowPoliciesReadExactlyTheProjectsResolveGives (R4): for every caller of listRuleCases,
+// TestTheRowPoliciesReadExactlyTheProjectsResolveGives: for every caller of listRuleCases,
 // the projects whose rows it reads as dispatch_app, on the request pool under the viewer
 // ResolveCaller answers it (store.WithViewer), in one table of each row-security class whose rule
 // names a project, are the projects Resolve gives it - Sees, and each public project where the
