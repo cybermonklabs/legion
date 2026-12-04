@@ -88,7 +88,8 @@ type CIRecords interface {
 
 // windowCaller is the caller kind of every call to GitHub the merge window reconcile makes
 // (githubrate.WithCaller): each complete pass's and each refresh's, which Pass and Refresh tag
-// as they start, so the rate reading and the GitHub series on /metrics count them apart.
+// as they start, so the rate reading and the GitHub series on /metrics count them apart. The
+// window's evaluator counts under the same kind, mergewindow's evaluatorCaller.
 const windowCaller = "merge_window"
 
 // WindowReconcile is the merge window's reconcile pass over the repositories of

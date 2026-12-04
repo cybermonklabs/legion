@@ -571,7 +571,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format with two counters and four gauges.
+It answers in the Prometheus text format with eight counters, a histogram and four gauges.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -599,6 +599,33 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest this server had read in that hour, none for the first answer
+of an hour. GitHub's used count covers the whole installation, so a rise can include points another
+server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
+nothing and are in none of the three. No label holds a repository, a path or a token.
 
 ## GitHub rate reading
 
@@ -635,11 +662,11 @@ before. It holds:
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
-  merge window reconcile), `webhook_intake` (the delivery intakes), `results` (the results read,
-  whichever route reads it), `proxy` (the GitHub proxy), `api` (every other route of the API),
-  `rate_reading` (the reading itself) and `other` (a call no part of Dispatch names, which none
-  makes). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's
-  token; today it calls with the App's own credential alone.
+  merge window's reconcile and its evaluator), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,10 +45,15 @@ import (
 //
 // The rows are the callers of every call site of the GitHub client, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryToken|RepositoryTokenWithStatuses|Token)\(' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
-// finds them (the githubapp.Client methods that send a request), grouped by the code path that
-// reaches each one, one row for each path a tag of its own covers:
+// finds them: 76 lines, which are 75 call sites and one comment (delivery/github_prs.go). Two of
+// the call sites are method values, the token mints the merge window evaluator hands its token
+// cache (mergewindow/evaluator.go). The methods are every exported githubapp.Client method that
+// sends a request: each `func (c *Client)` of the package but RequestDeadline, TokenScope,
+// RateBucket, OwnCalls, OwnGraphQLPoints, AppJWTCalls and SecondaryUntil, which read the client's
+// own state. The call sites are grouped by the code path that reaches each one, one row for each
+// path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -56,12 +62,18 @@ import (
 //     pull_request_heads.go), all under the route table's one tag; the delivery settings save
 //     stands for them.
 //   - merge_window: delivery/window_reconcile.go, from its pass and its refresh, and the head row
-//     a pass writes (pull_request_heads.go).
+//     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
+//     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
+//     token's mint, stands for its contents token's mint, its App identity read, its check-run
+//     reads and its check-run writes.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake.
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
 //     import a push starts.
-//   - delivery_reconcile: delivery/reconcile.go and the delivery reads it shares with the intakes.
+//   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
+//     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
+//     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
+//     row leaves off.
 //   - ci_reconcile: cireconcile/pass.go, apps.go and heads.go, from the leased pass.
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
@@ -278,6 +290,21 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			_ = window.Refresh(t.Context())
+		}},
+		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
+			// Built as main builds it, but for the conflict worker: the repository is one no fact of
+			// the window names, which no client of this rig has asked GitHub about, so the pass asks
+			// the worker nothing and its first call to GitHub is the check token's mint, which reads
+			// the repository's installation.
+			evaluator := &mergewindow.Evaluator{
+				Pool:   database.Pool,
+				GitHub: appCtx.GitHub(),
+				Repos:  []string{"acme/evaluated"},
+				Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+					return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				},
+			}
+			evaluator.Pass(t.Context())
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, natsClient, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
