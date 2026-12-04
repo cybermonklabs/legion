@@ -5,6 +5,7 @@ import type {
   AgentStreamPosition,
   PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { rememberBoundedEntry } from "./bounded-set"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
 
@@ -139,11 +140,7 @@ export function followClaudeTranscriptEvents(
     }
     const { id } = row.event
     if (initial.has(id)) return
-    initial.set(id, row)
-    if (initial.size > AGENT_STREAM_LIMITS.historyMessages) {
-      const oldest = initial.keys().next()
-      if (!oldest.done) initial.delete(oldest.value)
-    }
+    rememberBoundedEntry(initial, id, row, AGENT_STREAM_LIMITS.historyMessages)
   }
   const finishCompaction = (text?: string): void => {
     if (compaction === undefined) return

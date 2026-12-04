@@ -22,7 +22,7 @@ import {
   claudeAgentStreamCommands,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
-import { rememberBounded } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import {
   type ClaudeTranscriptFollower,
@@ -65,15 +65,6 @@ export const LIVE_VIEW_READ_FAILED = "the live view could not read this session'
  * rather than kept for the session's life.
  */
 const AGENT_STREAM_SEEN_ROWS_MAX = 512
-
-/** Recent UUIDs cover the gap between journal writes and socket events in either direction. */
-function rememberJournalEntry<T>(map: Map<string, T>, uuid: string, value: T): void {
-  map.set(uuid, value)
-  if (map.size > AGENT_STREAM_SEEN_ROWS_MAX) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
-}
 
 export interface AgentStreamOptions {
   /** The link to this session's Claude Code mod (`./mod-link`): its events are the conversation,
@@ -234,8 +225,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       placeTarget(target, position)
     } else {
       const waiting = awaitingPosition.get(uuid)
-      if (waiting === undefined) rememberJournalEntry(awaitingPosition, uuid, [target])
-      else waiting.push(target)
+      if (waiting === undefined) {
+        rememberBoundedEntry(awaitingPosition, uuid, [target], AGENT_STREAM_SEEN_ROWS_MAX)
+      } else waiting.push(target)
     }
   }
   const publishRow = (
@@ -348,7 +340,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (kept !== undefined) return kept
         // Physically later rows get greater tie-breaks even when Claude's timestamp goes back.
         const position = { order: nextOrder(), sortAt }
-        rememberJournalEntry(positions, uuid, position)
+        rememberBoundedEntry(positions, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
         const waiting = awaitingPosition.get(uuid)
         if (waiting !== undefined) {
           awaitingPosition.delete(uuid)

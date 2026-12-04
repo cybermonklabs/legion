@@ -16,6 +16,8 @@ const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 export type Wire = { frame: Fields; mode: "frame" | "replay" };
 export type StoredSend = { id: string; body: string };
 export type Row = {
+  event: { source: string | null; body: string | null; expanded: string | null };
+  foldedBody?: string;
   id: string;
   model: string;
   pending: boolean;
@@ -34,6 +36,7 @@ export class ConversationPage {
   readonly url: string;
   session = "";
   private document = 0;
+  private readonly foldedBodies = new Map<string, string>();
 
   constructor(
     page: Page,
@@ -78,6 +81,7 @@ export class ConversationPage {
 
   async open(session: string, responding = true): Promise<void> {
     this.document++;
+    this.foldedBodies.clear();
     this.clearCapture();
     this.session = session;
     await this.page.goto(`${this.url}/agents/${encodeURIComponent(session)}/live`, {
@@ -101,6 +105,7 @@ export class ConversationPage {
 
   async reload(): Promise<void> {
     this.document++;
+    this.foldedBodies.clear();
     this.clearCapture();
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.waitResponder(0);
@@ -140,7 +145,7 @@ export class ConversationPage {
     return { body, id };
   }
 
-  async rows(budget: Budget, expandTools: boolean): Promise<Row[]> {
+  async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
     if (expandTools) {
@@ -151,18 +156,47 @@ export class ConversationPage {
         await collapsed.first().click({ timeout: budget.remaining() });
       }
     }
-    return thread.evaluate(
+    if (eventIds.size > 0) {
+      const collapsed = thread
+        .getByTestId("agent-event-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      const ids = await collapsed.evaluateAll((buttons) =>
+        buttons.map((button) =>
+          button.closest("[data-message-id]")?.getAttribute("data-message-id")
+        )
+      );
+      for (const id of ids) {
+        if (!id || !eventIds.has(id)) continue;
+        const row = thread.locator(`[data-message-id=${JSON.stringify(id)}]`);
+        const preview = await row.getByTestId("agent-event-body").textContent({
+          timeout: budget.remaining(),
+        });
+        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+        await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
+      }
+    }
+    const rows = await thread.evaluate(
       (root) => {
         const visibleText = (element: Element | null) =>
           element instanceof HTMLElement && element.getClientRects().length > 0
             ? element.innerText
             : "";
+        const exactText = (element: Element | null) =>
+          element !== null && element.getClientRects().length > 0 ? element.textContent : null;
         return Array.from(root.querySelectorAll("[data-message-id]")).flatMap((node) => {
           if (node.getClientRects().length === 0) return [];
           const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
           const reasoning = '[data-testid="agent-reasoning"]';
           return [
             {
+              event: {
+                source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
+                body: exactText(node.querySelector('[data-testid="agent-event-body"]')),
+                expanded:
+                  node
+                    .querySelector('[data-testid="agent-event-toggle"]')
+                    ?.getAttribute("aria-expanded") ?? null,
+              },
               id: node.getAttribute("data-message-id") ?? "",
               model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
               pending: node.querySelector("[data-markdown-pending]") !== null,
@@ -184,6 +218,7 @@ export class ConversationPage {
       undefined,
       { timeout: budget.remaining() }
     );
+    return rows.map((row) => ({ ...row, foldedBody: this.foldedBodies.get(row.id) }));
   }
 }
 

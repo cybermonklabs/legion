@@ -11,7 +11,11 @@
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
-import { type AgentStreamCommand, isTypableCommandName } from "@legion/contracts"
+import {
+  type AgentStreamCommand,
+  isTypableCommandName,
+  PICTURE_PLACEHOLDER,
+} from "@legion/contracts"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import {
   type AgentStreamEvent,
@@ -255,11 +259,17 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
 }
 
 /** Read only typed text and image placeholders. Tool records are not event words. */
-function eventText(blocks: readonly ModContentBlock[]): string {
+function eventText(blocks: readonly ModContentBlock[], firstText?: string): string {
   let content = ""
+  let replacement = firstText
   for (const block of blocks) {
     const text =
-      block.type === "text" ? block["text"] : block.type === "image" ? "[image]" : undefined
+      block.type === "text"
+        ? (replacement ?? block["text"])
+        : block.type === "image"
+          ? PICTURE_PLACEHOLDER
+          : undefined
+    if (block.type === "text") replacement = undefined
     if (typeof text !== "string" || text === "") continue
     if (content !== "") content += "\n"
     content += text
@@ -267,14 +277,32 @@ function eventText(blocks: readonly ModContentBlock[]): string {
   return content
 }
 
-/** Claude frames an idle card as a plugin prompt. Read its Envoy sender, not that framing. */
-function cardOrigin(blocks: readonly ModContentBlock[], prompt: boolean): string {
+/** The idle prompt can wrap a card. On a plain delivery show what the sender wrote,
+ *  not the model's envelope and its suggested reply tool call. */
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean) {
   const text = blocks.find((block) => block.type === "text")?.["text"]
-  if (typeof text !== "string") return "Envoy message"
   const frame = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
-  const card = prompt && text.startsWith(frame) ? text.slice(frame.length) : text
-  const from = card.startsWith("envoy:\n") ? readInboundCard(card)?.from : undefined
-  return from ? `Envoy message from ${from}` : "Envoy message"
+  const raw =
+    typeof text === "string"
+      ? prompt && text.startsWith(frame)
+        ? text.slice(frame.length)
+        : text
+      : undefined
+  const card = raw?.startsWith("envoy:\n") ? readInboundCard(raw) : undefined
+  const from = card?.from
+  const words = card?.words?.text
+  const body =
+    words === undefined
+      ? undefined
+      : [
+          words,
+          ...(card?.note === undefined ? [] : [`note: ${card.note}`]),
+          ...(card?.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
+        ].join("\n\n")
+  return {
+    origin: from ? `Envoy message from ${from}` : "Envoy message",
+    content: eventText(blocks, body),
+  }
 }
 
 /** An older engine may deliver the task wrapper as a user-shaped row. Its persisted task input
@@ -563,12 +591,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
       if (card || contextDoor || source !== undefined) {
         if (!card && isCommandBookkeeping(message.content)) return
-        const content = eventText(message.content)
+        const projectedCard = card ? cardEvent(message.content, door === "prompt") : undefined
+        const content = projectedCard?.content ?? eventText(message.content)
         if (content === "") return
         const projected: AgentStreamEvent = {
           content,
           id: uuid,
-          origin: card ? cardOrigin(message.content, door === "prompt") : (source ?? "Claude Code"),
+          origin: projectedCard?.origin ?? source ?? "Claude Code",
           role: "event",
           timestamp,
         }

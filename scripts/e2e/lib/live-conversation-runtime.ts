@@ -41,6 +41,39 @@ export function render(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "");
 }
 
+export const fixturePng =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6YsAAAAASUVORK5CYII=";
+
+/** A local input to the Pi extension, not a journal or stream fixture. */
+export const piCustomKinds = [
+  "irc:incoming",
+  "mid-run-todo-nudge",
+  "eval-state-context",
+  "launch-completion",
+  "lsp-late-diagnostic",
+  "session-stop-continuation",
+  "tool-call-loop-redirect",
+  "skill-notice",
+  "session-persistence-error",
+  "skill-prompt",
+  "legion-phase-reminder",
+] as const;
+export const piIrcSender = "ConversationPeer";
+export const piRawMarker = "CONVERSATION-RAW-METADATA-";
+export const piLongTail = "The last words are violet paper boats.";
+
+export function piCustomWords(kind: (typeof piCustomKinds)[number]): string[] {
+  if (kind === "irc:incoming") return ["Please count the blue kites.\n  Leave the red ones alone."];
+  if (kind === "eval-state-context") {
+    const lines = Array.from(
+      { length: 500 },
+      (_, index) => `${index}: Keep each blue kite in order.`
+    );
+    return [lines.join("\n"), `The second text part follows the long one.\n${piLongTail}`];
+  }
+  return [`Local conversation fixture for ${kind}.\n  Keep this indentation.`];
+}
+
 export function readObject(line: string): Fields {
   try {
     return fields(JSON.parse(line));

@@ -4,7 +4,10 @@ import {
   blocks,
   type Fields,
   fields,
+  fixturePng,
   type Journal,
+  piLongTail,
+  piRawMarker,
   readObject,
   type TranscriptRow,
   text,
@@ -13,7 +16,13 @@ import {
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source";
-export type HookWitness = { kind: "context hook"; session: string; turn: string; request: number };
+export type HookWitness = {
+  kind: "context hook";
+  session: string;
+  turn: string;
+  request: number;
+  bodyDigest: string;
+};
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
 type Tool = { name: string; command: string; id: string } & (
   | { kind: "call" }
@@ -26,12 +35,15 @@ export type Check = {
   baseline: Baseline;
   select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
   hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
-  id?: (row: TranscriptRow) => string;
-  hookId?: string;
+  id?: string | ((row: TranscriptRow) => string);
+  eventBody?: (row: TranscriptRow) => string[] | undefined;
+  bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
   source?: string;
-  eventBody?: (row: TranscriptRow) => string;
+  piCard?: boolean;
+  foldLong?: boolean;
   marker?: string;
   exactPart?: string;
+  personText?: string;
   role?: "assistant" | "user";
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
@@ -40,13 +52,30 @@ export type Check = {
   reasoning?: boolean;
 };
 
-type Selected = { row?: TranscriptRow; hook?: HookWitness; tool?: Tool };
+type Selected = {
+  row?: TranscriptRow;
+  hook?: HookWitness;
+  tool?: Tool;
+  body?: string[];
+  bodyRow?: TranscriptRow;
+};
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
 type Observation = { exposed: boolean; results: Result[]; settled: boolean };
 
 export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
 export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
-const privateMarkers = [
+const excludedMarkers = [
+  "CONVERSATION-SHELL-EXCLUDED",
+  "CONVERSATION-SYSTEM-PROMPT-ONLY",
+  piRawMarker,
+  fixturePng,
+  "<irc>",
+  "<local-command-stdout>",
+  "<local-command-stderr>",
+];
+const eventOnlyMarkers = [
+  "<dispatch-first-skill>",
+  DISPATCH_ANSWER,
   "CONVERSATION-CTX-HIDDEN",
   "CONVERSATION-CTX-VISIBLE",
   "CONVERSATION-CTX-ENVOY-HIDDEN",
@@ -58,9 +87,10 @@ const privateMarkers = [
   "CONVERSATION-CLAUDE-PLUGIN-NOTE",
   "CONVERSATION-CLAUDE-SKILL-PRIVATE",
   "CONVERSATION-PYTHON-PRIVATE",
-  "CONVERSATION-SHELL-EXCLUDED",
-  "<dispatch-first-skill>",
 ];
+const taskBookkeeping = ["<task-id>", "<tool-use-id>", "<output-file>"];
+const eventRow = "agent-message-event";
+const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
@@ -90,13 +120,16 @@ function assess(
   selected: Selected,
   rows: Row[],
   frames: Captured,
-  expected: Baseline
+  expected: Baseline,
+  baseline: boolean
 ): Result {
-  const { row, hook, tool } = selected;
+  const { row, hook, tool, body } = selected;
   if (!row && !hook) {
     return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
   }
-  const eventId = hook ? check.hookId : row && check.id?.(row);
+  const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
+  const event = check.source !== undefined;
+  const styledEvent = event && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const marker = check.marker;
@@ -107,14 +140,14 @@ function assess(
     if (tool) {
       return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
     }
-    if (eventId) {
-      return (
-        message.id === eventId ||
-        (uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
-        (expected === "missing" && label !== undefined && parts[0]?.text === label)
-      );
+    if (
+      (nativeId !== undefined && message.id === nativeId) ||
+      (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
+      (expected === "missing" && label !== undefined && parts[0]?.text === label) ||
+      (dispatch && message.dispatchMessageId === dispatch.id)
+    ) {
+      return true;
     }
-    if (dispatch && message.dispatchMessageId === dispatch.id) return true;
     return (
       marker !== undefined &&
       message.role === check.role &&
@@ -132,15 +165,19 @@ function assess(
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
   const matchesDom = rows.flatMap((shown, index) => {
-    if (ids.has(shown.id) || (eventId !== undefined && shown.id === eventId)) return [index];
+    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     if (dispatch && shown.id === `dispatch:${dispatch.id}`) return [index];
-    if (expected === "missing" && label !== undefined && normalize(shown.text[0] ?? "") === label) {
+    if (
+      expected === "missing" &&
+      label !== undefined &&
+      (shown.event.source === label || normalize(shown.text[0] ?? "") === label)
+    ) {
       return [index];
     }
     if (
       marker !== undefined &&
-      shown.testId === check.testId &&
-      shown.text.some((part) => part.includes(marker))
+      ((shown.testId === check.testId && shown.text.some((part) => part.includes(marker))) ||
+        (event && shown.event.body?.includes(marker)))
     ) {
       return [index];
     }
@@ -150,6 +187,17 @@ function assess(
   const dom = rows[index];
   const domText = dom?.text.map(normalize) ?? [];
   const first = wireText[0];
+  const displayBody = body?.join("\n") || null;
+  const preview = dom?.foldedBody;
+  const openedFromFolded =
+    dom?.event.expanded === "true" &&
+    preview !== undefined &&
+    preview.endsWith("…") &&
+    preview.length > 1 &&
+    displayBody !== null &&
+    preview.length < displayBody.length &&
+    displayBody.startsWith(preview.slice(0, -1)) &&
+    !preview.includes(piLongTail);
   let source = false;
   if (
     dom &&
@@ -158,7 +206,7 @@ function assess(
     isRenderableFrame(wire) &&
     wire.kind === "message" &&
     wire.message.streaming !== true &&
-    dom.testId === check.testId
+    dom.testId === (styledEvent ? eventRow : check.testId)
   ) {
     if (tool) {
       // The card has no call-ID attribute. Join by the exact wire turn and its tool-part slot,
@@ -179,21 +227,36 @@ function assess(
             normalize(tool.output) !== "" &&
             normalize(text(result.output)) === normalize(tool.output) &&
             normalize(card.output) === normalize(tool.output)));
-    } else if (eventId) {
-      const actualFirst = parts[0]?.type === "text" ? first : undefined;
-      const body = row && check.eventBody?.(row);
+    } else if (styledEvent) {
+      const wanted =
+        label === undefined || body === undefined
+          ? undefined
+          : check.piCard
+            ? [`${label}\n\n${displayBody ?? ""}`]
+            : [label, ...body];
       source =
         message.role === "user" &&
         ids.has(dom.id) &&
-        (expected === "wrong source"
-          ? text(message.id).startsWith("u") &&
-            text(actualFirst).startsWith(LEGACY_TASK) &&
-            actualFirst === fields(row?.message).content &&
-            domText[0] === normalize(text(actualFirst))
-          : message.id === eventId &&
-            actualFirst === label &&
-            domText[0] === label &&
-            (body === undefined || (wireText[1] === body && domText[1] === normalize(body))));
+        message.id === nativeId &&
+        wanted !== undefined &&
+        parts.length === wanted.length &&
+        parts.every((part, index) => part.type === "text" && part.text === wanted[index]) &&
+        dom.event.source === label &&
+        dom.event.body === displayBody &&
+        (check.foldLong !== true ||
+          (displayBody !== null &&
+            displayBody.length > 16000 &&
+            displayBody.endsWith(piLongTail) &&
+            openedFromFolded));
+    } else if (expected === "wrong source") {
+      const actualFirst = parts[0]?.type === "text" ? first : undefined;
+      source =
+        message.role === "user" &&
+        ids.has(dom.id) &&
+        text(message.id).startsWith("u") &&
+        text(actualFirst).startsWith(LEGACY_TASK) &&
+        actualFirst === fields(row?.message).content &&
+        domText[0] === normalize(text(actualFirst));
     } else if (dispatch) {
       source =
         message.role === "user" &&
@@ -205,12 +268,19 @@ function assess(
     } else {
       source =
         ids.has(dom.id) &&
+        (nativeId === undefined ||
+          message.id === nativeId ||
+          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`))) &&
         message.role === check.role &&
         marker !== undefined &&
         wireText.some((part) => part.includes(marker)) &&
         domText.some((part) => part.includes(marker)) &&
         (check.exactPart === undefined ||
           (wireText.includes(check.exactPart) && domText.includes(check.exactPart))) &&
+        (check.personText === undefined ||
+          (parts.length === 1 &&
+            first === check.personText &&
+            domText.join(" ") === check.personText)) &&
         (check.role !== "assistant" ||
           (dom.model !== "" &&
             dom.model === message.model &&
@@ -225,6 +295,7 @@ function assess(
         model: dom.model,
         reasoning: dom.reasoning.map(normalize),
         testId: dom.testId,
+        ...(styledEvent && { event: dom.event }),
         ...(tool && { card: dom.tools[slot] }),
       })
     : undefined;
@@ -235,6 +306,11 @@ function assess(
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
     ...(dom && { domId: dom.id }),
+    ...(check.foldLong &&
+      dom && {
+        bodyLength: dom.event.body?.length ?? 0,
+        openedFromFolded,
+      }),
     ...(projected && { domDigest: new Bun.CryptoHasher("sha256").update(projected).digest("hex") }),
   };
 }
@@ -246,13 +322,27 @@ type Result = {
   wireKeys: string[];
   transport: boolean;
   domId?: string;
+  bodyLength?: number;
+  openedFromFolded?: boolean;
   domDigest?: string;
 };
+
+function nativeWitness(row: TranscriptRow): NativeWitness {
+  return {
+    id: text(row.id) || text(row.uuid) || undefined,
+    kind: "journal",
+    line: row.line,
+    type: text(row.type),
+  };
+}
+
 export type Report = {
   phase: string;
   kind: string;
   operation: string;
   source?: string;
+  bodyWitness?: NativeWitness;
+  hook?: HookWitness;
   baseline: Baseline;
   verdict?: "shown" | "omission witnessed" | "misattribution witnessed";
   beforeReload?: Result;
@@ -302,18 +392,47 @@ export async function checkPhase({
 }): Promise<Report[]> {
   const expected = cases.map((check) => (baseline ? check.baseline : "shown"));
   let selected: Selected[] = [];
+  let excludedIds = new Set<string>();
   try {
     await waitFor(
       "this phase's native witnesses",
       async () => {
         const rows = scope(await journal.read());
+        excludedIds = new Set(
+          rows.flatMap((row) => {
+            const id = text(row.uuid) || text(row.id);
+            if (!id) return [];
+            const message = fields(row.message);
+            const parts = blocks(message.content);
+            const toolOutput =
+              message.role === "toolResult" ||
+              (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
+            const terminal = /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+            return toolOutput || terminal ? [id] : [];
+          })
+        );
         selected = await Promise.all(
           cases.map(async (check) => {
             const row = check.select?.(rows);
-            return { hook: await check.hook?.(rows), row, tool: row && check.tool?.(row, rows) };
+            const bodyRow = row && check.bodyRow?.(row, rows);
+            const bodyInput = check.bodyRow ? bodyRow : row;
+            return {
+              hook: await check.hook?.(rows),
+              row,
+              tool: row && check.tool?.(row, rows),
+              body: bodyInput && check.eventBody?.(bodyInput),
+              bodyRow,
+            };
           })
         );
-        return selected.every(({ row, hook }) => row || hook) ? true : undefined;
+        return selected.every(
+          ({ row, hook, bodyRow }, index) =>
+            (row || (baseline && hook)) &&
+            (!cases[index]?.hook || hook) &&
+            (!cases[index]?.bodyRow || bodyRow)
+        )
+          ? true
+          : undefined;
       },
       12000,
       view.signal
@@ -322,23 +441,29 @@ export async function checkPhase({
     if (!(error instanceof WaitTimeout)) throw error;
   }
 
-  const answerIds = new Set(
-    cases.flatMap((check, index) => {
-      const row = selected[index]?.row;
-      return check.source === DISPATCH_ANSWERS_SOURCE && check.id && row ? [check.id(row)] : [];
-    })
-  );
-  const exposes = (id: string, parts: string[]) => {
-    const answers =
-      answerIds.has(id) ||
-      (id.startsWith("e:omp:") && normalize(parts[0] ?? "") === `${DISPATCH_ANSWERS_SOURCE}:`);
-    return parts.some(
-      (part) =>
-        privateMarkers.some((marker) => part.includes(marker)) ||
-        (answers && part.includes(DISPATCH_ANSWER))
-    );
-  };
+  const exposes = (id: string, value: string, event: boolean) =>
+    excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
+    excludedMarkers.some((marker) => value.includes(marker)) ||
+    (!event &&
+      eventOnlyMarkers.some(
+        (marker) =>
+          value.includes(marker) &&
+          // An answered ask also arrives as an ordinary, independently visible Envoy card.
+          !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
+      )) ||
+    (!baseline &&
+      value.includes(LEGACY_TASK) &&
+      taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
+  const eventIds = new Set<string>();
+  if (!baseline) {
+    for (const [index, check] of cases.entries()) {
+      const row = selected[index]?.row;
+      if (!check.source || !row) continue;
+      const id = typeof check.id === "string" ? check.id : check.id?.(row);
+      if (id !== undefined) eventIds.add(id);
+    }
+  }
   const inspect = async (transport: Wire["mode"]): Promise<Observation> => {
     let results: Result[] = [];
     let exposed = false;
@@ -349,24 +474,31 @@ export async function checkPhase({
       await waitFor(
         "the browser to draw this phase's settled rows",
         async (budget) => {
-          const rows = await view.rows(budget, expandTools);
           const frames = currentFrames(view.frames, transport);
+          // Event IDs come from native rows, so the browser opens only disclosures under test.
+          const rows = await view.rows(budget, expandTools, eventIds);
           results = cases.map((check, index) =>
-            assess(check, selected[index] ?? {}, rows, frames, expected[index] ?? "shown")
+            assess(check, selected[index] ?? {}, rows, frames, expected[index] ?? "shown", baseline)
           );
           // A model can quote its context. Only inspect the user-facing input.
           exposed ||= rows.some(
             (row) =>
-              (row.testId === "agent-message-user" || row.testId === "agent-message-other") &&
-              exposes(row.id, row.text)
+              (row.testId === personRow ||
+                row.testId === "agent-message-other" ||
+                row.testId === eventRow) &&
+              exposes(
+                row.id,
+                [row.event.source, row.event.body, ...row.text].join("\n"),
+                row.testId === eventRow
+              )
           );
           exposed ||= view.frames.some(({ frame }) => {
+            if (frame.kind !== "message") return false;
             const message = fields(frame.message);
-            return (
-              frame.kind === "message" &&
-              message.role === "user" &&
-              exposes(text(message.id), asText(blocks(message.parts)))
-            );
+            const id = text(message.id);
+            const raw = JSON.stringify(message);
+            if (raw.includes(fixturePng)) return true;
+            return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
           });
           if (
             results.some(
@@ -414,13 +546,14 @@ export async function checkPhase({
   view.clearCapture();
 
   const reports = cases.map((check, index): Report => {
-    const { row, hook, tool } = selected[index] ?? {};
+    const { row, hook, tool, bodyRow } = selected[index] ?? {};
     const before = live.results[index];
     const after = replay?.results[index];
     const wants = expected[index] ?? "shown";
     const failures: string[] = [];
-    if (!row && !hook)
-      failures.push(check.hook ? "no native context hook witness" : "no native journal witness");
+    if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
+    if (check.hook && !hook) failures.push("no native provider-input hook witness");
+    if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
     if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
@@ -454,14 +587,9 @@ export async function checkPhase({
       queue: check.queue,
       source: check.source,
       toolCallId: tool?.id,
-      witness:
-        hook ??
-        (row && {
-          id: text(row.id) || text(row.uuid) || undefined,
-          kind: "journal",
-          line: row.line,
-          type: text(row.type),
-        }),
+      hook: row ? hook : undefined,
+      witness: row ? nativeWitness(row) : hook,
+      bodyWitness: bodyRow && nativeWitness(bodyRow),
     };
   });
   for (const [label, observed] of [
@@ -501,7 +629,7 @@ export async function checkPhase({
   if (live.exposed || replay?.exposed) {
     reports.push({
       baseline: "shown",
-      failures: ["the stream exposed model-only fixture text as conversation input"],
+      failures: ["the stream or thread exposed excluded fixture data"],
       kind: "guarded content",
       operation: "inspect rendered thread",
       phase,

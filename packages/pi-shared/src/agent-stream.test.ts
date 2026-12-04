@@ -1740,7 +1740,7 @@ test("a large newest event stays in replay alongside the session header", () => 
   const { published, publisher } = harness();
   publisher.noteViewer();
   publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
-  const body = "a".repeat(AGENT_STREAM_LIMITS.historyBytes);
+  const body = "a".repeat(2 * AGENT_STREAM_LIMITS.historyBytes);
   publisher.record(
     SUBJECT,
     {

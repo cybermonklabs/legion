@@ -342,19 +342,34 @@ function contentText(content: unknown): string {
   return pieces.join("\n");
 }
 
-/** Copy only what an event's frame reads, not opaque attachment payloads. */
+/** A clipped substring must not retain an arbitrarily large backing string. UTF-16 preserves
+ *  even a lone surrogate, which the wire serializes as a JSON escape. */
+function retainedText(text: string, max: number): string {
+  return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
+}
+
+/** Own only the fields the frame reads. A code unit costs at least one JSON byte, so the
+ *  retained prefix is sufficient even for the largest legal frame. The frame fit still
+ *  measures the actual serialized bytes and adds its marker when space runs out. */
 function detachedEvent(host: HostMessage): HostMessage {
   const { content } = host;
-  let kept: unknown = typeof content === "string" ? content : undefined;
+  let room = AGENT_STREAM_LIMITS.historyBytes;
+  let kept: unknown = typeof content === "string" ? retainedText(content, room) : undefined;
   if (Array.isArray(content)) {
     const parts: HostPart[] = [];
     for (const raw of content) {
       if (typeof raw !== "object" || raw === null) continue;
       const part = raw as HostPart;
-      if (part.type === "text" && typeof part.text === "string") {
-        parts.push({ type: "text", text: part.text });
-      } else {
+      const text = part.type === "text" && typeof part.text === "string" ? part.text : undefined;
+      if (text === "") continue;
+      room -= TEXT_PART_BYTES + 1;
+      if (room <= 0) break;
+      if (text === undefined) {
         parts.push({ type: part.type === "image" ? "image" : "unknown" });
+      } else {
+        parts.push({ type: "text", text: retainedText(text, room) });
+        room -= text.length;
+        if (room <= 0) break;
       }
     }
     kept = parts;
@@ -1100,7 +1115,7 @@ export class AgentStreamPublisher {
       const message = readMessage(raw);
       if (message === null) continue;
       this.#keep(
-        message.role === "event" ? detachedEvent(message.host) : detached(raw),
+        message.role === "event" ? raw : detached(raw),
         false,
         dispatchMessageIdOf(raw) ?? previous?.dispatchMessageId,
         this.#deps.journalOrder ? "journal" : undefined,
@@ -1167,12 +1182,9 @@ export class AgentStreamPublisher {
     }
     let kept = message;
     if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
+    else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && position === undefined) {
-      kept = {
-        ...message,
-        host:
-          message.role === "event" ? detachedEvent(message.host) : (detached(raw) as HostMessage),
-      };
+      kept = { ...message, host: detached(raw) as HostMessage };
     }
     if (firstCommit && position === undefined) {
       this.#journalAt = Math.max(this.#journalAt, message.timestamp);

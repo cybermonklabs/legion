@@ -14,8 +14,13 @@ import {
   claudeInput,
   type Fields,
   fields,
+  fixturePng,
   Journal,
   legacySession,
+  piCustomKinds,
+  piCustomWords,
+  piIrcSender,
+  piRawMarker,
   type Rig,
   type Runtime,
   render,
@@ -29,10 +34,22 @@ import {
 
 const user = "agent-message-user";
 const assistant = "agent-message-assistant";
-const png =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6YsAAAAASUVORK5CYII=";
 const piSource = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
+const envoySource = "Envoy message from conversation-driver";
+const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
+  "irc:incoming": piIrcSender,
+  "mid-run-todo-nudge": "Oh My Pi mid-run todo nudge",
+  "eval-state-context": "Oh My Pi eval state context",
+  "launch-completion": "Oh My Pi launch completion",
+  "lsp-late-diagnostic": "Oh My Pi LSP diagnostic",
+  "session-stop-continuation": "Oh My Pi session-stop continuation",
+  "tool-call-loop-redirect": "Oh My Pi tool-call loop redirect",
+  "skill-notice": "Oh My Pi skill notice",
+  "session-persistence-error": "Oh My Pi session persistence error",
+  "skill-prompt": "Oh My Pi skill prompt",
+  "legion-phase-reminder": "Legion phase reminder",
+};
 const includes = (row: TranscriptRow, marker: string) =>
   render(row.message ?? row.content).includes(marker);
 const roleOf = (row: TranscriptRow) => fields(row.message).role;
@@ -42,16 +59,64 @@ const roleIs = (role: string) => (row: TranscriptRow) => roleOf(row) === role;
 const attachment = (type: string) => (row: TranscriptRow) =>
   row.type === "attachment" && fields(row.attachment).type === type;
 
+const nonempty = (value: unknown): string[] =>
+  typeof value === "string" && value !== "" ? [value] : [];
+
+function contentParts(value: unknown): string[] {
+  if (typeof value === "string") return nonempty(value);
+  return blocks(value).flatMap((part) =>
+    part.type === "image" ? [PICTURE_PLACEHOLDER] : part.type === "text" ? nonempty(part.text) : []
+  );
+}
+
+const messageBody = (row: TranscriptRow) => contentParts(fields(row.message).content);
+const customBody = (row: TranscriptRow) => contentParts(row.content ?? fields(row.message).content);
+const piSummary = (row: TranscriptRow) => nonempty(row.summary);
+
+function executionBody(row: TranscriptRow): string[] {
+  const message = fields(row.message);
+  return [
+    ...nonempty(message.role === "bashExecution" ? message.command : message.code),
+    ...nonempty(message.output),
+    ...blocks(message.images)
+      .filter((image) => image.type === "image")
+      .map(() => PICTURE_PLACEHOLDER),
+  ];
+}
+
+function fileBody(row: TranscriptRow): string[] {
+  return blocks(fields(row.message).files).flatMap((file) => [
+    ...(text(file.path) ? [`@${text(file.path)}`] : []),
+    ...nonempty(file.content),
+    ...(fields(file.image).type === "image" ? [PICTURE_PLACEHOLDER] : []),
+  ]);
+}
+
+/** Claude writes rendered attachment words separately from the attachment metadata. */
+function attachmentBody(row: TranscriptRow): string[] {
+  const words = blocks(row.rendered)
+    .flatMap((part) => nonempty(part.content))
+    .join("\n");
+  const { type, text: fallback } = fields(row.attachment);
+  return nonempty(words || (type === "model" || type === "total_tokens_reminder" ? fallback : ""));
+}
+
+const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join("\n"));
+const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
+const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row)[0]);
+
 type Selector = (row: TranscriptRow) => boolean;
 function event(
   kind: string,
   operation: string,
   source: string,
   test: Selector,
+  eventBody: NonNullable<Check["eventBody"]>,
   id: Check["id"] = piSource
 ): Check {
   return {
     baseline: "missing",
+    eventBody,
     id,
     kind,
     operation,
@@ -59,6 +124,17 @@ function event(
     source,
     testId: user,
   };
+}
+
+function claudeAttachment(kind: string, operation: string, source: string, type: string): Check {
+  return event(
+    kind,
+    operation,
+    `Claude Code ${source}`,
+    attachment(type),
+    attachmentBody,
+    claudeSource
+  );
 }
 
 function words(
@@ -373,7 +449,7 @@ export async function scenarios(
   const hookLog = new Journal(join(rig.pi.home, "cwd/conversation-dispatch-seen"));
   const piImage = "CONVERSATION-PI-IMAGE: reply with OK only.";
   await attempt("Pi image input", () =>
-    piPrompt(piImage, [{ data: png, mimeType: "image/png", type: "image" }])
+    piPrompt(piImage, [{ data: fixturePng, mimeType: "image/png", type: "image" }])
   );
   await attempt("Pi /conversation-developer", async () => {
     await piPrompt("/conversation-developer");
@@ -449,16 +525,23 @@ export async function scenarios(
       reasoning: true,
     },
     ...tools(piBg, "pi", piBgCommand),
-    words(
-      "visible Envoy card",
-      "Envoy direct send to Pi",
-      "user",
-      "CONVERSATION-PI-ENVOY",
-      (row) =>
-        custom("envoy-message")(row) &&
-        row.display === true &&
-        includes(row, "CONVERSATION-PI-ENVOY")
-    ),
+    {
+      ...words(
+        "visible Envoy card",
+        "Envoy direct send to Pi",
+        "user",
+        "CONVERSATION-PI-ENVOY",
+        (row) =>
+          custom("envoy-message")(row) &&
+          row.display === true &&
+          includes(row, "CONVERSATION-PI-ENVOY")
+      ),
+      source: envoySource,
+      id: (row) => `c${Date.parse(text(row.timestamp))}:${text(fields(row.details).envoyCard)}`,
+      piCard: true,
+      // The real direct Send has a plain one-line summary and no separate message payload.
+      eventBody: (row) => envoyBody(row.content),
+    },
     dispatchSend("Dispatch Send to Pi", "CONVERSATION-PI-DISPATCH"),
     event(
       "hidden Envoy card",
@@ -467,9 +550,16 @@ export async function scenarios(
       (row) =>
         custom("envoy-message")(row) &&
         row.display === false &&
-        includes(row, "CONVERSATION-CTX-ENVOY-HIDDEN")
+        includes(row, "CONVERSATION-CTX-ENVOY-HIDDEN"),
+      customBody
     ),
-    event("background result", piBg, "Oh My Pi background result", custom("async-result")),
+    event(
+      "background result",
+      piBg,
+      "Oh My Pi background result",
+      custom("async-result"),
+      customBody
+    ),
     words(
       "reply to background result",
       piBg,
@@ -481,77 +571,101 @@ export async function scenarios(
       "runtime tool roster notice",
       "Pi /conversation-roster",
       "Oh My Pi tool roster notice",
-      custom("tool-roster-notice")
+      custom("tool-roster-notice"),
+      customBody
     ),
     event(
       "plug-in context (visible)",
       "Pi /conversation-context and @file input",
       "Oh My Pi plug-in or hook context",
-      (row) => custom("conversation-fixture")(row) && row.display === true
+      (row) => custom("conversation-fixture")(row) && row.display === true,
+      customBody
     ),
     event(
       "plug-in context (hidden)",
       "Pi /conversation-context and @file input",
       "Oh My Pi plug-in or hook context",
-      (row) => custom("conversation-fixture")(row) && row.display === false
+      (row) => custom("conversation-fixture")(row) && row.display === false,
+      customBody
     ),
     event(
       "workspace recreation notice",
       "Pi /conversation-context and @file input",
       "Legion workspace notice",
-      custom("legion-workspace-recreated")
+      custom("legion-workspace-recreated"),
+      customBody
     ),
     event(
       "Dispatch ask reminder",
       "Pi /conversation-context and @file input",
       "Envoy Dispatch ask reminder",
-      custom("dispatch-ask-reminder")
+      custom("dispatch-ask-reminder"),
+      customBody
     ),
     event(
       "developer context",
       "Pi /conversation-developer",
       "Oh My Pi developer context",
-      (row) => roleOf(row) === "developer" && includes(row, "CONVERSATION-DEVELOPER-PRIVATE")
+      (row) => roleOf(row) === "developer" && includes(row, "CONVERSATION-DEVELOPER-PRIVATE"),
+      messageBody
     ),
     event(
       "shell execution",
       "Pi shell RPC",
       "Oh My Pi shell execution",
-      (row) => roleOf(row) === "bashExecution" && fields(row.message).excludeFromContext !== true
+      (row) => roleOf(row) === "bashExecution" && fields(row.message).excludeFromContext !== true,
+      executionBody
     ),
     event(
       "Python execution",
       "Pi /conversation-python",
       "Oh My Pi Python execution",
-      roleIs("pythonExecution")
+      roleIs("pythonExecution"),
+      executionBody
     ),
     event(
       "file mention",
       "Pi /conversation-context and @file input",
       "Oh My Pi file mention",
-      roleIs("fileMention")
+      roleIs("fileMention"),
+      fileBody
     ),
     event(
       "context notes",
       "Pi /conversation-context and @file input",
       "Oh My Pi context notes",
-      custom("experimental_context_notes")
+      custom("experimental_context_notes"),
+      (row) => nonempty(fields(row.data).text)
     ),
-    event("Dispatch answers context", "Dispatch ask and answer", DISPATCH_ANSWERS_SOURCE, (row) => {
-      const parts = fields(row.data).blocks;
-      return (
-        custom("envoy-answers-sent")(row) &&
-        Array.isArray(parts) &&
-        parts.some((part) => text(part).includes(DISPATCH_ANSWER))
-      );
-    }),
+    event(
+      "Dispatch answers context",
+      "Dispatch ask and answer",
+      DISPATCH_ANSWERS_SOURCE,
+      (row) => {
+        const parts = fields(row.data).blocks;
+        return (
+          custom("envoy-answers-sent")(row) &&
+          Array.isArray(parts) &&
+          parts.some((part) => text(part).includes(DISPATCH_ANSWER))
+        );
+      },
+      (row) => {
+        const parts = fields(row.data).blocks;
+        return Array.isArray(parts) ? nonempty(parts.join("\n\n")) : undefined;
+      }
+    ),
     {
       baseline: "missing",
       kind: "Dispatch skill context",
       operation: "Pi /conversation-context and @file input",
       source: "Envoy Dispatch instructions",
       testId: user,
-      hookId: "e:omp:dispatch-first",
+      id: "e:omp:dispatch-first",
+      select: (rows) => rows.find(custom("envoy-dispatch-first")),
+      eventBody: (row) => {
+        const body = text(fields(row.data).content);
+        return body.startsWith("<dispatch-first-skill>") ? [body] : undefined;
+      },
       hook: async (rows) => {
         const input = rows.find(textFrom("user", piFileInput));
         const turn = text(input?.id);
@@ -560,16 +674,29 @@ export async function scenarios(
         const observed = (await hookLog.read()).find(
           (row) => row.session === rig.pi.id && row.turn === timestamp
         );
-        return typeof observed?.request === "number"
-          ? { kind: "context hook", request: observed.request, session: rig.pi.id, turn }
-          : undefined;
+        const bodyDigest = text(observed?.bodyDigest);
+        if (typeof observed?.request !== "number" || bodyDigest === "") return undefined;
+        if (!baseline) {
+          const marker = rows.find(custom("envoy-dispatch-first"));
+          const body = text(fields(marker?.data).content);
+          if (new Bun.CryptoHasher("sha256").update(body).digest("hex") !== bodyDigest)
+            return undefined;
+        }
+        return {
+          kind: "context hook",
+          request: observed.request,
+          session: rig.pi.id,
+          turn,
+          bodyDigest,
+        };
       },
     },
     event(
       "date and directory reminder",
       "Pi /conversation-context and @file input",
       "Oh My Pi date and directory reminder",
-      custom("date-cwd-reminder")
+      custom("date-cwd-reminder"),
+      (row) => nonempty(fields(row.data).reminder)
     ),
   ]);
 
@@ -584,7 +711,8 @@ export async function scenarios(
       "compaction summary",
       "Pi compact RPC",
       "Oh My Pi compaction summary",
-      typeIs("compaction")
+      typeIs("compaction"),
+      piSummary
     ),
     words(
       "reply after compaction",
@@ -619,7 +747,8 @@ export async function scenarios(
       "branch summary",
       "Pi navigate_tree summarize",
       "Oh My Pi branch summary",
-      typeIs("branch_summary")
+      typeIs("branch_summary"),
+      piSummary
     ),
     words(
       "reply after branch move",
@@ -682,8 +811,81 @@ export async function scenarios(
       "continuation reminder",
       continuation,
       "Oh My Pi continued-turn reminder",
-      custom("continue-reminder")
+      custom("continue-reminder"),
+      customBody
     ),
+  ]);
+
+  await arm("Oh My Pi custom senders and typed skill");
+  const customOperation = "Pi /conversation-custom-events";
+  await attempt(customOperation, async () => {
+    await piPrompt("/conversation-custom-events");
+    await piPrompt("The custom notices are fixture data. Reply CONVERSATION-PI-CUSTOM-ACK only.");
+  });
+  const skillOperation = "Pi /skill:conversation-test-fixture";
+  const skillName = "conversation-test-fixture";
+  const skillArgs = "CONVERSATION-PI-USER-SKILL";
+  const skillCommand = `/skill:${skillName} ${skillArgs}`;
+  await attempt(skillOperation, async () => {
+    const data = await rpc(rig.pi, { type: "get_available_commands" });
+    if (
+      !blocks(data.commands).some(
+        (command) => command.name === `skill:${skillName}` && command.source === "skill"
+      )
+    ) {
+      throw new Error("Pi did not discover the isolated fixture skill");
+    }
+    await piPrompt(skillCommand);
+  });
+  await check([
+    ...piCustomKinds.map((kind) => {
+      const expected = piCustomWords(kind);
+      return {
+        ...event(
+          kind === "skill-prompt" ? "skill-prompt (agent)" : kind,
+          customOperation,
+          piCustomSources[kind],
+          (row) => {
+            const message = row.type === "custom_message" ? row : fields(row.message);
+            if (message.customType !== kind) return false;
+            const details = fields(message.details);
+            const rawFixture = `${piRawMarker}${kind}`;
+            if (kind === "irc:incoming") {
+              return (
+                details.id === rawFixture &&
+                details.from === piIrcSender &&
+                details.message === expected[0] &&
+                text(message.content).startsWith("<irc>")
+              );
+            }
+            return (
+              details.rawFixture === rawFixture &&
+              (kind !== "skill-prompt" || message.attribution === "agent") &&
+              JSON.stringify(customBody(row)) === JSON.stringify(expected)
+            );
+          },
+          kind === "irc:incoming" ? () => expected : customBody
+        ),
+        foldLong: kind === "eval-state-context",
+        marker: expected[0]?.split("\n", 1)[0],
+        role: "user" as const,
+      };
+    }),
+    {
+      ...words("skill-prompt (person)", skillOperation, "user", skillArgs, (row) => {
+        const message = row.type === "custom_message" ? row : fields(row.message);
+        const details = fields(message.details);
+        return (
+          message.customType === "skill-prompt" &&
+          message.attribution === "user" &&
+          (details.prompt === skillCommand ||
+            (details.name === skillName && details.args === skillArgs))
+        );
+      }),
+      baseline: "missing",
+      id: (row) => `u:omp:${text(row.id)}`,
+      personText: skillCommand,
+    },
   ]);
 
   runtime = await legacySession(rig.pi);
@@ -706,7 +908,8 @@ export async function scenarios(
         "legacy hookMessage",
         "Pi switch_session with the legacy view open",
         "Oh My Pi plug-in or hook context",
-        (row) => row.id === "5eed0001"
+        (row) => row.id === "5eed0001",
+        messageBody
       ),
     ],
     "replay"
@@ -721,71 +924,26 @@ export async function scenarios(
   await idle(rig.cc);
   await view.open(runtime.id);
   await check(
-    [
-      event(
-        "model-facing attachment (tool list)",
+    (
+      [
+        ["tool list", "tool list change", "deferred_tools_delta"],
+        ["skill list", "skill list change", "skill_listing"],
+        ["model identity", "model identity", "model"],
+        ["date", "date context", "date"],
+        ["session context", "session context", "session_context"],
+        ["agent list", "agent list change", "agent_listing_delta"],
+        ["environment", "environment context", "environment"],
+        ["MCP instructions", "MCP instructions change", "mcp_instructions_delta"],
+        ["remote session change", "remote session change", "remote_session_change"],
+      ] as const
+    ).map(([kind, source, type]) =>
+      claudeAttachment(
+        `model-facing attachment (${kind})`,
         "Claude Code startup prompt",
-        "Claude Code tool list change",
-        attachment("deferred_tools_delta"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (skill list)",
-        "Claude Code startup prompt",
-        "Claude Code skill list change",
-        attachment("skill_listing"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (model identity)",
-        "Claude Code startup prompt",
-        "Claude Code model identity",
-        attachment("model"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (date)",
-        "Claude Code startup prompt",
-        "Claude Code date context",
-        attachment("date"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (session context)",
-        "Claude Code startup prompt",
-        "Claude Code session context",
-        attachment("session_context"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (agent list)",
-        "Claude Code startup prompt",
-        "Claude Code agent list change",
-        attachment("agent_listing_delta"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (environment)",
-        "Claude Code startup prompt",
-        "Claude Code environment context",
-        attachment("environment"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (MCP instructions)",
-        "Claude Code startup prompt",
-        "Claude Code MCP instructions change",
-        attachment("mcp_instructions_delta"),
-        claudeSource
-      ),
-      event(
-        "model-facing attachment (remote session change)",
-        "Claude Code startup prompt",
-        "Claude Code remote session change",
-        attachment("remote_session_change"),
-        claudeSource
-      ),
-    ],
+        source,
+        type
+      )
+    ),
     "replay"
   );
 
@@ -890,7 +1048,7 @@ export async function scenarios(
       ccImage,
       [
         { text: ccImage, type: "text" },
-        { source: { data: png, media_type: "image/png", type: "base64" }, type: "image" },
+        { source: { data: fixturePng, media_type: "image/png", type: "base64" }, type: "image" },
       ],
       signal
     );
@@ -921,6 +1079,8 @@ export async function scenarios(
       row.turnOrigin === "task_notification" &&
       fields(row.origin).kind === "task-notification" &&
       includes(row, "CONVERSATION-CLAUDE-TASK"),
+    (row) =>
+      nonempty(/^<summary>([\s\S]*?)<\/summary>\r?$/m.exec(text(fields(row.message).content))?.[1]),
     claudeSource
   );
   await check([
@@ -968,13 +1128,17 @@ export async function scenarios(
       (row) => row.type === "user" && includes(row, "<command-name>/usage</command-name>")
     ),
     dispatchSend("Dispatch Send to Claude Code", "CONVERSATION-CLAUDE-DISPATCH"),
-    words(
-      "Envoy delivery",
-      "Envoy direct send to Claude Code",
-      "user",
-      "CONVERSATION-CLAUDE-ENVOY",
-      (row) => roleOf(row) !== "assistant" && includes(row, "CONVERSATION-CLAUDE-ENVOY")
-    ),
+    {
+      ...words(
+        "Envoy delivery",
+        "Envoy direct send to Claude Code",
+        "user",
+        "CONVERSATION-CLAUDE-ENVOY"
+      ),
+      source: envoySource,
+      id: claudeSource,
+      eventBody: claudeEnvoyBody,
+    },
     {
       ...words(
         "queued input / mid-turn Envoy delivery",
@@ -983,13 +1147,33 @@ export async function scenarios(
         queuedMarker,
         queuedInput
       ),
+      source: envoySource,
+      id: claudeSource,
+      eventBody: claudeEnvoyBody,
       queue: queued,
     },
     {
       ...notification,
       baseline: "wrong source",
-      eventBody: (row) =>
-        /^<summary>([^\r\n]*)<\/summary>\r?$/m.exec(text(fields(row.message).content))?.[1] ?? "",
+    },
+    {
+      ...claudeAttachment(
+        "model-facing attachment (task reminder)",
+        ccQueued,
+        "task reminder",
+        "task_reminder"
+      ),
+      select: (rows) => {
+        const call = queued?.callId;
+        const result =
+          call === undefined ? undefined : rows.find((row) => bashResult(row, "cc", call));
+        const delivery = rows.find(queuedInput);
+        if (!result || !delivery) return undefined;
+        return rows.find(
+          (row) =>
+            row.line > result.line && row.line < delivery.line && attachment("task_reminder")(row)
+        );
+      },
     },
     words(
       "reply to background completion",
@@ -1005,6 +1189,7 @@ export async function scenarios(
       (row) =>
         attachment("hook_additional_context")(row) &&
         render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE"),
+      attachmentBody,
       claudeSource
     ),
     event(
@@ -1013,6 +1198,7 @@ export async function scenarios(
       "Claude Code plugin live-conversation",
       (row) =>
         fields(row.origin).kind === "plugin" && includes(row, "CONVERSATION-CLAUDE-PLUGIN-NOTE"),
+      claudeMessageBody,
       claudeSource
     ),
     event(
@@ -1023,6 +1209,7 @@ export async function scenarios(
         row.type === "user" &&
         typeof row.sourceToolUseID === "string" &&
         includes(row, "CONVERSATION-CLAUDE-SKILL-PRIVATE"),
+      claudeMessageBody,
       claudeSource
     ),
     words(
@@ -1033,14 +1220,12 @@ export async function scenarios(
       textFrom("assistant", "CONVERSATION-CLAUDE-SKILL-ACK")
     ),
     {
-      ...event(
+      ...claudeAttachment(
         "model-facing attachment (token count)",
         "Claude Code native effort",
-        "Claude Code token count",
-        () => false,
-        claudeSource
+        "token count",
+        "total_tokens_reminder"
       ),
-      eventBody: (row) => text(fields(row.attachment).text),
       select: (rows) => {
         // The tool runtime also sends reminders for other requests in this phase.
         const input = rows.find(textFrom("user", ccReasoningInput));
@@ -1060,12 +1245,30 @@ export async function scenarios(
     ccPrompt("Reply CONVERSATION-CLAUDE-COMPACT-ACK only.")
   );
   await check([
-    event(
-      "compaction",
+    {
+      ...event(
+        "compaction",
+        "Claude Code local /compact",
+        "Claude Code compaction",
+        (row) => row.type === "system" && row.subtype === "compact_boundary",
+        messageBody,
+        claudeSource
+      ),
+      bodyRow: (boundary, rows) =>
+        rows.find(
+          (row) =>
+            row.line > boundary.line &&
+            row.parentUuid === boundary.uuid &&
+            row.type === "user" &&
+            row.isCompactSummary === true &&
+            typeof fields(row.message).content === "string"
+        ),
+    },
+    claudeAttachment(
+      "model-facing attachment (invoked skills)",
       "Claude Code local /compact",
-      "Claude Code compaction",
-      (row) => row.type === "system" && row.subtype === "compact_boundary",
-      claudeSource
+      "invoked skills",
+      "invoked_skills"
     ),
     words(
       "reply after compaction",

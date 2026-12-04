@@ -10,6 +10,7 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 can give it a settled event with a stable source ID, a source label, and optional public content.
 The ring sends the label as the first text part and substitutes placeholders for non-text parts.
 The 512 KiB limit counts the UTF-8 bytes of the serialized frame and its replay array.
+Each retained runtime event owns a bounded prefix of the text.
 When replay requires a clearing frame, the publisher counts its bytes too.
 The same limit applies to Envoy cards. Only byte overflow adds the `… truncated` marker.
 Replay still reserves space for its header frames and sends the newest rows that fit.

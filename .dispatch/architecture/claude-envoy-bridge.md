@@ -29,7 +29,7 @@ One compaction event uses the boundary's position and the words of its linked `i
 The view excludes system prompt snapshots, image bytes, tool bookkeeping, hook commands and stdio, and sidechain rows.
 
 Mod notes, notices, deliveries, and plugin prompts show their sender and their typed words as events.
-Envoy cards name the sender from the card when available.
+Plain Envoy cards show the sender's words and notes, without the native prompt wrapper or the suggested reply tool call.
 A person's input, including plugin input marked `asUser`, remains an ordinary user message.
 A claimed append with a matching Dispatch message keeps its Dispatch ID so the view shows it once.
 

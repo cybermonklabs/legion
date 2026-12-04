@@ -362,7 +362,8 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
     appendedRow: (row) => row === "row-card",
     runsUnreadPrompt: (row) => row === "row-unread-prompt",
   })
-  const appended = "envoy:\n  from: Alice\n  message: The migration is approved."
+  const appended =
+    "envoy:\n  from: Alice\n  reply_with:\n    tool: envoy_send\n  message: The migration is approved."
   const submitted = "envoy:\n  from: Bob\n  message: The rollback is done."
   live.feed(
     appendRow("note", [{ text: appended, type: "text" }], {
@@ -401,11 +402,11 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
   expect(kept.map((message) => message.parts)).toEqual([
     [
       { text: "Envoy message from Alice:", type: "text" },
-      { text: appended, type: "text" },
+      { text: "The migration is approved.", type: "text" },
     ],
     [
       { text: "Envoy message from Bob:", type: "text" },
-      { text: `The claude-envoy plugin sent a message:\n${submitted}`, type: "text" },
+      { text: "The rollback is done.", type: "text" },
     ],
   ])
 })
@@ -543,7 +544,7 @@ test("Claude plugin notes and notices show their words, and a claimed Dispatch u
   expect(kept.map((message) => message.parts)).toEqual([
     [
       { text: "Envoy message from Alice:", type: "text" },
-      { text: card, type: "text" },
+      { text: "The migration is approved.", type: "text" },
     ],
     person,
     [

@@ -1,14 +1,34 @@
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
-import { AgentRegistry, type ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent";
+import type { PiApi } from "../../../packages/pi-shared/src/pi-types";
+import {
+  blocks,
+  fields,
+  piCustomKinds,
+  piCustomWords,
+  piIrcSender,
+  piRawMarker,
+  text,
+} from "./live-conversation-runtime";
 
-export default function liveConversation(pi: ExtensionAPI): void {
+type FixtureSession = NonNullable<AgentRef["session"]> & {
+  executePython(
+    code: string,
+    onChunk: ((chunk: string) => void) | undefined,
+    options: { excludeFromContext: boolean }
+  ): Promise<unknown>;
+  followUp(prompt: string, images: undefined, options: { synthetic: boolean }): Promise<void>;
+  setActiveToolPresentation(tools: string[], mounted: string[]): Promise<void>;
+};
+
+export default function liveConversation(pi: PiApi): void {
   const session = (id: string) => {
     const live = AgentRegistry.global()
       .list()
       .find((ref) => ref.session?.sessionManager.getSessionId() === id)?.session;
     if (!live) throw new Error("No live conversation fixture session");
-    return live;
+    return live as FixtureSession;
   };
   pi.registerCommand("conversation-python", {
     description: "Run the native terminal Python path in this RPC session",
@@ -51,6 +71,29 @@ export default function liveConversation(pi: ExtensionAPI): void {
       await Bun.write(join(ctx.cwd, "conversation-mention.txt"), `${marker}-FILE`);
     },
   });
+  pi.registerCommand("conversation-custom-events", {
+    description: "Send the fixture's recorded kinds through the native custom-message API",
+    handler: async () => {
+      for (const customType of piCustomKinds) {
+        const words = piCustomWords(customType);
+        const rawFixture = `${piRawMarker}${customType}`;
+        const message = {
+          attribution: "agent" as const,
+          content:
+            customType === "irc:incoming"
+              ? `<irc>\nIncoming IRC message from agent \`${piIrcSender}\`:\n\n${words[0]}\n</irc>`
+              : words.map((text) => ({ text, type: "text" as const })),
+          customType,
+          details:
+            customType === "irc:incoming"
+              ? { from: piIrcSender, message: words[0], id: rawFixture }
+              : { rawFixture },
+          display: customType === "irc:incoming",
+        };
+        pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+      }
+    },
+  });
   pi.registerTool({
     defaultInactive: true,
     description: "An inert tool used only to change the active roster",
@@ -76,30 +119,29 @@ export default function liveConversation(pi: ExtensionAPI): void {
     // Synthetic Dispatch context has timestamp zero. Correlate what this request saw to
     // the host's own current input timestamp, without saving either message's content.
     request++;
-    const input = event.messages.findLast(
-      (message) => message.role === "user" && message.timestamp > 0
+    const messages = event.messages.map(fields);
+    const input = messages.findLast(
+      (message) =>
+        message.role === "user" && typeof message.timestamp === "number" && message.timestamp > 0
     );
     if (
-      input?.role !== "user" ||
-      !Array.isArray(input.content) ||
-      !input.content.some(
-        (part) => part.type === "text" && part.text.includes("@./conversation-mention.txt")
-      ) ||
-      !event.messages.some(
-        (message) =>
-          message.role === "user" &&
-          Array.isArray(message.content) &&
-          message.content.some(
-            (part) => part.type === "text" && part.text.startsWith("<dispatch-first-skill>")
-          )
+      !input ||
+      !blocks(input.content).some(
+        (part) => part.type === "text" && text(part.text).includes("@./conversation-mention.txt")
       )
     ) {
       return;
     }
+    const context = messages
+      .filter((message) => message.role === "user" && message.timestamp === 0)
+      .flatMap((message) => blocks(message.content))
+      .find((part) => part.type === "text" && text(part.text).startsWith("<dispatch-first-skill>"));
+    if (!context) return;
+    const bodyDigest = new Bun.CryptoHasher("sha256").update(text(context.text)).digest("hex");
     const session = ctx.sessionManager.getSessionId();
     await appendFile(
       join(ctx.cwd, "conversation-dispatch-seen"),
-      `${JSON.stringify({ request, session, turn: input.timestamp })}\n`,
+      `${JSON.stringify({ bodyDigest, request, session, turn: input.timestamp })}\n`,
       { mode: 0o600 }
     );
   });

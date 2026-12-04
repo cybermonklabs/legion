@@ -188,7 +188,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
  * and after a process restart. Read the message text only when the publisher takes the row. */
 function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
   let origin: string;
-  let readContent: (() => ConversationContent) | undefined;
+  let readContent: () => ConversationContent;
   switch (entry.type) {
     case "message": {
       const message = fields(entry.message);
@@ -298,12 +298,10 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     role: "event",
     timestamp,
   } as const;
-  if (readContent === undefined) return event;
-  const body = readContent;
   return {
     ...event,
     get content(): ConversationContent {
-      return body();
+      return readContent();
     },
   };
 }

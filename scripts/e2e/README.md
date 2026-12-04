@@ -163,7 +163,7 @@ Each item below names a script, then what it proves.
 - [`live-conversation.ts`](#live-conversationts)
 
   Drives the live conversation event inventory through real Oh My Pi and Claude Code on the loopback delivery stack.
-  One Chromium browser checks source, transcript order, duplicates, live frames, and replay after reload.
+  One Chromium browser checks sender, exact event text, collapsed and expanded bodies, transcript order, duplicates, and both live delivery and replay.
   Run the same driver against the pinned baseline for the negative control.
 
 - `envoy-session-states.sh`
@@ -4537,6 +4537,7 @@ export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
 export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
 mkdir -p "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR"
 bun install --frozen-lockfile
+bunx tsc --noEmit -p scripts/e2e/lib
 ```
 
 Reuse the same caches and run the two commands in sequence, not at the same time:
@@ -4556,9 +4557,14 @@ Neither command switches branches or replaces the checkout's `web/dist`.
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
+The Oh My Pi extension calls `pi.sendMessage` for the custom kinds, including an IRC card whose sender and words are separate from the runtime envelope.
+Only this fixture run discovers `conversation-test-fixture`.
+A real `/skill:conversation-test-fixture` prompt exercises the person's own row, separately from the agent-origin `skill-prompt`.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
 It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+It checks the queued turn's `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
+The compaction row takes its ID from `compact_boundary` and its body from the linked `isCompactSummary` record.
 The only seeded journal is an invented Oh My Pi version-2 session with a `hookMessage` entry.
 The driver opens the view before it resumes that session and does not edit the journal after resume.
 
@@ -4573,9 +4579,13 @@ Without a gateway URL, the driver tries an abort and `/retry`.
 The case fails if the transcript contains no reminder.
 
 Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
-The Dispatch-first hook writes a journal marker without the instructions.
-The report still uses the actual context hook as proof of insertion.
-Its entry names the runtime session, the native input turn, and the request on which the hook saw the instructions.
+For each event, the driver checks the ordered wire parts and matches the visible source and exact body in the sender-styled row.
+If an attachment contains no conversation words, the driver expects a source with no body.
+For the event over 16,000 characters, it checks the initial folded preview, opens the disclosure, and compares the entire body through the final words, live and again after reload.
+The person's message still uses the person row, and each stored Dispatch Send appears once.
+The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and output meant only for the terminal.
+New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
+The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
 Exit 1 proves the baseline: every expected omission and the old task notification attribution was observed both before and after reload, and every ordinary check passed.
 Exit 2 means the proof failed.

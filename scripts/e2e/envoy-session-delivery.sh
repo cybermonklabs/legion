@@ -169,8 +169,8 @@
 # serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there.
 #
 # --conversation-fixtures opts in to the native conversation driver. It adds the Pi test
-# extension and Claude hook plugin, enables background Bash, and writes conversation.json
-# with the local endpoints, session files, RPC logs, FIFOs and Claude inbox. No disruption window uses it.
+# extension, one isolated Pi skill and the Claude hook plugin, enables background Bash, and
+# writes conversation.json with the local endpoints and session files. No disruption window uses it.
 # With --plugins-from, it also builds the web app from that revision unless --web-dist names
 # an already built app. An opt-in build writes its output under this run's evidence directory.
 # Together with --log-model-requests it cuts one marked model response after real text, to drive
@@ -971,7 +971,7 @@ note "the run's team topic is ${team_topic}; the setup prompt makes both session
 pi_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message and every Envoy card with the single word ok, and call no tools."
 cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, WAITING for test events, and call no tools."
 if [[ -n "$conversation_fixtures" ]]; then
-  pi_note="This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
+  pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
   cc_note=$pi_note
 fi
 # The caller's native-module cache (omp_natives_dir, lib/omp-home.sh), which each session's home links.
@@ -1003,6 +1003,11 @@ prepare_session cc
 [ -d "$natives" ] && ln -sfT "$natives" "${home[pi]}/home/.omp/natives"
 if [[ -n "$conversation_fixtures" ]]; then
   printf 'async:\n  enabled: true\ncompaction:\n  keepRecentTokens: 200\n' >"${home[pi]}/config/settings.yaml"
+  pi_fixture_skill="${home[pi]}/cwd/.omp/skills/conversation-test-fixture"
+  mkdir -p "$pi_fixture_skill"
+  printf '%s\n' '---' 'name: conversation-test-fixture' \
+    'description: Exercise a native person-typed skill command.' '---' \
+    'Reply CONVERSATION-PI-SKILL-ACK only. Do not call tools.' >"$pi_fixture_skill/SKILL.md"
 fi
 # write_mcp_config: the one MCP server Claude Code loads, naming the claude-envoy the run uses now
 # (use_plugins). The upgrade rewrites it before the resume, so the resumed Claude Code loads the
@@ -1043,13 +1048,13 @@ start_pi() {
   launches[pi]=$((launches[pi] + 1))
   open_stdin pi
   local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[pi]}/cwd"
-    --session-dir "${home[pi]}/sessions" --no-extensions --no-skills --no-rules --no-lsp
+    --session-dir "${home[pi]}/sessions" --no-extensions --no-rules --no-lsp
     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
   if [[ -n "$conversation_fixtures" ]]; then
-    args+=(--tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
+    args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
       --config "${home[pi]}/config/settings.yaml")
   else
-    args+=(--no-tools)
+    args+=(--no-skills --no-tools)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
