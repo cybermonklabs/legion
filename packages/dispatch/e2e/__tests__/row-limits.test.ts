@@ -699,6 +699,31 @@ test("a bounded export reached through import() or require is read as an importe
   }
 });
 
+// The web harness can take `runBounded` from the workspace package `@legion/test-fixtures/bounded-run`
+// as well as from `./bounded-subprocess`. A row that waits for it through that import and states
+// no limit runs under the lane's `--timeout 60000` all the same, so it is refused the same way.
+test("a runBounded imported by package name is read as a bounded child", () => {
+  const root = mkdtempSync(join(tmpdir(), "row-limits-package-"));
+  try {
+    const file = "__tests__/package.test.ts";
+    mkdirSync(join(root, "__tests__"));
+    writeFileSync(
+      join(root, file),
+      [
+        'import { test } from "bun:test";',
+        'import { runBounded } from "@legion/test-fixtures/bounded-run";',
+        'test("package", () => runBounded({ argv: [], bound: { name: "short", ms: 60_000 }, from: "" }));',
+        "",
+      ].join("\n")
+    );
+    const limits = limitsOfFiles(root, [file]);
+    expect(limits.map((limit) => limit.waitsFor)).toEqual([["`runBounded`"]]);
+    expect(refusedLimits(limits).map((refusal) => refusal.limit.line)).toEqual([3]);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
 // The evidence a reader of CI records for this check. It prints the result the rule's own test
 // asserts, so the line is there only when the rule held in this run.
 test("the directory's limits are reported for the record", () => {
