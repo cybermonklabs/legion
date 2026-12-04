@@ -14,30 +14,31 @@ import (
 )
 
 // The claim of a role's worker is the claim its row names while that row runs a step of the
-// issue's plan: a keyed agent on its second step works the tester's step in the claim it started
-// on its first. Every other row gives the role's own token: a row a new generation cleared, a row
-// of the release before with no claim on it, a row naming another project's claim (a row of that
-// project's issue on a shared database, whose claim this daemon does not run), and a role with no
-// row at all.
+// issue's plan: a second agent of the tester role works the tester's step in its own numbered
+// claim, `…-tester-2`, the one its row names beside the tester's own token. Every other row gives
+// the role's own token: a row a new generation cleared, a row of the release before with no claim
+// on it, a row naming another project's claim (a row of that project's issue on a shared database,
+// whose claim this daemon does not run), and a role with no row at all.
 func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 	t.Parallel()
-	const keyed claim.Token = "legion-legion-infra-12-implementer"
+	const second claim.Token = "legion-legion-infra-12-tester-2"
 	const own claim.Token = "legion-legion-infra-12-tester"
+	const implementer claim.Token = "legion-legion-infra-12-implementer"
 	for _, tc := range []struct {
 		name string
 		rows []PhaseRow
 		want claim.Token
 	}{
-		{name: "the row of a step names its agent's claim", want: keyed,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: keyed}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: keyed}}},
+		{name: "the row of a step names its agent's claim", want: second,
+			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: second}}},
 		{name: "a row a new generation cleared", want: own,
-			rows: []PhaseRow{{Role: claim.RoleTester, Claim: keyed}}},
+			rows: []PhaseRow{{Role: claim.RoleTester, Claim: second}}},
 		{name: "a row of the release before, whose entry no completion wrote a claim on", want: own,
 			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 3}}},
 		{name: "a row naming another project's claim", want: own,
 			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: "legion-acme-infra-12-tester"}}},
 		{name: "no row of the role", want: own,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: keyed}}},
+			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := WorkerClaim("legion", "INFRA-12", claim.RoleTester, tc.rows)

@@ -800,7 +800,7 @@ func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, clo
 		if err != nil {
 			return err
 		}
-		if newest, closed, err = records.ClosePodGoneResume(ctx, tx, r.issue.Key, r.token, claim.RoleImplementer); err != nil {
+		if newest, closed, err = records.ClosePodGoneResume(ctx, tx, r.issue.Key, r.token); err != nil {
 			return err
 		}
 		taken, err = records.TakePodWake(ctx, tx, r.issue.Key, claim.RoleImplementer, r.token, pods.WakeBackstop, at, pause)

@@ -57,8 +57,9 @@ type Pods interface {
 	// RecordListenerReady stamps when the Envoy listener last said it is alive and reporting,
 	// which is the whole of R7's gate.
 	RecordListenerReady(ctx context.Context, tx pgx.Tx, at time.Time) error
-	// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
-	ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error)
+	// ReleasedClaimOfToken is the released claim of issue whose token is token, and whether there
+	// is one.
+	ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (supervise.Claim, bool, error)
 	// ClaimByToken and ClaimBySession are the claim a listener's report names, by the role token a
 	// message was published to and by the session one was sent to, or that follows the topic one
 	// was published on, in whatever state it is. Every daemon reads the report and only the one
@@ -100,7 +101,7 @@ type Pods interface {
 	// has gone away: a release of the issue recorded since that wake was taken, or one whose
 	// teardown gave up on its record after it. It answers whether it closed a row and, where it
 	// did, the issue's newest recorded release, which is 0 where it closed none.
-	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role) (newest int64, closed bool, err error)
+	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (newest int64, closed bool, err error)
 	// FirePodBackstop marks the backstop fired and answers whether this call fired it.
 	FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 	// PodBackstopArmedAt is when the open backstop id was armed, and whether it is open. The
@@ -846,7 +847,19 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !fired {
 		return intake.Result{}, err
 	}
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, fact.Issue, fact.Role)
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	// The role's one backstop belongs to the claim that works its step (record.WorkerClaim,
+	// internal/daemon's armBackstops, store's CancelPodBackstopsOf), so the fire wakes that claim,
+	// read here: a second claim of the role, which the released set holds too, is no backstop's to
+	// wake.
+	worker, err := e.workerClaim(ctx, tx, *issue, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	released, found, err := e.cfg.Pods.ReleasedClaimOfToken(ctx, tx, fact.Issue, worker)
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
@@ -858,10 +871,6 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 		e.logOnCommit(ctx, "wake: the backstop of an issue that waits for its admission slot wakes no one; the slot's start brings the role back",
 			"issue", fact.Issue, "role", fact.Role)
 		return intake.Result{}, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, released.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
 		return intake.Result{}, e.ownerBackstopFired(ctx, tx, issue, released)
@@ -993,7 +1002,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
 		return false, nil
 	}
-	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Token, released.Role)
+	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Token)
 	if err != nil {
 		return false, err
 	}

@@ -1571,7 +1571,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
-	// Two claims of one issue can hold one role: only the failure of the claim of the worker on the
+	// Two claims of one issue can hold one role (record.WorkerClaim): only the failure of the claim of the worker on the
 	// role's step holds the issue (intake.ClaimFailed.Claim, the role's own claim where it names
 	// none).
 	if works, err := e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil || !works {
@@ -3093,7 +3093,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	// A phase worker's move is its step's worker's decision: two claims of one issue can hold one
-	// role — the agent of a key on a step of another role, beside that role's own claim of an
+	// role (record.WorkerClaim) — the agent of a key on a step of another role, beside that role's own claim of an
 	// earlier version of the plan — and the move names the claim that asked it (By). A claim the
 	// role's row does not name on its step works nothing the move would send back, so its move is
 	// refused, unspent. A row that runs no step of the plan names no worker, and a move that names
@@ -4001,7 +4001,7 @@ type claimTarget struct {
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can
-// hold one role — the claim of an agent on a step of another role, beside that role's own claim —
+// hold one role (record.WorkerClaim) — the claim of an agent on a step of another role, beside that role's own claim —
 // so a list of roles names no claim the issue holds twice and none of them once. except is the
 // claims left out, none for none: the
 // claims whose work goes on after a close, the claim of the worker on a merged child's checking

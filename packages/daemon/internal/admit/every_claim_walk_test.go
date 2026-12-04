@@ -115,10 +115,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
 	}
-	second, err := claim.AgentToken("legion", member, claim.Agent(string(claim.RoleImplementer)+"-2"))
-	if err != nil {
-		t.Fatalf("second-agent token of %s: %v", member, err)
-	}
+	second := keyedToken(t, member, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
 	putKeyedClaimRow(t, pool, rmRoot, member, second, claim.RoleImplementer, 1, "suspended")
 	root := issue(t, pool, rmRoot)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -175,8 +175,8 @@ func CloseOpenResumes(ctx context.Context, tx pgx.Tx, project, issue string) err
 // of the issue when role is empty. A wake resumes one role, and it is that role's backstop alone
 // that has nothing left to do: another role of the same pod may be waiting on a deploy run with
 // nothing but its own backstop to bring it back, and a pod woken for one role may be held again
-// before it ever reaches that other role's work. A path that takes the whole released pod over
-// (CancelPodBackstopsOf) names no role, because no backstop of it is left to act on.
+// before it ever reaches that other role's work. The claim-keyed take-over of one claim
+// (CancelPodBackstopsOf) cancels no backstop by role.
 func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) error {
 	_, err := tx.Exec(ctx, `delete from pod_wake_backstops
 		where project = $1 and issue = $2 and not fired and ($3 = '' or role = $3)`,
@@ -187,18 +187,29 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, r
 	return nil
 }
 
-// CancelPodBackstopsOf cancels, in a transaction of its own, the open backstops of issue that role
-// armed, and every open backstop of the issue when role is empty (CancelPodBackstops), for a
-// caller outside one. The outbox's `suspend` row takes one role of a released pod over and drops
-// that role's backstop alone (decision 17 of dispatch://INFRA-3759), so a stop of another role of
-// the issue — a pause's, a park's of the architect — never cancels a worker's backstop. The close
-// of an issue or of its tree takes the whole released pod over, and the arming of a release's
-// backstops drops what the release before it armed; both name no role. Dropping the backstops is
-// the whole of what taking a released pod over leaves to do, since a wake's own record is the
-// resume the index holds (TakePodWake).
-func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string, role claim.Role) error {
+// CancelPodBackstopsOf cancels, in a transaction of its own, the backstop of issue the claim token
+// belongs to, and every open backstop of the issue when token is empty (the whole released pod),
+// for a caller outside one. A role's one backstop belongs to the claim that works its step
+// (record.WorkerClaim), the one armBackstops arms it for and podBackstopDue wakes; two claims of
+// one issue can hold one role (record.WorkerClaim), so a `suspend` row that takes one claim over
+// cancels the backstop only where that claim is the step's worker — the worker read here, at the
+// cancel — and a take-over of a second claim of the role, or of another role (a pause's, a park's
+// of the architect), leaves it. The close of an issue or of its tree takes the whole released pod
+// over and names no claim. Dropping the backstop is the whole of what taking a released claim over
+// leaves to do, since a wake's own record is the resume the index holds (TakePodWake).
+func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return CancelPodBackstops(ctx, tx, project, issue, role)
+		_, err := tx.Exec(ctx, `delete from pod_wake_backstops b
+			where b.project = $1 and b.issue = $2 and not b.fired and ($3 = '' or $3 = coalesce(
+				(select case when p.step_task <> '' and p.claim like 'legion-' || $1 || '-%' then p.claim end
+					from phases p where p.issue = $2 and p.role = b.role
+					order by p.entry desc, p.step_task collate "C" desc, p.step_place desc limit 1),
+				'legion-' || $1 || '-' || lower($2) || '-' || b.role))`,
+			project, issue, string(token))
+		if err != nil {
+			return fmt.Errorf("cancel the backstop of %s's claim %s: %w", issue, token, err)
+		}
+		return nil
 	})
 }
 
@@ -550,7 +561,7 @@ func (s *Store) OpenPodResume(ctx context.Context, project, issue string, token 
 // queued start, and the pause of the resume that refused its take; and the transaction of a
 // cancel of a release made while the project is paused, which reads by it whether a wake already
 // owes a claim the release stopped its launch (stopReleasedForPause). Two claims can hold one
-// role, and the wake brought back one of them, so the resume is read for the claim
+// role (record.WorkerClaim), and the wake brought back one of them, so the resume is read for the claim
 // (pod_resumes.claim).
 func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {
 	err = tx.QueryRow(ctx, `select id, coalesce(pause_id, 0) from pod_resumes
@@ -568,7 +579,7 @@ func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token 
 // CloseRoleOpenResumeTx closes, at at, the open resume that names token, whatever role the claim
 // held at its wake — the one no first turn has stamped and nothing has closed — and answers
 // whether one was open: the stop transaction of a pause closes it (decision 6), since the claim it
-// waited for has stopped again before it took a turn. Another claim of the role keeps its resume.
+// waited for has stopped again before it took a turn. Another claim of the role (record.WorkerClaim) keeps its resume.
 // project is the project token, as pod_resumes holds it.
 func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update pod_resumes set closed_at = $4
@@ -584,7 +595,7 @@ func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string
 // token, whatever role the claim held at its wake, to at, the moment that claim's launch stopped
 // waiting for the wake pacing (decision 14), and starts a clock that wait had stopped
 // (pod_resumes.queued, SetResumeQueued). It answers whether the claim had an open resume. Two
-// claims can hold one role, and the let-out is one claim's, so another claim's resume keeps its
+// claims can hold one role (record.WorkerClaim), and the let-out is one claim's, so another claim's resume keeps its
 // clock. It never moves a clock backwards (greatest): a clock a resume of the project already
 // moved stays. project is the project token, as pod_resumes holds it.
 func (s *Store) SetResumeClock(ctx context.Context, project, issue string, token claim.Token, at time.Time) (bool, error) {
@@ -605,7 +616,7 @@ func (s *Store) SetResumeClock(ctx context.Context, project, issue string, token
 // SetResumeQueued stops the stuck clock of the open resume that names token, whatever role the
 // claim held at its wake (pod_resumes.queued): that claim's launch has begun to wait in the wake
 // pacing's queue, where it has no moment until the pacer lets it out, so there is none to move the
-// clock to (dispatch://INFRA-5682 R1). Two claims can hold one role, and the wait is one claim's,
+// clock to (dispatch://INFRA-5682 R1). Two claims can hold one role (record.WorkerClaim), and the wait is one claim's,
 // so another claim's resume keeps its clock running. The stuck warning and the stranded report
 // pass over a resume whose clock is stopped (podResumesWithoutAFirstTurn), and the end of the wait
 // starts it again (SetResumeClock). project is the project token, as pod_resumes holds it.
@@ -745,14 +756,17 @@ func (p *PodRecords) RecordListenerReady(ctx context.Context, tx pgx.Tx, at time
 	return nil
 }
 
-// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
-func (p *PodRecords) ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error) {
+// ReleasedClaimOfToken is the released claim of issue whose token is token, and whether there is
+// one. The backstop fire reads the released claim of the role's step worker by its token
+// (record.WorkerClaim, workflow's podBackstopDue), since a second claim of the role, which the
+// released set holds too, is no backstop's to wake.
+func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (supervise.Claim, bool, error) {
 	claims, err := ReleasedClaimsOf(ctx, tx, p.project, issue)
 	if err != nil {
 		return supervise.Claim{}, false, err
 	}
 	for _, c := range claims {
-		if c.Role == role {
+		if c.Token == token {
 			return c, true, nil
 		}
 	}

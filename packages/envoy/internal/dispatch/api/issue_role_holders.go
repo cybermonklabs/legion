@@ -104,20 +104,52 @@ func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
 	})
 }
 
-// issueRoleHolder is one pair of a publication: a role of the issue, the session that holds it, the
-// claim it holds the role by and whether that claim works the role's step. Role and session are
-// required; the claim and works_step a daemon before 20261203183106 does not name read as no claim
-// and false.
+// issueRoleHolder is one pair of a /api/v1 publication: a role of the issue and the session that
+// holds it. The v1 shape names no claim and no works_step, so a deployed consumer that validates it
+// with z.strictObject takes it; those live on the /api/v2 set alone (issueRoleHolderSetEntry).
 type issueRoleHolder struct {
+	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session string `json:"session" required:"true"`
+}
+
+// issueRoleHolderRecord is one stored pair the /api/v1 routes answer, with the time Dispatch first
+// stored it. A publication that names the same pair again keeps that time.
+type issueRoleHolderRecord struct {
+	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session    string    `json:"session"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// issueRoleHolders is the stored set the /api/v1 routes answer: the issue and its holders, one
+// session per role, Legion's six in the order of legionclaim.Roles, the order of the default steps,
+// then every role the deployment defines by name. An issue where no session holds a role answers [].
+type issueRoleHolders struct {
+	Issue   string                  `json:"issue"`
+	Holders []issueRoleHolderRecord `json:"holders"`
+}
+
+// issueRoleHoldersInput is the body PUT /api/v1/issues/{key}/role-holders takes. Holders is the
+// issue's whole set, one entry per role. It is required, and a pointer, so a body that names no
+// list is refused rather than read as the empty one: a malformed publication cannot clear the roles
+// of an issue, while an explicit [] is the publication of an issue where no session holds a role.
+type issueRoleHoldersInput struct {
+	Holders *[]issueRoleHolder `json:"holders" required:"true"`
+	Actor   *model.Actor       `json:"actor"`
+}
+
+// issueRoleHolderSetEntry is one pair of a /api/v2 publication: a role of the issue, the session
+// that holds it, the claim it holds the role by and whether that claim works the role's step. Role
+// and session are required; a daemon that names no claim reads as no claim and works_step false.
+type issueRoleHolderSetEntry struct {
 	Role      string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session   string `json:"session" required:"true"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
-// issueRoleHolderRecord is one stored pair, with the time Dispatch first stored it. A publication
-// that names the same pair again keeps that time.
-type issueRoleHolderRecord struct {
+// issueRoleHolderSetRecord is one stored pair the /api/v2 set route answers: the pair by session,
+// its claim and works_step, and the time Dispatch first stored it.
+type issueRoleHolderSetRecord struct {
 	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session    string    `json:"session"`
 	Claim      string    `json:"claim"`
@@ -125,22 +157,26 @@ type issueRoleHolderRecord struct {
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
-// issueRoleHolders is the stored set both routes answer: the issue and its holders, Legion's six in
-// the order of legionclaim.Roles, the order of the default steps, then every role the deployment
-// defines by name. An issue where no session holds a role answers [].
-type issueRoleHolders struct {
-	Issue   string                  `json:"issue"`
-	Holders []issueRoleHolderRecord `json:"holders"`
+// issueRoleHolderSet is the stored set PUT and GET /api/v2/issues/{key}/role-holder-set answer:
+// each session that holds a role, two sessions of one role among them, ordered by role then
+// session. An issue where no session holds a role answers [].
+type issueRoleHolderSet struct {
+	Issue   string                     `json:"issue"`
+	Holders []issueRoleHolderSetRecord `json:"holders"`
 }
 
-// issueRoleHoldersInput is the body PUT /api/v1/issues/{key}/role-holders and PUT
-// /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2) take. Holders is the issue's whole
-// set. It is required, and a pointer, so a body that names no list is refused rather than read as
-// the empty one: a malformed publication cannot clear the roles of an issue, while an explicit []
-// is the publication of an issue where no session holds a role.
-type issueRoleHoldersInput struct {
-	Holders *[]issueRoleHolder `json:"holders" required:"true"`
-	Actor   *model.Actor       `json:"actor"`
+// issueRoleHolderSetInput is the body PUT /api/v2/issues/{key}/role-holder-set takes: the issue's
+// whole set by session. Holders is required and a pointer, as issueRoleHoldersInput's is.
+type issueRoleHolderSetInput struct {
+	Holders *[]issueRoleHolderSetEntry `json:"holders" required:"true"`
+	Actor   *model.Actor               `json:"actor"`
+}
+
+// roleHolderPair is one validated member of a publication, both versions normalised to it: a v1
+// entry names no claim and no works_step, read as "" and false.
+type roleHolderPair struct {
+	Role, Session, Claim string
+	WorksStep            bool
 }
 
 // legionProjectOf is the project of the issue key: the key up to its first -, the daemon's own rule
@@ -207,14 +243,15 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 }
 
 // heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session
-// holds no role.
+// holds no role. It reads issue_role_session_holders, so a session that holds a role by a claim the
+// fold does not keep (a second session of the role) still answers its role.
 func heldRole(ctx context.Context, q queryer, issueKey, session string) (string, error) {
 	if session == "" {
 		return "", nil
 	}
 	var role string
 	err := q.QueryRow(ctx, `
-		select role from issue_role_holders where issue_key = $1 and session = $2
+		select role from issue_role_session_holders where issue_key = $1 and session = $2
 	`, issueKey, session).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -222,19 +259,22 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 	return role, err
 }
 
-// issueRoleHoldersStatement reads an issue and its stored set, $1 the issue's key and $2 Legion's
-// roles in the order of the default steps, which is the order the set is answered in, every other role after them
-// by name. The left join answers one row with no holder for an issue where no session holds a
-// role, and no row for a key that no issue carries, so one statement says both.
+// issueRoleHoldersStatement reads an issue and its stored v1 set, $1 the issue's key and $2 Legion's
+// roles in the order of the default steps, which is the order the set is answered in, every other
+// role after them by name, then session. The left join answers one row with no holder for an issue
+// where no session holds a role, and no row for a key that no issue carries, so one statement says
+// both. issue_role_holders holds one session per role (the fold putIssueRoleHoldersFrom writes), so
+// the v1 set names each role once, as the release before answered it.
 const issueRoleHoldersStatement = `
-	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at
+	select i.key, h.role, h.session, h.recorded_at
 	from issues i
 	left join issue_role_holders h on h.issue_key = i.key
 	where i.key = $1
-	order by array_position($2::text[], h.role) nulls last, h.role
+	order by array_position($2::text[], h.role) nulls last, h.role, h.session
 `
 
-// readIssueRoleHolders answers the stored set of issueKey, and false when no issue carries the key.
+// readIssueRoleHolders answers the stored v1 set of issueKey, and false when no issue carries the
+// key.
 func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionclaim.Roles)
 	if err != nil {
@@ -244,19 +284,59 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	read := issueRoleHolders{Holders: []issueRoleHolderRecord{}}
 	found := false
 	for rows.Next() {
-		var role, session, claim *string
-		var worksStep *bool
+		var role, session *string
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt); err != nil {
+		if err := rows.Scan(&read.Issue, &role, &session, &recordedAt); err != nil {
 			return issueRoleHolders{}, false, err
 		}
 		found = true
 		if role != nil {
-			read.Holders = append(read.Holders, issueRoleHolderRecord{Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt})
+			read.Holders = append(read.Holders, issueRoleHolderRecord{Role: *role, Session: *session, RecordedAt: *recordedAt})
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return issueRoleHolders{}, false, err
+	}
+	return read, found, nil
+}
+
+// issueRoleHolderSetStatement reads an issue and its stored by-session set for /api/v2, $1 the
+// issue's key and $2 Legion's roles in the order of the default steps, every other role after them
+// by name, then session: the order of the v1 set, with the session as the tie-break where two
+// sessions hold one role. The left join answers one row with no holder for an issue where no
+// session holds a role, and no row for a key that no issue carries.
+const issueRoleHolderSetStatement = `
+	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at
+	from issues i
+	left join issue_role_session_holders h on h.issue_key = i.key
+	where i.key = $1
+	order by array_position($2::text[], h.role) nulls last, h.role, h.session
+`
+
+// readIssueRoleHolderSet answers the stored by-session set of issueKey, and false when no issue
+// carries the key.
+func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, bool, error) {
+	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
+	if err != nil {
+		return issueRoleHolderSet{}, false, err
+	}
+	defer rows.Close()
+	read := issueRoleHolderSet{Holders: []issueRoleHolderSetRecord{}}
+	found := false
+	for rows.Next() {
+		var role, session, claim *string
+		var worksStep *bool
+		var recordedAt *time.Time
+		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt); err != nil {
+			return issueRoleHolderSet{}, false, err
+		}
+		found = true
+		if role != nil {
+			read.Holders = append(read.Holders, issueRoleHolderSetRecord{Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return issueRoleHolderSet{}, false, err
 	}
 	return read, found, nil
 }
@@ -286,50 +366,237 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 const maxRoleHolderSessionBytes = 256
 
 // putIssueRoleHolders answers PUT /api/v1/issues/{key}/role-holders: the publication
-// putIssueRoleHoldersFrom makes of the body it decodes.
+// putIssueRoleHoldersFrom makes of the body it decodes, one entry per role, naming no claim.
 func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	var input issueRoleHoldersInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.putIssueRoleHoldersFrom(w, r, input, nil)
+	var holders *[]roleHolderPair
+	if input.Holders != nil {
+		pairs := make([]roleHolderPair, 0, len(*input.Holders))
+		for _, holder := range *input.Holders {
+			pairs = append(pairs, roleHolderPair{Role: holder.Role, Session: holder.Session})
+		}
+		holders = &pairs
+	}
+	s.putIssueRoleHoldersFrom(w, r, input.Actor, holders, nil, false)
 }
 
-// putIssueRoleHoldersFrom publishes the session of each role of an issue, the set input names,
-// which both versions' PUT make. It reads the request's credential as optionalActor resolved it
-// (requestWriter), and refuses what requireActor refuses. The credential is a daemon's own when it
-// holds model.ScopeLegionStatus and proves the session legion-daemon:<project> of the issue's
-// project, or proves the session legion-daemon:<P> of another project's daemon and names that
-// project P (isIssueDaemon). With Deps.LegionStatusScope on, every other credential is refused 403
-// ROLE_HOLDER_FORBIDDEN. With it off, the actor must be that session (this file's comment).
+// putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
+// the /api/v1 publication, one session per role and no claim, which the release before serves too,
+// so its body and answer keep that shape. Its no-op rule (dispatch://INFRA-4071/spec R8) compares
+// the stored set by (role, session), so a republication of the same set writes nothing. The
+// by-session set, with each holder's claim and whether it works the step, is the new route
+// putIssueRoleHolderSessionSet answers, which the release before does not serve.
+func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	key := r.PathValue("key")
+	body := v2Body[issueRoleHoldersInput](r)
+	var holders *[]roleHolderPair
+	var pairs []roleHolderPair
+	if body.Holders != nil {
+		pairs = make([]roleHolderPair, 0, len(*body.Holders))
+		for _, holder := range *body.Holders {
+			pairs = append(pairs, roleHolderPair{Role: holder.Role, Session: holder.Session})
+		}
+		holders = &pairs
+	}
+	noop := func(ctx context.Context, q queryer) (bool, error) {
+		stored, found, err := readIssueRoleHolders(ctx, q, key)
+		if err != nil || !found {
+			return false, err
+		}
+		return sameV1RoleHolders(pairs, stored.Holders), nil
+	}
+	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, false)
+}
+
+// putIssueRoleHolderSessionSet answers PUT /api/v2/issues/{key}/role-holder-session-set: the
+// by-session publication, each pair with the claim it holds the role by and whether that claim
+// works the role's step. It is a new /api/v2 singleton the release before does not serve, so a new
+// daemon's publication of a role two sessions hold reaches an old server as its router's 404
+// NOT_FOUND, a wait, and never the coded 400 role-holder-set would answer it. Its no-op rule
+// compares every member of the stored set, claim and works_step among them.
+func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	key := r.PathValue("key")
+	body := v2Body[issueRoleHolderSetInput](r)
+	var holders *[]roleHolderPair
+	var pairs []roleHolderPair
+	if body.Holders != nil {
+		pairs = make([]roleHolderPair, 0, len(*body.Holders))
+		for _, holder := range *body.Holders {
+			pairs = append(pairs, roleHolderPair{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep})
+		}
+		holders = &pairs
+	}
+	noop := func(ctx context.Context, q queryer) (bool, error) {
+		stored, found, err := readIssueRoleHolderSet(ctx, q, key)
+		if err != nil || !found {
+			return false, err
+		}
+		return sameRoleHolderSet(pairs, stored.Holders), nil
+	}
+	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, true)
+}
+
+// sameV1RoleHolders reports whether the body names the stored v1 set by (role, session), each put
+// in role-then-session order before the comparison, since a publication names a set and its order
+// says nothing.
+func sameV1RoleHolders(body []roleHolderPair, stored []issueRoleHolderRecord) bool {
+	if len(body) != len(stored) {
+		return false
+	}
+	ordered := append([]roleHolderPair(nil), body...)
+	slices.SortFunc(ordered, func(a, b roleHolderPair) int {
+		if a.Role != b.Role {
+			return strings.Compare(a.Role, b.Role)
+		}
+		return strings.Compare(a.Session, b.Session)
+	})
+	held := make([]issueRoleHolderRecord, len(stored))
+	copy(held, stored)
+	slices.SortFunc(held, func(a, b issueRoleHolderRecord) int {
+		if a.Role != b.Role {
+			return strings.Compare(a.Role, b.Role)
+		}
+		return strings.Compare(a.Session, b.Session)
+	})
+	for i := range ordered {
+		if ordered[i].Role != held[i].Role || ordered[i].Session != held[i].Session {
+			return false
+		}
+	}
+	return true
+}
+
+// sameRoleHolderSet reports whether the body names the stored by-session set, every member compared
+// (role, session, claim, works_step). The stored set is ordered by role then session; the body is
+// put in the same order before the comparison.
+func sameRoleHolderSet(body []roleHolderPair, stored []issueRoleHolderSetRecord) bool {
+	if len(body) != len(stored) {
+		return false
+	}
+	ordered := append([]roleHolderPair(nil), body...)
+	slices.SortFunc(ordered, func(a, b roleHolderPair) int {
+		if a.Role != b.Role {
+			return strings.Compare(a.Role, b.Role)
+		}
+		return strings.Compare(a.Session, b.Session)
+	})
+	held := make([]issueRoleHolderSetRecord, len(stored))
+	copy(held, stored)
+	slices.SortFunc(held, func(a, b issueRoleHolderSetRecord) int {
+		if a.Role != b.Role {
+			return strings.Compare(a.Role, b.Role)
+		}
+		return strings.Compare(a.Session, b.Session)
+	})
+	for i := range ordered {
+		if ordered[i].Role != held[i].Role || ordered[i].Session != held[i].Session ||
+			ordered[i].Claim != held[i].Claim || ordered[i].WorksStep != held[i].WorksStep {
+			return false
+		}
+	}
+	return true
+}
+
+// roleHoldersStored reads the set a role-holder route answers for a no-op write: the by-session set
+// where bySession (the /api/v2/issues/{key}/role-holder-session-set route), else the v1 set (the
+// /api/v1 and role-holder-set routes).
+func (s *server) roleHoldersStored(ctx context.Context, q queryer, key string, bySession bool) (any, error) {
+	if bySession {
+		set, _, err := readIssueRoleHolderSet(ctx, q, key)
+		return set, err
+	}
+	set, _, err := readIssueRoleHolders(ctx, q, key)
+	return set, err
+}
+
+// compareRoleHolderOrder orders holders as the role-holder reads answer them: Legion's roles in the
+// order of legionclaim.Roles first (array_position), every other role after them by name, then
+// session.
+func compareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
+	ai, bi := slices.Index(legionclaim.Roles, aRole), slices.Index(legionclaim.Roles, bRole)
+	switch {
+	case ai >= 0 && bi >= 0 && ai != bi:
+		if ai < bi {
+			return -1
+		}
+		return 1
+	case ai >= 0 && bi < 0:
+		return -1
+	case ai < 0 && bi >= 0:
+		return 1
+	}
+	if aRole != bRole {
+		return strings.Compare(aRole, bRole)
+	}
+	return strings.Compare(aSession, bSession)
+}
+
+// foldWins reports whether a holder beats another for its role's one row in issue_role_holders: the
+// holder whose claim works the role's step, else the newest (recorded_at, then session), the fold
+// the way back and the migration name.
+func foldWins(aWorks bool, aAt time.Time, aSession string, bWorks bool, bAt time.Time, bSession string) bool {
+	if aWorks != bWorks {
+		return aWorks
+	}
+	if !aAt.Equal(bAt) {
+		return aAt.After(bAt)
+	}
+	return aSession > bSession
+}
+
+// putIssueRoleHoldersFrom publishes the session of each role of an issue, the set holders names,
+// which both versions' PUT make, normalised to roleHolderPair (a v1 entry names no claim). It reads
+// the request's credential as optionalActor resolved it (requestWriter), and refuses what
+// requireActor refuses. The credential is a daemon's own when it holds model.ScopeLegionStatus and
+// proves the session legion-daemon:<project> of the issue's project, or proves the session
+// legion-daemon:<P> of another project's daemon and names that project P (isIssueDaemon). With
+// Deps.LegionStatusScope on, every other credential is refused 403 ROLE_HOLDER_FORBIDDEN. With it
+// off, the actor must be that session (this file's comment).
 //
-// The daemon sends the issue's whole set, so the transaction deletes each stored pair that the
-// body does not name, then inserts the pairs that are not stored yet. A pair that changed is
-// deleted before the insert, so the insert meets neither key of the table, and a pair that did not
-// change keeps its recorded_at. The delete statement writes daemon_proven, whether the credential
-// is the daemon's own, on each stored pair the body keeps, and the insert writes it on each pair it
-// adds, with the setting on or off. The answer does not carry the mark.
+// The write reaches both tables, and does every read before its first write, so the transaction
+// takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
+// holds every role-holder write route to a window of its writes and the COMMIT (INFRA-636). Under
+// the issue's owner lock it reads the issue, the by-session set it replaces and the moment now(),
+// then computes in Go the set to store, the fold issue_role_holders keeps (one row per role: the
+// holder whose claim works the role's step, else the newest, recorded_at then session), the
+// issue.role_holders_changed event and the answer. It then clears both tables and marks the
+// project in one statement, inserts the new set and its fold in one statement, and appends the
+// event. It sets legion.role_holders_by_session for its transaction (set local), which the
+// migration's mirror trigger reads and skips, so its own write of issue_role_holders does not fire
+// the trigger over the set it writes to issue_role_session_holders; the release before writes
+// issue_role_holders alone, with no setting, so the trigger keeps the new table in step for it. A
+// session a kept pair names keeps its recorded_at; a new one takes now(). daemon_proven records
+// whether the credential is the daemon's own, written on the fold's rows; the answer does not carry
+// the mark.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionclaim.IsRole: one of Legion's six or a role the deployment defines), once, and each
-// session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes, once. A body
-// that fails is 400 INVALID_ROLE_HOLDER and stores nothing, so no body gives a 500 from a check or
-// an index of the table, whose check takes the same roles. On a project whose proven_sessions is
-// on, a write whose credential does not prove its actor's session, the session of the issue's
-// project's daemon or of another project's daemon (isIssueDaemon), is 403 ROLE_HOLDER_NOT_PROVEN,
+// session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes, once, and each
+// claim a v2 body names is a claim token of the issue, once. A body that fails is 400
+// INVALID_ROLE_HOLDER and stores nothing. On a project whose proven_sessions is on, a write whose
+// credential does not prove its actor's session (isIssueDaemon) is 403 ROLE_HOLDER_NOT_PROVEN,
 // after those refusals; a write the route takes marks the issue's project in its transaction
 // (project_role_holder_marks).
 //
-// unchanged, where it is given, is asked of the stored set once the body has passed every check:
-// true answers that set and writes nothing, which is the no-op PUT of /api/v2
-// (putIssueRoleHoldersV2), once the proof the write would ask for has been asked too, and only on
-// a project a publication has marked already and where every stored pair's daemon_proven is what
-// this write would write: a publication of an unmarked project is a write, which marks it, and so
-// is one that would change a pair's mark. /api/v1 gives none, and runs the write whatever the
-// stored set is.
-func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, input issueRoleHoldersInput, unchanged func(stored issueRoleHolders) bool) {
-	writer, err := s.requestWriter(r, input.Actor)
+// noop, where it is given (the /api/v2 routes), is asked of the stored set once the body has passed
+// every check: true answers that set and writes nothing, once the proof the write would ask for has
+// been asked too, and only on a project a publication has marked already and where every stored
+// pair's daemon_proven is what this write would write. /api/v1 gives none, and runs the write
+// whatever the stored set is. bySession names which answer the route gives: the by-session set for
+// /api/v2/issues/{key}/role-holder-session-set, the v1 set for the /api/v1 and role-holder-set
+// routes.
+func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor, holders *[]roleHolderPair, noop func(ctx context.Context, q queryer) (bool, error), bySession bool) {
+	writer, err := s.requestWriter(r, actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -358,17 +625,17 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 		return
 	}
-	if input.Holders == nil {
+	if holders == nil {
 		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key))
 		return
 	}
-	holders := *input.Holders
-	roles := make([]string, len(holders))
-	sessions := make([]string, len(holders))
-	claims := make([]string, len(holders))
-	worksStep := make([]bool, len(holders))
-	for index, holder := range holders {
+	pairs := *holders
+	roles := make([]string, len(pairs))
+	sessions := make([]string, len(pairs))
+	claims := make([]string, len(pairs))
+	worksStep := make([]bool, len(pairs))
+	for index, holder := range pairs {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the deployment defines.",
@@ -408,13 +675,13 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		claims[index] = holder.Claim
 		worksStep[index] = holder.WorksStep
 	}
-	if unchanged != nil {
-		stored, found, err := readIssueRoleHolders(r.Context(), s.deps.Store.Pool, key)
+	if noop != nil {
+		same, err := noop(r.Context(), s.deps.Store.Pool)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if found && unchanged(stored) {
+		if same {
 			var project string
 			var provenSessions, marked, pairsMarked bool
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
@@ -431,6 +698,11 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if marked && pairsMarked {
+				stored, err := s.roleHoldersStored(r.Context(), s.deps.Store.Pool, key, bySession)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
 				WriteJSON(w, http.StatusOK, stored)
 				return
 			}
@@ -443,19 +715,25 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// The issue row is read in the write's own transaction, under the issue's owner lock, which a
-	// second write of the same issue waits for (store.LockOwner, the advisory lock every writer of
-	// the issue takes), so the two replaces run one after the other: the second reads the rows that
-	// the first committed, and each answers the set that it stored. The lock and the read are one
-	// batch, and the read is a plain select, so while no earlier build is in the fleet the
-	// transaction takes no row lock of an owner table and holds no transaction id until its first
-	// write (INFRA-636; beside an earlier build LockOwnerAndRead also takes the issue's row, as that
-	// build's writers do); it does not stop a reader.
+	// Mark this transaction as a write of this release, so the migration's mirror trigger over
+	// issue_role_holders does not fire for the fold this write stores there. set local is scoped to
+	// the transaction and takes no transaction id, so it is outside the xid window the first write
+	// below opens.
+	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Every read is here, before the first write, under the issue's owner lock, which a second
+	// write of the same issue waits for (store.LockOwner): the issue row, the moment now() a new
+	// session's recorded_at takes, the by-session set this write replaces and the v1 set the event
+	// names as what it replaced. The lock and these reads hold no transaction id until the first
+	// write, so the xid window holds only the writes below and the COMMIT (INFRA-636).
 	var issue, project string
 	var provenSessions bool
+	var now time.Time
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
-		select i.key, i.project_key, p.proven_sessions from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions); err != nil {
+		select i.key, i.project_key, p.proven_sessions, now() from issues i join projects p on p.key = i.project_key where i.key = $1
+	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeRoleHoldersIssueNotFound(w, r, key)
 			return
@@ -469,55 +747,96 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		writeRoleHoldersNotProven(w, r, project, key)
 		return
 	}
-	// The set before this write, read under the owner lock that every writer of the set takes, so
-	// the event names the set this write really replaced. The read is a plain select before the
-	// transaction's first write, so it holds no transaction id.
+	before, _, err := readIssueRoleHolderSet(r.Context(), tx, issue)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	previous, _, err := readIssueRoleHolders(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Mark the project even if the body lists no holders. Update the provenance of each
-	// retained pair only when it changes. Delete the omitted pairs, which are separate rows.
-	// Keep all three operations in one statement so no statement is added to the transaction ID window.
+	// recorded_at a session the body keeps keeps, a session new to the issue takes now().
+	kept := make(map[string]time.Time, len(before.Holders))
+	for _, holder := range before.Holders {
+		kept[holder.Session] = holder.RecordedAt
+	}
+	recordedAts := make([]time.Time, len(pairs))
+	for index, holder := range pairs {
+		if at, ok := kept[holder.Session]; ok {
+			recordedAts[index] = at
+		} else {
+			recordedAts[index] = now
+		}
+	}
+	// storedSession is the by-session answer, the body ordered by role then session.
+	storedSession := make([]issueRoleHolderSetRecord, len(pairs))
+	for index, holder := range pairs {
+		storedSession[index] = issueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: recordedAts[index]}
+	}
+	slices.SortFunc(storedSession, func(a, b issueRoleHolderSetRecord) int {
+		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	})
+	// The fold: one row per role, the winner of foldWins, which issue_role_holders stores and the
+	// v1 routes answer. foldRoles, foldSessions and foldAts carry it to the insert; storedV1 is the
+	// same rows in the v1 answer's order.
+	winner := make(map[string]int, len(pairs))
+	for index, holder := range pairs {
+		if best, named := winner[holder.Role]; !named || foldWins(holder.WorksStep, recordedAts[index], holder.Session, pairs[best].WorksStep, recordedAts[best], pairs[best].Session) {
+			winner[holder.Role] = index
+		}
+	}
+	foldRoles := make([]string, 0, len(winner))
+	foldSessions := make([]string, 0, len(winner))
+	foldAts := make([]time.Time, 0, len(winner))
+	storedV1 := make([]issueRoleHolderRecord, 0, len(winner))
+	for _, index := range winner {
+		foldRoles = append(foldRoles, pairs[index].Role)
+		foldSessions = append(foldSessions, pairs[index].Session)
+		foldAts = append(foldAts, recordedAts[index])
+		storedV1 = append(storedV1, issueRoleHolderRecord{Role: pairs[index].Role, Session: pairs[index].Session, RecordedAt: recordedAts[index]})
+	}
+	slices.SortFunc(storedV1, func(a, b issueRoleHolderRecord) int {
+		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	})
+
+	// The writes, the whole of the xid window. Clear both tables and mark the project in one
+	// statement: the mark's insert is the main statement, the two deletes its data-modifying CTEs.
+	// The trigger the delete of issue_role_holders fires skips, since the transaction set the
+	// marker.
 	if _, err := tx.Exec(r.Context(), `
-		with marked_project as (
-			insert into project_role_holder_marks (project_key) values ($6) on conflict do nothing
-		), marked_pairs as (
-			update issue_role_holders set daemon_proven = $5
-			where issue_key = $1 and daemon_proven <> $5
-			  and (role, session, claim) in (select * from unnest($2::text[], $3::text[], $4::text[]))
+		with cleared_sessions as (
+			delete from issue_role_session_holders where issue_key = $1
+		), cleared_fold as (
+			delete from issue_role_holders where issue_key = $1
 		)
-		delete from issue_role_holders
-		where issue_key = $1
-		  and (role, session, claim) not in (select * from unnest($2::text[], $3::text[], $4::text[]))
-	`, issue, roles, sessions, claims, daemonProven, project); err != nil {
+		insert into project_role_holder_marks (project_key) values ($2) on conflict do nothing
+	`, issue, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The delete above is the whole of the publication that names no holder, so the insert runs
-	// only when there is a pair to write.
-	if len(holders) > 0 {
+	// Insert the new by-session set and its fold in one statement, when the body names a holder:
+	// the by-session insert is a data-modifying CTE, the fold's insert the main statement.
+	if len(pairs) > 0 {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holders (issue_key, role, session, claim, works_step, daemon_proven)
-			select $1::text, published.role, published.session, published.claim, published.works_step, $6::boolean
-			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) as published(role, session, claim, works_step)
-			on conflict (issue_key, session) do update set works_step = excluded.works_step
-			where issue_role_holders.works_step is distinct from excluded.works_step
-		`, issue, roles, sessions, claims, worksStep, daemonProven); err != nil {
+			with published as (
+				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
+				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at
+				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+			)
+			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven)
+			select $1::text, f.role, f.session, f.recorded_at, $7::boolean
+			from unnest($8::text[], $9::text[], $10::timestamptz[]) as f(role, session, recorded_at)
+		`, issue, roles, sessions, claims, worksStep, recordedAts, daemonProven, foldRoles, foldSessions, foldAts); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	stored, _, err := readIssueRoleHolders(r.Context(), tx, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var changed []model.Event
-	if !sameRoleHolders(previous.Holders, stored.Holders) {
+	if !sameRoleHolders(previous.Holders, storedV1) {
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
-			issueRoleHoldersChange{Key: issue, Holders: stored.Holders, PreviousHolders: previous.Holders}))
+			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous.Holders}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -529,18 +848,41 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.publish(r.Context(), changed...)
-	WriteJSON(w, http.StatusOK, stored)
+	if bySession {
+		WriteJSON(w, http.StatusOK, issueRoleHolderSet{Issue: issue, Holders: storedSession})
+		return
+	}
+	WriteJSON(w, http.StatusOK, issueRoleHolders{Issue: issue, Holders: storedV1})
 }
 
-// getIssueRoleHolders answers the stored set of an issue: GET /api/v1/issues/{key}/role-holders,
-// and GET /api/v2/issues/{key}/role-holder-set, which answers it alike. A closed issue reads as an
-// open one does.
+// getIssueRoleHolders answers the stored v1 set of an issue: GET /api/v1/issues/{key}/role-holders,
+// one session per role. A closed issue reads as an open one does.
 func (s *server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
 	read, found, err := readIssueRoleHolders(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !found {
+		writeRoleHoldersIssueNotFound(w, r, key)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+// getIssueRoleHolderSessionSet answers the stored by-session set of an issue: GET
+// /api/v2/issues/{key}/role-holder-session-set, each session that holds a role with its claim and
+// works_step. A closed issue reads as an open one does.
+func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	key := r.PathValue("key")
+	read, found, err := readIssueRoleHolderSet(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

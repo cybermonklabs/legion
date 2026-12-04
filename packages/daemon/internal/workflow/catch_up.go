@@ -87,7 +87,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// Two claims of one issue can hold one role: only the ready of the claim of the worker on
+		// Two claims of one issue can hold one role (record.WorkerClaim): only the ready of the claim of the worker on
 		// the role's step (intake.ClaimReady.Claim, the role's own claim where it names none) asks
 		// that step's merge forward again, holds its worker and gives it its phase's task.
 		ready, err := claimOf(*issue, fact.Role, fact.Claim)

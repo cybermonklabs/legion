@@ -1312,6 +1312,37 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 		}
 		row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
 	}
+	// The claim of the step's agent and its name, worked out before the row is written so the row
+	// names that claim from the step's entry on: every read of the worker on the role's step reaches
+	// it (record.WorkerClaim), and a completion from another claim of the role is refused as the
+	// step's worker's from the start (intake.StepWorkerFence), not only once the first handoff has
+	// written the claim. A step whose agent has a name (record.PlaceAgent) — a second agent of a
+	// role, or a keyed agent of another role — runs on that agent's own claim (stepTokenOf), named
+	// on the row (claimNamed), so it runs on a claim and in a session of its own. A step with no
+	// name — the owner's, a run with no plan rows, a default step stored with none — runs on the
+	// role's own, as it does today, and the row names none of it (claimNamed yields "").
+	var token claim.Token
+	agent := claim.Agent(role)
+	if worker && recordsSteps(issue) {
+		if token, err = stepClaim(issue, issue.Key, role); err != nil {
+			return 0, "", err
+		}
+		if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+			agent = agentOf(*w, place)
+			if step, planned := stepOf(*w, place); planned && agent != "" {
+				if token, err = stepTokenOf(issue, step); err != nil {
+					return 0, "", err
+				}
+				// The row names exactly the claim that works this step: the step's own claim where its
+				// agent has one (a numbered or keyed name), and none where it is the role's own
+				// (claimNamed yields ""). So a claim another step or version left on the role's row
+				// never stays on a row whose step the role's own claim works.
+				if row.Claim, err = claimNamed(issue, role, token); err != nil {
+					return 0, "", err
+				}
+			}
+		}
+	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
 	// written here does: raised is that row, read for the sentences alone, and the row is given its
 	// task once, the text the worker is sent.
@@ -1323,17 +1354,6 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	}
 	if !worker {
 		return row.Entry, row.EntryTask, nil
-	}
-	// The claim of the step's agent, which a record key that is no issue key names none of.
-	var token claim.Token
-	if recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
-			return 0, "", err
-		}
-	}
-	agent := claim.Agent(role)
-	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
-		agent = agentOf(*w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, *w, agent, token); err != nil {
 		return 0, "", err
