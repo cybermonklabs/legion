@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -224,6 +225,39 @@ func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "delivery-2" || got.PlanTask != "" {
 		t.Fatalf("the next delivery read back = %+v, want delivery-2 naming no plan task", got)
 	}
+}
+
+// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
+// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
+// mark would have a start that names no agent resume it where it must wait for its step's own agent
+// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
+// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
+// written under another's name is read back as the wrong field and fails by its field.
+func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateSuspended
+	want.SuspendedBy = supervise.SuspendedByDaemon
+	want.StepSuspended = true
+	want.SessionAgent = "step:2:b"
+	want.Pending = &supervise.Delivery{
+		ID:         "delivery-1",
+		Task:       "implement the plan",
+		Phase:      phase.Implementing,
+		Generation: 4,
+		CheckLook:  supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		QueuedAt:   at(1),
+		Agent:      "step:1:a",
+	}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
 }
 
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
@@ -574,6 +608,29 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// The agent whose session a claim holds (SessionAgent) is a column of its own: a daemon restarted
+// between a step's start and the next reads it back, and with it whether the next step's agent
+// takes that session or starts in one of its own. A claim records none until a start for a step's
+// agent reaches it, and a later start for another agent replaces it.
+func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+
+	for _, agent := range []plan.AgentID{"step:1:a", "key:b"} {
+		want.SessionAgent = agent
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put claim of agent %s: %v", agent, err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
