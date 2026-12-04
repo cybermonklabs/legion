@@ -3658,18 +3658,28 @@ to the root workspace.
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
-measure no time, which the race job of each of these packages therefore cannot make, so envoy-go
-keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
-runtime's own allocations would be counted into; the API's priorities read's four tests run over a
-corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
-bound's test prints read times, which the detector stretches; and the documents package measures the
-heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
-race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
-edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
-walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
-what each walk found, and the API's first line in the step counts each walk's statements in a build
-of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres. The API's second line runs the four on the
+hold no bound on the wall clock, which the race job of each of these packages therefore cannot
+make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
+which the race runtime's own allocations would be counted into; the API's priorities read's four
+tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
+work, and the bound's test prints read times, which the detector stretches; the API's read route
+judges a document of 1 MB in bounded work
+(TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork, spec_form_bound_plain_test.go), a ratio
+of the judging thread's CPU time and of the process's heap allocation between a broken document and
+a clean one, which the detector's shadow memory and instrumentation change; and the documents
+package measures the heap a room keeps, which the detector's shadow memory and instrumentation
+move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
+1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
+pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
+binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
+tests of their code stay in the race build. Those are out of the race build altogether
+(//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
+(raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
+list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
+walk found, and the API's first line in the step counts each walk's statements in a build of the
+package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
+Postgres, and runs the 1 MB bound. The API's second line runs the four on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
@@ -3687,8 +3697,12 @@ TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the packag
 package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as envoy-go-race-docs'
 run of the rest of it does, since it is the one package that registers a cleanup (ci_job_reads.py's
 CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
-that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
-auth service's restart storm) run alone in envoy-go-alone. The API's mention sender claim model is
+that run that a load on the runner can fail (the xid window tests, the xid rig, the API's
+issue-list bound and the auth service's restart storm) run alone in envoy-go-alone. The 1 MB bound
+is not one of them: it is a ratio of its own thread's CPU time and its own process's heap
+allocation between two judgments, the load of another process adds to neither, and go test runs
+it, a serial test, before any parallel test of its package starts. The API's mention sender
+claim model is
 out of the race build too, and runs in a job of its own, envoy-go-claim-model; the API's source
 guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
 not here: they read the module's source, the text-check job runs their tests by name,

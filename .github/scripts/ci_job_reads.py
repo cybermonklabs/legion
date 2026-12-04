@@ -2529,17 +2529,22 @@ def race_impossible_script(packages, preloaded=None) -> str:
 
 
 # The step as the lane and packages/envoy's own source make it, so a test added under
-# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. Its
-# rows that measure time need a runner nothing else loads, and run in envoy-go-alone
+# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. The
+# rows that need a runner nothing else loads run in envoy-go-alone
 # (RACE_IMPOSSIBLE_ALONE_*): every xid window test, which judges the statement-free gaps of a
 # window against a bound; the xid rig's own tests (internal/dispatch/store/storetest), which read
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
-# five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
-# allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts
-# of the work of the walks of the list of terms (spec_form_terms_work_test.go) and the documents
-# package's memory bounds and render storms, measure no time and run in envoy-go-race-impossible,
-# those on the Postgres that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
+# five hundred connections must all be admitted within the callout's deadline. The rest hold no
+# bound on the wall clock and run in envoy-go-race-impossible: the bus's allocation count, the
+# priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the
+# walks of the list of terms (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
+# judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
+# storms, upload past the decode cap and settlement past ygo's default queue. The priorities
+# tests use the Postgres that the job's preceding step starts (PG_STAT_STATEMENTS_STEP).
+# The 1 MB bound compares two judgments by the ratios of its own thread's CPU time and its own
+# process's heap allocation. Another process adds to neither, so the test needs no runner of its
+# own.
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
