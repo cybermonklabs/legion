@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -103,9 +104,19 @@ type WindowReconcile struct {
 	// (windowClock), which every event write stamps. share is the GraphQL time a minute the
 	// reconcile paces itself to (githubapp.GraphQLWait), WindowGraphQLTimePerMinute; a test of
 	// the pace replaces it with another share to show what that share would cost.
-	now        func() time.Time
-	wait       func(context.Context, time.Duration) error
-	share      time.Duration
+	now   func() time.Time
+	wait  func(context.Context, time.Duration) error
+	share time.Duration
+	// loopClock is the clock Run's ticks and wakes are timed by, clock.Real() when nil, which is
+	// every reconcile but a test's.
+	loopClock clock.Clock
+	// resetCh and resetWake carry the test build's reset (ResetForTest): resetCh has Run's next
+	// turn owe a full pass, and resetWake wakes Run for that turn. Each holds one signal, so the
+	// reset never waits for Run, which the test gate may hold. Only the test build makes them
+	// (makeResetSignals); the production build leaves both nil, so Run reads neither and wakes on
+	// wake alone.
+	resetCh    chan struct{}
+	resetWake  chan struct{}
 	rulesMu    sync.Mutex
 	rulesCache map[string]windowRulesRead // One entry per configured repository.
 }
@@ -114,8 +125,10 @@ type WindowReconcile struct {
 // attributor, until WithHeads gives it the process's own, is one of no renames whose merge window
 // is repos (Attributor.WithMergeWindow).
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
-	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
+	r := &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor(refs.Renames{}).WithMergeWindow(repos), now: time.Now, wait: windowWait, share: WindowGraphQLTimePerMinute}
+	r.makeResetSignals()
+	return r
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -226,6 +239,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
+	c := r.loopClock
+	if c == nil {
+		c = clock.Real()
+	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
 		err := r.Pass(ctx)
@@ -239,19 +256,26 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 		}
 	}
 	// due is the next tick; owed is the tick of a pass not yet served, the zero time for none.
-	due := time.Now()
+	due := c.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := time.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := c.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
 			return again
 		}
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:   wake,
+		Wake:   duty.MergeWakes(ctx, wake, r.resetWake),
 		MinGap: windowWakeGap,
+		Clock:  c,
 		Pass: func(ctx context.Context) time.Time {
-			if now := time.Now(); !now.Before(due) {
+			now := c.Now()
+			select {
+			case <-r.resetCh:
+				due = now
+			default:
+			}
+			if !now.Before(due) {
 				owed = due
 				for !due.After(now) {
 					due = due.Add(WindowReconcileInterval)

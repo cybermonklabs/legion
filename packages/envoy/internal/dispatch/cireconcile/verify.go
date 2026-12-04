@@ -123,6 +123,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
 // between its passes, and one Verify runs at a time.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
+	r.takeVerifyReset()
 	next := time.Now().Add(VerifyInterval)
 	writer, err := r.Open()
 	if err != nil {

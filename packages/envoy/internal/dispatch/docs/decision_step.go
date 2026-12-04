@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -233,9 +234,17 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 // another process holds it, since the holder is doing the work, and runs each of phases 1 and 2
 // with work. A failure of a phase is logged
 // and tried again at the next tick; it answers a failure of the probes or of a lock. Its context is
-// marked for the pool's nested-acquire guard, as Boot's is.
+// marked for the pool's nested-acquire guard, as Boot's is. In the testhooks build it enters the
+// test gate first (testgate.Enter), so a tick due while the test reset hook holds the gate closed
+// waits there, and reads nothing the reset is putting back (ResetForTest); the production build
+// has no gate.
 // kept for one release: decisions-step
 func (s *DecisionStep) Tick(ctx context.Context) error {
+	ctx, leave := testgate.Enter(ctx, "decision step")
+	defer leave()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx = store.WithTransactionTracking(ctx)
 	work, err := s.probe(ctx)
 	if err != nil {

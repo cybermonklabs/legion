@@ -236,6 +236,11 @@ type Reconciler struct {
 	// head from GitHub"). They are atomic: the verify loop and the pass run apart.
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64
+	// testReset is the reset the test build's ResetForTest owes each loop (reset_testhooks.go):
+	// Pass and Verify each take theirs at their start (takePassReset, takeVerifyReset), so the
+	// state each alone touches is forgotten by the goroutine that touches it. The production build's
+	// is empty, and its takes do nothing.
+	testReset
 }
 
 // stop is the rate limit that ended a pass: the scope it was found or answered under, and when

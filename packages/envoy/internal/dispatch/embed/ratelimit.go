@@ -107,7 +107,10 @@ func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputTy
 // the rows the call carries, since at the pace's slowest (retry.MaxDelay, 5 minutes) the wait
 // outlasts that claim (2 minutes).
 func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) bool) ([][]float32, error) {
-	reservation := r.limiter.Reserve()
+	r.mu.Lock()
+	limiter := r.limiter
+	r.mu.Unlock()
+	reservation := limiter.Reserve()
 	if delay := reservation.Delay(); delay > 0 && !wait(ctx, delay) {
 		reservation.Cancel()
 		return nil, ctx.Err()

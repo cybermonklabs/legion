@@ -265,7 +265,10 @@ type Service struct {
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
-	eventHorizon *events.Horizon
+	eventHorizon atomic.Pointer[events.Horizon]
+	// blockIndexResetFence holds the testhooks-only full-interval fence and test seams for
+	// block-index ticks (block_index_roll_testhooks.go). In the production build it is empty.
+	blockIndexResetFence
 	// objectPassFinished is when this process's last object pass that a cursor row records
 	// finished with nothing left, in Unix nanoseconds by the service's clock (now), and zero before
 	// one has: a block-index tick owes the pass on the process's first tick with a proven horizon

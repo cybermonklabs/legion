@@ -195,6 +195,7 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // process shutting down, records nothing. Begin also names the read as the caller kind its calls
 // to GitHub are counted under, for the rate reading.
 func (r *Reconciler) Pass(ctx context.Context) {
+	r.takePassReset()
 	started := time.Now()
 	c := counts{paced: true, marks: r.besideMarks(r.clock())}
 	// The period counts as served before anything can end the pass, a limit in force or a writer

@@ -218,10 +218,15 @@ var markVersionedDocuments = `
 // may have removed or made a document after it and stopped before that tick, and no event that
 // tick reads names it.
 func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, debt objectPassDebt, err error) {
+	epoch, ok := s.enterBlockIndexResetGuard()
+	if !ok {
+		return false, objectPassDebt{}, nil
+	}
 	safe, err := s.blockIndexHorizon().Safe(ctx)
 	if err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
+	s.afterBlockIndexSafeRead(ctx, safe)
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {
 		return false, objectPassDebt{}, err
@@ -336,8 +341,12 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	if err := ledger.runQueue(ctx, nil); err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("write what the events after the cursor name: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	committed, err := s.commitBlockIndexEventCursor(ctx, tx, epoch)
+	if err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("commit what the events after the cursor name: %w", err)
+	}
+	if !committed {
+		return false, objectPassDebt{}, nil
 	}
 	// What the tick counts is what it committed: a read that fails counts nothing.
 	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
@@ -476,7 +485,7 @@ func (s *Service) blockIndexHorizon() *events.Horizon {
 			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
 				"error", err)
 		}
-		s.eventHorizon = events.NewHorizon(db)
+		s.eventHorizon.Store(events.NewHorizon(db))
 	})
-	return s.eventHorizon
+	return s.eventHorizon.Load()
 }
