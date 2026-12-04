@@ -79,6 +79,9 @@ type repository struct {
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
+	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
+	protMeta         *memoCache[beforeKey, *protSummary]
+	shortCircuits    atomic.Int64
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -278,6 +281,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
+		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
+		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 	}
 	h.repos[repo] = r
 	return r, nil
@@ -424,6 +429,8 @@ func (r *repository) create(ctx context.Context) error {
 	r.befores.clear()
 	r.renames.clear()
 	r.unlabelledHashes.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -507,8 +514,8 @@ func (r *repository) returnComparison(dir string) {
 }
 
 // judgeBatch answers a sub-batch of questions using a pooled comparison repository, kept landings
-// per (base, below, head), batched step-1 clean checks via merge-tree --stdin, and kept step-2
-// base merges per (parent, protected).
+// per (base, below, head), exact disjoint-path short-circuiting, batched full Step-1 and Step-3
+// merge-tree --stdin calls, and kept step-2 base merges per (parent, protected).
 func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question) []judgeResult {
 	results := make([]judgeResult, len(questions))
 	defer r.workedN(ctx, int64(len(questions))) // Maintenance may take the object store's write lock.
@@ -548,20 +555,132 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	if len(toCheck) == 0 {
 		return results
 	}
+
+	// Step A: Disjoint-path short-circuit (no deletions on either side, single merge base,
+	// exact path and directory/file disjointness).
+	needMerge := make([]pendingStep, 0, len(toCheck))
+	for _, item := range toCheck {
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		cd, err := r.changeDiff(ctx, g, item.parent, item.change)
+		if err == nil && cd.eligible() {
+			ps, psErr := r.protSummary(ctx, g, item.parent, questions[item.index].Protected)
+			if psErr == nil && canShortCircuitClean(cd, ps) {
+				r.shortCircuits.Add(1)
+				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				continue
+			}
+			if ctx.Err() != nil {
+				results[item.index].err = ctx.Err()
+				continue
+			}
+		} else if ctx.Err() != nil {
+			results[item.index].err = ctx.Err()
+			continue
+		}
+		needMerge = append(needMerge, item)
+	}
+	if len(needMerge) == 0 {
+		return results
+	}
 	if err := ctx.Err(); err != nil {
-		for _, item := range toCheck {
+		for _, item := range needMerge {
 			results[item.index].err = err
 		}
 		return results
 	}
-	clean, ok := g.step1Batch(ctx, toCheck, questions)
-	for i, item := range toCheck {
-		if ok && clean[i] {
+
+	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin.
+	var step1Stdin bytes.Buffer
+	step1Stdin.Grow(len(needMerge) * 82)
+	for _, item := range needMerge {
+		step1Stdin.WriteString(item.change)
+		step1Stdin.WriteByte(' ')
+		step1Stdin.WriteString(questions[item.index].Protected)
+		step1Stdin.WriteByte('\n')
+	}
+	oursList, ok := g.mergeTreeFullBatch(ctx, step1Stdin.Bytes(), len(needMerge))
+	if !ok {
+		for _, item := range needMerge {
+			if err := ctx.Err(); err != nil {
+				results[item.index].err = err
+				continue
+			}
+			v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
+			results[item.index] = judgeResult{verdict: v, files: files, err: err}
+		}
+		return results
+	}
+
+	type pendingStep3 struct {
+		item   pendingStep
+		ours   mergeResult
+		before beforeEntry
+	}
+	var step3Items []pendingStep3
+	var fallbacks []pendingStep
+	for i, item := range needMerge {
+		ours := oursList[i]
+		prot := questions[item.index].Protected
+		if !ours.conflicted {
 			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
 			continue
 		}
-		if ctx.Err() != nil {
-			results[item.index].err = ctx.Err()
+		if hasMovedAsideSuffix(ours, item.change, prot) {
+			fallbacks = append(fallbacks, item)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
+			continue
+		}
+		b, err := r.beforeStep(ctx, g, item.parent, prot)
+		if err != nil {
+			results[item.index] = judgeResult{err: err}
+			continue
+		}
+		if !b.before.conflicted {
+			results[item.index] = judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)}
+			continue
+		}
+		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
+	}
+
+	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin.
+	if len(step3Items) > 0 {
+		var step3Stdin bytes.Buffer
+		step3Stdin.Grow(len(step3Items) * 126)
+		for _, s := range step3Items {
+			step3Stdin.WriteString(s.item.parent)
+			step3Stdin.WriteString(" -- ")
+			step3Stdin.WriteString(s.item.change)
+			step3Stdin.WriteByte(' ')
+			step3Stdin.WriteString(s.before.landed)
+			step3Stdin.WriteByte('\n')
+		}
+		appliedList, step3OK := g.mergeTreeFullBatch(ctx, step3Stdin.Bytes(), len(step3Items))
+		for i, s := range step3Items {
+			if !step3OK || appliedList[i].conflicted {
+				fallbacks = append(fallbacks, s.item)
+				continue
+			}
+			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
+			if err == nil && len(caused) == 0 {
+				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				continue
+			}
+			// Any non-empty caused set (or compare error) falls back to exact named-ref g.steps()
+			// (covering attempt 1 find-renames=1%, custom conflict-marker-size, etc.).
+			fallbacks = append(fallbacks, s.item)
+		}
+	}
+
+	// Step D: Exact named-ref fallback for any remaining items.
+	for _, item := range fallbacks {
+		if err := ctx.Err(); err != nil {
+			results[item.index].err = err
 			continue
 		}
 		v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
@@ -637,6 +756,8 @@ func (r *repository) maintain(ctx context.Context) error {
 	r.landings.clear()
 	r.befores.clear()
 	r.renames.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
 	g := gitRunner{repo: r, dir: r.dir}
 	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
 		return err

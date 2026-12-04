@@ -2,6 +2,7 @@ package conflicts_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -305,39 +306,266 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	if misses >= int64(totalQuestions)/2 {
 		t.Fatalf("LandingMisses = %d for %d questions; kept landings do not appear to be reused", misses, totalQuestions)
 	}
+
+	// 5. Verify architect-required boundary cases (directory rename both directions, file vs
+	// directory same name both directions, deletion vs disjoint addition both directions,
+	// .gitattributes conflict-marker-size=10 on stale protected, mode/symlink changes,
+	// criss-cross merge with 2 merge bases, and stale protected with moved-aside ~<sha>)
+	// all match NewUnchangedHandler with NO short-circuit, while disjoint A/M-only changes
+	// with no deletions on either side DO short-circuit and match NewUnchangedHandler.
+	base3Parent := o.Commit(t, work, base1, "base3 parent", map[string]string{
+		"dir_old/x.txt":    bodyLines("dx", nil),
+		"dir_old/y.txt":    bodyLines("dy", nil),
+		"del_a.txt":        "to be deleted\n",
+		"disjoint_m.txt":   bodyLines("dm", nil),
+		"stale_target.txt": bodyLines("st", nil),
+		"cc1.txt":          bodyLines("cc1", nil),
+		"cc2.txt":          bodyLines("cc2", nil),
+	})
+	base3 := o.Commit(t, work, base3Parent, "base3 advances stale_target and stale_fd", map[string]string{
+		"stale_target.txt": bodyLines("st", map[int]string{5: "st5 base3"}),
+		"stale_fd":         "base3 file\n",
+	})
+	// Stale protected on base3Parent with NO deletions (conflicts with base3 on stale_target.txt).
+	protStale3 := o.Commit(t, work, base3Parent, "stale prot edits stale_target", map[string]string{
+		"stale_target.txt": bodyLines("st", map[int]string{5: "st5 prot"}),
+	})
+	// Stale protected with file/dir conflict on base3 (stale_fd vs stale_fd/sub.txt -> ~<sha>).
+	protStaleFD := o.Commit(t, work, base3Parent, "stale prot adds stale_fd/sub.txt", map[string]string{
+		"stale_fd/sub.txt": "prot dir child\n",
+	})
+
+	// Directory rename commits on base3 (move dir_old/{x,y}.txt -> dir_new/{x,y}.txt).
+	commitDirRename := func(msg string) string {
+		o.Git(t, work, "checkout", "--quiet", "--detach", base3)
+		if err := os.MkdirAll(filepath.Join(work, "dir_new"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		o.Git(t, work, "mv", "dir_old/x.txt", "dir_new/x.txt")
+		o.Git(t, work, "mv", "dir_old/y.txt", "dir_new/y.txt")
+		o.Git(t, work, "commit", "--quiet", "-m", msg)
+		sha := o.Git(t, work, "rev-parse", "HEAD")
+		o.Push(t, work, sha)
+		return sha
+	}
+	dirRenameCommit := commitDirRename("rename dir_old to dir_new")
+	addInOldDir := o.Commit(t, work, base3, "add file in dir_old", map[string]string{
+		"dir_old/new.txt": "new file in old dir\n",
+	})
+
+	// File vs directory with same name on base3 (no deletions on either side).
+	fileP := o.Commit(t, work, base3, "add file fd_p", map[string]string{
+		"fd_p": "file at fd_p\n",
+	})
+	dirP := o.Commit(t, work, base3, "add dir fd_p/q.txt", map[string]string{
+		"fd_p/q.txt": "file inside fd_p\n",
+	})
+
+	// Deletion vs disjoint addition on base3.
+	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
+	o.Git(t, work, "rm", "--quiet", "del_a.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "delete del_a.txt")
+	delA := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, delA)
+	addB := o.Commit(t, work, base3, "add disjoint_b.txt", map[string]string{
+		"disjoint_b.txt": "disjoint addition\n",
+	})
+
+	// .gitattributes conflict-marker-size=10 on base3.
+	headGitAttr := o.Commit(t, work, base3, "add .gitattributes marker size 10", map[string]string{
+		".gitattributes": "*.txt conflict-marker-size=10\n",
+	})
+
+	// Mode change (100644 -> 100755) and symlink (120000) on base3.
+	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
+	if err := os.Chmod(filepath.Join(work, "disjoint_m.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, work, "add", "disjoint_m.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "chmod disjoint_m.txt")
+	headChmod3 := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headChmod3)
+
+	o.Git(t, work, "checkout", "--quiet", "--detach", base3)
+	if err := os.Symlink("disjoint_m.txt", filepath.Join(work, "sym_link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, work, "add", "sym_link.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "add symlink")
+	headSym3 := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headSym3)
+
+	// Disjoint A/M-only changes on base3 (eligible for short-circuit).
+	headDisjointM := o.Commit(t, work, base3, "disjoint plain M edit", map[string]string{
+		"disjoint_m.txt": bodyLines("dm", map[int]string{5: "dm5 edited"}),
+	})
+	headDisjointA := o.Commit(t, work, base3, "disjoint A edit in own dir", map[string]string{
+		"own_dir/added.txt": "added cleanly\n",
+	})
+
+	// Criss-cross merge (2 merge bases) on base3Parent.
+	ccLeft := o.Commit(t, work, base3Parent, "cc left", map[string]string{
+		"cc1.txt": bodyLines("cc1", map[int]string{2: "cc1 left"}),
+	})
+	ccRight := o.Commit(t, work, base3Parent, "cc right", map[string]string{
+		"cc2.txt": bodyLines("cc2", map[int]string{2: "cc2 right"}),
+	})
+	o.Git(t, work, "checkout", "--quiet", "--detach", ccLeft)
+	o.Git(t, work, "merge", "--quiet", "--no-edit", ccRight)
+	ccBase := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, ccBase)
+
+	o.Git(t, work, "checkout", "--quiet", "--detach", ccRight)
+	o.Git(t, work, "merge", "--quiet", "--no-edit", ccLeft)
+	ccProt := o.Commit(t, work, o.Git(t, work, "rev-parse", "HEAD"), "cc prot adds file", map[string]string{
+		"cc_prot.txt": "prot\n",
+	})
+	ccHead := o.Commit(t, work, ccBase, "cc head adds disjoint file", map[string]string{
+		"cc_head.txt": "head\n",
+	})
+
+	checkGroup := func(name, base string, qs []conflicts.Question, wantShortCircuitDelta int64) {
+		t.Helper()
+		hitsBefore := conflicts.ShortCircuitHits(changedHandler)
+		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
+		gotResp, err := changedClient.Conflicts(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%s: changed handler error: %v", name, err)
+		}
+		wantResp, err := unchangedClient.Conflicts(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%s: unchanged handler error: %v", name, err)
+		}
+		if !answersEqual(gotResp.Answers, wantResp.Answers) {
+			t.Fatalf("%s: mismatch vs unchanged:\n  changed:   %+v\n  unchanged: %+v", name, gotResp.Answers, wantResp.Answers)
+		}
+		gotDelta := conflicts.ShortCircuitHits(changedHandler) - hitsBefore
+		if gotDelta != wantShortCircuitDelta {
+			t.Fatalf("%s: ShortCircuitHits delta = %d, want %d", name, gotDelta, wantShortCircuitDelta)
+		}
+	}
+
+	checkGroup("dir rename vs add in old dir (both directions)", base3, []conflicts.Question{
+		{Head: addInOldDir, Protected: dirRenameCommit},
+		{Head: dirRenameCommit, Protected: addInOldDir},
+	}, 0)
+	checkGroup("file vs directory same name (both directions)", base3, []conflicts.Question{
+		{Head: fileP, Protected: dirP},
+		{Head: dirP, Protected: fileP},
+	}, 0)
+	checkGroup("deletion vs disjoint addition (both directions)", base3, []conflicts.Question{
+		{Head: delA, Protected: addB},
+		{Head: addB, Protected: delA},
+	}, 0)
+	checkGroup("gitattributes marker-size=10 on stale protected", base3, []conflicts.Question{
+		{Head: headGitAttr, Protected: protStale3},
+		{Head: headGitAttr, Protected: addB},
+	}, 0)
+	checkGroup("mode and symlink changes", base3, []conflicts.Question{
+		{Head: headChmod3, Protected: addB},
+		{Head: headSym3, Protected: addB},
+	}, 0)
+	checkGroup("stale protected with file/dir ~<sha> moved-aside", base3, []conflicts.Question{
+		{Head: delA, Protected: protStaleFD},
+	}, 0)
+	checkGroup("criss-cross 2 merge bases", ccBase, []conflicts.Question{
+		{Head: ccHead, Protected: ccProt},
+	}, 0)
+	checkGroup("positive disjoint A/M-only short-circuit", base3, []conflicts.Question{
+		{Head: headDisjointM, Protected: addB},
+		{Head: headDisjointM, Protected: protStale3},
+		{Head: headDisjointA, Protected: addB},
+		{Head: headDisjointA, Protected: protStale3},
+	}, 4)
 }
 
-func TestParseMergeTreeStdin(t *testing.T) {
+func TestParseMergeTreeFullStdin(t *testing.T) {
 	t.Parallel()
 	treeA := strings.Repeat("a", 40)
 	treeB := strings.Repeat("b", 40)
 	treeC := strings.Repeat("c", 40)
+	treeD := strings.Repeat("d", 40)
+	oid1 := strings.Repeat("1", 40)
+	oid2 := strings.Repeat("2", 40)
+	oid3 := strings.Repeat("3", 40)
 
-	valid := []byte(
-		"1\x00" + treeA + "\x00\x00" +
-			"0\x00" + treeB + "\x00s.txt\x00t.txt\x00\x00" +
-			"1\x00" + treeC + "\x00\x00",
-	)
-	clean, ok := conflicts.ParseMergeTreeStdin(valid, 3)
-	if !ok || !slices.Equal(clean, []bool{true, false, true}) {
-		t.Fatalf("valid output: clean=%v ok=%v, want [true false true] true", clean, ok)
+	// Empty batch.
+	if res, ok := conflicts.ParseMergeTreeFullStdin(nil, 0); !ok || res != nil {
+		t.Fatalf("empty batch: res=%v ok=%v, want nil true", res, ok)
+	}
+	if _, ok := conflicts.ParseMergeTreeFullStdin([]byte{0}, 0); ok {
+		t.Fatal("empty batch with trailing byte unexpectedly succeeded")
 	}
 
-	// Wrong count, truncated terminator, bad status, bad tree SHA, extra fields on clean record.
+	// 4 records: clean, content conflict, binary + modify/delete conflict, clean.
+	valid := []byte(
+		"1\x00" + treeA + "\x00\x00" +
+			"0\x00" + treeB + "\x00" +
+			"100644 " + oid3 + " 3\tf.txt\x00" +
+			"100644 " + oid1 + " 1\tf.txt\x00" +
+			"100644 " + oid2 + " 2\tf.txt\x00" +
+			"\x00" +
+			"1\x00f.txt\x00Auto-merging\x00Auto-merging f.txt\n\x00" +
+			"1\x00f.txt\x00CONFLICT (contents)\x00CONFLICT (content): Merge conflict in f.txt\n\x00" +
+			"\x00" +
+			"0\x00" + treeC + "\x00" +
+			"100644 " + oid2 + " 2\tbin.dat\x00" +
+			"100644 " + oid3 + " 3\tbin.dat\x00" +
+			"100644 " + oid1 + " 1\tmd.txt\x00" +
+			"\x00" +
+			"1\x00bin.dat\x00CONFLICT (contents)\x00CONFLICT (content): bin.dat\n\x00" +
+			"1\x00bin.dat\x00CONFLICT (binary)\x00CONFLICT (binary): bin.dat\n\x00" +
+			"1\x00md.txt\x00CONFLICT (modify/delete)\x00CONFLICT (modify/delete): md.txt\n\x00" +
+			"\x00" +
+			"1\x00" + treeD + "\x00\x00",
+	)
+	got, ok := conflicts.ParseMergeTreeFullStdin(valid, 4)
+	if !ok || len(got) != 4 {
+		t.Fatalf("valid output: len=%d ok=%v, want 4 true", len(got), ok)
+	}
+	if got[0].Conflicted || got[0].Tree != treeA {
+		t.Fatalf("rec 0 = %+v, want clean %s", got[0], treeA)
+	}
+	if !got[1].Conflicted || got[1].Tree != treeB ||
+		!maps.Equal(got[1].Paths, map[string]bool{"f.txt": true}) ||
+		!maps.Equal(got[1].Marked, map[string]bool{"f.txt": true}) ||
+		!slices.Equal(got[1].Stages["f.txt"], []string{
+			"1 100644 " + oid1,
+			"2 100644 " + oid2,
+			"3 100644 " + oid3,
+		}) {
+		t.Fatalf("rec 1 = %+v, unexpected content conflict parse", got[1])
+	}
+	if !got[2].Conflicted || got[2].Tree != treeC ||
+		!maps.Equal(got[2].Paths, map[string]bool{"bin.dat": true, "md.txt": true}) ||
+		len(got[2].Marked) != 0 {
+		t.Fatalf("rec 2 = %+v, want binary removed from Marked and md.txt unmarked", got[2])
+	}
+	if got[3].Conflicted || got[3].Tree != treeD {
+		t.Fatalf("rec 3 = %+v, want clean %s", got[3], treeD)
+	}
+
+	// Malformed inputs: wrong count, missing terminator, bad status, bad tree SHA, extra fields,
+	// malformed stage entry, bad message count, truncated message, empty output for n=1.
 	for name, out := range map[string][]byte{
-		"wrong count":          valid,
-		"missing terminator":   []byte("1\x00" + treeA + "\x00"),
-		"bad status":           []byte("2\x00" + treeA + "\x00\x00"),
-		"bad tree sha":         []byte("1\x00not-a-sha\x00\x00"),
-		"extra field on clean": []byte("1\x00" + treeA + "\x00extra.txt\x00\x00"),
-		"empty":                nil,
+		"wrong count":           valid,
+		"missing terminator":    []byte("1\x00" + treeA + "\x00"),
+		"bad status":            []byte("2\x00" + treeA + "\x00\x00"),
+		"bad tree sha":          []byte("1\x00not-a-sha\x00\x00"),
+		"extra field on clean":  []byte("1\x00" + treeA + "\x00extra.txt\x00\x00"),
+		"bad stage no tab":      []byte("0\x00" + treeB + "\x00100644 " + oid1 + " 1 f.txt\x00\x00\x00"),
+		"bad stage field count": []byte("0\x00" + treeB + "\x00100644 " + oid1 + "\tf.txt\x00\x00\x00"),
+		"bad message count":     []byte("0\x00" + treeB + "\x00\x00abc\x00f.txt\x00CONFLICT\x00msg\x00\x00"),
+		"truncated message":     []byte("0\x00" + treeB + "\x00\x002\x00f.txt\x00CONFLICT\x00\x00"),
+		"missing msg end sep":   []byte("0\x00" + treeB + "\x00100644 " + oid1 + " 1\tf.txt\x00\x00"),
+		"empty":                 nil,
 	} {
 		n := 1
 		if name == "wrong count" {
-			n = 2
+			n = 3
 		}
-		if _, ok := conflicts.ParseMergeTreeStdin(out, n); ok {
-			t.Errorf("%s: ParseMergeTreeStdin unexpectedly accepted malformed output", name)
+		if _, ok := conflicts.ParseMergeTreeFullStdin(out, n); ok {
+			t.Errorf("%s: ParseMergeTreeFullStdin unexpectedly accepted malformed output", name)
 		}
 	}
 }
@@ -537,4 +765,140 @@ func TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch(t *testing.
 	if conflicts.LandingMisses(handler) <= landingsBefore {
 		t.Fatalf("LandingMisses did not increase after second clone deletion (%d -> %d)", landingsBefore, conflicts.LandingMisses(handler))
 	}
+}
+
+// TestDisjointShortCircuit exercises the exact disjoint-path short-circuit boundary conditions
+// (positive A/M-only disjoint edits and identical trees; negative rename steal, directory rename,
+// file-vs-directory, deletion-vs-disjoint-addition, .gitattributes with conflict-marker-size=10,
+// mode/symlink changes, criss-cross 2 merge bases, and stale protected with moved-aside ~<sha>)
+// against NewUnchangedHandler with exact ShortCircuitHits assertions.
+func TestDisjointShortCircuit(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+
+	root := o.Commit(t, work, o.SHA("main"), "short-circuit fixture root", map[string]string{
+		"ren_src.txt":  bodyLines("rs", nil),
+		"dir_a/f1.txt": bodyLines("df1", nil),
+		"dir_a/f2.txt": bodyLines("df2", nil),
+		"del_me.txt":   "delete target\n",
+		"plain_m.txt":  bodyLines("pm", nil),
+		"stale.txt":    bodyLines("stl", nil),
+		"cc_x.txt":     bodyLines("ccx", nil),
+		"cc_y.txt":     bodyLines("ccy", nil),
+	})
+	// Advance base: rename ren_src.txt -> ren_dst.txt and edit stale.txt line 5 (plus add fd_stale).
+	o.Git(t, work, "checkout", "--quiet", "--detach", root)
+	o.Git(t, work, "mv", "ren_src.txt", "ren_dst.txt")
+	if err := os.WriteFile(filepath.Join(work, "stale.txt"), []byte(bodyLines("stl", map[int]string{5: "stl5 base"})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "fd_stale"), []byte("base file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, work, "add", "-A")
+	o.Git(t, work, "commit", "--quiet", "-m", "base with rename and stale conflict")
+	baseRen := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, baseRen)
+
+	// Rename steal: M->baseRen renames ren_src->ren_dst; M->protRenSteal modifies ren_src;
+	// baseRen->headRenSteal modifies ren_dst -> VerdictConflict on ren_dst.txt, NO short-circuit.
+	protRenSteal := o.Commit(t, work, root, "prot modifies ren_src.txt", map[string]string{
+		"ren_src.txt": bodyLines("rs", map[int]string{5: "rs5 prot"}),
+	})
+	headRenSteal := o.Commit(t, work, baseRen, "head modifies ren_dst.txt", map[string]string{
+		"ren_dst.txt": bodyLines("rs", map[int]string{5: "rs5 head"}),
+	})
+
+	// Clean base without renames/deletions from root, so positive short-circuit cases have zero
+	// deletions in M->baseClean.
+	baseClean := o.Commit(t, work, root, "baseClean edits stale.txt only", map[string]string{
+		"stale.txt": bodyLines("stl", map[int]string{5: "stl5 baseClean"}),
+	})
+	protClean := o.Commit(t, work, baseClean, "prot adds prot_only.txt", map[string]string{
+		"prot_only.txt": "prot only\n",
+	})
+	protStale := o.Commit(t, work, root, "stale prot edits stale.txt line 5", map[string]string{
+		"stale.txt": bodyLines("stl", map[int]string{5: "stl5 prot"}),
+	})
+	headPlainM := o.Commit(t, work, baseClean, "head edits plain_m.txt", map[string]string{
+		"plain_m.txt": bodyLines("pm", map[int]string{5: "pm5 head"}),
+	})
+	headOwnDirA := o.Commit(t, work, baseClean, "head adds sub/added.txt", map[string]string{
+		"sub/added.txt": "added\n",
+	})
+	// Identical-tree empty commit on baseClean.
+	o.Git(t, work, "checkout", "--quiet", "--detach", baseClean)
+	o.Git(t, work, "commit", "--quiet", "--allow-empty", "-m", "empty commit")
+	headEmpty := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headEmpty)
+
+	// Base with pre-existing .gitattributes conflict-marker-size=10 to also exercise Step C fallback.
+	rootAttr10 := o.Commit(t, work, root, "root with conflict-marker-size=10", map[string]string{
+		".gitattributes": "*.txt conflict-marker-size=10\n",
+	})
+	baseAttr10 := o.Commit(t, work, rootAttr10, "baseAttr10 edits stale.txt", map[string]string{
+		"stale.txt": bodyLines("stl", map[int]string{5: "stl5 baseAttr10"}),
+	})
+	protStaleAttr10 := o.Commit(t, work, rootAttr10, "protStaleAttr10 edits stale.txt", map[string]string{
+		"stale.txt": bodyLines("stl", map[int]string{5: "stl5 protAttr10"}),
+	})
+	o.Git(t, work, "checkout", "--quiet", "--detach", baseAttr10)
+	o.Git(t, work, "rm", "--quiet", "del_me.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "delete del_me.txt on baseAttr10")
+	headDelAttr10 := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headDelAttr10)
+
+	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
+	changedServer := httptest.NewServer(changedHandler)
+	defer changedServer.Close()
+	unchangedServer := httptest.NewServer(unchangedHandler)
+	defer unchangedServer.Close()
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+
+	run := func(name, base string, qs []conflicts.Question, wantHits int64, wantVerdict conflicts.Verdict) {
+		t.Helper()
+		before := conflicts.ShortCircuitHits(changedHandler)
+		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
+		got, err := changedClient.Conflicts(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%s: changed error: %v", name, err)
+		}
+		want, err := unchangedClient.Conflicts(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%s: unchanged error: %v", name, err)
+		}
+		if !answersEqual(got.Answers, want.Answers) {
+			t.Fatalf("%s: mismatch:\n  got:  %+v\n  want: %+v", name, got.Answers, want.Answers)
+		}
+		for _, a := range got.Answers {
+			if a.Verdict != wantVerdict {
+				t.Fatalf("%s: verdict = %s, want %s (answer=%+v)", name, a.Verdict, wantVerdict, a)
+			}
+		}
+		if delta := conflicts.ShortCircuitHits(changedHandler) - before; delta != wantHits {
+			t.Fatalf("%s: ShortCircuitHits delta = %d, want %d", name, delta, wantHits)
+		}
+	}
+
+	run("rename steal must not short-circuit", baseRen, []conflicts.Question{
+		{Head: headRenSteal, Protected: protRenSteal},
+	}, 0, conflicts.VerdictConflict)
+	run("disjoint plain M on clean and stale protected", baseClean, []conflicts.Question{
+		{Head: headPlainM, Protected: protClean},
+		{Head: headPlainM, Protected: protStale},
+	}, 2, conflicts.VerdictClean)
+	run("disjoint A in own dir on clean and stale protected", baseClean, []conflicts.Question{
+		{Head: headOwnDirA, Protected: protClean},
+		{Head: headOwnDirA, Protected: protStale},
+	}, 2, conflicts.VerdictClean)
+	run("identical-tree empty commit on clean and stale protected", baseClean, []conflicts.Question{
+		{Head: headEmpty, Protected: protClean},
+		{Head: headEmpty, Protected: protStale},
+	}, 2, conflicts.VerdictClean)
+	run("pre-existing conflict-marker-size=10 with deletion forces Step C fallback", baseAttr10, []conflicts.Question{
+		{Head: headDelAttr10, Protected: protStaleAttr10},
+	}, 0, conflicts.VerdictClean)
 }

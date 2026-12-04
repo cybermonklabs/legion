@@ -50,5 +50,46 @@ func BeforeMisses(h http.Handler) int64 {
 	return total
 }
 
-// ParseMergeTreeStdin exposes parseMergeTreeStdin for unit tests.
-var ParseMergeTreeStdin = parseMergeTreeStdin
+// ShortCircuitHits returns how many questions h answered via the exact disjoint-path
+// short-circuit across all repositories.
+func ShortCircuitHits(h http.Handler) int64 {
+	wh := h.(*handler)
+	wh.reposMu.Lock()
+	defer wh.reposMu.Unlock()
+	var total int64
+	for _, r := range wh.repos {
+		total += r.shortCircuits.Load()
+	}
+	return total
+}
+
+// ParsedMergeResult exposes a parsed merge-tree --stdin record for unit tests.
+type ParsedMergeResult struct {
+	Tree       string
+	Conflicted bool
+	Paths      map[string]bool
+	Marked     map[string]bool
+	Stages     map[string][]string
+}
+
+// ParseMergeTreeFullStdin exposes parseMergeTreeFullStdin for unit tests.
+func ParseMergeTreeFullStdin(out []byte, n int) ([]ParsedMergeResult, bool) {
+	raw, ok := parseMergeTreeFullStdin(out, n)
+	if !ok {
+		return nil, false
+	}
+	if raw == nil {
+		return nil, true
+	}
+	res := make([]ParsedMergeResult, len(raw))
+	for i, r := range raw {
+		res[i] = ParsedMergeResult{
+			Tree:       r.tree,
+			Conflicted: r.conflicted,
+			Paths:      r.paths,
+			Marked:     r.marked,
+			Stages:     r.stages,
+		}
+	}
+	return res, true
+}

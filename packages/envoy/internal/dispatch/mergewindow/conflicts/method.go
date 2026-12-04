@@ -46,6 +46,31 @@ type renameKey struct {
 	base, change string
 }
 
+type changeDiffKey struct {
+	parent, change string
+}
+
+type diffSummary struct {
+	entries        []diffTreeEntry
+	paths          map[string]diffTreeEntry
+	dirs           map[string]bool
+	hasDeletion    bool
+	hasGitMeta     bool
+	hasSpecialMode bool
+}
+
+func (cd *diffSummary) eligible() bool {
+	return cd != nil && !cd.hasDeletion && !cd.hasGitMeta && !cd.hasSpecialMode
+}
+
+type protSummary struct {
+	eligible   bool
+	side2Paths map[string]bool
+	side2Dirs  map[string]bool
+	dpPaths    map[string]bool
+	dpDirs     map[string]bool
+}
+
 var (
 	emptySHA256         = sha256.Sum256(nil)
 	conflictLeftPrefix  = []byte("<<<<<<< ")
@@ -273,61 +298,147 @@ func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, prote
 	})
 }
 
-// step1Batch runs one git merge-tree --stdin invocation to find which (change, protected) pairs
-// merge cleanly. On any error or unexpected output shape it returns ok=false so the caller falls
-// back to individual steps for every question in the sub-batch.
-func (g *gitRunner) step1Batch(ctx context.Context, items []pendingStep, questions []Question) ([]bool, bool) {
-	var stdin bytes.Buffer
-	stdin.Grow(len(items) * 82)
-	for _, item := range items {
-		stdin.WriteString(item.change)
-		stdin.WriteByte(' ')
-		stdin.WriteString(questions[item.index].Protected)
-		stdin.WriteByte('\n')
+// parseMergeTreeConflictFields parses the stage entries and conflict message blocks of a
+// conflicted `git merge-tree --write-tree -z` record starting at fields[start].
+func parseMergeTreeConflictFields(tree string, fields [][]byte, start int) (mergeResult, int, bool) {
+	result := mergeResult{
+		tree:       tree,
+		conflicted: true,
+		paths:      make(map[string]bool),
+		marked:     make(map[string]bool),
+		stages:     make(map[string][]string),
 	}
-	out, err := g.run(ctx, stdin.Bytes(), "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--stdin")
+	i := start
+	for ; i < len(fields) && len(fields[i]) > 0; i++ {
+		meta, path, ok := bytes.Cut(fields[i], []byte{'\t'})
+		parts := bytes.Fields(meta)
+		if !ok || len(parts) != 3 {
+			return mergeResult{}, 0, false
+		}
+		p := string(path)
+		result.paths[p] = true
+		result.stages[p] = append(result.stages[p], string(parts[2])+" "+string(parts[0])+" "+string(parts[1]))
+	}
+	if i >= len(fields) || len(fields[i]) != 0 {
+		return mergeResult{}, 0, false
+	}
+	i++
+	binaryPaths := make(map[string]bool)
+	for i < len(fields) && len(fields[i]) > 0 {
+		count, err := strconv.Atoi(string(fields[i]))
+		if err != nil || count < 0 || count > len(fields)-i-3 {
+			return mergeResult{}, 0, false
+		}
+		kind := string(fields[i+count+1])
+		if strings.HasPrefix(kind, "CONFLICT") {
+			for _, path := range fields[i+1 : i+1+count] {
+				p := string(path)
+				result.paths[p] = true
+				if kind == "CONFLICT (contents)" {
+					result.marked[p] = true
+				}
+				if kind == "CONFLICT (binary)" {
+					binaryPaths[p] = true
+				}
+			}
+		}
+		i += count + 3
+	}
+	if i >= len(fields) || len(fields[i]) != 0 {
+		return mergeResult{}, 0, false
+	}
+	i++
+	for path := range binaryPaths {
+		delete(result.marked, path)
+	}
+	for _, stages := range result.stages {
+		slices.Sort(stages)
+	}
+	return result, i, true
+}
+
+// mergeTreeFullBatch runs one `git merge-tree --write-tree -z --stdin` invocation for n pairs
+// and parses every clean or conflicted merge result. On any error or unexpected output shape it
+// returns ok=false so the caller falls back to individual steps.
+func (g *gitRunner) mergeTreeFullBatch(ctx context.Context, stdin []byte, n int) ([]mergeResult, bool) {
+	if n == 0 {
+		return nil, true
+	}
+	out, err := g.run(ctx, stdin, "merge-tree", "--write-tree", "-z", "--stdin")
 	if err != nil {
 		return nil, false
 	}
-	return parseMergeTreeStdin(out, len(items))
+	return parseMergeTreeFullStdin(out, n)
 }
 
-// parseMergeTreeStdin parses the NUL-delimited output of
+// parseMergeTreeFullStdin parses the NUL-delimited output of
 //
-//	git merge-tree --write-tree --no-messages --name-only -z --stdin
+//	git merge-tree --write-tree -z --stdin
 //
-// for n pairs. Each record terminates with \0\0: "1\0<tree>\0\0" for a clean merge and
-// "0\0<tree>\0[<path>\0...]\0" for a conflicted merge.
-func parseMergeTreeStdin(out []byte, n int) ([]bool, bool) {
+// for n pairs. Clean records are "1\0<tree>\0\0"; conflicted records are
+// "0\0<tree>\0[<stage>\0...]\0[<count>\0<paths>...\0<kind>\0<msg>\0...]\0".
+func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 	if n == 0 {
 		return nil, len(out) == 0
 	}
-	if !bytes.HasSuffix(out, []byte{0, 0}) {
+	if len(out) < 2 || !bytes.HasSuffix(out, []byte{0, 0}) {
 		return nil, false
 	}
-	records := bytes.Split(out[:len(out)-2], []byte{0, 0})
-	if len(records) != n {
-		return nil, false
-	}
-	clean := make([]bool, n)
-	for i, rec := range records {
-		fields := bytes.Split(rec, []byte{0})
-		if len(fields) < 2 || !shaRule.Match(fields[1]) {
+	fields := bytes.Split(out[:len(out)-1], []byte{0})
+	results := make([]mergeResult, 0, n)
+	idx := 0
+	for range n {
+		if idx+2 >= len(fields) {
 			return nil, false
 		}
-		switch string(fields[0]) {
+		status := string(fields[idx])
+		tree := fields[idx+1]
+		idx += 2
+		if !shaRule.Match(tree) {
+			return nil, false
+		}
+		switch status {
 		case "1":
-			if len(fields) != 2 {
+			if len(fields[idx]) != 0 {
 				return nil, false
 			}
-			clean[i] = true
+			idx++
+			results = append(results, mergeResult{
+				tree:       string(tree),
+				conflicted: false,
+				paths:      make(map[string]bool),
+				marked:     make(map[string]bool),
+				stages:     make(map[string][]string),
+			})
 		case "0":
-			clean[i] = false
+			res, nextIdx, ok := parseMergeTreeConflictFields(string(tree), fields, idx)
+			if !ok {
+				return nil, false
+			}
+			idx = nextIdx
+			results = append(results, res)
 		default:
 			return nil, false
 		}
 	}
-	return clean, true
+	if idx != len(fields) {
+		return nil, false
+	}
+	return results, true
+}
+
+// hasMovedAsideSuffix reports whether any path in r carries git's moved-aside suffix for
+// leftRef or rightRef (e.g. "path~<sha>" or "path~<sha>_...").
+func hasMovedAsideSuffix(r mergeResult, leftRef, rightRef string) bool {
+	leftSuffix := "~" + leftRef
+	rightSuffix := "~" + rightRef
+	for p := range r.paths {
+		if strings.HasSuffix(p, leftSuffix) || strings.HasSuffix(p, rightSuffix) ||
+			strings.Contains(p, leftSuffix+"_") || strings.Contains(p, rightSuffix+"_") {
+			return true
+		}
+	}
+	return false
 }
 
 // steps is the script's judge: whether change, one commit on base, adds a conflict to protected,
@@ -534,10 +645,42 @@ type diffTreeEntry struct {
 	newMode string
 	oldOID  string
 	newOID  string
+	status  byte
 }
 
 func isBlobMode(mode string) bool {
 	return mode == "100644" || mode == "100755" || mode == "120000"
+}
+
+func isPlainFileMode(mode string) bool {
+	return mode == "100644" || mode == "100755"
+}
+
+func pathBase(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// addAncestorDirs records every non-root directory prefix of path into dst (e.g. "a/b/c.go"
+// adds "a" and "a/b"). When includeRoot is true and path has no '/', it adds "".
+func addAncestorDirs(dst map[string]bool, path string, includeRoot bool) {
+	slash := strings.IndexByte(path, '/')
+	if slash < 0 {
+		if includeRoot {
+			dst[""] = true
+		}
+		return
+	}
+	for i := slash; i >= 0; {
+		dst[path[:i]] = true
+		next := strings.IndexByte(path[i+1:], '/')
+		if next < 0 {
+			break
+		}
+		i += 1 + next
+	}
 }
 
 // parseDiffTreeRaw parses the NUL-delimited output of
@@ -577,10 +720,192 @@ func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
 			newMode: string(parts[1]),
 			oldOID:  string(parts[2]),
 			newOID:  string(parts[3]),
+			status:  parts[4][0],
 			path:    string(fields[i+1]),
 		})
 	}
 	return entries, nil
+}
+
+func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([]diffTreeEntry, error) {
+	if oldTree == newTree {
+		return nil, nil
+	}
+	out, err := g.run(ctx, nil, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", oldTree, newTree, "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseDiffTreeRaw(out)
+}
+
+func hasDisallowedStatus(entries []diffTreeEntry) bool {
+	for _, e := range entries {
+		if e.status != 'A' && e.status != 'M' && e.status != 'T' {
+			return true
+		}
+	}
+	return false
+}
+
+// changeDiff computes and caches the raw tree diff from parent to change.
+// Callers must hold r.objects.RLock().
+func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, change string) (*diffSummary, error) {
+	key := changeDiffKey{parent: parent, change: change}
+	return r.changeDiffs.get(ctx, key, func() (*diffSummary, error) {
+		entries, err := g.diffTreeRaw(ctx, parent, change)
+		if err != nil {
+			return nil, err
+		}
+		summary := &diffSummary{
+			entries: entries,
+			paths:   make(map[string]diffTreeEntry, len(entries)),
+			dirs:    make(map[string]bool),
+		}
+		for _, e := range entries {
+			summary.paths[e.path] = e
+			addAncestorDirs(summary.dirs, e.path, false)
+			if base := pathBase(e.path); base == ".gitattributes" || base == ".gitmodules" {
+				summary.hasGitMeta = true
+			}
+			switch e.status {
+			case 'M':
+				if e.oldMode != e.newMode || !isPlainFileMode(e.oldMode) {
+					summary.hasSpecialMode = true
+				}
+			case 'A':
+				if !isPlainFileMode(e.newMode) {
+					summary.hasSpecialMode = true
+				}
+			case 'D':
+				summary.hasDeletion = true
+			default:
+				summary.hasSpecialMode = true
+			}
+		}
+		return summary, nil
+	})
+}
+
+// protSummary computes and caches whether (parent, protected) is eligible for the disjoint-path
+// short-circuit (single merge base, zero deletions on either side) and the path/directory sets
+// touched by protected and by Step 2's base merge. Callers must hold r.objects.RLock().
+func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, protected string) (*protSummary, error) {
+	key := beforeKey{parent: parent, protected: protected}
+	return r.protMeta.get(ctx, key, func() (*protSummary, error) {
+		out, err := g.run(ctx, nil, "merge-base", "--all", "--", parent, protected)
+		if err != nil {
+			if exitOne(err) {
+				return &protSummary{eligible: false}, nil
+			}
+			return nil, err
+		}
+		mbs := strings.Fields(strings.TrimSpace(string(out)))
+		if len(mbs) != 1 || !shaRule.MatchString(mbs[0]) {
+			return &protSummary{eligible: false}, nil
+		}
+		mb := mbs[0]
+
+		dr, err := g.diffTreeRaw(ctx, mb, protected)
+		if err != nil {
+			return nil, err
+		}
+		if hasDisallowedStatus(dr) {
+			return &protSummary{eligible: false}, nil
+		}
+
+		dp, err := g.diffTreeRaw(ctx, mb, parent)
+		if err != nil {
+			return nil, err
+		}
+		if hasDisallowedStatus(dp) {
+			return &protSummary{eligible: false}, nil
+		}
+
+		b, err := r.beforeStep(ctx, g, parent, protected)
+		if err != nil {
+			return nil, err
+		}
+		bdiff, err := g.diffTreeRaw(ctx, parent, b.before.tree)
+		if err != nil {
+			return nil, err
+		}
+		if hasDisallowedStatus(bdiff) {
+			return &protSummary{eligible: false}, nil
+		}
+
+		side2Paths := make(map[string]bool, len(dr)+len(bdiff)+len(b.before.paths))
+		for _, e := range dr {
+			side2Paths[e.path] = true
+		}
+		for _, e := range bdiff {
+			side2Paths[e.path] = true
+		}
+		for p := range b.before.paths {
+			side2Paths[p] = true
+		}
+		for _, p := range normalNames(b.before.paths) {
+			side2Paths[p] = true
+		}
+		side2Dirs := make(map[string]bool)
+		for p := range side2Paths {
+			addAncestorDirs(side2Dirs, p, false)
+		}
+
+		dpPaths := make(map[string]bool, len(dp))
+		dpDirs := make(map[string]bool)
+		for _, e := range dp {
+			dpPaths[e.path] = true
+			addAncestorDirs(dpDirs, e.path, false)
+		}
+
+		return &protSummary{
+			eligible:   true,
+			side2Paths: side2Paths,
+			side2Dirs:  side2Dirs,
+			dpPaths:    dpPaths,
+			dpDirs:     dpDirs,
+		}, nil
+	})
+}
+
+// canShortCircuitClean reports whether change can be answered VerdictClean without running
+// git merge-tree: single merge base, no deletions or renames on either side, no git metadata
+// or special-mode changes in change, and exact path and directory/file disjointness.
+func canShortCircuitClean(cd *diffSummary, ps *protSummary) bool {
+	if ps == nil || !ps.eligible || !cd.eligible() {
+		return false
+	}
+	if len(cd.entries) == 0 {
+		return true
+	}
+	for p := range cd.paths {
+		if ps.side2Paths[p] || ps.side2Dirs[p] {
+			return false
+		}
+	}
+	for d := range cd.dirs {
+		if ps.side2Paths[d] {
+			return false
+		}
+	}
+	for _, e := range cd.entries {
+		if e.status != 'M' {
+			if ps.dpPaths[e.path] || ps.dpDirs[e.path] {
+				return false
+			}
+			for i := strings.IndexByte(e.path, '/'); i >= 0; {
+				if ps.dpPaths[e.path[:i]] {
+					return false
+				}
+				next := strings.IndexByte(e.path[i+1:], '/')
+				if next < 0 {
+					break
+				}
+				i += 1 + next
+			}
+		}
+	}
+	return true
 }
 
 // parseCatFileBatch parses stdout of `git cat-file --batch` for wantOIDs, verifying each object
