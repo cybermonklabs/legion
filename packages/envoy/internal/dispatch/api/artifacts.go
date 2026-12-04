@@ -1655,7 +1655,11 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // ARTIFACT_DELETED once the number is known to name one of the file's versions, as every other
 // number is answered as for a live file: in the file's words where the delete took the whole file
 // (fileDeletedError), and in the version's, with its number, where it took that version alone
-// (fileVersionDeletedError), the file's newest version staying live. A version's own mark refuses
+// (fileVersionDeletedError), the file's newest version staying live. The artifact's row and its
+// versions are two reads (loadArtifactRow, then loadArtifactDetails), so a whole delete that
+// commits between them leaves a row read live beside versions read deleted, and a version only
+// that delete took is then refused in the version's words, with its number, in place of the
+// file's: still 410 ARTIFACT_DELETED, naming who deleted it and when. A version's own mark refuses
 // it whatever the artifact's kind is now: a deleted file at a role's slug that a Markdown upload
 // then made that role's document keeps the versions the delete took, which store no Markdown, and
 // a version that stores Markdown never carries a mark.
