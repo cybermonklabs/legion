@@ -10,18 +10,20 @@ import (
 	"strings"
 )
 
-// fileLines hands emit the lines one commit of at most one parent adds, each as a record of the
-// file it is added to and of its line in that file, read from the commit's blobs. The files are
-// the entries of diff-tree's raw listing against the parent, a root commit's against the tree
-// that holds nothing, read one field at a time (eachField), so that a commit that renames
+// fileLines hands emit the paths and the lines one commit of at most one parent adds, each line as
+// a record of the file it is added to and of its line in that file, read from the commit's blobs.
+// The files are the entries of diff-tree's raw listing against the parent, a root commit's against
+// the tree that holds nothing, read one field at a time (eachField), so that a commit that renames
 // thousands of files holds one entry at a time:
 //
 //	git diff-tree -r -M --no-commit-id [--root] --raw -z <commit>
 //
-// A line the commit adds is a line of its file, blank ones aside, that the file it is compared
-// with (rawHead) does not hold, compared with its line ending off (lineText): a line that file
-// holds the destination holds already. Its record carries the commit's path and its line, counted
-// from 1, in the listing's order and the file's own, but for the entries held back (below).
+// An entry that adds or renames a file, of whatever mode, hands emit its path first, as a record of
+// its own: a path the destination would hold that it does not hold already. A line the commit adds
+// is a line of its file, blank ones aside, that the file it is compared with (rawHead) does not
+// hold, compared with its line ending off (lineText): a line that file holds the destination holds
+// already. Its record carries the commit's path and its line, counted from 1, in the listing's
+// order and the file's own, but for the entries held back (below).
 //
 // The files are read as blobs through one cat-file --batch (blobBatch), which applies no
 // attribute. The guard reads no attribute and no config of its own: a file whose first 8000 bytes
@@ -39,9 +41,20 @@ import (
 // time, passed over once it has shown every line of the commit's, and never asked of cat-file where
 // the commit's file has no line to take. A listing of another shape fails the read (rawShape).
 func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
+	args := []string{"diff-tree", "-r", "-M", "--no-commit-id"}
+	// parent is the commit's parent, which has the files the commit's are compared with.
+	var parent string
+	if parents == 0 {
+		// A root commit's listing is otherwise empty.
+		args = append(args, "--root")
+	} else {
+		parent = commit + "^"
+	}
 	var batch *blobBatch
-	// entry is the listing's entry being read, and paths how many of its paths are still to come.
+	// entry is the listing's entry being read, status its letter, and paths how many of its paths
+	// are still to come.
 	var entry rawEntry
+	var status byte
 	paths := 0
 	// held are the entries the listing holds back, in its order.
 	var held []heldEntry
@@ -53,22 +66,36 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 				return rawShape(commit)
 			case paths == 0:
 				var ok bool
-				if entry, paths, ok = rawHead(string(field)); !ok {
+				if entry, status, ok = rawHead(string(field), parent); !ok {
 					return rawShape(commit)
+				}
+				paths = 1
+				if status == 'R' || status == 'C' {
+					paths = 2
 				}
 				return nil
 			case len(field) == 0:
 				return rawShape(commit)
 			}
 			paths--
+			// named is whether field is the path a file is added or renamed to.
+			named := paths == 0 && (status == 'A' || status == 'R')
 			switch {
-			case entry.ours == "":
+			case entry.ours == "" && !named:
 				return nil
 			case paths > 0:
 				entry.from = string(field)
 				return nil
 			}
 			entry.path = string(field)
+			if named {
+				if err := emit(Record{Label: entry.path, Text: entry.path, Path: entry.path}); err != nil {
+					return err
+				}
+			}
+			if entry.ours == "" {
+				return nil
+			}
 			if entry.from == "" {
 				entry.from = entry.path
 			}
@@ -79,9 +106,9 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 				}
 				batch = &blobBatch{gitBatch: started}
 			}
-			on, err := g.entryLines(batch, commit, entry, nil, nil, emit)
+			on, noted, err := g.entryLines(batch, "commit", commit, entry, nil, nil, emit)
 			if on != holdNone {
-				held = append(held, heldEntry{entry, on})
+				held = append(held, heldEntry{entry, on, noted})
 			}
 			return err
 		})
@@ -89,9 +116,9 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 			err = rawShape(commit)
 		}
 		return err
-	}, diffTree(parents, "--raw", "-z", commit)...)
+	}, append(args, "--raw", "-z", commit)...)
 	if err == nil && len(held) > 0 {
-		err = g.heldLines(ctx, dir, batch, commit, held, emit)
+		err = g.heldLines(ctx, dir, batch, "commit", commit, held, emit)
 	}
 	if batch != nil {
 		err = batch.close(err)
@@ -101,19 +128,33 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 
 // rawEntry is what Guard.fileLines reads of one entry of diff-tree's raw listing, which -z writes
 // as ":<parent's mode> <commit's mode> <parent's object> <commit's object> <status>[<score>]", then
-// the path, and for a rename or a copy (status R or C) the path the parent has the file at first.
+// the path, and for a rename or a copy (status R or C) the path the parent has the file at first;
+// and what Guard.mergeLines reads of one path of a merge's files.
 type rawEntry struct {
 	// ours is the commit's blob lines are read from, and "" where the entry adds no line.
 	ours string
-	// theirs is the parent's blob ours is compared with, and "" where it is compared with none.
-	theirs string
+	// theirs are the files ours is compared with, each blob once, and none where it is compared
+	// with none: a commit's parent's file, or the files a merge's parents have at its path.
+	theirs []parentFile
 	// path is where the commit has the file, and from where the parent has it: path but for a
 	// rename or a copy.
 	path, from string
 }
 
-// rawHead is the entry whose first field, ahead of its paths, is field, and how many paths follow
-// it: two for a rename or a copy, one else. ok is false for a field of another shape. Of each file
+// parentFile is a file a commit's file is compared with: its blob, and the parent that has it, in
+// whose tree git's own diff decides whether a blob with a zero byte is binary (Guard.heldLines).
+type parentFile struct {
+	blob, parent string
+}
+
+// fileKey is a parent's file as git's answer for it is kept (Guard.heldLines): by its path and its
+// blob, since two parents of a merge can hold two blobs at one path.
+type fileKey struct {
+	path, blob string
+}
+
+// rawHead is the entry whose first field, ahead of its paths, is field, its file compared with
+// parent's, and the entry's status letter. ok is false for a field of another shape. Of each file
 // the commit has as a blob (blobMode):
 //
 //   - a modification or a rename that leaves the parent's blob as it is, which changes the file's
@@ -124,30 +165,39 @@ type rawEntry struct {
 //     no file, so that its every line is added.
 //
 // A file the commit removes, and a submodule, which holds no line of this repository's, add none.
-func rawHead(field string) (entry rawEntry, paths int, ok bool) {
-	meta, ok := strings.CutPrefix(field, ":")
-	fields := strings.Fields(meta)
-	if !ok || len(fields) != 5 {
-		return rawEntry{}, 0, false
-	}
-	theirBlob, theirMode := blobMode(fields[0])
-	ourBlob, ourMode := blobMode(fields[1])
-	theirs, ours, status := fields[2], fields[3], fields[4][0]
-	paths = 1
-	if status == 'R' || status == 'C' {
-		paths = 2
-	}
+func rawHead(field, parent string) (entry rawEntry, status byte, ok bool) {
+	theirs, ours, status, ok := rawMeta(field)
 	switch {
-	case !ourBlob:
+	case ours == "":
 	case status != 'M' && status != 'R':
 		entry.ours = ours
 	case theirs != ours:
 		entry.ours = ours
-		if theirBlob {
-			entry.theirs = theirs
+		if theirs != "" {
+			entry.theirs = []parentFile{{theirs, parent}}
 		}
 	}
-	return entry, paths, theirMode && ourMode
+	return entry, status, ok
+}
+
+// rawMeta is the head of an entry of diff-tree's raw listing, field, as the parent's object and
+// the commit's, each "" where that side is no blob (blobMode), and the entry's status letter. ok
+// is false for a field of another shape.
+func rawMeta(field string) (theirs, ours string, status byte, ok bool) {
+	meta, ok := strings.CutPrefix(field, ":")
+	fields := strings.Fields(meta)
+	if !ok || len(fields) != 5 {
+		return "", "", 0, false
+	}
+	theirBlob, theirMode := blobMode(fields[0])
+	ourBlob, ourMode := blobMode(fields[1])
+	if theirBlob {
+		theirs = fields[2]
+	}
+	if ourBlob {
+		ours = fields[3]
+	}
+	return theirs, ours, fields[4][0], theirMode && ourMode
 }
 
 // blobMode is whether mode, a mode of diff-tree's raw listing, is that of a file git holds as a
@@ -166,43 +216,59 @@ func rawShape(commit string) error {
 	return fmt.Errorf("git diff-tree of commit %s wrote an entry of a shape it does not write", short(commit))
 }
 
-// entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines). ours and
-// theirs are git's answers for the commit's files and the parent's (Guard.binaries): true is a
+// entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines,
+// Guard.mergeLines), the commit's kind, "commit" or "merge", naming it in a failure. ours and
+// theirs are git's answers for the commit's files and the parents' (Guard.binaries): true is a
 // binary file, never asked of cat-file, and a nil map is git not yet asked, where a file whose head
-// holds a zero byte holds the entry back, its blob passed over, and entryLines answers that file.
-// own is the commit's lines the parent's file has not shown yet.
-func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, ours, theirs map[string]bool, emit func(Record) error) (hold, error) {
-	// unread is the failure of the read of the file at path, whose owner whose names: err, and
-	// where err is nil the file's size, size bytes, above the bound.
-	unread := func(whose, path string, size int64, err error) error {
+// holds a zero byte is passed over unread and noted. The commit's own holds the entry back on it,
+// and the parents' noted files hold it back on them, all of them, unless the files read hold every
+// line of the commit's. own is the commit's lines no parent's file read so far has shown.
+func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry, ours map[string]bool, theirs map[fileKey]bool, emit func(Record) error) (hold, []parentFile, error) {
+	// unread is the failure of the read of the file at path, the commit's own or, where parent is
+	// true, a parent's: err, and where err is nil the file's size, size bytes, above the bound.
+	unread := func(parent bool, path string, size int64, err error) error {
+		whose := kind + " " + short(commit) + "'s"
+		switch {
+		case parent && kind == "merge":
+			whose = "a parent of " + whose
+		case parent:
+			whose = "the parent of " + whose
+		}
 		if err != nil {
 			return fmt.Errorf("%s file %s could not be read: %w", whose, shownText(path), err)
 		}
-		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a commit's file is read up to", whose, shownText(path), size, g.blobBound)
+		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a %s's file is read up to", whose, shownText(path), size, g.blobBound, kind)
 	}
 	if ours[entry.path] {
-		return holdNone, nil
+		return holdNone, nil, nil
 	}
 	file, zero, over, err := batch.text(entry.ours, g.blobBound, ours != nil)
 	switch {
 	case err != nil || over > 0:
-		return holdNone, unread("commit "+short(commit)+"'s", entry.path, over, err)
+		return holdNone, nil, unread(false, entry.path, over, err)
 	case zero:
-		return holdOurs, nil
+		return holdOurs, nil, nil
 	}
-	// own is nil where the commit's file is compared with no file, or with one git calls binary,
-	// which holds no line.
+	// own is nil where the commit's file is compared with no file, or with none but files git
+	// calls binary, which hold no line.
 	var own map[string]bool
-	if entry.theirs != "" && !theirs[entry.from] {
-		own = map[string]bool{}
-		for line := range strings.Lines(file) {
-			if text := lineText(line); strings.TrimSpace(text) != "" {
-				own[text] = true
+	var noted []parentFile
+	for _, their := range entry.theirs {
+		if theirs[fileKey{entry.from, their.blob}] {
+			continue
+		}
+		if own == nil {
+			own = map[string]bool{}
+			for line := range strings.Lines(file) {
+				if text := lineText(line); strings.TrimSpace(text) != "" {
+					own[text] = true
+				}
 			}
 		}
-	}
-	if len(own) > 0 {
-		zero, over, err := batch.eachLine(entry.theirs, g.blobBound, theirs != nil, func(line []byte) bool {
+		if len(own) == 0 {
+			break
+		}
+		zero, over, err := batch.eachLine(their.blob, g.blobBound, theirs != nil, func(line []byte) bool {
 			// The lookup reads the line without a copy of it, which delete makes.
 			if own[string(line)] {
 				delete(own, string(line))
@@ -211,12 +277,16 @@ func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, ours
 		})
 		switch {
 		case err != nil || over > 0:
-			return holdNone, unread("the parent of commit "+short(commit)+"'s", entry.from, over, err)
+			return holdNone, nil, unread(true, entry.from, over, err)
 		case zero:
-			return holdTheirs, nil
-		case len(own) == 0:
-			return holdNone, nil
+			noted = append(noted, their)
 		}
+	}
+	switch {
+	case own != nil && len(own) == 0:
+		return holdNone, nil, nil
+	case len(noted) > 0:
+		return holdTheirs, noted, nil
 	}
 	at := 0
 	for line := range strings.Lines(file) {
@@ -226,14 +296,14 @@ func (g *Guard) entryLines(batch *blobBatch, commit string, entry rawEntry, ours
 			continue
 		}
 		if err := emit(Record{Label: entry.path, Text: text, Path: entry.path, FirstLine: at}); err != nil {
-			return holdNone, err
+			return holdNone, nil, err
 		}
 	}
-	return holdNone, nil
+	return holdNone, nil, nil
 }
 
 // hold is the file of an entry whose head holds a zero byte git has not been asked about: none,
-// the commit's own, or the parent's file it is compared with (Guard.entryLines).
+// the commit's own, or the parents' files it is compared with (Guard.entryLines).
 type hold int
 
 const (
@@ -242,16 +312,20 @@ const (
 	holdTheirs
 )
 
-// heldEntry is an entry the listing held back, and the file that holds it (Guard.fileLines).
+// heldEntry is an entry held back, the file that holds it, and where that is the parents' files,
+// noted, those of them git is to be asked about (Guard.entryLines).
 type heldEntry struct {
 	rawEntry
-	on hold
+	on    hold
+	noted []parentFile
 }
 
-// heldLines hands emit the lines of held (Guard.fileLines): first those held on the commit's file,
-// in the listing's order, with git's answer for those files, then those held on the parent's file,
-// some of them by that read, in the listing's order, with both answers.
-func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, commit string, held []heldEntry, emit func(Record) error) error {
+// heldLines hands emit the lines of held (Guard.fileLines, Guard.mergeLines): first those held on
+// the commit's file, in the listing's order, with git's answer for those files, then those held on
+// the parents' files, some of them by that read, in the listing's order, with both answers. git is
+// asked about the parents' noted files once a parent, in the order the entries first name each, so
+// a commit of one parent asks once.
+func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, kind, commit string, held []heldEntry, emit func(Record) error) error {
 	var ours map[string]bool
 	var paths []string
 	for _, entry := range held {
@@ -265,28 +339,44 @@ func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, com
 			return err
 		}
 	}
-	paths = paths[:0]
+	// parents are the parents whose files the entries still held name, in the order each is first
+	// named, and asked the files of each.
+	var parents []string
+	asked := map[string][]fileKey{}
 	for i := range held {
 		if held[i].on == holdOurs {
 			var err error
-			if held[i].on, err = g.entryLines(batch, commit, held[i].rawEntry, ours, nil, emit); err != nil {
+			if held[i].on, held[i].noted, err = g.entryLines(batch, kind, commit, held[i].rawEntry, ours, nil, emit); err != nil {
 				return err
 			}
 		}
-		if held[i].on == holdTheirs {
-			paths = append(paths, held[i].from)
+		for _, file := range held[i].noted {
+			if _, ok := asked[file.parent]; !ok {
+				parents = append(parents, file.parent)
+			}
+			asked[file.parent] = append(asked[file.parent], fileKey{held[i].from, file.blob})
 		}
 	}
-	if len(paths) == 0 {
+	if len(parents) == 0 {
 		return nil
 	}
-	theirs, err := g.binaries(ctx, dir, commit, emptyTree(commit), commit+"^", paths)
-	if err != nil {
-		return err
+	theirs := map[fileKey]bool{}
+	for _, parent := range parents {
+		paths = paths[:0]
+		for _, file := range asked[parent] {
+			paths = append(paths, file.path)
+		}
+		binary, err := g.binaries(ctx, dir, commit, emptyTree(commit), parent, paths)
+		if err != nil {
+			return err
+		}
+		for _, file := range asked[parent] {
+			theirs[file] = binary[file.path]
+		}
 	}
 	for _, entry := range held {
 		if entry.on == holdTheirs {
-			if _, err := g.entryLines(batch, commit, entry.rawEntry, ours, theirs, emit); err != nil {
+			if _, _, err := g.entryLines(batch, kind, commit, entry.rawEntry, ours, theirs, emit); err != nil {
 				return err
 			}
 		}
