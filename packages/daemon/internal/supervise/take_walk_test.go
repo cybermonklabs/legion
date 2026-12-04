@@ -21,14 +21,20 @@ func TestTakeLifecycleWalk(t *testing.T) {
 
 func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 	for _, seed := range []uint64{
-		24, // A start during compaction now clears the restored push row's askFirst.
+		1,  // A hello between tasks starts the next unseen value's wait.
+		24, // A compaction ending after the push row retired clears askFirst.
 		29, // Only the death's take-back is undone; the retaken turn's later cut clears SentAgain.
 		30, // Ending a compaction over a numbered row now clears askFirst.
+		90, // After a restart during compaction, a start with no open turn is recorded.
+		// The restart order requires no stored open turn; an end under compaction need not be stored yet.
+		116,
 		// An unstarted take stays with a process whose relaunch is refused. A streaming
 		// answer then starts that take's turn after a false compaction death.
 		126,
-		// The model drops a reported task even when the compaction still has to end.
-		433, 665, 723,
+		433, // The held stop runs before a held suspension once the compaction ends.
+		473, // The suspension deadline can stop before the store accepts the owed finish.
+		665, // The model drops a reported task even when the compaction still has to end.
+		723, // The turn end clears the streaming admission even after the task's HTTP finish.
 	} {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) { walkTake(t, seed) })
 	}
@@ -37,18 +43,23 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 type takeWalkEvent string
 
 const (
-	walkReplace       takeWalkEvent = "replace restored push row"
-	walkCompactStart  takeWalkEvent = "start compaction"
-	walkCompactEnd    takeWalkEvent = "end compaction"
-	walkFalseDeath    takeWalkEvent = "false death and running verdict"
-	walkFalseDeathCut takeWalkEvent = "successful take-back and running verdict"
-	walkReportBound   takeWalkEvent = "missed report, false death and real death"
-	walkRealDeath     takeWalkEvent = "real death"
-	walkTurnStart     takeWalkEvent = "turn start"
-	walkStreaming     takeWalkEvent = "streaming answer after reconnect"
-	walkTurnEnd       takeWalkEvent = "turn end"
-	walkTakeTask      takeWalkEvent = "take"
-	walkReport        takeWalkEvent = "report task turn"
+	walkReplace        takeWalkEvent = "replace restored push row"
+	walkRetireAndEnd   takeWalkEvent = "retire restored push row, end compaction, queue numbered task"
+	walkCompactStart   takeWalkEvent = "start compaction"
+	walkCompactEnd     takeWalkEvent = "end compaction"
+	walkRestart        takeWalkEvent = "restart during a compaction, then read a turn start"
+	walkHeldStop       takeWalkEvent = "hold stop and suspension, report, end compaction"
+	walkAnsweredReport takeWalkEvent = "admit a foreign turn by answer, report, then end turn and compaction"
+	walkHeldDeadline   takeWalkEvent = "refuse a report's finish, start compaction, suspend at deadline"
+	walkFalseDeath     takeWalkEvent = "false death and running verdict"
+	walkFalseDeathCut  takeWalkEvent = "successful take-back and running verdict"
+	walkReportBound    takeWalkEvent = "missed report, false death and real death"
+	walkRealDeath      takeWalkEvent = "real death"
+	walkTurnStart      takeWalkEvent = "turn start"
+	walkStreaming      takeWalkEvent = "streaming answer after reconnect"
+	walkTurnEnd        takeWalkEvent = "turn end"
+	walkTakeTask       takeWalkEvent = "take"
+	walkReport         takeWalkEvent = "report task turn"
 )
 
 // The walk tracks the host's turn and which text it ran, not the daemon's state or turn flags.
@@ -58,6 +69,7 @@ const (
 func walkTake(t *testing.T, seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0))
 	deathOrder := rand.New(rand.NewPCG(seed, 1))
+	extraOrder := rand.New(rand.NewPCG(seed, 2))
 	h := newBareTakeHarness(t)
 	h.manualTakes()
 	withWaits(&h.deps)
@@ -82,8 +94,16 @@ func walkTake(t *testing.T, seed uint64) {
 		number = 1
 	}
 	h.restore(c)
+	retiredBeforeHello := !pushed && extraOrder.IntN(4) == 0
+	if retiredBeforeHello {
+		retireFixturePhaseTask(h)
+	}
 	h.helloOf(true, false)
-	if !pushed {
+	if retiredBeforeHello {
+		h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+		number = h.pending().Number
+		wantUnseenTakeRewrite(t, h)
+	} else if !pushed {
 		h.answerAsk(false)
 	}
 
@@ -91,7 +111,7 @@ func walkTake(t *testing.T, seed uint64) {
 	var continuation []takeWalkEvent
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("seed %d, pushed restore %t, events: %v", seed, restoredPush, history)
+			t.Logf("seed %d, pushed restore %t, retired before hello %t, events: %v", seed, restoredPush, retiredBeforeHello, history)
 		}
 	})
 	var (
@@ -174,9 +194,8 @@ func walkTake(t *testing.T, seed uint64) {
 			events = append(events, walkCompactStart)
 		}
 		e := events[rng.IntN(len(events))]
-		// Keep the original event order until a death would end the walk. An idle
-		// take whose report is due can instead be taken back by the report bound or
-		// by a death that a running verdict overturns.
+		// An idle take whose report is due can be taken back by the report bound or by
+		// a death that a running verdict overturns.
 		if len(continuation) != 0 {
 			e, continuation = continuation[0], continuation[1:]
 		} else if e == walkRealDeath && !running && finish == nil && h.armed(TimerReport) {
@@ -187,12 +206,39 @@ func walkTake(t *testing.T, seed uint64) {
 				e = walkFalseDeathCut
 			}
 		}
+		switch {
+		case e == walkReplace && finish != nil && extraOrder.IntN(4) == 0:
+			e = walkRetireAndEnd
+		case e == walkCompactEnd && !pushed && !running && number != 0 && (!accepted || taskRan) && extraOrder.IntN(8) == 0:
+			// The restart order here starts with no stored open turn. A turn that ended
+			// under the live compaction can still look open on disk until compaction ends.
+			if _, open := h.store.load(h.token).OpenTurn(); !open {
+				e = walkRestart
+			}
+		case e == walkCompactStart && reportSequence != 0 && extraOrder.IntN(8) == 0:
+			e = walkHeldDeadline
+		case e == walkReport && finish != nil && !running:
+			switch extraOrder.IntN(4) {
+			case 0, 1:
+				e = walkHeldStop
+			case 2:
+				e = walkAnsweredReport
+			}
+		}
 		history = append(history, e)
 		h.advance(time.Nanosecond)
 		switch e {
 		case walkReplace:
 			replaceRestoredPushRow(h)
 			number, pushed = h.pending().Number, false
+		case walkRetireAndEnd:
+			retireFixturePhaseTask(h)
+			pushed = false
+			finish(nil)
+			check(walkCompactEnd)
+			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+			number = h.pending().Number
+			continuation = []takeWalkEvent{walkTurnStart, walkTakeTask}
 		case walkCompactStart:
 			release, compacted := h.compactHeld()
 			t.Cleanup(release)
@@ -206,6 +252,52 @@ func walkTake(t *testing.T, seed uint64) {
 			}
 		case walkCompactEnd:
 			finish(nil)
+		case walkRestart:
+			// The old handoff's answer goes to the old machine. Inspect the new machine
+			// before cleanup releases that answer to the harness's shared store.
+			finishOld := finish
+			t.Cleanup(func() { finishOld(nil) })
+			h.restart()
+			wantStartAfterCompactionRestart(t, h)
+			return
+		case walkHeldStop:
+			kept := h.locator()
+			if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
+				t.Fatalf("stop answered %v, want it held for the report", err)
+			}
+			holdsTakeSuspension(h)
+			h.reportOf(reportSequence, number)
+			h.wantFinishedTask(number)
+			accepted, taskRan = false, false
+			check(e)
+			finish(nil)
+			h.wantStoppedFrom(kept)
+			check(walkCompactEnd)
+			return
+		case walkAnsweredReport:
+			h.reconnectLater()
+			h.helloOf(false, true)
+			h.answerAsk(true)
+			running = true
+			h.reportOf(reportSequence, number)
+			h.wantFinishedTask(number)
+			accepted, taskRan = false, false
+			check(e)
+			h.conn.SetStreaming(false)
+			wantTurnEndClearsAnswerAdmission(t, h)
+			running = false
+			finish(nil)
+			check(walkCompactEnd)
+			wantNextTakeStartsDuringCompaction(t, h)
+			return
+		case walkHeldDeadline:
+			h.store.fail("RetireDelivery", errBoom)
+			if err := h.handleQuiet(RequestTurnOutcome{Claim: h.token, Generation: h.generation(),
+				Sequence: reportSequence, Task: number}); !errors.Is(err, errBoom) {
+				t.Fatalf("report answered %v, want the finish's refused write", err)
+			}
+			wantDeadlineSuspendsWithOwedFinish(t, h, number)
+			return
 		case walkFalseDeath:
 			// The original process stays: either the take-back fails, or there is
 			// no cut to take back and the lifecycle check refuses the relaunch.

@@ -173,7 +173,7 @@ func (m *Machine) retireTask(ctx context.Context, finished bool) error {
 		return m.writeFailed("RetireDelivery", err)
 	}
 	m.claim, m.unsaved = retired, false
-	m.finishOwed, m.restoredTake = false, false
+	m.finishOwed, m.restoredTake, m.restoredHandoff = false, false, false
 	m.disarm(TimerPromptRetry)
 	m.disarm(TimerAdoptionRetry)
 	m.disarm(TimerFinish)

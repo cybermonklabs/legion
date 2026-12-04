@@ -58,11 +58,10 @@ import (
 // task asks its own, so no connection is asked twice. The stale one's ask is dated (askedAt) at
 // that same point, before any step that can fail, though it is made after them: a decision that
 // fails between leaves the deadline that ask's bound, which a turn frame does not end (seeView),
-// and at it the stale-plugin lane decides the relaunch, uncharged. An answer to any of these asks
-// answers the daemon start's own too, which ends with it (askFirst, askTurn). A hello over no
-// pending task asks nothing of its own: a daemon start's own ask is made at it and again at each
-// sweep until it is answered, as before, the stall backstop bounding a working claim and the
-// deadline askRestoredTurn arms a stale one.
+// and at it the stale-plugin lane decides the relaunch, uncharged. An ordered answer ends the
+// restore asks (askFirst, askTurn). With no numbered task, the hello drops the stale-plugin ask
+// and leaves the view whole. A working claim on a whole connection still marked askFirst asks
+// synchronously on each sweep until answered (askTurnOver); a hello's ordered ask is not repeated.
 //
 // A close of a live process whose agent has said it is ready and whose claim holds a pending task
 // sets the reconnect deadline to the later of the one standing and the close plus the reconnect
@@ -307,8 +306,8 @@ func (m *Machine) startAskServes() bool {
 // (askRestoredTurn): a decision that fails between leaves it dated, so the deadline below is read
 // as that ask's bound, which a turn frame does not end (seeView), and at it the stale-plugin lane
 // decides the relaunch, uncharged, rather than the path of a shim that never said hello
-// (reconnectDeadline); over no pending task, the next sweep makes the ask (observe). A claim
-// holding no pending task asks nothing: its view is whole, and the deadline the hello ends goes.
+// (reconnectDeadline). Without a numbered task, the stale-plugin ask is dropped, the view is
+// whole, and the reconnect deadline goes. The push handlers own any ask of their own.
 // One holding a task waits for the agent's answer or a turn frame (viewAsked), its connection is
 // one a hello asked (helloAsked), and the reconnect deadline is armed whole from the hello, here
 // alone on the hello's path: a daemon start's own ask that serves the hello is made under that
@@ -319,14 +318,15 @@ func (m *Machine) startAskServes() bool {
 func (m *Machine) helloView() (served bool) {
 	m.cancelProtectedAsk()
 	served = m.startAskServes()
-	if served && m.askTurn {
-		m.askedAt = m.deps.Clock.Now()
-	}
 	if pendingNumber(m.claim.Pending) == 0 {
+		m.askTurn, m.askedAt, m.askTrigger = false, time.Time{}, ""
 		m.helloAsked = false
 		m.setView(viewWhole)
 		m.disarm(TimerRegistration)
 		return served
+	}
+	if served && m.askTurn {
+		m.askedAt = m.deps.Clock.Now()
 	}
 	m.setView(viewAsked)
 	m.helloAsked = true

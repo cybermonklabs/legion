@@ -1848,9 +1848,8 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		if pendingNumber(m.claim.Pending) != 0 {
-			if m.claim.State == StateWorking && !m.helloAsked && m.askFirst {
-				m.askTakeTurn(ctx)
-				return nil
+			if m.claim.State == StateWorking && m.askFirst && m.connSeen == viewWhole {
+				return m.askTurnOver(ctx, ev)
 			}
 			if m.askTurn && !m.askedAt.IsZero() && !m.helloAsked {
 				m.askRestoredTurn(ctx)
@@ -2738,7 +2737,8 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 			m.admittedByAnswer = false
 			return nil
 		}
-		if !wasWithoutTurn {
+		// A restart during compaction leaves working with no live compaction or open turn.
+		if _, open := m.claim.OpenTurn(); !wasWithoutTurn && (m.compacting != nil || open) {
 			m.counted().lose()
 			return nil
 		}
@@ -2907,7 +2907,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
-	if m.held != nil && !m.stopWaitsForResult() {
+	if m.held != nil && !m.heldStop && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
 				// The stop landed and let the process go; only its write failed, and the claim is

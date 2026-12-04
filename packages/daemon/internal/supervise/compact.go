@@ -66,14 +66,10 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 // controller's every one but the operator's own (Claim.HeldAgainst). The task waits for that.
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
-// ErrCompactSuspended is a compaction whose end found a suspension held over the claim: one
-// that arrived while Oh My Pi wrote the summary, which the machine holds as it holds a
-// suspension that arrives in a turn (holdSuspension). The compaction ran and its end was the
-// claim's own, so this is neither ErrCompactProcessGone nor a store that would not write
-// (ErrCompactNotEnded); what it is is a claim the end did not give back. The hold runs there
-// and the claim is suspended, or the claim is working for a turn Oh My Pi started under the
-// compaction and the hold runs at that turn's end instead (compactEnded). Either way the task
-// the claim owes was not sent.
+// ErrCompactSuspended means the compaction's end found a held suspension and offered no task.
+// The suspension may run at that end, wait for a turn that started during the compaction, or
+// wait for a take's report while the claim returns to ready or idle (runHeldAtEnd). The compaction
+// ended in all three cases; this is neither ErrCompactProcessGone nor ErrCompactNotEnded.
 //
 // What becomes of that task is the hold's own, and settle is what decides it. A suspension by
 // a source whose resume restarts this same agent in the same phase — one that holds, and a
@@ -87,7 +83,7 @@ var ErrCompactProcessGone = errors.New("the claim lost its process while its ses
 //
 // It is the end's answer rather than a failure of it, as ErrSuspendHeld is the answer of a
 // suspension the machine holds: nothing of the claim is left half written, and the caller is
-// told what the claim is rather than that the compaction worked (api's compact).
+// told about the suspension rather than that the compaction gave the claim back to its task.
 var ErrCompactSuspended = errors.New("a suspension held over the claim ended its compaction, so the claim was not given back and the task it owes was not sent")
 
 // compacting is the compaction a claim is in: the connection it runs over and the generation it
@@ -139,9 +135,8 @@ type compacting struct {
 // tells them apart: ErrCompactNotEnded is the end the store would not write,
 // ErrCompactProcessGone the end the machine judged no longer the claim's own — the process it
 // ran over found gone under it, or the claim moved past the generation it was taken at
-// (ownsCompaction) — and ErrCompactSuspended the end that found a suspension held over the
-// claim and gave it back to that hold rather than to its agent. That judgement is made under
-// the machine's lock, where the claim cannot move under it, and it is the whole of what is
+// (ownsCompaction) — and ErrCompactSuspended the end that found a held suspension and offered
+// no task. The machine makes that judgment while it holds the lock, and its answer is all that is
 // read here: nothing of the claim is read from this side of the lock, where a relaunch the end
 // itself raises would be taken for the process the compaction lost (afterTurn's
 // refreshPlugin). Each leaves the owed task unsent, and each says so in the daemon's own
@@ -184,16 +179,15 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 		// answers is the compaction itself.
 		return err
 	}
-	// The end gave the claim back to nothing, whichever end it was, so what the caller is told
-	// is what became of the claim; what Oh My Pi made of the compaction itself goes to the log
-	// (api's reasonBound).
+	// The end did not offer the owed task. What Oh My Pi made of the compaction itself goes
+	// to the log rather than into the caller's next prompt (api's reasonBound).
 	if err != nil {
 		m.log.Warn("supervise: the compaction whose claim the end did not give back was itself refused or unanswered",
 			"generation", run.generation, "error", err)
 	}
 	if errors.Is(endErr, ErrCompactSuspended) {
-		// The end ran and a suspension held over the claim took it: the claim is suspended, or
-		// working for a turn whose end suspends it, and nothing was sent (compactEnded).
+		// The end ran but offered nothing. The suspension may have run, or it may still wait
+		// for a turn or report (compactEnded).
 		return ErrCompactSuspended
 	}
 	if errors.Is(endErr, ErrCompactProcessGone) {
@@ -458,15 +452,12 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // took the task back from is no such prompt: the task under its new id is still owed, and the
 // send below sends it, as it would have with no compaction.
 //
-// A suspension held over the claim is the one end that gives the claim back to nothing, and it
-// says so to whoever asked for the compaction (ErrCompactSuspended). The hold runs here, as
-// the turn's end runs it, and leaves the claim suspended with its process stopped; where a
-// turn is running it is left to that turn's end, and the claim is working for it. Neither is a
-// claim back on the task it owes, and that task is unsent either way, so an answer of nil —
-// which its caller reads as the claim back and its task gone again (Machine.Compact, api's
-// CompactResponse) — would be false of both. The hold that runs here stops a process in no
-// turn, so what its let-go records reads the claim in the state the compaction gives it back
-// in (compacting.back, suspendHeldAtEnd), and the next process is not told a turn was cut off.
+// A held suspension keeps the end from offering a task (ErrCompactSuspended), unless a held stop
+// runs first. The suspension runs here if nothing remains to wait for. A running turn keeps the
+// claim working; a take whose report is still due leaves the claim ready or idle with the
+// suspension held. A suspension that runs here stops no turn. Its let-go records the state
+// the compaction would give back (compacting.back, suspendHeldAtEnd), so the next process is not
+// told a turn was cut off.
 func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(CompactEnded)
 	// The fence let this end through, so the claim holds the compaction it names (ownsCompaction).
@@ -497,8 +488,11 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return nil
 	}
+	if m.keepsTakeBookkeeping() {
+		m.admittedByAnswer = false
+	}
 	if pendingNumber(m.claim.Pending) != 0 {
-		if m.held != nil {
+		if m.held != nil && !m.heldStop {
 			if err := m.runHeldAtEnd(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
 				return err
 			}
@@ -506,7 +500,7 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed)
 	}
-	if m.held != nil {
+	if m.held != nil && !m.heldStop {
 		// A suspension that arrived while the compaction ran was held for it, as one that
 		// arrives in a turn is (holdSuspension); it runs now, exactly as the turn's end runs it.
 		if err := m.suspendHeldAtEnd(ctx, run.back); err != nil {

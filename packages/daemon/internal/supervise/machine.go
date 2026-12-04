@@ -2658,7 +2658,7 @@ func (m *Machine) restoreTake() {
 			}
 		}
 	}
-	if !p.taken() && p.Interrupted {
+	if !p.taken() && p.Interrupted && c.Locator != nil && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn) {
 		m.cutTurnOf = p.ID
 	}
 	if (c.State == StateReady || c.State == StateIdle) && c.Session != "" && p.taken() && m.staleRefusesClaim() {
@@ -2871,7 +2871,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return err
 	}
 	takeRow := pendingNumber(m.claim.Pending) != 0
-	if takeRow && actOf(ev) {
+	if actOf(ev) && (takeRow || m.takeClaim()) {
 		m.awaitsAct = false
 	}
 	if takeRow || (m.helloAsked && m.claim.Pending == nil) {
@@ -2913,9 +2913,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	// A row ends only in a state it names, except that a held suspension may end in suspended from
-	// whichever row the end comes through (holdSuspension); a claim that holds none may not.
-	from, held := m.claim.State, m.held != nil
+	// A held suspension or stop may end in suspended or retired from whichever row runs it.
+	from, held, heldStop := m.claim.State, m.held != nil, m.heldStop
 	// A numbered report can also end the process it held for that report.
 	heldTakeReport := k.kind == onTurnOutcome && pendingNumber(m.claim.Pending) != 0 && m.workHeld()
 	err = r.act(m, ctx, ev)
@@ -2932,7 +2931,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return err
 	}
 	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) &&
-		(!heldTakeReport || to != StateLaunching && to != StateRetired) {
+		(!heldStop || to != StateRetired) && (!heldTakeReport || to != StateLaunching && to != StateRetired) {
 		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
 			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
 	}

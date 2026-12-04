@@ -32,12 +32,11 @@ import (
 // A turn's start or end resets the count (resetPromptBudgets); a take does not, so a worker that
 // takes after every charge and never starts a turn is still retired at the third. A hold that
 // stands charges nobody: a hold that arises while a wait is armed disarms it, and its end arms
-// it again from there (armWaits). The timers are memory only, as every timer is: a machine a
-// daemon start built arms them again from the record no earlier than the worker's first act after
-// that start (Machine.awaitsAct), and the waits that read the worker's frames no earlier than its
-// connection's view is whole again (below), so the time the daemon was not serving counts toward
-// neither bound. And a seen report such a machine read from the store, which no worker made to
-// it, charges nobody at the first bound: the value is written again instead
+// it again from there (armWaits). After a restart, a restored numbered task's timers wait for
+// the worker's first act (Machine.awaitsAct), even if that act comes between tasks. Waits that
+// read the worker's frames also wait for a whole connection (below), so time the daemon was not
+// serving counts toward neither bound. And a seen report such a machine read from the store,
+// which no worker made to it, charges nobody at the first bound: the value is written again instead
 // (Machine.seenFromStore, takeBoundOver).
 //
 // The first wait over a value the worker reported seeing and the second wait judge the worker by
@@ -80,15 +79,14 @@ type UnseenTaskValue struct {
 	WrittenAt time.Time
 }
 
-// actOf is whether ev is an act of the claim's worker: what a daemon start's waits wait for
-// before they are armed (Machine.awaitsAct). The shim's hello is one, the reconnect hello
-// included; so are its registration, its ready, a seen report, a take, a turn frame and a turn's
-// report. An act alone arms the first wait over a value nobody reported seeing. The waits that
-// charge — the first over a value the worker saw, and the second — wait as well for the
-// connection's view to be whole (connview.go), which after a daemon start is the agent's answer
-// to the ask the shim's hello makes over a pending task, or a turn frame: so no wait that charges
-// runs before that answer, and a process whose agent never answers is relaunched, uncharged, at
-// the reconnect deadline (reconnectDeadline).
+// actOf reports whether ev is an act of the claim's worker, with or without a numbered task.
+// The shim's hello (including a reconnect), registration, ready, seen report, take, turn frame
+// and turn report all count. After a restart, the first act lets the wait over an unseen value
+// arm even if the connection's view is not whole yet. The waits that charge — the first over a
+// value the worker saw, and the second — also wait for a whole view (connview.go). After a restart,
+// a hello without a numbered task makes the view whole. Over a numbered task, the view waits
+// for an answer to the hello's ask or a turn frame. If neither comes, the reconnect deadline
+// can relaunch the process without charging a take wait (reconnectDeadline).
 func actOf(ev Event) bool {
 	switch ev.(type) {
 	case StreamHello, StreamTurnStart, StreamTurnEnd, RequestRegister, RequestReady, RequestTaskSeen, RequestTake,

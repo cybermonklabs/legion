@@ -389,16 +389,16 @@ func (m *Machine) suspendTakeAtTimeout(ctx context.Context) error {
 	case phase == waitReport:
 		err = m.reportMissed(ctx, "the held suspension's deadline")
 	case phase == waitTake:
-		m.log.Info("supervise: the held suspension's deadline came while the take a report put back awaits its turn; the agent is stopped",
+		m.log.Info("supervise: the held suspension's deadline came while the take awaits its turn; the agent is stopped",
+			"task", pendingNumber(m.claim.Pending), "by", m.held.By, "deadline", m.held.Deadline)
+	case phase == waitFinish:
+		m.log.Info("supervise: the held suspension's stop runs over a take whose report came and whose finish the store refused; that report finishes the task once the agent is stopped",
 			"task", pendingNumber(m.claim.Pending), "by", m.held.By, "deadline", m.held.Deadline)
 	case m.compacting != nil:
 		m.log.Warn("supervise: the claim's compaction has not ended; suspending it mid-compaction", "by", m.held.By, "deadline", m.held.Deadline)
 		if err = m.interrupted(ctx, "the held suspension's deadline came during the compaction", ordinaryEnd); err != nil {
 			err = fmt.Errorf("settle the task of %s before its forced stop: %w", m.claim.Token, err)
 		}
-	case phase == waitFinish:
-		m.log.Info("supervise: the held suspension's stop runs over a take whose report came and whose finish the store refused; that report finishes the task once the agent is stopped",
-			"task", pendingNumber(m.claim.Pending), "by", m.held.By, "deadline", m.held.Deadline)
 	default:
 		m.log.Info("supervise: the held suspension's stop runs, with no turn, compaction or report of a take left for it to wait for",
 			"by", m.held.By, "deadline", m.held.Deadline)
@@ -605,9 +605,12 @@ func (m *Machine) suspendHeldAtEnd(ctx context.Context, back ClaimState) error {
 	return m.suspendHeld(ctx)
 }
 
-// runHeldAtEnd runs a suspension unless the take still owes its report. A
-// refused stop gives the claim back and leaves an owed finish bounded.
+// runHeldAtEnd runs a suspension unless a held stop takes precedence or the take still owes
+// its report. A refused suspension gives the claim back and leaves an owed finish bounded.
 func (m *Machine) runHeldAtEnd(ctx context.Context, back ClaimState, armFinish func(string)) error {
+	if m.heldStop {
+		return m.endNothingHeld(ctx, back, armFinish)
+	}
 	if m.takePhase().reportToCome() {
 		m.claim.State = back
 		m.logSuspensionWaits()
