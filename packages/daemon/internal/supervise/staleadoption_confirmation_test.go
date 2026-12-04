@@ -158,8 +158,7 @@ import (
 //     at the send's join confirmationInDoubt reads false and a record told by the pending id is
 //     replaced, though that send's own outcome can still pass fenceOutcome and a busy refusal
 //     then takes the confirmation back. That is doubt that lives only in memory, lost at the
-//     rebuild after a refused write, the class of dispatch://INFRA-7658, and it is not covered
-//     here.
+//     rebuild after a refused write, and it is not covered here.
 func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnded(t *testing.T) {
 	const task, nextTask = "implement the plan", "the next task"
 	setup := func(t *testing.T) (*harness, *gatedAdoption, string) {
