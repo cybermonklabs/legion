@@ -818,7 +818,7 @@ file under packages/envoy, and
 `go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
 module alone, as the two actions' builds of their commands do.
 
-The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
+The job installs Bun and the workspace for "Check pmdoc
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's

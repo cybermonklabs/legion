@@ -6217,9 +6217,9 @@ COMPILERS = (
 READS = (
     ("broker_client", "packages/envoy/internal/cipherclient/testdata/wire.json",
      "`packages/cipher-client/src/__tests__/wire.test.ts#CORPUS_PATH`"),
-    ("contracts", "packages/envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json",
+    ("contracts_package", "packages/envoy/internal/dispatch/text/testdata/dispatch-block-id-encodings.json",
      "`packages/contracts/src/dispatch-block-ref.test.ts#the Go encoder's table is the same table`"),
-    ("contracts", "packages/daemon/internal/intake/testdata/dispatch/server-started.json",
+    ("contracts_package", "packages/daemon/internal/intake/testdata/dispatch/server-started.json",
      "`packages/contracts/src/dispatch-api.test.ts#the envelope Dispatch publishes for an announcement carries a payload this schema reads`"),
     ("dispatch_ui", "packages/envoy/internal/dispatch/pmdoc/schema/block-node-types.json",
      "`packages/proof-editor/tests/ask-concurrent-edit.test.ts#the server's block node types and the schema's typed blocks naming no parents are the live schema's block group`"),

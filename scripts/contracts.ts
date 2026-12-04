@@ -768,6 +768,11 @@ function releasePrefixes(root: string): Set<string> {
 
 const EXACT = /^\d+\.\d+\.\d+$/;
 
+/** `text` as a regular expression that matches it and nothing else where it stands. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function pinProblem(root: string, step: Step): string | undefined {
   const { generator } = step;
   const pinFile = generator.pin ? join(root, generator.pin) : undefined;
@@ -788,7 +793,7 @@ function pinProblem(root: string, step: Step): string | undefined {
       if (!generator.module || !pinFile || !existsSync(pinFile))
         return `Go library ${generator.module ?? "(no module)"} names no go.mod pin`;
       const required = new RegExp(
-        `^\\s*(?:require\\s+)?${generator.module.replace(/[.]/g, "\\.")}\\s+v\\S+`,
+        `^\\s*(?:require\\s+)?${literal(generator.module)}\\s+v\\S+`,
         "m"
       );
       return required.test(readFileSync(pinFile, "utf8"))
@@ -800,8 +805,7 @@ function pinProblem(root: string, step: Step): string | undefined {
       if (!generator.module || !existsSync(tools))
         return `Go tool ${generator.module ?? "(no module)"} has no tools/go.mod`;
       const text = readFileSync(tools, "utf8");
-      const escaped = generator.module.replace(/[.]/g, "\\.");
-      if (!new RegExp(`^\\s*tool\\s+${escaped}`, "m").test(text))
+      if (!new RegExp(`^\\s*tool\\s+${literal(generator.module)}(?=\\s|$)`, "m").test(text))
         return `${generator.module} has no tool directive in tools/go.mod`;
       return undefined;
     }
