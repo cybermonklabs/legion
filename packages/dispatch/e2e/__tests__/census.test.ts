@@ -1154,7 +1154,7 @@ test("A-5: a listed multi-line new Promise whose timer changes is a new item and
   writeFiles(repo.root, { [waitsFile]: fixture("wait-promise-60") });
   const result = runCensus(repo, ["--rule", "fixed-waits", "--base", base]);
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain(`fixed-waits: new item: ${entryOf(after).replace("\t", ": ")}`);
+  expect(result.output).toContain(`fixed-waits: new item: ${after.file}: ${after.content}`);
   expect(result.output).toContain(`fixed-waits: stale: ${entryOf(before)}`);
 });
 
