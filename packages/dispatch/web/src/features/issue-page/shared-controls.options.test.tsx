@@ -2239,9 +2239,8 @@ test("the default shapes keep their recorded class strings", async () => {
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "ProofDocument Next open decision":
       "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
-    // The count mark as dispatch://INFRA-7761's layout fix draws it: it centres its number itself,
-    // since by touch below `xl` the 44 px floor's unlayered `inline-flex` put it at the circle's
-    // left edge.
+    // The count mark centres its number itself because below `xl` with a coarse pointer the
+    // unlayered touch floor applies `inline-flex` without `justify-content`.
     "ProofDocument block references":
       "pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's
