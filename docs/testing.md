@@ -1376,12 +1376,12 @@ A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): 
 Every Dispatch test binary that runs against one Postgres server shares one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
 `storetest.Main`, `Run`, `MainEager` and `RunEager` take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
-`internal/dispatch/store` and `internal/pgmigrate`, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
+`internal/dispatch/store`, `internal/pgmigrate` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
-A Dispatch process that `cmd/dispatch` starts is one slot too.
-A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch`, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce`).
+A Dispatch process that `cmd/dispatch` or `infra/core`'s natslive tests start is one slot too.
+A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch` and `infra/core`'s natslive tests, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce` in `cmd/dispatch`, and two for each image of `testnats.Images` in `infra/core`).
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: CI's connection sampler and its health check), over `SlotConnections`.
@@ -1410,7 +1410,7 @@ A binary is a copy where that variable names another process that holds a slot f
 A variable left over from a binary that ended, or a pid the system gave another process, holds no lock, so it exempts nothing.
 A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taking none`.
 
-The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, or, in a pod, the daemon's tests on `legion-testpg`.
+The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, `loadtest` and, in a pod, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`), or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
 `testlimits.ServerConnections` stays the size every test server is started at: the largest binary's need at production's pool sizes.
 
 ## A test reads a lock wait from pg_locks

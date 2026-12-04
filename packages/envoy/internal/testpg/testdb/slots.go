@@ -84,7 +84,8 @@ var heldSlots []*os.File
 // TakeSlots takes this test binary's slots of the budget of the server adminURL names
 // (DISPATCH_TEST_DATABASE_URL's value), for a binary that runs, beside its tests, up to processes
 // Dispatch server processes at once and can run with no fewer than fewest (0 and 0 for every
-// binary but cmd/dispatch's, testlimits.MaxProcessesAtOnce and testlimits.FewestProcesses there).
+// binary but cmd/dispatch's and infra/core's natslive one: testlimits.MaxProcessesAtOnce and
+// testlimits.FewestProcesses in cmd/dispatch, 2 x len(testnats.Images) for both in infra/core).
 // It parses the command line where nothing has (flag.Parse), so a TestMain sets its own flag
 // defaults before calling it. It is called once per process, from TestMain before m.Run; a second
 // call answers the first's result.
@@ -117,7 +118,7 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // processes as Processes, and true. Otherwise it answers TakeSlots's take and true, or, where
 // TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to
 // exit 1 without running its tests. storetest's Run calls it for every package that runs it, and
-// internal/dispatch/store's and internal/pgmigrate's TestMains for theirs.
+// internal/dispatch/store's, internal/pgmigrate's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
