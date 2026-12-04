@@ -102,6 +102,30 @@ type GitHub struct {
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
 	publicationAppReads                            int
+	// dequeued is Dequeues'.
+	dequeued []int
+}
+
+// Queue is the numbers of the pull requests in the fake's merge queue, in number order.
+func (g *GitHub) Queue() []int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var queued []int
+	for _, p := range g.sorted() {
+		if p.Queued {
+			queued = append(queued, p.Number)
+		}
+	}
+	return queued
+}
+
+// Dequeues is the number of each pull request a dequeuePullRequest mutation took out of the fake's
+// merge queue, in the order they came. Nothing in Dispatch sends one: the window removes no queued
+// pull request (the window's spec, R4), so a dequeue here is a step of the window that does.
+func (g *GitHub) Dequeues() []int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.dequeued)
 }
 
 // FailQueueReads makes the next n reads of the merge queue answer a GraphQL error and no data, as
@@ -400,6 +424,11 @@ type Harness struct {
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
+
+	// Lose, while set, loses each event an action sends on its way to Dispatch, as a listener or
+	// an intake that drops it does: the action still changes GitHub (the fake, and the CI record)
+	// as it says, and Deliver records nothing and Refresh reads nothing.
+	Lose bool
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -432,9 +461,14 @@ func (h *Harness) exec(statement string, args ...any) {
 	}
 }
 
-// Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
+// Issue writes issue key of project at priority (none for a negative one) and board rank, as a
+// new issue or over the one there.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
+	var p *int
+	if priority >= 0 {
+		p = &priority
+	}
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
@@ -443,15 +477,18 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
-		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)
+		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
 // pull request's head row (UpsertPullRequestHead), linked to the issue its harness-only field
 // issue_key names, a read that found none where that is ""; then the payload goes through
-// delivery.RecordWindowEnvelope.
+// delivery.RecordWindowEnvelope. While Lose is set it records nothing.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
+	if h.Lose {
+		return
+	}
 	ctx := h.t.Context()
 	payload["repo"] = Repo
 	if payload["kind"] == "pr" {
@@ -514,7 +551,7 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
 // merge queue, so a push of a queued one changes the fake's queue too and drives the refresh its
-// event requests (refresh).
+// event requests (Refresh).
 func (h *Harness) Push(n int, head string) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -524,12 +561,12 @@ func (h *Harness) Push(n int, head string) {
 	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
 	h.Deliver(h.pr(n, "synchronize"))
 	if queued {
-		h.refresh()
+		h.Refresh()
 	}
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
-// then drive the same queue refresh the reconcile runner drives on its dedicated wake (refresh).
+// then drive the same queue refresh the reconcile runner drives on its dedicated wake (Refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
 func (h *Harness) Enqueue(n int) string {
 	h.queue(n, true)
@@ -545,8 +582,21 @@ func (h *Harness) queue(n int, queued bool) {
 }
 
 // TryQueue is Enqueue (queued) or Dequeue, answering the error of the refresh the move drives
-// rather than failing the test, for a refresh whose read of the queue GitHub refuses.
+// rather than failing the test, for a refresh whose read of the queue GitHub refuses. While Lose
+// is set the move's event is lost, so it drives no refresh.
 func (h *Harness) TryQueue(n int, queued bool) error {
+	h.t.Helper()
+	h.MoveQueue(n, queued)
+	if h.Lose {
+		return nil
+	}
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
+}
+
+// MoveQueue is Enqueue (queued) or Dequeue without the refresh its event wakes: the fake GitHub
+// moves pull request n, and the queue invalidation is delivered, so Dispatch holds n's queue place
+// unread until a read of the queue (Refresh, or Reconcile).
+func (h *Harness) MoveQueue(n int, queued bool) {
 	h.t.Helper()
 	payload := h.pr(n, "enqueued")
 	if !queued {
@@ -555,7 +605,6 @@ func (h *Harness) TryQueue(n int, queued bool) error {
 	head := payload["head_sha"].(string)
 	h.GitHub.update(n, func(p *Pull) { p.Head, p.Queued = head, queued })
 	h.Deliver(payload)
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
 }
 
 // Stack delivers the listener's read of pull request n's GitHub stack: stack number, with trunk.
@@ -587,12 +636,18 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 	h.Deliver(payload)
 }
 
-// Approve is alice's approval of pull request n at commit, alice an account that can write to
-// Repo. The fake GitHub holds it first, as alice's latest opinion with write access; then its
-// review event is delivered, which counts for nothing alone, since an event does not prove write
-// access; then the refresh that event requests reads the writers' reviews (refresh), and that read
-// alone makes the approval count.
+// Approve is alice's approval of pull request n at commit (ApproveAs).
 func (h *Harness) Approve(n int, commit string) {
+	h.t.Helper()
+	h.ApproveAs(n, "alice", commit)
+}
+
+// ApproveAs is reviewer's approval of pull request n at commit, reviewer an account that can write
+// to Repo. The fake GitHub holds it first, as reviewer's latest opinion with write access, beside
+// every other reviewer's; then its review event is delivered, which counts for nothing alone, since
+// an event does not prove write access; then the refresh that event requests reads the writers'
+// reviews (Refresh), and that read alone makes the approval count.
+func (h *Harness) ApproveAs(n int, reviewer, commit string) {
 	h.t.Helper()
 	h.mu.Lock()
 	h.reviews++
@@ -601,12 +656,12 @@ func (h *Harness) Approve(n int, commit string) {
 	h.mu.Unlock()
 	at := time.Now().UTC().Add(time.Duration(id) * time.Millisecond)
 	h.GitHub.update(n, func(p *Pull) {
-		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == "alice" })
-		p.Approvals = append(others, Review{Reviewer: "alice", Commit: commit, WriteAccess: true, ID: int64(id), SubmittedAt: at})
+		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == reviewer })
+		p.Approvals = append(others, Review{Reviewer: reviewer, Commit: commit, WriteAccess: true, ID: int64(id), SubmittedAt: at})
 	})
-	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(id),
+	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.Itoa(id),
 		"state": "approved", "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
-	h.refresh()
+	h.Refresh()
 }
 
 // Dismiss delivers the dismissal of pull request n's last approval, which the fake GitHub holds
@@ -625,6 +680,35 @@ func (h *Harness) Dismiss(n int) {
 		}
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
+}
+
+// DismissAll delivers the dismissal of each approval of pull request n that stands on the fake
+// GitHub, which holds each as dismissed first: one dismissal event for each, which stands as its
+// event delivers it.
+func (h *Harness) DismissAll(n int) {
+	h.t.Helper()
+	h.mu.Lock()
+	head := h.heads[n].head
+	h.mu.Unlock()
+	var dismissed []Review
+	h.GitHub.update(n, func(p *Pull) {
+		p.Approvals = slices.Clone(p.Approvals)
+		for i := range p.Approvals {
+			if p.Approvals[i].Dismissed {
+				continue
+			}
+			p.Approvals[i].Dismissed = true
+			review := p.Approvals[i]
+			if review.ID == 0 {
+				review.ID = int64(100*p.Number + i + 1) // the fake's own id of the review (Pull.node)
+			}
+			dismissed = append(dismissed, review)
+		}
+	})
+	for _, review := range dismissed {
+		h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": review.Reviewer,
+			"review_id": strconv.FormatInt(review.ID, 10), "head_sha": head})
+	}
 }
 
 // Settle delivers the checks settlement of pull request n at head, failed naming its failed
@@ -700,14 +784,18 @@ func (h *Harness) Reconcile() {
 	}
 }
 
-// refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
+// Refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
 // delivery.MergeWindowRefreshChannel, which a queue move and a submitted approval notify: one
 // WindowReconcile.Refresh, which reads what those events left due, the merge queue's and the
 // writers' reviews of each approval no such read has answered, and nothing else. It is the
 // harness's one call of the reconcile's refresh, which the runner makes under its lease; the
-// harness runs no runner, so its events drive it here.
-func (h *Harness) refresh() {
+// harness runs no runner, so its events drive it here. While Lose is set it reads nothing: the
+// event that would have woken it was lost.
+func (h *Harness) Refresh() {
 	h.t.Helper()
+	if h.Lose {
+		return
+	}
 	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
 	}
@@ -1012,7 +1100,9 @@ func labelNodes(names []string) []any {
 
 // graphQL answers the reconcile's three queries: the queue, the search of approved open pull
 // requests, and the direct read of numbered ones. A read of reviews that asks for the writers'
-// alone (writersOnly:true) is answered those alone.
+// alone (writersOnly:true) is answered those alone. It also takes GitHub's dequeuePullRequest
+// mutation, the pull request named by the variable number, or by an id PR_<number>, and keeps it
+// (Dequeues).
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1025,6 +1115,21 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var errs []any
 	writersOnly := strings.Contains(body.Query, "writersOnly:true")
 	switch {
+	case strings.Contains(body.Query, "dequeuePullRequest"):
+		n, ok := body.Variables["number"].(float64)
+		if id, named := body.Variables["id"].(string); !ok && named {
+			parsed, err := strconv.Atoi(strings.TrimPrefix(id, "PR_"))
+			n, ok = float64(parsed), err == nil && strings.HasPrefix(id, "PR_")
+		}
+		if !ok {
+			g.t.Errorf("a dequeuePullRequest mutation that names no pull request: %v", body.Variables)
+		}
+		g.dequeued = append(g.dequeued, int(n))
+		if p, held := g.pulls[int(n)]; held {
+			p.Queued = false
+			g.pulls[int(n)] = p
+		}
+		data["dequeuePullRequest"] = map[string]any{"clientMutationId": nil}
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
 			g.queueFailures--
