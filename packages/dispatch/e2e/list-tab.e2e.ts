@@ -285,6 +285,68 @@ for (const [title, tag, block, text] of [
   });
 }
 
+// A selection can run from an item into an item of another depth: a parent and its children, or
+// a nested item and the next top-level item. Each selected item moves one level, where it can.
+for (const [label, key, spec, quote, expected] of [
+  [
+    "Tab from a top-level item into a child of the next",
+    "Tab",
+    "- Alpha\n- Bravo\n- Charlie\n  - Child\n- Delta\n",
+    "BravoCharlieChild",
+    [
+      ["Alpha", null],
+      ["Bravo", "Alpha"],
+      ["Charlie", "Alpha"],
+      ["Child", "Charlie"],
+      ["Delta", null],
+    ],
+  ],
+  [
+    "Shift+Tab from a nested item into a child of the next",
+    "Shift+Tab",
+    "- Alpha\n  - Bravo\n  - Charlie\n    - Child\n- Delta\n",
+    "BravoCharlieChild",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", null],
+      ["Child", "Charlie"],
+      ["Delta", null],
+    ],
+  ],
+  [
+    "Shift+Tab over a whole list with one nested item",
+    "Shift+Tab",
+    "- Alpha\n  - Bravo\n- Charlie\n",
+    "AlphaBravoCharlie",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", null],
+    ],
+  ],
+  [
+    "Tab from a first nested item into the next top-level item",
+    "Tab",
+    "- Alpha\n- Bravo\n  - Nested\n- Charlie\n",
+    "NestedCharlie",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Nested", "Bravo"],
+      ["Charlie", "Bravo"],
+    ],
+  ],
+] as const) {
+  test(`items selected at different depths each move one level: ${label}`, async ({ page }) => {
+    const editor = await openListSpec(page, spec, expected[expected.length - 1][0]);
+    await selectEditorQuote(page, quote);
+    await page.keyboard.press(key);
+    expect(await listItems(editor)).toEqual(expected);
+    await expect(editor).toBeFocused();
+  });
+}
+
 const nestedTable =
   "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
 for (const [text, key, next] of [
