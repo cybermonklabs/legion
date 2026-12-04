@@ -245,17 +245,14 @@ func (l *handoverListener) lastSend() time.Time {
 	return l.last
 }
 
-// sentAttempts counts the delivery attempts of comments that are sent, read from the database:
-// what the rolling update row's wait reads.
-func sentAttempts(t *testing.T, database *store.Store, comments []string) int {
-	t.Helper()
+// sentAttempts counts the delivery attempts of comments that are sent, read from the database on
+// ctx: what the SIGKILL and rolling update rows' waits read.
+func sentAttempts(ctx context.Context, database *store.Store, comments []string) (int, error) {
 	var sent int
-	if err := database.Pool.QueryRow(context.Background(), `
+	err := database.Pool.QueryRow(ctx, `
 		select count(*) from comment_deliveries where comment_id = any($1) and state = 'sent'
-	`, comments).Scan(&sent); err != nil {
-		t.Fatalf("read the attempts: %v", err)
-	}
-	return sent
+	`, comments).Scan(&sent)
+	return sent, err
 }
 
 // backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
@@ -282,8 +279,10 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 const sigkillMentionSweepInterval = 2 * time.Second
 
 // sigkillMentionSweepMargin is how long past one sigkillMentionSweepInterval the SIGKILL row lets
-// its last resend land: one pass the leased loop may skip, because another process held the lease
-// for that interval, plus the pass's sends and the poll that sees them settled.
+// its last resend land: one more tick, which next's loop spends when its own pass of that period
+// read what was owed before the claims were backdated (one pass per period, duty.Exclusive), and
+// 15 s for the pass's sends, each bounded by the listener client's five-second window. It bounds
+// when the listener took the last resend.
 const sigkillMentionSweepMargin = sigkillMentionSweepInterval + 15*time.Second
 
 // A process killed by SIGKILL, an out-of-memory kill, or a lost node leaves its in-flight and
@@ -371,10 +370,8 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 	backDatePendingAttempts(t, database)
 	agedAt := time.Now()
 	testwait.Until(t, "all four mention attempts to be marked sent", func() (withOutput[int], bool) {
-		var settled int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from comment_deliveries where comment_id = any($1) and state = 'sent'
-		`, []string{inFlight, queued}).Scan(&settled); err != nil {
+		settled, err := sentAttempts(ctx, database, []string{inFlight, queued})
+		if err != nil {
 			t.Fatalf("read the attempts: %v\n%s", err, next.Output.String())
 		}
 		return readWith(settled, next.Output), settled == 4
@@ -451,10 +448,10 @@ const rollingSettle = 200 * time.Millisecond
 // (TestTheDeliverySweepLeavesWhatIsNotOwed).
 //
 // The old process and its successor run at once, so the test reserves both slots before its first
-// start. It does not pause at t.Parallel: nothing is left for it to wait out while the serial
-// tests run, and a successor that sweeps every rollingSweep would then load the Postgres server
-// beside those tests, several of which bound how long a shutdown takes against it.
+// start. It does not call t.Parallel: a successor that sweeps every rollingSweep would load the
+// Postgres server beside the parallel tests.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
+	// Not parallel: a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
@@ -515,7 +512,10 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	// below, read off when the listener took the last one.
 	owed := []string{inFlight, queued, drained}
 	testwait.Until(t, "the successor's delivery sweep to send the three attempts the old process left owed (the count sent)", func() (int, bool) {
-		sent := sentAttempts(t, database, owed)
+		sent, err := sentAttempts(context.Background(), database, owed)
+		if err != nil {
+			t.Fatalf("read the attempts: %v", err)
+		}
 		return sent, sent == len(owed)
 	})
 	lastSend := listener.lastSend().Sub(owedAt)
