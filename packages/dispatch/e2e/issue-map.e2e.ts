@@ -1,4 +1,4 @@
-/** The map of an issue tree on today's Children tab (dispatch://INFRA-7670): the server decides
+/** The map of an issue tree on today's Children tab: the server decides
  *  everything these rows read on it - which children are lanes and which cards stand in the lane
  *  with no head, each card's column by the blocked-by links of its lane, the arrows it lifts from
  *  the links of the whole subtree to the drawn cards above their two ends, the loop it draws as one
@@ -26,7 +26,6 @@ import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-s
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
-/** The width c-map-browser reads today's page at. */
 const WIDE = { height: 900, width: 1440 };
 
 /** The map's own chunk, which the browser fetches only when a list of children draws it. */
@@ -224,7 +223,6 @@ test("R's Children tab draws the map of its tree above its list of children: the
   await expect(page.getByTestId("issue-map")).toHaveCount(0);
 });
 
-// SLOW(>=2s): nine issues written through the API and read back, and a page drawn.
 test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C1", async ({
   page,
 }) => {
@@ -241,7 +239,6 @@ test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C
   expect(await drawnArrows(page, "marked")).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
 });
 
-// SLOW(>=2s): nine issues written through the API and read back, and a page drawn.
 test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the cards B1 and C1", async ({
   page,
 }) => {
@@ -300,7 +297,6 @@ test("opening R's Children tab reads its map once and lists no project, and a pa
   expect(chunks, "map chunks fetched once R's Children tab opened").toHaveLength(1);
 });
 
-// SLOW(>=2s): eleven issues written through the API and read back, and a page drawn.
 test("R2's Children tab draws the loop P, Q and S in one column of L's lane, with every arrow of the loop and each card naming the other two", async ({
   page,
 }) => {

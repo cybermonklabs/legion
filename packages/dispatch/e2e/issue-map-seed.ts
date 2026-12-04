@@ -1,5 +1,5 @@
-/** The two trees of dispatch://INFRA-7670's map rows (`e2e/issue-map.e2e.ts`), as its
- *  verification document states them. The server decides what the map draws of each: which
+/** The two trees of the map rows (`e2e/issue-map.e2e.ts`), as their checks state them. The
+ *  server decides what the map draws of each: which
  *  children are lanes and which cards stand in the lane with no head, the column of each card by
  *  the blocked-by links of its lane, the arrows it lifts from the links of the whole subtree to the
  *  drawn cards above their two ends, the loop of lifted arrows it draws as one group in one column,
@@ -46,7 +46,6 @@ export interface LoopSeed {
   readonly s: SeededIssue;
 }
 
-/** The seed's project. */
 const MAP_PROJECT = "MAP";
 
 /** The loop seed's project: a project of its own numbers P, Q and S 3, 4 and 5, so the order of
