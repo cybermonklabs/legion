@@ -199,28 +199,32 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 //   - when impl-b was retired after the start while impl-a is ready, the start is finished;
 //   - when impl-a was retired after the start while impl-b is ready, the start stays owed.
 //
+// The assertion reads the held start's own row, by its id: the same admission pass sends the live
+// agent, which stands behind the entry its phases row names, that entry's work in a start row of its
+// own (resumeSlottedWorkers), so a count of the issue's implementer starts also counts that row.
+//
 // The fault it catches is finishFencedStarts reading record.WorkerClaimOf over entries alone (its
 // control: removing the owedStartClaim branch in finishFencedStarts, under which subtest 1 keeps
 // the dead start and subtest 2 finishes the live start).
 func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		aState    string
-		bState    string
-		wantAfter int
+		name     string
+		aState   string
+		bState   string
+		wantHeld bool
 	}{
 		{
-			name:      "task b's agent retired after the start while task a's is ready",
-			aState:    "ready",
-			bState:    "retired",
-			wantAfter: 0,
+			name:     "task b's agent retired after the start while task a's is ready",
+			aState:   "ready",
+			bState:   "retired",
+			wantHeld: false,
 		},
 		{
-			name:      "task a's agent retired after the start while task b's is ready",
-			aState:    "retired",
-			bState:    "ready",
-			wantAfter: 1,
+			name:     "task a's agent retired after the start while task b's is ready",
+			aState:   "retired",
+			bState:   "ready",
+			wantHeld: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,6 +234,7 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			implA := keyedToken(t, key, "impl-a")
 			implB := keyedToken(t, key, "impl-b")
 			architect := keyedToken(t, key, claim.Agent(claim.RoleArchitect))
+			var heldID int64
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
@@ -261,6 +266,10 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 				}, fixedNow); err != nil {
 					t.Fatalf("queue task b's held start: %v", err)
 				}
+				if err := tx.QueryRow(context.Background(), `select id from outbox where kind = 'supervise' and issue = $1
+					and payload->>'planTask' = 'b' and payload->>'task' = 'Build b.'`, key).Scan(&heldID); err != nil {
+					t.Fatalf("read task b's held start: %v", err)
+				}
 			})
 			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState, "")
 			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState, "")
@@ -281,13 +290,12 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
 				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
 
-			var after int
-			if err := pool.QueryRow(context.Background(),
-				`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'role' = 'implementer'`, key).Scan(&after); err != nil {
-				t.Fatalf("read the held starts of %s: %v", key, err)
+			var held bool
+			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, heldID).Scan(&held); err != nil {
+				t.Fatalf("read task b's held start of %s: %v", key, err)
 			}
-			if after != tc.wantAfter {
-				t.Fatalf("held implementer starts of %s = %d, want %d", key, after, tc.wantAfter)
+			if held != tc.wantHeld {
+				t.Fatalf("task b's held start of %s stands %t after the pass, want %t", key, held, tc.wantHeld)
 			}
 		})
 	}
