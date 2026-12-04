@@ -15,7 +15,7 @@ Choose the workflow that answers your question:
 | [VM deployment](#vm-deployment) | Run the spec-loop workload against dedicated virtual machines and their database. |
 | [Ten-times run](#ten-times-run) | Replay a saved production request mix against a multiplied Cloud SQL scratch copy and judge it against the run's limits. |
 
-For past results, see the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md).
+For past results, see the dated readings in Dispatch: the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md) (seed timings, the 1x committed-rate spread, replay cores, connect timeouts, the sampler's cost, the quick profile's timing), the [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), and the [readings of closed issues](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md) (disk use, the proxy round trip, the loop-seed rehearsal, the replay's bytes and timings, the stored-order and typing runs, and the document-room steps).
 For flags, defaults, environment variables and output definitions, see [Command help](#command-help).
 
 ## Requirements
