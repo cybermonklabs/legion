@@ -91,7 +91,7 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 	at := elementsOf("/asks")
 	for index := range asks {
 		if asks[index].WaitingOnPerson == "" {
-			leaveOut(ctx, at(index)+"/waiting_on_person")
+			leaveOut(ctx, at(index)+"/waiting_on_person", at(index)+"/waiting_on_source")
 		}
 	}
 }

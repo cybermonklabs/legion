@@ -602,6 +602,17 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
+	// Set after closeAskTx built its event payload, on the write's transaction before the write
+	// phase commits, so /api/v1 answer, decline and resolve answers carry the person and source
+	// while no ask.* event payload carries either.
+	if readBack == nil {
+		person, source, err := askWaitingOnPerson(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID), ask.AskedOf)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		ask.WaitingOnPerson = person
+		ask.WaitingOnSource = source
+	}
 	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
 		return model.Ask{}, err
 	}

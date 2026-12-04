@@ -847,7 +847,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if open != nil {
 		reached, askedOf = ownerOf(open.IssueKey, open.ArtifactID), open.AskedOf
 	}
-	waitingOnPerson, err := askWaitingOnPerson(r.Context(), tx, reached, askedOf)
+	waitingOnPerson, waitingOnSource, err := askWaitingOnPerson(r.Context(), tx, reached, askedOf)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -867,8 +867,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		}
 		appended = []*model.Event{opened}
 	}
-	// Set once the payloads above are built, since no `ask.*` event payload may carry it.
+	// Set once the payloads above are built, since no `ask.*` event payload may carry them.
 	ask.WaitingOnPerson = waitingOnPerson
+	ask.WaitingOnSource = waitingOnSource
 	// The approval as this request leaves it: awaiting, waiting on whom the request now waits on.
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
 	// A /api/v2 route reads its answer between the write phase, which writes the request it

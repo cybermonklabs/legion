@@ -267,9 +267,9 @@ func (s *server) openAsk(
 	// again; a /api/v2 route reads its whole answer on this transaction (readBack) and needs none
 	// of it. A new ask is handed to nobody, so the rule is read over its owner alone
 	// (askWaitingOnPerson): the row itself is only queued below.
-	var waitingOnPerson string
+	var waitingOnPerson, waitingOnSource string
 	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
+		waitingOnPerson, waitingOnSource, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -421,6 +421,7 @@ func (s *server) openAsk(
 	// model.Ask carries the field on reads alone, and no `ask.*` event payload may hold it
 	// (model.Ask's own comment, and AskEventPayloadSchema in packages/contracts, which strips it).
 	ask.WaitingOnPerson = waitingOnPerson
+	ask.WaitingOnSource = waitingOnSource
 	appended = append(appended, event)
 	// The review the issue's specification already carries, reported beside the advice above.
 	// It is read here, in the read phase after every write of this ask is queued, so it answers
@@ -724,6 +725,17 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	// Set after the ask.edited payload above is built, on the write's transaction before the write
+	// phase commits, so the /api/v1 answer carries the source without putting it in any event.
+	if readBack == nil {
+		person, source, err := askWaitingOnPerson(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID), ask.AskedOf)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		ask.WaitingOnPerson = person
+		ask.WaitingOnSource = source
+	}
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -783,6 +795,8 @@ type openAsk struct {
 	// WaitingOnPerson is the person the ask waits on (askedOfPersonExpression): the person it
 	// was handed to, else its issue's assignee, else its project's default assignee.
 	WaitingOnPerson string `json:"waiting_on_person"`
+	// WaitingOnSource names which step of askedOfPersonExpression gave WaitingOnPerson.
+	WaitingOnSource string `json:"waiting_on_source,omitempty" enum:"asked_of,assignee,default_assignee,none"`
 }
 
 type openAsksResponse struct {
@@ -890,7 +904,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 					'created_at', lr.created_at
 				) end as last_reply,
 				`+waitingOnExpression+` as waiting_on,
-				`+askedOfPersonExpression+` as waiting_on_person
+				`+askedOfPersonExpression+` as waiting_on_person,
+				`+askedOfSourceExpression+` as waiting_on_source
 			from mine a`+askedOfPersonJoins+`
 			`+refs.IssuePriorityJoin+lastReplyJoin+`
 			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)

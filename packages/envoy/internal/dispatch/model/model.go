@@ -2696,9 +2696,12 @@ type Ask struct {
 	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf once somebody has
 	// handed the ask on, then the assignee of its issue, then the default assignee of its
 	// project (api.askedOfPersonExpression), which every project names, so every ask names a
-	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
-	// event payloads.
+	// person. Set on ask reads and ask write answers only, never on the ask.* event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
+	// WaitingOnSource names which step of api.askedOfPersonExpression gave WaitingOnPerson:
+	// "asked_of", "assignee", "default_assignee" or "none". Set beside WaitingOnPerson on ask
+	// reads and ask write answers only, never on the ask.* event payloads.
+	WaitingOnSource string `json:"waiting_on_source,omitempty" enum:"asked_of,assignee,default_assignee,none"`
 }
 
 // AskAnchorArtifact is the document containing an ask's quoted anchor.

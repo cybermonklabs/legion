@@ -57,31 +57,32 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 
 	for _, opened := range []struct {
 		// owner is what the question stands on, target the route that opens it there and
-		// person whom the write must name.
+		// person/source whom the write must name and which step gave them.
 		owner  string
 		target string
 		person string
+		source string
 	}{
-		{"an issue a person holds", "/api/v1/issues/" + held.Key + "/asks", "alice"},
-		{"an issue nobody holds", "/api/v1/issues/" + loose.Key + "/asks", "bob"},
-		{"a project document", "/api/v1/artifacts/" + document.ID + "/asks", "bob"},
+		{"an issue a person holds", "/api/v1/issues/" + held.Key + "/asks", "alice", "assignee"},
+		{"an issue nobody holds", "/api/v1/issues/" + loose.Key + "/asks", "bob", "default_assignee"},
+		{"a project document", "/api/v1/artifacts/" + document.ID + "/asks", "bob", "default_assignee"},
 	} {
 		question := openQuestion(t, handler, opened.target, "Which way on "+opened.owner+"?")
-		if question.WaitingOnPerson != opened.person {
-			t.Fatalf("the question created on %s answered waiting_on_person %q, want %q",
-				opened.owner, question.WaitingOnPerson, opened.person)
+		if question.WaitingOnPerson != opened.person || question.WaitingOnSource != opened.source {
+			t.Fatalf("the question created on %s answered waiting_on_person=%q waiting_on_source=%q, want %q %q",
+				opened.owner, question.WaitingOnPerson, question.WaitingOnSource, opened.person, opened.source)
 		}
 	}
 
 	// The approval request answers the same way, for the document of an issue a person holds
 	// and for a project document, which has no issue and rests on the project's default.
 	issueRequest := approvalRequestAnswer(t, handler, held.PrimaryArtifactID, http.StatusCreated)
-	if issueRequest == nil || issueRequest.WaitingOnPerson != "alice" {
-		t.Fatalf("the request on the issue's document answered %#v, want a question waiting on alice", issueRequest)
+	if issueRequest == nil || issueRequest.WaitingOnPerson != "alice" || issueRequest.WaitingOnSource != "assignee" {
+		t.Fatalf("the request on the issue's document answered %#v, want a question waiting on alice (assignee)", issueRequest)
 	}
 	documentRequest := approvalRequestAnswer(t, handler, document.ID, http.StatusCreated)
-	if documentRequest == nil || documentRequest.WaitingOnPerson != "bob" {
-		t.Fatalf("the request on the project document answered %#v, want a question waiting on bob", documentRequest)
+	if documentRequest == nil || documentRequest.WaitingOnPerson != "bob" || documentRequest.WaitingOnSource != "default_assignee" {
+		t.Fatalf("the request on the project document answered %#v, want a question waiting on bob (default_assignee)", documentRequest)
 	}
 
 	// The common path: a second request against a document whose request is already open. The
@@ -94,10 +95,9 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 		t.Fatalf("reply in the request's thread: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	handedBack := approvalRequestAnswer(t, handler, held.PrimaryArtifactID, http.StatusCreated)
-	if handedBack == nil || handedBack.ID != issueRequest.ID || handedBack.WaitingOnPerson != "alice" {
-		t.Fatalf("the hand-back answered %#v, want the open question %s waiting on alice", handedBack, issueRequest.ID)
+	if handedBack == nil || handedBack.ID != issueRequest.ID || handedBack.WaitingOnPerson != "alice" || handedBack.WaitingOnSource != "assignee" {
+		t.Fatalf("the hand-back answered %#v, want the open question %s waiting on alice (assignee)", handedBack, issueRequest.ID)
 	}
-
 	// A request whose document the human has already approved at its current version settles:
 	// it answers no question at all, and so names nobody.
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+documentRequest.ID+"/answer",

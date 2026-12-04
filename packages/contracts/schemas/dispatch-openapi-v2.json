@@ -25999,6 +25999,15 @@
           },
           "waiting_on_person": {
             "type": "string"
+          },
+          "waiting_on_source": {
+            "enum": [
+              "asked_of",
+              "assignee",
+              "default_assignee",
+              "none"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -26219,6 +26228,15 @@
             "type": "string"
           },
           "waiting_on_person": {
+            "type": "string"
+          },
+          "waiting_on_source": {
+            "enum": [
+              "asked_of",
+              "assignee",
+              "default_assignee",
+              "none"
+            ],
             "type": "string"
           }
         },
@@ -26450,6 +26468,15 @@
             "type": "string"
           },
           "waiting_on_person": {
+            "type": "string"
+          },
+          "waiting_on_source": {
+            "enum": [
+              "asked_of",
+              "assignee",
+              "default_assignee",
+              "none"
+            ],
             "type": "string"
           }
         },

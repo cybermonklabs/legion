@@ -125,6 +125,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/options/*/id", reasonParts},
 		{"/open_asks/*/answer/id", reasonParts},
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
+		{"/open_asks/*/waiting_on_source", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
 	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
@@ -163,6 +164,7 @@ var AbsentFields = map[string][]AbsentField{
 	// open at the cut after the ask's first state event after the cut, which holds the wording then.
 	"GET /api/v1/asks/open": {
 		{"/asks/*/waiting_on_person", reasonProjectDefault},
+		{"/asks/*/waiting_on_source", reasonProjectDefault},
 	},
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
@@ -291,6 +293,7 @@ func askFields(prefix string) []AbsentField {
 		{prefix + "/options/*/id", reasonParts},
 		{prefix + "/answer/id", reasonParts},
 		{prefix + "/waiting_on_person", reasonProjectDefault},
+		{prefix + "/waiting_on_source", reasonProjectDefault},
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/anchor/block_id", reasonAnchorBlockID},
 	}, askWordingFields(prefix)...)

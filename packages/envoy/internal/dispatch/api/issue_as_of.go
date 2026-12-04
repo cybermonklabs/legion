@@ -229,7 +229,7 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 			leaveOutAskWording(ctx, place, trees)
 		}
 		if ask.WaitingOnPerson == "" {
-			leaveOut(ctx, place+"/waiting_on_person")
+			leaveOut(ctx, place+"/waiting_on_person", place+"/waiting_on_source")
 		}
 		if ask.Approval != nil && len(ask.Approval.Documents) == 0 {
 			leaveOut(ctx, place+"/approval/documents")

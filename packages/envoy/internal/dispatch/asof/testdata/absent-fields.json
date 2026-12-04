@@ -26,7 +26,8 @@
     "/*/referenced_by_count",
     "/*/revision",
     "/*/urgency",
-    "/*/waiting_on_person"
+    "/*/waiting_on_person",
+    "/*/waiting_on_source"
   ],
   "GET /api/v1/artifacts/{id}/comments": [
     "/*/anchor/block_id",
@@ -61,7 +62,8 @@
   ],
   "GET /api/v1/artifacts/{id}/versions/{number}": [],
   "GET /api/v1/asks/open": [
-    "/asks/*/waiting_on_person"
+    "/asks/*/waiting_on_person",
+    "/asks/*/waiting_on_source"
   ],
   "GET /api/v1/asks/{id}": [
     "/ask/anchor/block_id",
@@ -77,6 +79,7 @@
     "/ask/revision",
     "/ask/urgency",
     "/ask/waiting_on_person",
+    "/ask/waiting_on_source",
     "/replies/*/anchor/block_id",
     "/replies/*/anchor/orphaned",
     "/replies/*/body",
@@ -160,7 +163,8 @@
     "/*/thread/route_status",
     "/*/thread/route_status_reason",
     "/*/urgency",
-    "/*/waiting_on_person"
+    "/*/waiting_on_person",
+    "/*/waiting_on_source"
   ],
   "GET /api/v1/issues": [
     "/*/components/ids",
@@ -196,6 +200,7 @@
     "/open_asks/*/revision",
     "/open_asks/*/urgency",
     "/open_asks/*/waiting_on_person",
+    "/open_asks/*/waiting_on_source",
     "/pull_request",
     "/referenced_by_count",
     "/route_holder",
@@ -249,7 +254,8 @@
     "/*/thread/route_status",
     "/*/thread/route_status_reason",
     "/*/urgency",
-    "/*/waiting_on_person"
+    "/*/waiting_on_person",
+    "/*/waiting_on_source"
   ],
   "GET /api/v1/issues/{key}/comments": [
     "/*/anchor/block_id",

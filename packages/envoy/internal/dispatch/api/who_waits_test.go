@@ -88,34 +88,41 @@ func blockAskOf(t *testing.T, handler http.Handler, artifactID, blockID string) 
 	return ""
 }
 
-// personTheInboxNames is the person the unfiltered Inbox read says the question waits on.
-func personTheInboxNames(t *testing.T, handler http.Handler, askID string) string {
+// waitsOn is the person an ask waits on and which step of askedOfPersonExpression gave them.
+type waitsOn struct {
+	person string
+	source string
+}
+
+// personTheInboxNames is the person and source the unfiltered Inbox read says the question waits on.
+func personTheInboxNames(t *testing.T, handler http.Handler, askID string) waitsOn {
 	t.Helper()
 	for _, row := range inboxFor(t, handler, "alice", "") {
 		if row.ID == askID {
-			return row.WaitingOnPerson
+			return waitsOn{person: row.WaitingOnPerson, source: row.WaitingOnSource}
 		}
 	}
 	t.Fatalf("the inbox does not list %s", askID)
-	return ""
+	return waitsOn{}
 }
 
-// personOneAskReadNames is the person GET /api/v1/asks/{id} says the question waits on: the
-// single-ask read of the column list every ask read shares (askReadColumns).
-func personOneAskReadNames(t *testing.T, handler http.Handler, askID string) string {
+// personOneAskReadNames is the person and source GET /api/v1/asks/{id} says the question waits on:
+// the single-ask read of the column list every ask read shares (askReadColumns).
+func personOneAskReadNames(t *testing.T, handler http.Handler, askID string) waitsOn {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read ask %s: status=%d body=%s", askID, read.Code, read.Body.String())
 	}
-	return decodeBody[struct {
+	ask := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, read).Ask.WaitingOnPerson
+	}](t, read).Ask
+	return waitsOn{person: ask.WaitingOnPerson, source: ask.WaitingOnSource}
 }
 
-// personAnAskListNames is the person the ask list at target says the question waits on: an
-// issue's list or a document's, both over the shared column list.
-func personAnAskListNames(t *testing.T, handler http.Handler, target, askID string) string {
+// personAnAskListNames is the person and source the ask list at target says the question waits on:
+// an issue's list or a document's, both over the shared column list.
+func personAnAskListNames(t *testing.T, handler http.Handler, target, askID string) waitsOn {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if listed.Code != http.StatusOK {
@@ -123,16 +130,16 @@ func personAnAskListNames(t *testing.T, handler http.Handler, target, askID stri
 	}
 	for _, ask := range decodeBody[[]model.Ask](t, listed) {
 		if ask.ID == askID {
-			return ask.WaitingOnPerson
+			return waitsOn{person: ask.WaitingOnPerson, source: ask.WaitingOnSource}
 		}
 	}
 	t.Fatalf("%s does not list %s", target, askID)
-	return ""
+	return waitsOn{}
 }
 
-// personTheDecisionsReadNames is the person the issue's decisions read says its spec's open
-// question waits on; its open_questions carry the shared column list too (api/decisions.go).
-func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, askID string) string {
+// personTheDecisionsReadNames is the person and source the issue's decisions read says its spec's
+// open question waits on; its open_questions carry the shared column list too (api/decisions.go).
+func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, askID string) waitsOn {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
@@ -142,11 +149,11 @@ func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, a
 		OpenQuestions []model.Ask `json:"open_questions"`
 	}](t, read).OpenQuestions {
 		if question.ID == askID {
-			return question.WaitingOnPerson
+			return waitsOn{person: question.WaitingOnPerson, source: question.WaitingOnSource}
 		}
 	}
 	t.Fatalf("the decisions read of %s does not hold %s", issueKey, askID)
-	return ""
+	return waitsOn{}
 }
 
 func TestOneExpressionDecidesWhoWaits(t *testing.T) {
@@ -320,34 +327,36 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	// Inbox row does. No row waits on nobody: a question on an issue nobody holds and one on a
 	// project document both name the person their project defaults to.
 	t.Run("each row carries the person the server resolved", func(t *testing.T) {
-		waiting := map[string]string{
-			handedToAlice:      "alice",
-			nobodyHandedOn:     "bob",
-			handedAway:         "bob",
-			mixedCase:          "alice",
-			documentAsk:        "alice",
-			onNobodysIssue:     "alice",
-			documentUnhanded:   "alice",
-			handedToTheDefault: "alice",
+		waiting := map[string]waitsOn{
+			handedToAlice:      {"alice", "asked_of"},
+			nobodyHandedOn:     {"bob", "assignee"},
+			handedAway:         {"bob", "asked_of"},
+			mixedCase:          {"alice", "assignee"},
+			documentAsk:        {"alice", "asked_of"},
+			onNobodysIssue:     {"alice", "default_assignee"},
+			documentUnhanded:   {"alice", "default_assignee"},
+			handedToTheDefault: {"alice", "asked_of"},
 		}
 		rows := map[string]inboxAsk{}
 		for _, row := range inboxFor(t, handler, "alice", "") {
 			rows[row.ID] = row
 		}
 		authors := authorOpenAsks(t, handler, author)
-		for askID, person := range waiting {
+		for askID, want := range waiting {
 			row, listed := rows[askID]
-			if !listed || row.WaitingOnPerson != person {
-				t.Fatalf("the inbox row of %s says it waits on %q (listed=%t), want %q",
-					askID, row.WaitingOnPerson, listed, person)
+			if !listed || row.WaitingOnPerson != want.person || row.WaitingOnSource != want.source {
+				t.Fatalf("the inbox row of %s says it waits on %q (%q) (listed=%t), want %q (%q)",
+					askID, row.WaitingOnPerson, row.WaitingOnSource, listed, want.person, want.source)
 			}
-			if got := authors[askID]; got.WaitingOnPerson != person {
-				t.Fatalf("the author's read of %s says it waits on %q, want %q", askID, got.WaitingOnPerson, person)
+			if got := authors[askID]; got.WaitingOnPerson != want.person || got.WaitingOnSource != want.source {
+				t.Fatalf("the author's read of %s says it waits on %q (%q), want %q (%q)",
+					askID, got.WaitingOnPerson, got.WaitingOnSource, want.person, want.source)
 			}
 		}
 		for _, row := range rows {
-			if row.WaitingOnPerson == "" {
-				t.Fatalf("the inbox row of %s waits on nobody; every question reaches a person", row.ID)
+			if row.WaitingOnPerson == "" || row.WaitingOnSource == "" {
+				t.Fatalf("the inbox row of %s waits on %q (%q); every question reaches a person with a source",
+					row.ID, row.WaitingOnPerson, row.WaitingOnSource)
 			}
 		}
 		// The driver the other author-read tests use answers the same rows.
@@ -368,17 +377,18 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	// list and the decisions read. The question stands on an issue nobody holds and nobody was
 	// handed it, so every one of them resolves the third step and names the project's default.
 	t.Run("every read names the person the project defaults to", func(t *testing.T) {
-		for read, named := range map[string]string{
+		authorRow := authorOpenAsks(t, handler, author)[blockQuestion]
+		for read, named := range map[string]waitsOn{
 			"the Inbox read":              personTheInboxNames(t, handler, blockQuestion),
-			"the author's open questions": authorOpenAsks(t, handler, author)[blockQuestion].WaitingOnPerson,
+			"the author's open questions": {person: authorRow.WaitingOnPerson, source: authorRow.WaitingOnSource},
 			"the single ask read":         personOneAskReadNames(t, handler, blockQuestion),
 			"the issue's ask list":        personAnAskListNames(t, handler, "/api/v1/issues/"+decisionsIssue.Key+"/asks", blockQuestion),
 			"the decisions read":          personTheDecisionsReadNames(t, handler, decisionsIssue.Key, blockQuestion),
 			"the document's ask list": personAnAskListNames(t, handler,
 				"/api/v1/artifacts/"+document.ID+"/asks", documentUnhanded),
 		} {
-			if named != "alice" {
-				t.Fatalf("%s says the question waits on %q, want alice, the default of its project", read, named)
+			if named != (waitsOn{person: "alice", source: "default_assignee"}) {
+				t.Fatalf("%s says the question waits on %+v, want alice (default_assignee), the default of its project", read, named)
 			}
 		}
 		// The Replies exclusion is the same expression read the other way round: alice wrote in
@@ -387,8 +397,8 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 		if page := getMyReplies(t, handler, "alice", ""); listsThread(page, blockQuestion) {
 			t.Fatalf("the question WAITS defaults to alice is in her replies too: %#v", page.Rows)
 		}
-		if moved := handAskOn(t, handler, blockQuestion, "bob", "alice"); moved.WaitingOnPerson != "bob" {
-			t.Fatalf("the hand-on route says the question waits on %q, want bob", moved.WaitingOnPerson)
+		if moved := handAskOn(t, handler, blockQuestion, "bob", "alice"); moved.WaitingOnPerson != "bob" || moved.WaitingOnSource != "asked_of" {
+			t.Fatalf("the hand-on route says the question waits on %q (%q), want bob (asked_of)", moved.WaitingOnPerson, moved.WaitingOnSource)
 		}
 		if page := getMyReplies(t, handler, "alice", ""); !listsThread(page, blockQuestion) {
 			t.Fatalf("the question alice handed to bob is not back in her replies: %#v", page.Rows)
@@ -403,11 +413,11 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 			t.Fatalf("assign %s to bob: status=%d body=%s", nobodysIssue, moved.Code, moved.Body.String())
 		}
-		if named := personTheInboxNames(t, handler, onNobodysIssue); named != "bob" {
-			t.Fatalf("the question on the issue bob now holds waits on %q, want bob", named)
+		if named := personTheInboxNames(t, handler, onNobodysIssue); named != (waitsOn{person: "bob", source: "assignee"}) {
+			t.Fatalf("the question on the issue bob now holds waits on %+v, want bob (assignee)", named)
 		}
-		if named := personTheInboxNames(t, handler, handedToTheDefault); named != "alice" {
-			t.Fatalf("the question handed to alice waits on %q once its issue moved to bob, want alice", named)
+		if named := personTheInboxNames(t, handler, handedToTheDefault); named != (waitsOn{person: "alice", source: "asked_of"}) {
+			t.Fatalf("the question handed to alice waits on %+v once its issue moved to bob, want alice (asked_of)", named)
 		}
 	})
 
@@ -417,11 +427,11 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 			t.Fatalf("move WAITS's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 		}
-		if named := personTheInboxNames(t, handler, documentUnhanded); named != "bob" {
-			t.Fatalf("the document question nobody was handed waits on %q, want WAITS's new default bob", named)
+		if named := personTheInboxNames(t, handler, documentUnhanded); named != (waitsOn{person: "bob", source: "default_assignee"}) {
+			t.Fatalf("the document question nobody was handed waits on %+v, want WAITS's new default bob (default_assignee)", named)
 		}
-		if named := personTheInboxNames(t, handler, documentAsk); named != "alice" {
-			t.Fatalf("the document question handed to alice waits on %q once the default moved, want alice", named)
+		if named := personTheInboxNames(t, handler, documentAsk); named != (waitsOn{person: "alice", source: "asked_of"}) {
+			t.Fatalf("the document question handed to alice waits on %+v once the default moved, want alice (asked_of)", named)
 		}
 	})
 }

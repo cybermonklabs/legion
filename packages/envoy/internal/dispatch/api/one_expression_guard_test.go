@@ -56,11 +56,20 @@ import (
 // rule again.
 const askedOfPersonExpressionName = "askedOfPersonExpression"
 
+// askedOfSourceExpressionName is the identifier every read of waiting_on_person must name
+// beside askedOfPersonExpression so the step that gave the person shares one SQL spelling.
+const askedOfSourceExpressionName = "askedOfSourceExpression"
+
 // namesTheExpression reports whether a declaration or a function body mentions that identifier.
 func namesTheExpression(node ast.Node) bool {
+	return namesIdentifier(node, askedOfPersonExpressionName)
+}
+
+// namesIdentifier reports whether a declaration or a function body mentions name.
+func namesIdentifier(node ast.Node, name string) bool {
 	named := false
 	ast.Inspect(node, func(inner ast.Node) bool {
-		if identifier, ok := inner.(*ast.Ident); ok && identifier.Name == askedOfPersonExpressionName {
+		if identifier, ok := inner.(*ast.Ident); ok && identifier.Name == name {
 			named = true
 		}
 		return !named
@@ -398,5 +407,64 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	if sqlCopies := sqlFilesSpellingTheRule(t); len(sqlCopies) > 0 {
 		t.Fatalf("the rule is spelled in the SQL of %v, want it in no .sql file: %s names it once, in ask_rows.go",
 			sqlCopies, askedOfPersonExpressionName)
+	}
+}
+
+// declarationSQLText concatenates the raw text of every string literal inside node, so a static
+// guard can inspect SQL aliases without running Postgres.
+func declarationSQLText(node ast.Node) string {
+	var text strings.Builder
+	ast.Inspect(node, func(inner ast.Node) bool {
+		if lit, ok := inner.(*ast.BasicLit); ok {
+			text.WriteString(lit.Value)
+			text.WriteByte(' ')
+		}
+		return true
+	})
+	return strings.ToLower(text.String())
+}
+
+// TestEachReadOfThePersonReadsItsSource holds every declaration in api that selects
+// waiting_on_person to select waiting_on_source through askedOfSourceExpression beside it, so
+// no read of an ask's person can answer without the step that gave that person.
+func TestEachReadOfThePersonReadsItsSource(t *testing.T) {
+	t.Parallel()
+	sources := moduleSources(t)
+	declarations := map[string]ast.Node{}
+	for _, source := range sources {
+		if filepath.Base(filepath.Dir(source.path)) != "api" {
+			continue
+		}
+		for _, declared := range source.file.Decls {
+			switch node := declared.(type) {
+			case *ast.FuncDecl:
+				declarations[node.Name.Name+"'s query"] = node
+			case *ast.GenDecl:
+				for _, spec := range node.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, name := range value.Names {
+						declarations[name.Name] = value
+					}
+				}
+			}
+		}
+	}
+	for _, read := range []string{"askReadColumns", "listOpenAsks's query", "askWaitingOnPerson's query"} {
+		node, declared := declarations[read]
+		if !declared {
+			t.Fatalf("%s is no longer declared in the api package; the reads this check holds have moved", read)
+		}
+		if !namesIdentifier(node, askedOfSourceExpressionName) {
+			t.Errorf("%s selects %s without naming %s", read, askedOfPersonExpressionName, askedOfSourceExpressionName)
+		}
+	}
+	for name, node := range declarations {
+		sql := declarationSQLText(node)
+		if strings.Contains(sql, "as waiting_on_person") && (!strings.Contains(sql, "as waiting_on_source") || !namesIdentifier(node, askedOfSourceExpressionName)) {
+			t.Errorf("%s selects waiting_on_person without selecting waiting_on_source through %s", name, askedOfSourceExpressionName)
+		}
 	}
 }

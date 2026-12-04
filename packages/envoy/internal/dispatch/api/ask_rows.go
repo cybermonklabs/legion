@@ -117,6 +117,12 @@ end`
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
 
+// askedOfSourceExpression names which step of askedOfPersonExpression gave the person a question
+// reaches, over the same three joins (askedOfPersonJoins): 'asked_of', 'assignee',
+// 'default_assignee' or 'none'. It does not spell coalesce(, so the one-expression guard keeps
+// its needle at one place.
+const askedOfSourceExpression = `case when a.asked_of is not null then 'asked_of' when i.assignee is not null then 'assignee' when p.default_assignee is not null then 'default_assignee' else 'none' end`
+
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
@@ -182,14 +188,18 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 // and the two functions that call it (openAsk in api/asks.go, requestApproval in api/reviews.go)
 // already hold the ask they wrote. A route whose answer is a full ask read back - the hand-on's -
 // reads it through loadAsk instead.
-func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
-	var person string
-	if err := q.QueryRow(ctx, `select `+askedOfPersonExpression+`
+func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, string, error) {
+	var person *string
+	var source string
+	if err := q.QueryRow(ctx, `select `+askedOfPersonExpression+`, `+askedOfSourceExpression+`
 		from (select $1::text as asked_of, $2::text as issue_key, $3::uuid as artifact_id) a`+askedOfPersonJoins,
-		askedOf, owner.IssueKey, owner.ArtifactID).Scan(&person); err != nil {
-		return "", fmt.Errorf("read ask waiting_on_person: %w", err)
+		askedOf, owner.IssueKey, owner.ArtifactID).Scan(&person, &source); err != nil {
+		return "", "", fmt.Errorf("read ask waiting_on_person: %w", err)
 	}
-	return person, nil
+	if person == nil {
+		return "", source, nil
+	}
+	return *person, source, nil
 }
 
 // askReadColumns are askRowColumns plus the newest comment in the ask's thread. WaitingOn derives
@@ -206,7 +216,7 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 // row's, as the one writer of an answer state checks the state it moves from against the row
 // (asks.Settle, Change.From).
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
-	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + askNodeAnswerColumn + ` as node_answer`
+	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + askedOfSourceExpression + ` as waiting_on_source, ` + askNodeAnswerColumn + ` as node_answer`
 
 // askNodeAnswerColumn is the answer state of the ask aliased a as its node holds it: each fact of
 // its answer that stands on the node (asks.NodeAnswerTuples), as a JSON list of nodeFact, as
@@ -617,8 +627,9 @@ func scanAskRead(row pgx.Row, extra ...any) (model.Ask, *model.AskLastReply, err
 	var repliedAt *time.Time
 	var turn string
 	var waitingOnPerson *string
+	var waitingOnSource string
 	var nodeAnswer []byte
-	ask, err := scanAskRow(row, append([]any{&replyAuthor, &repliedAt, &turn, &waitingOnPerson, &nodeAnswer}, extra...)...)
+	ask, err := scanAskRow(row, append([]any{&replyAuthor, &repliedAt, &turn, &waitingOnPerson, &waitingOnSource, &nodeAnswer}, extra...)...)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -633,6 +644,7 @@ func scanAskRead(row pgx.Row, extra ...any) (model.Ask, *model.AskLastReply, err
 	if waitingOnPerson != nil {
 		ask.WaitingOnPerson = *waitingOnPerson
 	}
+	ask.WaitingOnSource = waitingOnSource
 	if repliedAt == nil {
 		return ask, nil, nil
 	}
