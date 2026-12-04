@@ -58,3 +58,38 @@ A map both list is the base's move, which a branch stacked on the move already h
    Where it names another command, run it (its `jj abandon` names only commits the block or `legion-carry` made), then run the block again.
    Where it has none, or the block fails again, stop and report the output to your architect.
    Never merge with a plain `jj new` instead.
+
+## The conflict read
+
+The read of *Reintegrating the base* that confirms a conflict: the head onto the tip of the base.
+`<base>` is the pull request's base branch, and `<head>` is the sha of its tip.
+
+1. Fetch the base, then read the head onto its tip:
+
+   ```bash
+   git -C "$LEGION_WORKSPACE" fetch --no-tags origin '+refs/heads/<base>:refs/remotes/origin/<base>'
+   git -C "$LEGION_WORKSPACE" merge-tree --write-tree --name-only refs/remotes/origin/<base> <head>
+   ```
+
+2. Read the exit status and the first line. A tree id is 40 hexadecimal characters, or 64 in a SHA-256 repository.
+   Exit status 0 with a tree id as the first line is a clean merge: the read names no conflict.
+   Exit status 1 with a tree id as the first line is a conflict: the lines after the tree id, up to the first blank line, name the files that conflict.
+   Any other result is a failed read, which decides nothing: `git merge-tree` also exits 1 for a revision it cannot read, and then prints no tree id.
+3. A clean read answers a single `DIRTY` read, which was stale: merge nothing for it, and tell whoever asked for the merge, quoting the read.
+   Outside the merge queue, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message, confirm the conflict even so: merge, and name those reads in place of the files.
+
+## The unpushed merge tree
+
+The run of *Reintegrating the base* for a check that needs the base's newer code: the check runs on a merge of the head and the base's tip that nothing references and nothing pushes.
+It needs the fetch of *The conflict read*.
+
+1. Run these commands one at a time, and stop where the first exits other than 0: the head then conflicts, and *The conflict read* decides.
+
+   ```bash
+   tree=$(git -C "$LEGION_WORKSPACE" merge-tree --write-tree refs/remotes/origin/<base> <head>)
+   merge=$(git -C "$LEGION_WORKSPACE" commit-tree "$tree" -p <head> -p refs/remotes/origin/<base> -m 'unpushed merge tree')
+   d=$(mktemp -d) && git -C "$LEGION_WORKSPACE" worktree add --detach "$d/tree" "$merge"
+   ```
+
+2. Run the check in `$d/tree`, a worktree outside the issue workspace.
+3. Remove the worktree: `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.
