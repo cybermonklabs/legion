@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import { isPendingPictureAddress } from "@legion/contracts";
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { isPendingPictureAddress } from "@legion/contracts";
 import { yDocToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "../src/lib-headless.js";
@@ -188,14 +188,18 @@ for (const landed of [false, true]) {
         const line = `![shot.png](${stored})`;
         const addresses: string[] = [];
         aliceHandle.setInsertHost({
-          receiveFiles(_files, pictures) { addresses.push(...pictures.map(({ address }) => address)); },
+          receiveFiles(_files, pictures) {
+            addresses.push(...pictures.map(({ address }) => address));
+          },
         });
         const at = endOfParagraph(alice.state.doc, 0);
         alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
         const before = alice.state.doc;
         const clipboardData = new window.DataTransfer();
         clipboardData.items.add(new window.File(["png"], "shot.png", { type: "image/png" }));
-        alice.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
+        alice.dispatchEvent(
+          new window.ClipboardEvent("paste", { clipboardData, cancelable: true })
+        );
         expect(addresses).toHaveLength(1);
         const [pending] = addresses;
         expect(isPendingPictureAddress(pending)).toBe(true);
@@ -205,7 +209,8 @@ for (const landed of [false, true]) {
         sync();
         peerWord(room);
         const withWord = (doc: Node) =>
-          EditorState.create({ doc }).tr.insertText("W", endOfParagraph(doc, 1) - "Bravo".length).doc;
+          EditorState.create({ doc }).tr.insertText("W", endOfParagraph(doc, 1) - "Bravo".length)
+            .doc;
         expectDocument(room, withWord(after));
         expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
         sync();
@@ -215,7 +220,9 @@ for (const landed of [false, true]) {
         sync();
         expectDocument(room, withWord(after));
         expect(alice.state.doc.nodeAt(at)?.attrs).toEqual({
-          src: landed ? stored : pending, alt: "shot.png", title: "",
+          src: landed ? stored : pending,
+          alt: "shot.png",
+          title: "",
         });
         expect(addresses).toHaveLength(1);
       },

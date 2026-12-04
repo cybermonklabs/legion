@@ -163,37 +163,49 @@ for (const access of ["comment", "read"] as const) {
 }
 
 test("a host set at comment access shows Insert when edit access arrives", async () => {
-  await withTwoEditors(LINE, ({ alice: view, aliceHandle: handle }) => {
-    emptyLine(view);
-    view.focus();
-    handle.setAccess("comment");
-    handle.setInsertHost(HOST);
-    expect(control(view, "Insert")).toBeNull();
-    handle.setAccess("edit");
-    expect(control(view, "Insert")).not.toBeNull();
-  }, { awareness: true, undo: "shared" });
+  await withTwoEditors(
+    LINE,
+    ({ alice: view, aliceHandle: handle }) => {
+      emptyLine(view);
+      view.focus();
+      handle.setAccess("comment");
+      handle.setInsertHost(HOST);
+      expect(control(view, "Insert")).toBeNull();
+      handle.setAccess("edit");
+      expect(control(view, "Insert")).not.toBeNull();
+    },
+    { awareness: true, undo: "shared" }
+  );
 });
 
 test("a host kept when access changes to comment shows no Insert and takes no file", async () => {
-  await withTwoEditors(LINE, ({ alice: view, aliceHandle: handle }) => {
-    emptyLine(view);
-    view.focus();
-    let calls = 0;
-    handle.setInsertHost({ receiveFiles: () => { calls++; } });
-    expect(control(view, "Insert")).not.toBeNull();
-    handle.setAccess("comment");
-    const before = view.state.doc;
-    const clipboardData = new window.DataTransfer();
-    clipboardData.items.add(new window.File(["png"], "shot.png", { type: "image/png" }));
-    view.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
-    expect(control(view, "Insert")).toBeNull();
-    expect(view.state.doc).toBe(before);
-    expect(calls).toBe(0);
-    handle.setAccess("edit");
-    expect(control(view, "Insert")).not.toBeNull();
-    view.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
-    expect(calls).toBe(1);
-  }, { awareness: true, undo: "shared" });
+  await withTwoEditors(
+    LINE,
+    ({ alice: view, aliceHandle: handle }) => {
+      emptyLine(view);
+      view.focus();
+      let calls = 0;
+      handle.setInsertHost({
+        receiveFiles: () => {
+          calls++;
+        },
+      });
+      expect(control(view, "Insert")).not.toBeNull();
+      handle.setAccess("comment");
+      const before = view.state.doc;
+      const clipboardData = new window.DataTransfer();
+      clipboardData.items.add(new window.File(["png"], "shot.png", { type: "image/png" }));
+      view.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
+      expect(control(view, "Insert")).toBeNull();
+      expect(view.state.doc).toBe(before);
+      expect(calls).toBe(0);
+      handle.setAccess("edit");
+      expect(control(view, "Insert")).not.toBeNull();
+      view.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
+      expect(calls).toBe(1);
+    },
+    { awareness: true, undo: "shared" }
+  );
 });
 
 test("A5: pressing Insert opens both items without moving focus or selection", async () => {
@@ -344,60 +356,66 @@ for (const [kind, items] of [
 }
 
 test("A15/P26: Image removes its trigger, then inserts at the caret before calling the host", async () => {
-  await withTwoEditors(LINE, ({ alice: view, aliceHandle: handle }) => {
-    emptyLine(view);
-    view.focus();
-    const calls: { files: readonly File[]; pictures: readonly PendingPicture[] }[] = [];
-    handle.setInsertHost({
-      receiveFiles(files, pictures) {
-        const paragraph = view.state.doc.child(1);
-        expect(blockIdOf(paragraph)).toBe(line);
-        expect(paragraph.childCount).toBe(1);
-        const node = paragraph.child(0);
-        expect(node.type.name).toBe("image");
-        expect(isPendingPictureAddress(node.attrs.src)).toBe(true);
-        expect(node.attrs).toEqual({ src: pictures[0].address, alt: file.name, title: "" });
-        calls.push({ files, pictures });
-      },
-    });
-    type(view, "/");
-    type(view, "im");
-    expect(labels(view)).toEqual(["Image"]);
-    const input = chooser(view);
-    expect(input.hidden).toBe(true);
-    expect(input.accept).toBe("image/png,image/jpeg,image/gif,image/webp");
-    const file = new window.File(["GIF"], "test.gif", { type: "image/gif" });
-    const depth = () => yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length;
-    const line = blockIdOf(view.state.doc.child(1));
-    expect(line).not.toBeNull();
-    const before = depth() ?? 0;
-    const click = spyOn(input, "click").mockImplementation(() => {
-      expect(view.state.doc.child(1).textContent).toBe("");
-    });
-    try {
-      expect(key(view, "Enter")).toBe(true);
-      expect(click).toHaveBeenCalledTimes(1);
-      expect(depth()).toBe(before + 1);
-      expect(calls).toEqual([]);
-      const caret = view.state.selection.from;
-      Object.defineProperty(input, "files", { value: [file] });
-      input.dispatchEvent(new window.Event("change"));
-      const node = view.state.doc.nodeAt(caret);
-      expect(node?.type.name).toBe("image");
-      expect(calls).toEqual([{ files: [file], pictures: [{ address: node?.attrs.src, name: file.name }] }]);
-      expect(depth()).toBe(before + 2);
-      const undo = () => {
-        const event = keyEvent("Mod-z");
-        expect(view.someProp("handleKeyDown", (handle) => handle(view, event))).toBe(true);
-      };
-      undo();
-      expect(view.state.doc.child(1).childCount).toBe(0);
-      undo();
-      expect(view.state.doc.child(1).textContent).toBe("/im");
-    } finally {
-      click.mockRestore();
-    }
-  }, { awareness: true, undo: "shared" });
+  await withTwoEditors(
+    LINE,
+    ({ alice: view, aliceHandle: handle }) => {
+      emptyLine(view);
+      view.focus();
+      const calls: { files: readonly File[]; pictures: readonly PendingPicture[] }[] = [];
+      handle.setInsertHost({
+        receiveFiles(files, pictures) {
+          const paragraph = view.state.doc.child(1);
+          expect(blockIdOf(paragraph)).toBe(line);
+          expect(paragraph.childCount).toBe(1);
+          const node = paragraph.child(0);
+          expect(node.type.name).toBe("image");
+          expect(isPendingPictureAddress(node.attrs.src)).toBe(true);
+          expect(node.attrs).toEqual({ src: pictures[0].address, alt: file.name, title: "" });
+          calls.push({ files, pictures });
+        },
+      });
+      type(view, "/");
+      type(view, "im");
+      expect(labels(view)).toEqual(["Image"]);
+      const input = chooser(view);
+      expect(input.hidden).toBe(true);
+      expect(input.accept).toBe("image/png,image/jpeg,image/gif,image/webp");
+      const file = new window.File(["GIF"], "test.gif", { type: "image/gif" });
+      const depth = () => yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length;
+      const line = blockIdOf(view.state.doc.child(1));
+      expect(line).not.toBeNull();
+      const before = depth() ?? 0;
+      const click = spyOn(input, "click").mockImplementation(() => {
+        expect(view.state.doc.child(1).textContent).toBe("");
+      });
+      try {
+        expect(key(view, "Enter")).toBe(true);
+        expect(click).toHaveBeenCalledTimes(1);
+        expect(depth()).toBe(before + 1);
+        expect(calls).toEqual([]);
+        const caret = view.state.selection.from;
+        Object.defineProperty(input, "files", { value: [file] });
+        input.dispatchEvent(new window.Event("change"));
+        const node = view.state.doc.nodeAt(caret);
+        expect(node?.type.name).toBe("image");
+        expect(calls).toEqual([
+          { files: [file], pictures: [{ address: node?.attrs.src, name: file.name }] },
+        ]);
+        expect(depth()).toBe(before + 2);
+        const undo = () => {
+          const event = keyEvent("Mod-z");
+          expect(view.someProp("handleKeyDown", (handle) => handle(view, event))).toBe(true);
+        };
+        undo();
+        expect(view.state.doc.child(1).childCount).toBe(0);
+        undo();
+        expect(view.state.doc.child(1).textContent).toBe("/im");
+      } finally {
+        click.mockRestore();
+      }
+    },
+    { awareness: true, undo: "shared" }
+  );
 });
 
 test("A16: a pick cannot replace the paragraph left after a peer deleted its trigger", async () => {

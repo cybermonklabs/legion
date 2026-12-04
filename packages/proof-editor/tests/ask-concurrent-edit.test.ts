@@ -238,7 +238,9 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
       const picker = box?.querySelector<HTMLInputElement>('input[type="file"]');
       if (!picker) throw new Error("missing Image picker");
       let picks = 0;
-      picker.click = () => { picks += 1; };
+      picker.click = () => {
+        picks += 1;
+      };
       const at = view.state.selection.from;
       const down = new window.KeyboardEvent("keydown", {
         key: "ArrowDown",
@@ -731,13 +733,17 @@ test("P4b: a settlement cannot delete a stored image, another pending image or t
       const [first, ...unrelated] = positions;
       for (const at of unrelated) {
         view.dispatch(
-          view.state.tr.delete(at, at + 1).delete(first, first + 1)
+          view.state.tr
+            .delete(at, at + 1)
+            .delete(first, first + 1)
             .setMeta(PENDING_PICTURE_SETTLE_META, pending)
         );
         expect(view.state.doc).toBe(before);
         expect(ydoc.getXmlFragment("prosemirror").toString()).toBe(sharedBefore);
       }
-      view.dispatch(view.state.tr.delete(first, first + 1).setMeta(PENDING_PICTURE_SETTLE_META, pending));
+      view.dispatch(
+        view.state.tr.delete(first, first + 1).setMeta(PENDING_PICTURE_SETTLE_META, pending)
+      );
       expect(view.state.doc === before).toBe(false);
       expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain(pending);
     },

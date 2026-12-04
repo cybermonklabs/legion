@@ -250,7 +250,8 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
     if (dropped || (start + block.nodeSize > from && start < to)) return;
     state.doc.nodesBetween(start, start + block.nodeSize, (node, pos) => {
       if (dropped || !node.isLeaf) return !dropped;
-      if (pending !== null && node.type.name === "image" && node.attrs.src === pending) return false;
+      if (pending !== null && node.type.name === "image" && node.attrs.src === pending)
+        return false;
       // A leaf unit `[at, at + 1]` is deleted when a step's deleted range ends at or spans its
       // end (`deletedBefore`, the end mapped to the left); an insertion at either side, which
       // `deletedAfter` also reports at the insertion point, deletes nothing.
