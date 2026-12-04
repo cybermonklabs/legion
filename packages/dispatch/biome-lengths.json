@@ -201,7 +201,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2334
+                "maxLines": 2390
               }
             }
           }
@@ -231,7 +231,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1379
+                "maxLines": 1371
               }
             }
           }
@@ -246,7 +246,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1154
+                "maxLines": 1157
               }
             }
           }
@@ -306,7 +306,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1250
+                "maxLines": 1270
               }
             }
           }
@@ -336,7 +336,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1243
+                "maxLines": 1261
               }
             }
           }
@@ -351,7 +351,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1291
+                "maxLines": 1292
               }
             }
           }
@@ -501,7 +501,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1477
+                "maxLines": 1487
               }
             }
           }
@@ -546,7 +546,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1976
+                "maxLines": 1987
               }
             }
           }
@@ -576,7 +576,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1227
+                "maxLines": 1350
               }
             }
           }
@@ -591,7 +591,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1134
+                "maxLines": 1321
               }
             }
           }
@@ -636,7 +636,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2319
+                "maxLines": 2333
               }
             }
           }
@@ -666,7 +666,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 679
+                "maxLines": 687
               }
             }
           }
@@ -681,7 +681,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2653
+                "maxLines": 2658
               }
             }
           }
@@ -741,7 +741,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 8793
+                "maxLines": 8705
               }
             }
           }
@@ -756,7 +756,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 618
+                "maxLines": 646
               }
             }
           }
@@ -771,7 +771,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3823
+                "maxLines": 3825
               }
             }
           }
@@ -786,7 +786,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 846
+                "maxLines": 869
               }
             }
           }
@@ -816,7 +816,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2522
+                "maxLines": 2524
               }
             }
           }
@@ -876,7 +876,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1420
+                "maxLines": 1569
               }
             }
           }
@@ -891,7 +891,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2424
+                "maxLines": 2425
               }
             }
           }
@@ -921,7 +921,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1257
+                "maxLines": 1263
               }
             }
           }
@@ -1041,7 +1041,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 825
+                "maxLines": 927
               }
             }
           }
@@ -1169,6 +1169,21 @@
       }
     },
     {
+      "includes": ["packages/dispatch/e2e/table-controls-interactions.e2e.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 6392
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/dispatch/e2e/table-controls.e2e.ts"],
       "linter": {
         "rules": {
@@ -1176,7 +1191,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 5929
+                "maxLines": 7585
               }
             }
           }
@@ -1191,7 +1206,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 491
+                "maxLines": 613
               }
             }
           }
@@ -1266,7 +1281,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3522
+                "maxLines": 3680
               }
             }
           }
@@ -1461,7 +1476,22 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1139
+                "maxLines": 1141
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/components/AnchoredPanel.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1051
               }
             }
           }
@@ -1476,7 +1506,37 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 462
+                "maxLines": 468
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/components/ControlRow.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1015
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/components/ControlRow.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 467
               }
             }
           }
@@ -1506,7 +1566,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 733
+                "maxLines": 769
               }
             }
           }
@@ -1521,7 +1581,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2251
+                "maxLines": 2291
               }
             }
           }
@@ -1536,7 +1596,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 823
+                "maxLines": 851
               }
             }
           }
@@ -1551,7 +1611,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3577
+                "maxLines": 3956
               }
             }
           }
@@ -1566,7 +1626,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 813
+                "maxLines": 858
               }
             }
           }
@@ -1581,7 +1641,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2240
+                "maxLines": 2399
               }
             }
           }
@@ -1596,7 +1656,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1225
+                "maxLines": 1290
               }
             }
           }
@@ -1641,7 +1701,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3456
+                "maxLines": 3491
               }
             }
           }
@@ -1656,7 +1716,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 440
+                "maxLines": 445
               }
             }
           }
@@ -1731,7 +1791,22 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1738
+                "maxLines": 1737
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1014
               }
             }
           }
@@ -1746,7 +1821,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 593
+                "maxLines": 594
               }
             }
           }
@@ -1806,7 +1881,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 613
+                "maxLines": 596
               }
             }
           }
@@ -1851,7 +1926,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3366
+                "maxLines": 3402
               }
             }
           }
@@ -1866,7 +1941,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1487
+                "maxLines": 1488
               }
             }
           }
@@ -1881,7 +1956,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 4626
+                "maxLines": 4902
               }
             }
           }
@@ -1896,7 +1971,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1821
+                "maxLines": 1816
               }
             }
           }
@@ -2091,7 +2166,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 585
+                "maxLines": 598
               }
             }
           }
@@ -2136,7 +2211,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1339
+                "maxLines": 1338
               }
             }
           }
@@ -2211,7 +2286,22 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1437
+                "maxLines": 1539
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/features/inbox/AskRecipients.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1056
               }
             }
           }
@@ -2226,7 +2316,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 405
+                "maxLines": 442
               }
             }
           }
@@ -2241,7 +2331,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 404
+                "maxLines": 432
               }
             }
           }
@@ -2256,7 +2346,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1181
+                "maxLines": 2555
               }
             }
           }
@@ -2271,7 +2361,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 5322
+                "maxLines": 10945
               }
             }
           }
@@ -2286,7 +2376,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2010
+                "maxLines": 2940
               }
             }
           }
@@ -2316,7 +2406,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3309
+                "maxLines": 3332
               }
             }
           }
@@ -2331,7 +2421,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 526
+                "maxLines": 498
               }
             }
           }
@@ -2361,7 +2451,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 443
+                "maxLines": 461
               }
             }
           }
@@ -2376,7 +2466,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 737
+                "maxLines": 756
               }
             }
           }
@@ -2466,7 +2556,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 4440
+                "maxLines": 4441
               }
             }
           }
@@ -2511,7 +2601,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 8236
+                "maxLines": 8260
               }
             }
           }
@@ -2571,7 +2661,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 13038
+                "maxLines": 13043
               }
             }
           }
@@ -2616,7 +2706,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1129
+                "maxLines": 1135
               }
             }
           }
@@ -2877,7 +2967,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1082
+                "maxLines": 1083
               }
             }
           }
@@ -2909,7 +2999,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 921
+                "maxLines": 904
               }
             }
           }
@@ -2926,7 +3016,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 6466
+                "maxLines": 6475
               }
             }
           }
@@ -2943,7 +3033,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3351
+                "maxLines": 3416
               }
             }
           }
@@ -3114,7 +3204,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1149
+                "maxLines": 1140
               }
             }
           }
@@ -3129,7 +3219,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 776
+                "maxLines": 833
               }
             }
           }
@@ -3144,7 +3234,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 3411
+                "maxLines": 4105
               }
             }
           }
@@ -3159,7 +3249,22 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 585
+                "maxLines": 592
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/features/issue/RepoControl.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 1066
               }
             }
           }
@@ -3174,7 +3279,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 454
+                "maxLines": 627
               }
             }
           }
@@ -3189,7 +3294,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 4411
+                "maxLines": 4423
               }
             }
           }
@@ -3219,7 +3324,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2184
+                "maxLines": 2202
               }
             }
           }
@@ -3534,7 +3639,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 2817
+                "maxLines": 2825
               }
             }
           }
@@ -3549,7 +3654,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 884
+                "maxLines": 887
               }
             }
           }
@@ -3564,7 +3669,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 7311
+                "maxLines": 7518
               }
             }
           }
@@ -3579,7 +3684,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 736
+                "maxLines": 750
               }
             }
           }
@@ -3639,7 +3744,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 421
+                "maxLines": 425
               }
             }
           }
@@ -3714,7 +3819,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 515
+                "maxLines": 508
               }
             }
           }
@@ -3774,7 +3879,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 503
+                "maxLines": 440
               }
             }
           }
@@ -3834,7 +3939,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 1332
+                "maxLines": 1188
               }
             }
           }
@@ -3849,7 +3954,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 798
+                "maxLines": 721
               }
             }
           }
@@ -4059,7 +4164,22 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 603
+                "maxLines": 600
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/dispatch/web/src/features/shell/useDialog.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": {
+                "maxLines": 422
               }
             }
           }
@@ -4075,21 +4195,6 @@
               "level": "error",
               "options": {
                 "maxLines": 1246
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "includes": ["packages/dispatch/web/src/features/writes/useKeyedWrite.ts"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noExcessiveLinesPerFile": {
-              "level": "error",
-              "options": {
-                "maxLines": 411
               }
             }
           }
@@ -4134,7 +4239,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 612
+                "maxLines": 629
               }
             }
           }
@@ -4179,7 +4284,7 @@
             "noExcessiveLinesPerFile": {
               "level": "error",
               "options": {
-                "maxLines": 970
+                "maxLines": 965
               }
             }
           }
