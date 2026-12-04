@@ -13,16 +13,17 @@ import (
 // census fails closed: a lock of a relation under a name a rename or a set schema gave, whether or
 // not the catalog holds a relation of that name, a table a truncate … cascade reaches through a
 // foreign key under such a name among them; a drop or a retype of a column under a name a rename
-// or an add gave, or of a table a pending statement added a foreign key from; and a drop of a copy
-// of a key that a pending statement added to a partitioned table, on a partition a pending
-// statement detached, whether the partition is in the catalog's tree (asks_gp and its partition
-// asks_sub) or in one a pending statement created, if exists or not, since the census records the
-// key on the partitioned table alone. In each of the first ten rows a statement drops a foreign
-// key to asks_base, or empties asks_base through a key from it, and PostgreSQL 18.7, running the
-// row's migrations in one transaction, held AccessExclusiveLock on asks_base after the last
-// statement and not before it; with asks_base held, the census refuses the last migration as one
-// it cannot read, naming asks_base among the held relations the database holds. It refuses so too
-// a drop constraint of a name the catalog does not hold on the table, without if exists, which
+// or an add gave, or of a table a pending statement added a foreign key from; and a drop or retype
+// on a partition a pending statement detached after a pending statement added a key to its
+// partitioned parent, whether the partition is in the catalog's tree (asks_gp and its partition
+// asks_sub) or in one a pending statement created, if exists or not, and whether the dropped or
+// retyped column is already in the catalog or added, since the census records the key on the
+// partitioned table alone. In each of the first twelve rows a statement drops or rebuilds a
+// foreign key to asks_base, or empties asks_base through a key from it, and PostgreSQL 18.7,
+// running the row's migrations in one transaction, held AccessExclusiveLock on asks_base after the
+// last statement and not before it; with asks_base held, the census refuses the last migration as
+// one it cannot read, naming asks_base among the held relations the database holds. It refuses so
+// too a drop constraint of a name the catalog does not hold on the table, without if exists, which
 // Postgres refuses itself. With if exists, on asks_part, a table in no partition or inheritance
 // tree, Postgres drops nothing, and on PostgreSQL 18.7 each of the three such rows took no lock on
 // asks_base, a constraint the same migration adds after the drop under the dropped name among
@@ -33,7 +34,7 @@ func TestCensusFailsClosedOnANameAPendingStatementGave(t *testing.T) {
 	ctx := context.Background()
 	conn := fixtureDatabase(t, ctx, "pgmigrate_held", "held-relation tests", heldFixtureSQL)
 	held := HeldRelations{Relations: []HeldRelation{{Name: "asks_base", Measurement: "measured in this test: a holder in every sample"}}}
-	const tree = ", a table in a partition or inheritance tree, in the catalog or by a pending statement,"
+	const tree = ", a table in a partition or inheritance tree in the catalog or one the census reads as a changed tree"
 	for _, row := range []struct {
 		name       string
 		migrations []string
@@ -72,6 +73,12 @@ func TestCensusFailsClosedOnANameAPendingStatementGave(t *testing.T) {
 			"create table asks_pp (id int) partition by range (id); create table asks_pc partition of asks_pp for values from (0) to (10); alter table asks_pp add column b int references asks_base (id)",
 			"alter table asks_pp detach partition asks_pc; alter table asks_pc drop column if exists b"},
 			says: `that names the column "b" of "asks_pc"` + tree},
+		{name: "a key added to a partitioned table of the catalog, its partition detached, the key's held column dropped", migrations: []string{
+			"alter table asks_gp add constraint k foreign key (id) references asks_base (id); alter table asks_gp detach partition asks_sub; alter table asks_sub drop column id"},
+			says: `that names the column "id" of "asks_sub"` + tree},
+		{name: "a key added to a partitioned table of the catalog, its partition detached, the key's held column retyped", migrations: []string{
+			"alter table asks_gp add constraint k foreign key (id) references asks_base (id); alter table asks_gp detach partition asks_sub; alter table asks_sub alter column id type bigint"},
+			says: `that names the column "id" of "asks_sub"` + tree},
 		{name: "a constraint the catalog does not hold dropped without if exists", migrations: []string{
 			"alter table asks_part drop constraint nope"}},
 		{name: "a constraint the catalog does not hold dropped if exists", admitted: true, migrations: []string{
@@ -99,6 +106,8 @@ func TestCensusFailsClosedOnANameAPendingStatementGave(t *testing.T) {
 				t.Errorf("the census does not fail closed on a migration on which Postgres takes ACCESS EXCLUSIVE on asks_base, which the list holds; its last migration's refusals are %q:\n%s", last, out.String())
 			} else if !strings.Contains(last[unread], row.says) {
 				t.Errorf("the census's unread refusal lacks %q:\n%s", row.says, last[unread])
+			} else {
+				t.Log(last[unread])
 			}
 		})
 	}

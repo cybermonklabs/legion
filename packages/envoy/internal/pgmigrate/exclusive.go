@@ -167,20 +167,13 @@ type exclusiveReading struct {
 // foreign keys the census does not follow (plainName). The census finds a foreign key in the
 // catalog by the names a statement gives and does not follow a rename, a set schema or an add back
 // to what the catalog holds under a name, so it also cannot read every lock of a drop constraint, a
-// drop column or an alter column … type (keyPartners) of a constraint or a column that the catalog
-// does not hold on its table under those names, but for a drop … if exists of a table in no
-// partition or inheritance tree, which then drops nothing; of one that an earlier pending statement
-// gave its name by a rename or an add (given); of a table under a name an earlier pending statement
-// gave by a rename or a set schema (renamed); or of a table that a foreign key an earlier pending
-// statement added goes from, or, for a retype or a drop with cascade, to (addedKeys), with if
-// exists or not. Of a table an earlier pending statement created, it cannot read the last of these,
-// nor any of the three subcommands where a pending statement created the table in a partition or
-// inheritance tree or changed its tree (pendingInh). Nor can it read every lock of a statement
-// that locks a relation under a name an earlier pending statement gave by a rename or a set
-// schema, a relation a truncate … cascade reaches under such a name among them, whether or not the
-// catalog holds a relation of that name (pendingName). Such a change is for a later release, after
-// the one that renames, moves or adds the object or the key or changes the tree. The census also
-// does not read the body of a function or a trigger, so it refuses as unread:
+// drop column or an alter column … type that keyPartners cannot follow to its foreign keys
+// (pending names, pending foreign keys, detached partitions, absent names, and tables in or marked
+// as a partition or inheritance tree), nor of a statement that locks a relation under a name an
+// earlier pending statement gave by a rename or a set schema, a relation a truncate … cascade
+// reaches under such a name among them, whether or not the catalog holds a relation of that name
+// (pendingName). The census also does not read the body of a function or a trigger, so it refuses
+// as unread:
 //
 //   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
 //     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
@@ -243,6 +236,8 @@ type exclusiveReader struct {
 	// and the census cannot tell which constraint and which column the key is on, so it cannot read
 	// its locks (keyPartners).
 	addedKeys []foreignKey
+	// detachedPartition reports that an earlier statement ran alter table … detach partition.
+	detachedPartition bool
 	// createdFunctions records each function a pending migration created or replaced.
 	createdFunctions []createdFunction
 	// pendingTriggers records each trigger a pending migration created, replaced or enabled, and
@@ -1383,6 +1378,8 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 				if err = r.markPendingInh(partRel); err != nil {
 					return nil, nil, err
 				}
+			} else {
+				r.detachedPartition = true
 			}
 			how := "detached"
 			if attach {
@@ -1937,8 +1934,8 @@ func (r *exclusiveReader) give(table rangeVar, object, name string) {
 // drops or retypes the constraint or the column (the other one "") of table, and where others the
 // keys that reference the column or the constraint's index (keyPartnersQuery). The read finds the
 // keys in the catalog by the names the subcommand gives, and the census does not follow a rename,
-// a set schema or an add back to the catalog, so it reads none and answers the subcommand as
-// unread, in exclusiveReading.unread's words:
+// a set schema or an add back to the catalog, so it answers the subcommand as unread, in
+// exclusiveReading.unread's words:
 //
 //   - where an earlier statement gave the table its name by a rename or a set schema (renamed), or
 //     gave the constraint or the column its name by a rename or an add (given), whether or not the
@@ -1946,16 +1943,19 @@ func (r *exclusiveReader) give(table rangeVar, object, name string) {
 //   - where a foreign key an earlier statement added goes from the table, or, where others (a
 //     retype, or a drop with cascade), to it (addedKeys): the census cannot tell which constraint
 //     and which column the key is on;
+//   - where inTree(table) and any earlier pending statement added a foreign key (addedKeys) or
+//     detached a partition (detachedPartition): a key a pending statement adds to a partitioned
+//     table gives each partition a copy of it, which given and addedKeys do not record on the
+//     partition and which stays on the partition after detach, even on a column the catalog holds;
 //   - where the catalog does not hold that constraint or column on table under those names
 //     (heldNameQuery). With missingOK, the subcommand's if exists, Postgres drops nothing there and
-//     takes no lock beyond the table's own, so the census reads none, unless the table is in a
-//     partition or inheritance tree (inTree): a key a pending statement adds to a member of the
-//     tree gives a partition a copy of it, which given and addedKeys do not record, and an alter
+//     takes no lock beyond the table's own, so the census reads none, unless inTree(table): a key a
+//     pending statement adds to a partitioned table gives each partition a copy of it, and an alter
 //     table only of a partitioned table locks its partitions.
 //
-// The first two refuse with if exists or not. Of a table an earlier statement created it reads no
-// catalog: there the second applies, and the subcommand is unread too where a pending statement
-// created the table in a tree or changed its tree (pendingInh); it reads none otherwise.
+// The first three refuse with if exists or not. Of a table an earlier statement created it reads
+// no catalog: there the second applies, and the subcommand is unread too where table is in
+// pendingInh; it reads none otherwise.
 func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column string, others, missingOK bool) ([]exclusiveTarget, []string, error) {
 	object, name := "constraint", constraint
 	if constraint == "" {
@@ -1965,7 +1965,7 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 		return []string{"the " + kind + " that names the " + object + " " + pgx.Identifier{name}.Sanitize() + " of " + table.sanitized() + ", " + why}
 	}
 	const gave = "which the census does not find in the catalog under those names, as a pending statement renamed, moved or added it or its table (drop or change it in a later release, after the one that renames, moves or adds it),"
-	const tree = "a table in a partition or inheritance tree, in the catalog or by a pending statement, a member of which can hold a constraint or a column of that name that the census does not find (drop or change it in a later release, after the one that adds it or changes the tree, or under a name the catalog holds on the table),"
+	const tree = "a table in a partition or inheritance tree in the catalog or one the census reads as a changed tree (by a pending partition, inherit, or alter table only … enable trigger all or user), where a foreign key added to a partitioned table or kept on a detached partition can sit under that name unseen by the census (drop or change it in a later release, after the one that adds the key, changes the tree or detaches the partition, or leave out a drop of a name no release adds),"
 	created := slices.Contains(r.created, table)
 	if !created && (slices.Contains(r.renamed, table.Relname) || r.given[givenKey(table, object, name)]) {
 		return nil, unread(gave), nil
@@ -1984,11 +1984,17 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 	if err != nil {
 		return nil, nil, err
 	}
-	if missingOK {
-		in, err := r.inTree(table)
-		if err != nil || !in {
-			return targets, nil, err
+	var inTree bool
+	if missingOK || len(r.addedKeys) > 0 || r.detachedPartition {
+		if inTree, err = r.inTree(table); err != nil {
+			return nil, nil, err
 		}
+	}
+	if inTree && (len(r.addedKeys) > 0 || r.detachedPartition) {
+		return targets, unread(tree), nil
+	}
+	if missingOK && !inTree {
+		return targets, nil, nil
 	}
 	held, err := r.holds(heldNameQuery, table.sanitized(), constraint, column)
 	if err != nil || held {
@@ -2000,8 +2006,9 @@ func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column s
 	return targets, unread(gave), nil
 }
 
-// inTree says whether table is in a partition or inheritance tree: one a pending statement created
-// or changed (pendingInh), or one the catalog holds it in (treeMemberQuery).
+// inTree says whether table is in a partition or inheritance tree in the catalog (treeMemberQuery)
+// or is in pendingInh (tables whose tree a pending statement creates or changes, and tables named
+// in alter table only … enable trigger all or user).
 func (r *exclusiveReader) inTree(table rangeVar) (bool, error) {
 	if r.pendingInh[table.keyName()] {
 		return true, nil
@@ -2051,10 +2058,7 @@ func (r *exclusiveReader) catalogRead(read func(pgx.Tx) error) (bool, error) {
 	return savepointRead(r.ctx, r.tx, read)
 }
 
-// The reader's catalog reads. Each but onTableQuery, heldNameQuery and treeMemberQuery, which
-// answer yes or no, answers, for each existing table, partitioned table, view, materialized view
-// or foreign table a lock falls on, its oid, its name as regclass prints it, how the lock reaches
-// it (exclusiveTarget.via) and from which relation.
+// The reader's catalog reads.
 const (
 	// onTableQuery says whether the trigger, the rule or the policy (by $3, the parse tree's object
 	// type) named $2 is on the relation named $1.
