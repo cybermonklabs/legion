@@ -60,11 +60,15 @@ beforeAll(async () => {
 installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
+let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
+  defaultGetArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
+    new Error("no version seeded")
+  );
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -79,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   getArtifact.mockRestore();
+  defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
 });
