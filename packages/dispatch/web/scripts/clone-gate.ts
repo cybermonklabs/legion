@@ -1,9 +1,9 @@
 /**
  * The clone gate of dispatch://INFRA-7675 (finding F-dispatch-web-137): it refuses a new copy of
- * code, 50 tokens or more, in the production `.ts` and `.tsx` files of the dashboard
- * (`packages/dispatch/web/src`) and of the proof editor (`packages/proof-editor/src`), and it
- * refuses any growth of the committed baseline, `web/scripts/jscpd-baseline.json`, which holds the
- * copies that were there before the gate. A copy kept on purpose sits between a
+ * code, 50 tokens or more, in the production `.ts`, `.mts`, `.cts` and `.tsx` files of the
+ * dashboard (`packages/dispatch/web/src`) and of the proof editor (`packages/proof-editor/src`),
+ * and it refuses any growth of the committed baseline, `web/scripts/jscpd-baseline.json`, which
+ * holds the copies that were there before the gate. A copy kept on purpose sits between a
  * `jscpd:ignore-start` mark whose comment says why and a `jscpd:ignore-end` mark. The removal of a
  * copy the baseline holds passes.
  *
@@ -18,12 +18,12 @@
  *     fingerprint the baseline does not hold is new, and its line names both files by their paths
  *     below the repository's root, with their lines. A scan that read no file prints a line that
  *     starts `UNKNOWN`: it looked for no copy, so it fails.
- * (2) The marks: it reads each `jscpd:ignore-start` in the `.ts` and `.tsx` files under the two
- *     `src` folders that git tracks, or that are untracked and not ignored by git, less the files
- *     the scan's SCAN_IGNORE patterns leave out (the tests), and each mark it reads carries a
- *     reason in its own comment: a letter or a digit in the text after the mark, up to the end of
- *     that comment where the mark sits in a block comment (or to the end of the line, where the
- *     comment does not close on it), and to the end of the line in a line comment.
+ * (2) The marks: it reads each `jscpd:ignore-start` in the `.ts`, `.mts`, `.cts` and `.tsx` files
+ *     under the two `src` folders that git tracks, or that are untracked and not ignored by git,
+ *     less the files the scan's SCAN_IGNORE patterns leave out (the tests), and each mark it reads
+ *     carries a reason in its own comment: a letter or a digit in the text after the mark, up to
+ *     the end of that comment where the mark sits in a block comment (or to the end of the line,
+ *     where the comment does not close on it), and to the end of the line in a line comment.
  * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
@@ -57,6 +57,11 @@ const BASELINE = "web/scripts/jscpd-baseline.json";
 /** The folders scanned, below PACKAGE_DIR. */
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
+/** The extensions of the files the scan reads: jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as
+ *  typescript and `.tsx` as tsx. The gate passes them to jscpd as `--pattern`, so the scan reads
+ *  no file of an extension this list does not name, and the marks' read takes the same list. */
+const SCAN_EXTENSIONS = ["ts", "mts", "cts", "tsx"] as const;
+
 /** The files the scan leaves out, the tests; jscpd's `--ignore` and the marks' read both take
  *  this list, so a mark in a file the scan does not read is no mark the gate reads. */
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
@@ -72,6 +77,8 @@ const JSCPD_OPTIONS: readonly string[] = [
   "50",
   "--format",
   "typescript,tsx",
+  "--pattern",
+  `**/*.{${SCAN_EXTENSIONS.join(",")}}`,
   "--ignore",
   SCAN_IGNORE.join(","),
   "--no-colors",
@@ -378,7 +385,7 @@ function scan(jscpd: string, top: string, fault: Fault): void {
 /** Part (2): each `jscpd:ignore-start` mark under the two folders, in a file the scan reads, says
  *  why in its own comment. */
 function marks(fault: Fault): void {
-  const pathspecs = SCAN_ROOTS.flatMap((root) => [`${root}/*.ts`, `${root}/*.tsx`]);
+  const pathspecs = SCAN_ROOTS.flatMap((root) => SCAN_EXTENSIONS.map((ext) => `${root}/*.${ext}`));
   const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
   const done = git([
     "grep",
