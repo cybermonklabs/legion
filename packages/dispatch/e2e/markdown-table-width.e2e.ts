@@ -1,6 +1,13 @@
 /** Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
-import { createComment, createIssue, createProject, getArtifactText } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifactText,
+  getIssue,
+} from "./api";
 import { documentEditor } from "./editor";
 import { POST_TABLE, type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
 import { engineTables } from "./read-back";
@@ -396,6 +403,62 @@ test("a Markdown table in a comment looks like the table in a document @webkit @
   expect(post.dark.header.borderColors, "dark mode changes the border color").not.toEqual(
     post.light.header.borderColors
   );
+});
+
+// SLOW(>=2s): stores a spec with a decision block and a reply, then opens the live document.
+// A reply in a decision block's footer is drawn by MarkdownBody inside the footer's not-prose
+// slot, where the footer's own paragraph spacing must not reach the paragraph in a table cell.
+test("a table in a reply under a document's decision block keeps the document's cell spacing", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${shortTable}\n`,
+    title: "A table in a decision reply",
+  });
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            ':::ask{#naming urgency="low" multiple="false" state="open"}\nShould the CLI be called `legion` or `lg`?\n\n- legion\n- lg\n:::\n',
+          op: "insert",
+        },
+      ],
+    },
+    { as: "agent" }
+  );
+  await expect.poll(async () => ((await getIssue(issue.key)).open_asks ?? []).length).toBe(1);
+  const ask = ((await getIssue(issue.key)).open_asks ?? [])[0];
+  if (ask === undefined) throw new Error("the decision block was not indexed");
+  await createComment(issue.key, { ask_id: ask.id, body: shortTable }, { as: "agent" });
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  const block = editor.locator('[data-dispatch-ask-block="naming"]');
+  const replyTable = block.getByTestId(`thread-${ask.id}`).locator(POST_TABLE);
+  await expect(replyTable.locator("th")).toHaveText(["One", "Two", "Three"]);
+  const specTable = editor.locator("table").first();
+  await expect(specTable.locator("th")).toHaveText(["One", "Two", "Three"]);
+  for (const [place, table] of [
+    ["spec", specTable],
+    ["decision reply", replyTable],
+  ] as const) {
+    for (const cell of ["th", "td"]) {
+      const paragraph = table.locator(`${cell} > p`).first();
+      await expect(paragraph, `${place}: ${cell} paragraph top margin`).toHaveCSS(
+        "margin-top",
+        "0px"
+      );
+      await expect(paragraph, `${place}: ${cell} paragraph bottom margin`).toHaveCSS(
+        "margin-bottom",
+        "0px"
+      );
+    }
+  }
 });
 
 // SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
