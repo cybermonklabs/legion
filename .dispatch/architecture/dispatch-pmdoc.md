@@ -1,10 +1,11 @@
 ---
 title: Proof document schema (pmdoc)
-parent: dispatch-server
+parent: dispatch-lib
 depends_on: [contracts, dispatch-model, dispatch-text]
 paths: [packages/envoy/internal/dispatch/pmdoc]
 ---
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). The package `pmdoc` imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`. It also imports `internal/contracts`, the Go package of the `contracts` component, for the size limit of a markdown document (`MaxDocumentBytes`).
+The more specific `pmdoc/schemanodes` path belongs to `dispatch-graph`.
 
 The schema is at version 13. A manifest element can name `since`, the version from which a build reads it, and `creatable_since`, the version from which a build creates it. Where the manifest names neither, as for each node, each mark, the `callout` and `ask` blocks and most attributes, the compiled manifest sets both to 1 (`normalizeVersions`, `manifest.go`). A build at or above `since` and below `creatable_since` reads the element but refuses a write that adds it to a document that does not hold it (`refuseUncreatable`), unless a test process is told to create it (`DISPATCH_TEST_CREATE_STAGED`, which `dispatch-server` describes).
 

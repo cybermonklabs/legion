@@ -1,10 +1,18 @@
 ---
 title: Event outbox
-parent: dispatch-server
+parent: dispatch-platform
 depends_on: [contracts, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text]
 paths: [packages/envoy/internal/dispatch/outbox]
 ---
-The publisher that turns each appended event into deliveries: its owner's topic, its route and its author and follower routes. One process publishes at a time, under a hold it renews. It sends each owner's events to each destination in order, retries a failed destination with exponential backoff, and records what a batch came to in one statement. It is the one package of the server that imports the generated Go contracts, because the envelope it publishes is the contract. Each destination it reaches is appended to the event's `published_destinations`, and that record is a contract of its own: besides the retry, which publishes only the destinations not yet recorded, `GET /api/v1/agents/{session_id}/answers` (`sessionanswers.List`) lists a person's event for a session exactly when that session's own topic is recorded there. A destination NATS refuses for good is not recorded there: it goes into `refused_destinations` with its error (Failure classes, below), and the retry skips it too. A change to which routes reach a session, or to what is recorded, changes what every agent is shown on its next model request.
+The publisher turns each appended event into deliveries to its owner's topic, its route, and its author and follower routes.
+The more specific `outbox/copyrule` path belongs to `dispatch-posts`.
+One process publishes at a time, under a hold it renews.
+It sends each owner's events to each destination in order, retries a failed destination with exponential backoff, and records the outcome of a batch in one statement.
+It imports the generated Go contracts for the envelopes it publishes.
+It appends each destination it reaches to the event's `published_destinations`.
+The retry publishes only the destinations not yet recorded, and `GET /api/v1/agents/{session_id}/answers` (`sessionanswers.List`) lists a person's event for a session exactly when that session's own topic is recorded there.
+It records a destination NATS refuses for good in `refused_destinations` with its error (Failure classes, below), and the retry skips it too.
+A change to which routes reach a session, or to what is recorded, changes what every agent is shown on its next model request.
 
 ## One publisher, and take-over
 
