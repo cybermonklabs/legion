@@ -1,19 +1,21 @@
 import { expect, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 
-import {
+import * as reducer from "./agent-history";
+import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+
+const {
   acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
   beginHistoryPage,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  type HistoryPageRead,
   pauseHistory,
   rejectHistoryPage,
-} from "./agent-history";
-import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+} = reducer;
 
+type HistoryPageRead = reducer.HistoryPageRead;
 type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
 type Transcript = Parameters<typeof acceptHistoryReplay>[0];
 
@@ -80,7 +82,7 @@ class Host {
       : start === 0
         ? null
         : this.#token(frames.length === 0 ? "tail" : start);
-    return { earlier, frames, start };
+    return { earlier, frames };
   }
 
   page(token: string, limit: number, fail: boolean) {
@@ -95,7 +97,6 @@ class Host {
       earlier: start === 0 ? undefined : this.#token(start),
       frames: this.turns.slice(start, end),
       kind: "page",
-      start,
     } as const;
   }
 }
@@ -107,19 +108,26 @@ function controls({ history }: Transcript, connected: boolean) {
     !connected ||
     history.beforeReplay !== undefined ||
     history.top.kind === "loading" ||
-    history.loadingGap !== undefined;
-  const top = history.top.kind === "loading" ? history.top.page : history.top;
-  const control =
-    top.kind === "page" || top.kind === "error"
-      ? {
-          disabled,
-          error: top.kind === "error",
-          kind: "page" as const,
-          read: { cursor: top, kind: "top" } satisfies HistoryPageRead,
-        }
-      : top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")
-        ? { kind: "unavailable" as const }
-        : undefined;
+    history.loadingGap !== undefined ||
+    history.top.kind === "probe";
+  // Both negative-control revisions predate the selector. Read their actual top state
+  // so the same test fails on the rendered controls rather than on a missing export.
+  const legacyTop = () => {
+    const top = history.top.kind === "loading" ? history.top.page : history.top;
+    if (top.kind === "page" || top.kind === "error") {
+      return {
+        error: top.kind === "error",
+        kind: "page" as const,
+        read: { cursor: top, kind: "top" } satisfies HistoryPageRead,
+      };
+    }
+    if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
+      return { kind: "unavailable" as const };
+    }
+  };
+  const top =
+    reducer.historyTopControl === undefined ? legacyTop() : reducer.historyTopControl(history);
+  const control = top?.kind === "page" ? { ...top, disabled } : top;
   const gaps = history.gaps.map((gap) => ({
     beforeMessageId: gap.newer.id,
     ...(gap.kind === "unavailable"
@@ -138,9 +146,6 @@ interface MountedView {
   actual: Transcript;
   readonly delivered: Set<string>;
   replays: number;
-  // Without a replay at the first held turn, a later tail can tell us about an inline gap
-  // without telling us whether any turns precede the first held turn.
-  topKnown: boolean;
 }
 
 function generateSequence(seed: number, exercised: Set<string>): string {
@@ -166,13 +171,26 @@ function generateSequence(seed: number, exercised: Set<string>): string {
     return host.turns.filter(({ message }) => view?.delivered.has(message.id));
   }
   function missing() {
-    const visible = shown();
-    return visible.slice(1).filter(({ message }, i) => message.at > visible[i].message.at + 1);
+    const gaps: Turn[] = [];
+    let seen = false;
+    let skipped = false;
+    for (const turn of host.turns) {
+      if (view?.delivered.has(turn.message.id)) {
+        if (skipped) gaps.push(turn);
+        seen = true;
+        skipped = false;
+      } else if (seen) {
+        skipped = true;
+      }
+    }
+    return gaps;
   }
   function topLine() {
-    const first = shown()[0];
-    if (!view?.topKnown || host.turns.length === 0 || first?.message.at === 1) return undefined;
-    return host.pageable ? "page" : "unavailable";
+    // The responder alone supplies no initial replay or cursor to act on.
+    const first = host.turns[0];
+    if (view === undefined || view.replays === 0 || first === undefined) return undefined;
+    if (!host.pageable) return "unavailable";
+    return view.delivered.has(first.message.id) ? undefined : "page";
   }
   function check(label: string): void {
     trace.push(label);
@@ -213,7 +231,6 @@ function generateSequence(seed: number, exercised: Set<string>): string {
       actual: { conversation: EMPTY_CONVERSATION, history: EMPTY_HISTORY },
       delivered: new Set(),
       replays: 0,
-      topKnown: false,
     };
     check(label);
   }
@@ -240,9 +257,7 @@ function generateSequence(seed: number, exercised: Set<string>): string {
       check(`write ${frame.message.id} ${connected ? "on stream" : "offline"}`);
     }
   }
-  function delivered(current: MountedView, frames: readonly Turn[], start: number): void {
-    const firstHeld = shown()[0];
-    if (firstHeld === undefined || start < firstHeld.message.at) current.topKnown = true;
+  function delivered(current: MountedView, frames: readonly Turn[]): void {
     for (const { message } of frames) current.delivered.add(message.id);
   }
   function replay(limit: number): void {
@@ -251,7 +266,7 @@ function generateSequence(seed: number, exercised: Set<string>): string {
     connected = true;
     waiting = false;
     current.actual = { ...current.actual, history: pauseHistory(current.actual) };
-    const { earlier, frames, start } = host.replay(limit);
+    const { earlier, frames } = host.replay(limit);
     current.replays += 1;
     current.actual = acceptHistoryReplay(
       current.actual,
@@ -267,9 +282,8 @@ function generateSequence(seed: number, exercised: Set<string>): string {
         history: finishHistoryProbe(current.actual.history, host.pageable),
       };
       if (!host.pageable) exercised.add("unsupported probe");
-      current.topKnown = true;
     }
-    delivered(current, frames, start);
+    delivered(current, frames);
     const cursor = earlier === null ? "null" : earlier === undefined ? "absent" : "cursor";
     const shape = `${frames.length === 0 ? "empty" : "frames"} replay ${cursor}`;
     exercised.add(shape);
@@ -294,6 +308,13 @@ function generateSequence(seed: number, exercised: Set<string>): string {
     const history = current.actual.history;
     const beforeCount = current.delivered.size;
     current.actual = { ...current.actual, history: beginHistoryPage(history, read) };
+    const busy = controls(current.actual, connected);
+    if (
+      (busy.control?.kind === "page" && !busy.control.disabled) ||
+      busy.gaps.some((gap) => gap.kind === "gap" && !gap.disabled)
+    ) {
+      throw failure(`only one history request can run while ${target} is loading`);
+    }
     const reply = host.page(read.cursor.before, limit, transient);
     exercised.add(reply.kind);
     trace.push(`press ${target} before=${read.cursor.before} limit=${limit}: ${reply.kind}`);
@@ -306,7 +327,7 @@ function generateSequence(seed: number, exercised: Set<string>): string {
         reply.earlier,
         current.replays
       );
-      delivered(current, reply.frames, reply.start);
+      delivered(current, reply.frames);
       if (current.delivered.size === beforeCount) exercised.add("duplicate page");
     } else {
       const rejected = rejectHistoryPage(
@@ -346,19 +367,45 @@ function generateSequence(seed: number, exercised: Set<string>): string {
     exercised.add("reconnect");
   }
 
-  if (variant !== 3) write(int(6, 9));
+  if (variant !== 3) {
+    const initialTurns = int(6, 9);
+    write(seed === 0 ? 2 : initialTurns);
+  }
   mount("mount empty view");
   switch (variant) {
-    case 0:
-      // A responder answered the watch, but the replay timed out. This first live turn is still
-      // held on the next reconnect. No top boundary is known before paging across the gap.
+    case 0: {
+      // The responder answers, but the initial replay never arrives. A later replay is
+      // disjoint from the first live turn, so both ways into the same gap must be usable.
       connected = true;
       mounted().actual = { ...mounted().actual, history: pauseHistory(mounted().actual) };
       check("responder without first replay");
+      const firstLive = host.turns.length;
       write(1);
-      outage();
-      press(missing()[0].message.id, host.turns.length);
+      disconnect("socket drops before its first replay");
+      const appended = int(3, 5);
+      const tail = int(1, appended - 1);
+      write(seed === 0 ? 3 : appended);
+      replay(seed === 0 ? 2 : Math.min(tail, appended - 2));
+      exercised.add("reconnect");
+      if (seed !== 0) {
+        // Leave at least one missing turn, then take the next page from the top
+        // instead of restarting the gap's original cursor.
+        const edge = missing()[0];
+        press(edge.message.id, 1);
+        if (missing()[0] !== host.turns[host.turns.indexOf(edge) - 1]) {
+          throw failure("partial page did not move the gap to the first fetched turn");
+        }
+        exercised.add("gap-first partial page");
+      }
+      press("top", host.turns.indexOf(missing()[0]) - firstLive);
+      exercised.add("top walks the gap");
+      if (missing().length !== 0 || shown()[0] !== host.turns[firstLive]) {
+        throw failure("top press did not finish the gap at the held turn");
+      }
+      press("top", host.turns.length);
+      if (shown().length !== host.turns.length) throw failure("top walk stopped before the start");
       break;
+    }
     case 1:
       restart(false);
       host.restore();
@@ -482,6 +529,7 @@ test("seeded live history sequences preserve the transcript and keep missing tur
       "frames replay absent",
       "frames replay cursor",
       "frames replay null",
+      "gap-first partial page",
       "live turn",
       "offline turn",
       "page",
@@ -491,6 +539,7 @@ test("seeded live history sequences preserve the transcript and keep missing tur
       "sleep/wake",
       "transient",
       "turn before first replay",
+      "top walks the gap",
       "unsupported probe",
     ].sort()
   );

@@ -25,6 +25,7 @@ import {
   EMPTY_HISTORY,
   finishHistoryProbe,
   type HistoryPageRead,
+  historyTopControl,
   type PageableGap,
   pauseHistory,
   rejectHistoryPage,
@@ -381,7 +382,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     [readPage]
   );
   const { top } = history;
-  const disabled = !canLoad || top.kind === "loading" || history.loadingGap !== undefined;
+  const disabled =
+    !canLoad || top.kind === "probe" || top.kind === "loading" || history.loadingGap !== undefined;
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
@@ -413,21 +415,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     }
     return controls;
   }, [disabled, history.gaps, loadGap]);
-  let control: AgentHistoryView["control"];
-  const page = top.kind === "loading" ? top.page : top;
-  if (page.kind === "page" || page.kind === "error") {
-    control = {
-      disabled,
-      error: page.kind === "error",
-      kind: "page",
-      load: (beforePrepend) => readPage({ cursor: page, kind: "top" }, beforePrepend),
-    };
-  } else if (
-    top.kind === "unsupported" ||
-    (top.kind === "probe" && top.previous === "unsupported")
-  ) {
-    control = { kind: "unavailable" };
-  }
+  const target = historyTopControl(history);
+  const control: AgentHistoryView["control"] =
+    target?.kind === "page"
+      ? {
+          disabled,
+          error: target.error,
+          kind: "page",
+          load: (beforePrepend) => readPage(target.read, beforePrepend),
+        }
+      : target;
   return {
     conversation: heard.conversation,
     history: {

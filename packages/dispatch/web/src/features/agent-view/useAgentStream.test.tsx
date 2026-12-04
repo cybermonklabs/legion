@@ -442,7 +442,7 @@ test("a turn received before the missing first replay stays on the older side of
       frames: [turn("t5", 5, 5), turn("t6", 6, 6)],
     });
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t5", "t6"]);
-    expect(result.current.history.control).toBeUndefined();
+    expect(result.current.history.control).toMatchObject({ disabled: false, kind: "page" });
     expect(result.current.history.gaps).toMatchObject([{ beforeMessageId: "t5", kind: "gap" }]);
 
     await act(() => {

@@ -8,6 +8,7 @@ import {
   beginHistoryPage,
   EMPTY_HISTORY,
   finishHistoryProbe,
+  historyTopControl,
   pauseHistory,
   rejectHistoryPage,
 } from "./agent-history";
@@ -591,4 +592,172 @@ test("an interrupted top retry returns to a plain page and a new failure shows a
   expect(replayed.history.top).toEqual(top);
   const rejected = rejectHistoryPage(replayed.history, { cursor: top, kind: "top" }, false, 2);
   expect(rejected.history.top).toEqual({ before: "before t2", kind: "error", replay: 2 });
+});
+
+function liveBeforeFirstReplay(...turns: number[]) {
+  const conversation = turns.reduce((held, at) => applyFrame(held, turn(at)), EMPTY_CONVERSATION);
+  return { conversation, history: pauseHistory({ ...empty, conversation }) };
+}
+
+function readAtTop(history: typeof EMPTY_HISTORY) {
+  const control = historyTopControl(history);
+  if (control?.kind !== "page") throw new Error("expected a pageable top");
+  return control.read;
+}
+
+test("the unknown top and inline notice share the partial walk and its retries", () => {
+  const live = liveBeforeFirstReplay(2, 3);
+  expect(historyTopControl(live.history)).toBeUndefined();
+  const split = acceptHistoryReplay(live, [turn(6), turn(7)], "bridge", 1, true, undefined);
+  const gap = split.history.gaps[0];
+  if (gap?.kind !== "gap") throw new Error("expected a pageable gap");
+  const read = readAtTop(split.history);
+  expect(read).toEqual({ cursor: gap, kind: "gap" });
+  const loading = beginHistoryPage(split.history, read);
+  expect(loading.loadingGap).toBe(gap);
+
+  const transient = rejectHistoryPage(split.history, read, false, 1);
+  expect(transient.resubscribe).toBe(false);
+  expect(historyTopControl(transient.history)).toMatchObject({ error: true });
+  const retry = readAtTop(transient.history);
+  expect(retry.cursor).toBe(transient.history.gaps[0]);
+  expect(retry.cursor.before).toBe("bridge");
+  const expired = rejectHistoryPage(transient.history, retry, true, 1);
+  expect(expired.resubscribe).toBe(true);
+
+  const replayed = acceptHistoryReplay(
+    { ...split, history: expired.history },
+    [turn(6), turn(7)],
+    "fresh bridge",
+    2,
+    true,
+    undefined
+  );
+  const fresh = readAtTop(replayed.history);
+  expect(fresh.cursor.before).toBe("fresh bridge");
+  expect(historyTopControl(replayed.history)).toMatchObject({ error: false });
+  const partial = acceptHistoryPage(replayed, fresh, [turn(5)], "before t5", 2);
+  const next = readAtTop(partial.history);
+  expect(next.cursor).toBe(partial.history.gaps[0]);
+  expect(next.cursor).toMatchObject({ before: "before t5", newer: { id: "t5" } });
+  const joined = acceptHistoryPage(partial, next, [turn(3), turn(4)], "before t3", 2);
+  expect(joined.history.gaps).toEqual([]);
+  const older = readAtTop(joined.history);
+  expect(older.kind).toBe("top");
+  expect(older.cursor.before).toBe("before t3");
+  const complete = acceptHistoryPage(joined, older, [turn(1), turn(2)], undefined, 2);
+  expect(complete.conversation.messages.map(({ id }) => id)).toEqual([
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    "t6",
+    "t7",
+  ]);
+  expect(historyTopControl(complete.history)).toBeUndefined();
+});
+
+test("closing the oldest gap keeps its continuation even when a later gap remains", () => {
+  const first = acceptHistoryReplay(
+    liveBeforeFirstReplay(2, 3),
+    [turn(5), turn(6)],
+    "before t5",
+    1,
+    true,
+    undefined
+  );
+  const second = acceptHistoryReplay(first, [turn(8)], "before t8", 2, true, undefined);
+  const read = readAtTop(second.history);
+  expect(read.cursor).toBe(second.history.gaps[0]);
+  const joined = acceptHistoryPage(second, read, [turn(3), turn(4)], "before t3", 2);
+  expect(joined.history.gaps).toEqual([second.history.gaps[1]]);
+  expect(readAtTop(joined.history).cursor.before).toBe("before t3");
+});
+
+test("a failed restore can give the established top and an inline gap the same cursor", () => {
+  const initial = acceptHistoryReplay(empty, [turn(3)], "before t3", 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(6)], "before t6", 2, true, undefined);
+  const cursor = split.history.gaps[0];
+  if (cursor?.kind !== "gap") throw new Error("expected a pageable gap");
+  const topFailed = rejectHistoryPage(split.history, readAtTop(split.history), true, 2);
+  const gapFailed = rejectHistoryPage(topFailed.history, { cursor, kind: "gap" }, true, 2);
+  const restored = acceptHistoryReplay(
+    { ...split, history: gapFailed.history },
+    [],
+    "fresh tail",
+    3,
+    true,
+    undefined
+  );
+  const gap = restored.history.gaps[0];
+  if (gap?.kind !== "gap") throw new Error("expected a restored gap");
+  expect(gap.before).toBe("fresh tail");
+  expect(readAtTop(restored.history).cursor.before).toBe(gap.before);
+  const partial = acceptHistoryPage(restored, { cursor: gap, kind: "gap" }, [turn(5)], "next", 3);
+  expect(readAtTop(partial.history).cursor.before).toBe("next");
+  expect(partial.history.gaps[0]).toMatchObject({ before: "next", newer: { id: "t5" } });
+  const complete = acceptHistoryPage(
+    partial,
+    readAtTop(partial.history),
+    [turn(1), turn(2), turn(3), turn(4)],
+    undefined,
+    3
+  );
+  expect(complete.history.gaps).toEqual([]);
+  expect(historyTopControl(complete.history)).toBeUndefined();
+});
+
+test.each([true, false])("a borrowed cursor reaches a proven start (page: %s)", (page) => {
+  const split = acceptHistoryReplay(
+    liveBeforeFirstReplay(1),
+    [turn(3), turn(4)],
+    "before t3",
+    1,
+    true,
+    undefined
+  );
+  const before = readAtTop(split.history);
+  const complete = page
+    ? acceptHistoryPage(split, before, [turn(1), turn(2)], undefined, 1)
+    : acceptHistoryReplay(split, [turn(1), turn(2), turn(3), turn(4)], null, 2, true, undefined);
+  expect(complete.history.top).toEqual({ kind: "start" });
+  expect(complete.history.gaps).toEqual([]);
+  expect(historyTopControl(complete.history)).toBeUndefined();
+});
+
+test.each([true, false])("an empty replay can start the top walk (live anchors: %s)", (live) => {
+  const restored = acceptHistoryReplay(liveBeforeFirstReplay(3), [], "tail", 1, true, undefined);
+  expect(restored.history.gaps).toEqual([]);
+  const read = readAtTop(restored.history);
+  expect(read.kind).toBe("pending");
+  const loading = beginHistoryPage(restored.history, read);
+  const conversation = live ? applyFrame(restored.conversation, turn(6)) : restored.conversation;
+  const partial = acceptHistoryPage(
+    { conversation, history: anchorPendingGap(loading, conversation) },
+    read,
+    [turn(5)],
+    "before t5",
+    1
+  );
+  const next = readAtTop(partial.history);
+  expect(next.cursor).toBe(partial.history.gaps[0]);
+  expect(next.cursor).toMatchObject({ before: "before t5", newer: { id: "t5" } });
+  const complete = acceptHistoryPage(
+    partial,
+    next,
+    [turn(1), turn(2), turn(3), turn(4)],
+    undefined,
+    1
+  );
+  expect(complete.conversation.messages.map(({ id }) => id)).toEqual([
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    ...(live ? ["t6"] : []),
+  ]);
+  expect(complete.history.gaps).toEqual([]);
+  expect(historyTopControl(complete.history)).toBeUndefined();
 });
