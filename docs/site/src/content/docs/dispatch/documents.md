@@ -42,6 +42,7 @@ In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
+In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
 
 A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
 or failed. Point at it to read which. A document left open stays connected while nobody types in
