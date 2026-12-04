@@ -3,21 +3,23 @@ package deliveryaudit_test
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -310,17 +312,72 @@ func (r *rig) query(t *testing.T, statement string, args ...any) ([]string, []ma
 	return columns, result
 }
 
+// audit runs comments.sql over [from, to) as `envoy-dispatch delivery-audit comments` runs it
+// (deliveryaudit.Run, each time in UTC) and reads its CSV back: its one result, whose columns must
+// be commentColumns, and that result's rows.
 func (r *rig) audit(t *testing.T, from, to time.Time) []map[string]string {
 	t.Helper()
-	statement, err := bind(deliveryaudit.CommentsSQL, "from", "to")
+	results := readResults(t, r.run(t, deliveryaudit.CommentsSQL, map[string]string{
+		"from": from.UTC().Format(time.RFC3339Nano), "to": to.UTC().Format(time.RFC3339Nano),
+	}), "comment_id")
+	if len(results) != 1 {
+		t.Fatalf("comments.sql wrote %d results, want 1", len(results))
+	}
+	if !slices.Equal(results[0].columns, commentColumns) {
+		t.Fatalf("comments.sql columns = %v, want %v", results[0].columns, commentColumns)
+	}
+	return results[0].rows
+}
+
+// run runs script on the rig's database through the subcommand's runner (deliveryaudit.Run), with
+// variables as its psql variables, and returns the CSV it wrote.
+func (r *rig) run(t *testing.T, script string, variables map[string]string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), r.database.Pool.Config().ConnString(), script, variables, &out); err != nil {
+		t.Fatalf("run the script: %v", err)
+	}
+	return out.Bytes()
+}
+
+// result is one statement's result as the runner wrote it: its header, and its rows, each read by
+// column name.
+type result struct {
+	columns []string
+	rows    []map[string]string
+}
+
+// readResults reads the runner's CSV back with encoding/csv, one result for each header in it: a
+// record whose first field is first starts a result, and every record after it, up to the next
+// header, is one of its rows, with exactly one field for each of the header's columns.
+func readResults(t *testing.T, output []byte, first string) []result {
+	t.Helper()
+	reader := csv.NewReader(bytes.NewReader(output))
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
 	if err != nil {
-		t.Fatalf("bind comments.sql: %v", err)
+		t.Fatalf("read the runner's CSV: %v\n%s", err, output)
 	}
-	columns, rows := r.query(t, statement, from, to)
-	if !slices.Equal(columns, commentColumns) {
-		t.Fatalf("comments.sql columns = %v, want %v", columns, commentColumns)
+	var results []result
+	for _, record := range records {
+		if record[0] == first {
+			results = append(results, result{columns: record})
+			continue
+		}
+		if len(results) == 0 {
+			t.Fatalf("the runner's CSV has a row before its first header: %q", record)
+		}
+		current := &results[len(results)-1]
+		if len(record) != len(current.columns) {
+			t.Fatalf("a row of %d fields under a header of %d: %q under %q", len(record), len(current.columns), record, current.columns)
+		}
+		row := map[string]string{}
+		for index, column := range current.columns {
+			row[column] = record[index]
+		}
+		current.rows = append(current.rows, row)
 	}
-	return rows
+	return results
 }
 
 func (r *rig) eventSeq(t *testing.T, issue, eventType string) int {
@@ -410,30 +467,62 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 
 func agent(session string) string { return "session:" + session }
 
-func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testing.T) {
+// history is the delivery history seedHistory writes: the ids of its comments, and of what some of
+// them are on, each named by the case it shows.
+type history struct {
+	// from is a minute before the first comment: a window from it holds every comment.
+	from time.Time
+	// (a) The reported case's shape: the issue, the person's anchored root, the session's reply,
+	// and the person's reply that reopened the thread the session had resolved.
+	threadIssue, root, sessionReply, personReply string
+	// (b) The mention whose two attempts the listener refused.
+	mention string
+	// (c) The person's reply on an ask's thread.
+	askReply string
+	// (d) The routed issue and its comment.
+	routedIssue, routed string
+	// (e) The issue whose claim was released, and its comment.
+	releasedIssue, released string
+	// (f) The project document a session wrote, and a person's comment on it.
+	document, documentComment string
+	// (g) The comment the outbox has not published.
+	unpublished string
+	// (h) The ask-thread reply whose BTW mention the listener accepted and the session answered.
+	heardReply string
+	// (i) The mention of a role.
+	roleMention string
+	// (j) The comment that mentions its issue's claimant.
+	claimantMention string
+}
+
+// seedHistory writes the delivery history both scripts are read over, through the real API
+// handlers, and publishes it through the real outbox but for one comment.
+func seedHistory(t *testing.T) (*rig, history) {
+	t.Helper()
 	r := newRig(t)
-	from := time.Now().Add(-time.Minute)
+	h := history{from: time.Now().Add(-time.Minute)}
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 
 	// (a) The reported case's shape: a session claims an unrouted issue; a person comments on a
 	// passage of its spec; the session replies and resolves the thread; the person replies, which
 	// reopens it.
-	threadIssue, spec := createIssue(t, r, "ACME", "Spec thread", "We ship the design on Friday.\n")
-	claim(t, r, threadIssue, "s-claimant")
-	root := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{
+	var spec string
+	h.threadIssue, spec = createIssue(t, r, "ACME", "Spec thread", "We ship the design on Friday.\n")
+	claim(t, r, h.threadIssue, "s-claimant")
+	h.root = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{
 		"body": "Why Friday?", "anchor": map[string]any{"artifact": spec, "quote": "on Friday"},
 	})
-	sessionReply := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "", "s-claimant", map[string]any{
-		"body": "The review lands on Thursday.", "reply_to": root,
+	h.sessionReply = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "", "s-claimant", map[string]any{
+		"body": "The review lands on Thursday.", "reply_to": h.root,
 	})
-	r.call(t, http.MethodPost, "/api/v1/comments/"+root+"/resolve", "", "s-claimant", nil, http.StatusOK)
-	personReply := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{
-		"body": "Not convinced; which review?", "reply_to": sessionReply,
+	r.call(t, http.MethodPost, "/api/v1/comments/"+h.root+"/resolve", "", "s-claimant", nil, http.StatusOK)
+	h.personReply = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{
+		"body": "Not convinced; which review?", "reply_to": h.sessionReply,
 	})
 
 	// (b) A mention of a live session whose delivery the listener refuses.
 	mentionIssue, _ := createIssue(t, r, "ACME", "Mention", "A mention.\n")
-	mention := r.comment(t, "/api/v1/issues/"+mentionIssue+"/comments", "alice", "", map[string]any{
+	h.mention = r.comment(t, "/api/v1/issues/"+mentionIssue+"/comments", "alice", "", map[string]any{
 		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s-mention"}},
 	})
 
@@ -446,28 +535,28 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-stay", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodDelete, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
-	askReply := r.comment(t, "/api/v1/issues/"+askIssue+"/comments", "alice", "", map[string]any{
+	h.askReply = r.comment(t, "/api/v1/issues/"+askIssue+"/comments", "alice", "", map[string]any{
 		"body": "Which regions are on the table?", "ask_id": ask,
 	})
 
 	// (d) A routed issue whose claimant is another session.
-	routedIssue, _ := createIssue(t, r, "ACME", "Routed", "A routed issue.\n")
-	claim(t, r, routedIssue, "s-worker")
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+routedIssue, "alice", "", map[string]any{"route": "role:reviewer"}, http.StatusOK)
-	routed := r.comment(t, "/api/v1/issues/"+routedIssue+"/comments", "alice", "", map[string]any{"body": "Ready for review?"})
+	h.routedIssue, _ = createIssue(t, r, "ACME", "Routed", "A routed issue.\n")
+	claim(t, r, h.routedIssue, "s-worker")
+	r.call(t, http.MethodPatch, "/api/v1/issues/"+h.routedIssue, "alice", "", map[string]any{"route": "role:reviewer"}, http.StatusOK)
+	h.routed = r.comment(t, "/api/v1/issues/"+h.routedIssue+"/comments", "alice", "", map[string]any{"body": "Ready for review?"})
 
 	// (e) An unrouted issue whose claim was released before the comment; it is closed later.
-	releasedIssue, _ := createIssue(t, r, "ACME", "Released", "A released issue.\n")
-	claim(t, r, releasedIssue, "s-old")
-	r.call(t, http.MethodDelete, "/api/v1/issues/"+releasedIssue+"/claim", "alice", "", nil, http.StatusOK)
-	released := r.comment(t, "/api/v1/issues/"+releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
+	h.releasedIssue, _ = createIssue(t, r, "ACME", "Released", "A released issue.\n")
+	claim(t, r, h.releasedIssue, "s-old")
+	r.call(t, http.MethodDelete, "/api/v1/issues/"+h.releasedIssue+"/claim", "alice", "", nil, http.StatusOK)
+	h.released = r.comment(t, "/api/v1/issues/"+h.releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
 
 	// (f) A comment on a project document a session wrote.
-	document := r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
+	h.document = r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
 		"name": "plan.md", "content": "The plan ships on Friday.\n",
 	}, http.StatusCreated)["artifact"].(map[string]any)["id"].(string)
-	documentComment := r.comment(t, "/api/v1/artifacts/"+document+"/comments", "alice", "", map[string]any{
-		"body": "Which Friday?", "anchor": map[string]any{"artifact": document, "quote": "on Friday"},
+	h.documentComment = r.comment(t, "/api/v1/artifacts/"+h.document+"/comments", "alice", "", map[string]any{
+		"body": "Which Friday?", "anchor": map[string]any{"artifact": h.document, "quote": "on Friday"},
 	})
 
 	// (h) A person's reply on an ask's thread that mentions a live session by BTW, which the
@@ -476,42 +565,46 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	heardAsk := r.call(t, http.MethodPost, "/api/v1/issues/"+heardIssue+"/asks", "", "s-heard-asker", map[string]any{
 		"question": "Which zone?",
 	}, http.StatusCreated)["id"].(string)
-	heardReply := r.comment(t, "/api/v1/issues/"+heardIssue+"/comments", "alice", "", map[string]any{
+	h.heardReply = r.comment(t, "/api/v1/issues/"+heardIssue+"/comments", "alice", "", map[string]any{
 		"body": "Ask s-heard.", "ask_id": heardAsk,
 		"mentions": []map[string]any{{"target": "session:s-heard"}}, "delivery": "btw",
 	})
 
 	// (i) A mention of a role, which resolves to its holder s-heard, and the listener accepts.
 	roleIssue, _ := createIssue(t, r, "ACME", "Lead", "A note for the lead.\n")
-	roleMention := r.comment(t, "/api/v1/issues/"+roleIssue+"/comments", "alice", "", map[string]any{
+	h.roleMention = r.comment(t, "/api/v1/issues/"+roleIssue+"/comments", "alice", "", map[string]any{
 		"body": "Lead, take a look.", "mentions": []map[string]any{{"target": "role:lead"}},
 	})
 
 	// (j) A comment that mentions the issue's claimant: one session, owed twice.
 	claimedIssue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
 	claim(t, r, claimedIssue, "s-heard")
-	claimantMention := r.comment(t, "/api/v1/issues/"+claimedIssue+"/comments", "alice", "", map[string]any{
+	h.claimantMention = r.comment(t, "/api/v1/issues/"+claimedIssue+"/comments", "alice", "", map[string]any{
 		"body": "You again.", "mentions": []map[string]any{{"target": "session:s-heard"}},
 	})
 
 	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
+	r.call(t, http.MethodPost, "/api/v1/comments/"+h.mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
 
 	r.publishAll(t)
 
 	// After the publish: a follower who joins the ask now was not following when the reply went
 	// out, and closing the released issue changes nothing about a comment published before.
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-late", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+releasedIssue, "alice", "", map[string]any{"status": "done"}, http.StatusOK)
+	r.call(t, http.MethodPatch, "/api/v1/issues/"+h.releasedIssue, "alice", "", map[string]any{"status": "done"}, http.StatusOK)
 	// s-heard answers the BTW mention of (h); a side turn posts its answer as a reply.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+heardReply+"/reply", "", "s-heard", map[string]any{
+	r.call(t, http.MethodPost, "/api/v1/comments/"+h.heardReply+"/reply", "", "s-heard", map[string]any{
 		"attempt": 1, "body": "Zone b.",
 	}, http.StatusCreated)
 
 	// (g) A comment the outbox has not published.
-	unpublished := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
+	h.unpublished = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
+	return r, h
+}
 
-	rows := r.audit(t, from, time.Now().Add(time.Minute))
+func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testing.T) {
+	r, h := seedHistory(t)
+	rows := r.audit(t, h.from, time.Now().Add(time.Minute))
 	ordered := slices.IsSortedFunc(rows, func(a, b map[string]string) int {
 		return strings.Compare(a["created_at"]+a["comment_id"]+"\x00"+a["target"], b["created_at"]+b["comment_id"]+"\x00"+b["target"])
 	})
@@ -523,15 +616,15 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 			t.Errorf("row of a comment by %q: %v; only a person's comments are listed", row["author"], row)
 		}
 	}
-	threadClaim := fmt.Sprintf("%d;claim=%d", r.eventSeq(t, threadIssue, "issue.created"), r.eventSeq(t, threadIssue, "issue.claimed"))
+	threadClaim := fmt.Sprintf("%d;claim=%d", r.eventSeq(t, h.threadIssue, "issue.created"), r.eventSeq(t, h.threadIssue, "issue.claimed"))
 
 	t.Run("a person's reply that reopens a session's resolved thread is owed to the claimant", func(t *testing.T) {
-		if got := rowsFor(rows, personReply); len(got) != 1 {
+		if got := rowsFor(rows, h.personReply); len(got) != 1 {
 			t.Fatalf("rows of the person's reply = %v, want one: the claimant", got)
 		}
-		row := targetRow(t, rows, personReply, agent("s-claimant"))
+		row := targetRow(t, rows, h.personReply, agent("s-claimant"))
 		expect(t, row, map[string]string{
-			"owner": threadIssue, "shape": "reply", "reopened": "true",
+			"owner": h.threadIssue, "shape": "reply", "reopened": "true",
 			"owed_reasons": "claimant", "route_used": "", "claim_used": "session:s-claimant",
 			"route_source": threadClaim, "mention_state": "", "mention_error": "",
 			"mention_session_id": "", "mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
@@ -543,15 +636,15 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		// row reads addressed, as the event's published_destinations records it.
 		r.expectAddressedAsRecorded(t, row)
 		expect(t, row, map[string]string{"addressed": "true"})
-		rootRow := targetRow(t, rows, root, agent("s-claimant"))
+		rootRow := targetRow(t, rows, h.root, agent("s-claimant"))
 		expect(t, rootRow, map[string]string{"shape": "anchored", "reopened": "false", "owed_reasons": "claimant"})
-		if rows := rowsFor(rows, sessionReply); len(rows) != 0 {
+		if rows := rowsFor(rows, h.sessionReply); len(rows) != 0 {
 			t.Errorf("the session's reply is listed: %v", rows)
 		}
 	})
 
 	t.Run("a mention whose attempts failed lists each attempt's mode, with an empty envelope id for each", func(t *testing.T) {
-		row := targetRow(t, rows, mention, agent("s-mention"))
+		row := targetRow(t, rows, h.mention, agent("s-mention"))
 		expect(t, row, map[string]string{
 			"shape": "conversation", "owed_reasons": "mention", "mention_session_id": "s-mention",
 			"mention_state": "failed", "mention_modes": "steer,btw", "mention_envelope_ids": ",",
@@ -564,7 +657,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("a sent BTW mention carries the envelope the listener minted, the mode and the side turn's reply", func(t *testing.T) {
-		row := targetRow(t, rows, heardReply, agent("s-heard"))
+		row := targetRow(t, rows, h.heardReply, agent("s-heard"))
 		expect(t, row, map[string]string{
 			"shape": "ask_thread", "owed_reasons": "mention", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_error": "", "mention_modes": "btw",
@@ -573,11 +666,11 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		_, recorded := r.query(t, `
 			select envelope_id, delivery, reply_id::text as reply_id from comment_deliveries
 			where comment_id = $1 and target = 'session:s-heard' order by attempt
-		`, heardReply)
+		`, h.heardReply)
 		if len(recorded) != 1 || recorded[0]["reply_id"] == "" || recorded[0]["reply_id"] != row["mention_btw_reply_id"] {
 			t.Errorf("comment_deliveries = %v, want one attempt whose reply is the row's mention_btw_reply_id: %v", recorded, row)
 		}
-		asker := targetRow(t, rows, heardReply, agent("s-heard-asker"))
+		asker := targetRow(t, rows, h.heardReply, agent("s-heard-asker"))
 		expect(t, asker, map[string]string{
 			"owed_reasons": "asker;follower", "mention_state": "", "mention_session_id": "",
 			"mention_envelope_ids": "", "mention_btw_reply_id": "", "mention_modes": "",
@@ -585,11 +678,11 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("a mention of a role is the role's pair and names the session it resolved to", func(t *testing.T) {
-		got := rowsFor(rows, roleMention)
+		got := rowsFor(rows, h.roleMention)
 		if len(got) != 1 {
 			t.Fatalf("rows of the role mention = %v, want one: the role", got)
 		}
-		row := targetRow(t, rows, roleMention, "role:lead")
+		row := targetRow(t, rows, h.roleMention, "role:lead")
 		expect(t, row, map[string]string{
 			"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
 			"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_btw_reply_id": "",
@@ -598,11 +691,11 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("a claimant the comment also mentions is one pair owed for both reasons", func(t *testing.T) {
-		got := rowsFor(rows, claimantMention)
+		got := rowsFor(rows, h.claimantMention)
 		if len(got) != 1 {
 			t.Fatalf("rows of the comment that mentions its claimant = %v, want one", got)
 		}
-		row := targetRow(t, rows, claimantMention, agent("s-heard"))
+		row := targetRow(t, rows, h.claimantMention, agent("s-heard"))
 		expect(t, row, map[string]string{
 			"owed_reasons": "claimant;mention", "claim_used": "session:s-heard", "mention_session_id": "s-heard",
 			"mention_state": "sent", "mention_envelope_ids": heardEnvelope, "mention_modes": "steer",
@@ -611,7 +704,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("an ask-thread reply is owed to the asker and the followers as they stood when it was published", func(t *testing.T) {
-		got := rowsFor(rows, askReply)
+		got := rowsFor(rows, h.askReply)
 		targets := []string{}
 		for _, row := range got {
 			targets = append(targets, row["target"])
@@ -620,49 +713,49 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		if want := []string{agent("s-asker"), agent("s-stay")}; !slices.Equal(targets, want) {
 			t.Fatalf("targets of the ask reply = %v, want %v: not s-gone, who left before it, nor s-late, who joined after", targets, want)
 		}
-		asker := targetRow(t, rows, askReply, agent("s-asker"))
+		asker := targetRow(t, rows, h.askReply, agent("s-asker"))
 		expect(t, asker, map[string]string{"shape": "ask_thread", "owed_reasons": "asker;follower", "addressed": "true"})
 		r.expectAddressedAsRecorded(t, asker)
-		stay := targetRow(t, rows, askReply, agent("s-stay"))
+		stay := targetRow(t, rows, h.askReply, agent("s-stay"))
 		expect(t, stay, map[string]string{"owed_reasons": "follower", "addressed": "true"})
 		r.expectAddressedAsRecorded(t, stay)
 	})
 
 	t.Run("a routed issue's comment is owed to the route, and its claimant is addressed without being owed", func(t *testing.T) {
-		got := rowsFor(rows, routed)
+		got := rowsFor(rows, h.routed)
 		if len(got) != 2 {
 			t.Fatalf("rows of the routed comment = %v, want two: the route, and the claimant #2225's claimant route reaches", got)
 		}
-		row := targetRow(t, rows, routed, "role:reviewer")
+		row := targetRow(t, rows, h.routed, "role:reviewer")
 		expect(t, row, map[string]string{
 			"owed_reasons": "route", "addressed": "true",
 			"route_used": "role:reviewer", "claim_used": "session:s-worker",
-			"route_source": fmt.Sprint(r.eventSeq(t, routedIssue, "issue.updated")),
+			"route_source": fmt.Sprint(r.eventSeq(t, h.routedIssue, "issue.updated")),
 		})
 		r.expectAddressedAsRecorded(t, row)
-		claimant := targetRow(t, rows, routed, agent("s-worker"))
+		claimant := targetRow(t, rows, h.routed, agent("s-worker"))
 		expect(t, claimant, map[string]string{"owed_reasons": "addressed-only", "addressed": "true"})
 		r.expectAddressedAsRecorded(t, claimant)
 	})
 
 	t.Run("a comment on an unrouted issue with its claim released has one row and no target", func(t *testing.T) {
-		got := rowsFor(rows, released)
+		got := rowsFor(rows, h.released)
 		if len(got) != 1 {
 			t.Fatalf("rows of the comment on the released issue = %v, want one", got)
 		}
 		expect(t, got[0], map[string]string{
 			"target": "", "owed_reasons": "", "addressed": "false",
 			"route_used": "", "claim_used": "",
-			"route_source": fmt.Sprintf("%d;claim=%d", r.eventSeq(t, releasedIssue, "issue.created"), r.eventSeq(t, releasedIssue, "issue.released")),
+			"route_source": fmt.Sprintf("%d;claim=%d", r.eventSeq(t, h.releasedIssue, "issue.created"), r.eventSeq(t, h.releasedIssue, "issue.released")),
 		})
 	})
 
 	t.Run("a comment on a project document is addressed to the session that wrote it, owed to nobody", func(t *testing.T) {
 		var slug string
-		if err := r.database.Pool.QueryRow(context.Background(), `select slug from artifacts where id = $1`, document).Scan(&slug); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select slug from artifacts where id = $1`, h.document).Scan(&slug); err != nil {
 			t.Fatalf("read the document's slug: %v", err)
 		}
-		row := targetRow(t, rows, documentComment, agent("s-writer"))
+		row := targetRow(t, rows, h.documentComment, agent("s-writer"))
 		expect(t, row, map[string]string{
 			"owner": "ACME/" + slug, "shape": "anchored", "owed_reasons": "addressed-only", "addressed": "true",
 			"route_used": "", "claim_used": "", "route_source": "",
@@ -671,7 +764,7 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("an unpublished comment has no published_at and is read as at its event's creation", func(t *testing.T) {
-		row := targetRow(t, rows, unpublished, agent("s-claimant"))
+		row := targetRow(t, rows, h.unpublished, agent("s-claimant"))
 		expect(t, row, map[string]string{
 			"published_at": "", "owed_reasons": "claimant", "addressed": "false", "route_source": threadClaim,
 		})
@@ -681,108 +774,181 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 
 	t.Run("a window that ends before the comments lists none of them", func(t *testing.T) {
-		if early := r.audit(t, from.Add(-time.Hour), from); len(early) != 0 {
+		if early := r.audit(t, h.from.Add(-time.Hour), h.from); len(early) != 0 {
 			t.Errorf("rows before any comment = %v", early)
 		}
 	})
+}
 
-	t.Run("trace.sql shows the reply's transaction, mentions, issue state and thread", func(t *testing.T) {
-		script, err := bind(deliveryaudit.TraceSQL, "comment")
-		if err != nil {
-			t.Fatalf("bind trace.sql: %v", err)
+// traceSections is trace.sql's five results, in the order it writes them: each one's section, the
+// value of the first column of each of its rows, and its header.
+var traceSections = []struct {
+	section string
+	columns []string
+}{
+	{"transaction_events", []string{"section", "event_id", "seq", "type", "actor", "notify", "created_at", "published_at", "published_destinations", "refused_destinations"}},
+	{"comment_mentions", []string{"section", "target", "delivery", "resolved_session_id"}},
+	{"comment_deliveries", []string{"section", "target", "attempt", "delivery", "session_id", "state", "error", "resolve_error", "envelope_id", "duplicate", "created_at"}},
+	{"issue_state", []string{"section", "issue", "as_of", "route_used", "route_source", "claim_used", "claim_source", "route_now", "claim_now", "closed_now"}},
+	{"thread", []string{"section", "kind", "id", "is_comment", "author", "created_at", "resolved", "resolved_by", "resolved_at", "ask_state"}},
+}
+
+// trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
+// five results one after the other, each with its header, as psql does: a result with no row is
+// its header alone, and every row stands under the header of its own section. Over the history
+// the comments test reads, the person's reply that reopened its thread shows its transaction, the
+// claimant it was owed to and its thread, and the refused mention shows its mention and both of
+// its refused attempts.
+func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
+	r, h := seedHistory(t)
+	trace := func(t *testing.T, comment string) map[string][]map[string]string {
+		t.Helper()
+		results := readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": comment}), "section")
+		if len(results) != len(traceSections) {
+			t.Fatalf("trace.sql wrote %d results, want %d", len(results), len(traceSections))
 		}
 		sections := map[string][]map[string]string{}
-		statements := splitStatements(script)
-		if len(statements) != 5 {
-			t.Fatalf("trace.sql has %d statements, want 5", len(statements))
-		}
-		for _, statement := range statements {
-			columns, result := r.query(t, statement, personReply)
-			if len(columns) == 0 || columns[0] != "section" {
-				t.Fatalf("a trace.sql result does not begin with its section: %v", columns)
+		for index, want := range traceSections {
+			got := results[index]
+			if !slices.Equal(got.columns, want.columns) {
+				t.Errorf("result %d's header = %v, want %s's %v", index+1, got.columns, want.section, want.columns)
 			}
-			for _, row := range result {
-				sections[row["section"]] = append(sections[row["section"]], row)
+			for _, row := range got.rows {
+				if row["section"] != want.section {
+					t.Errorf("result %d, %s, holds a row of section %q: %v", index+1, want.section, row["section"], row)
+				}
 			}
+			sections[want.section] = got.rows
 		}
-		transaction := []string{}
-		for _, row := range sections["transaction_events"] {
-			transaction = append(transaction, row["type"])
+		return sections
+	}
+	column := func(rows []map[string]string, columns ...string) []string {
+		values := []string{}
+		for _, row := range rows {
+			var parts []string
+			for _, name := range columns {
+				parts = append(parts, row[name])
+			}
+			values = append(values, strings.Join(parts, " "))
 		}
-		if want := []string{"comment.reopened", "comment.created"}; !slices.Equal(transaction, want) {
-			t.Errorf("the reply's transaction = %v, want %v", transaction, want)
+		return values
+	}
+
+	t.Run("the reply that reopened its thread shows its transaction, the claimant and its thread, and no mention", func(t *testing.T) {
+		sections := trace(t, h.personReply)
+		if got, want := column(sections["transaction_events"], "type"), []string{"comment.reopened", "comment.created"}; !slices.Equal(got, want) {
+			t.Errorf("the reply's transaction = %v, want %v", got, want)
 		}
 		if state := sections["issue_state"]; len(state) != 1 || state[0]["claim_used"] != "session:s-claimant" || state[0]["route_used"] != "" {
 			t.Errorf("issue_state = %v, want the claimant and no route", state)
 		}
-		thread := []string{}
-		for _, row := range sections["thread"] {
-			thread = append(thread, row["kind"]+" "+row["author"])
-		}
-		if want := []string{"root user:alice", "reply session:s-claimant", "reply user:alice"}; !slices.Equal(thread, want) {
-			t.Errorf("thread = %v, want %v", thread, want)
+		if got, want := column(sections["thread"], "kind", "author"), []string{"root user:alice", "reply session:s-claimant", "reply user:alice"}; !slices.Equal(got, want) {
+			t.Errorf("thread = %v, want %v", got, want)
 		}
 		if mentions := sections["comment_mentions"]; len(mentions) != 0 {
 			t.Errorf("the reply mentioned nobody, but comment_mentions = %v", mentions)
 		}
+		if deliveries := sections["comment_deliveries"]; len(deliveries) != 0 {
+			t.Errorf("the reply mentioned nobody, but comment_deliveries = %v", deliveries)
+		}
+	})
+
+	t.Run("the refused mention shows its mention and both of its attempts, each with its error", func(t *testing.T) {
+		sections := trace(t, h.mention)
+		if got, want := column(sections["comment_mentions"], "target", "resolved_session_id"), []string{"session:s-mention s-mention"}; !slices.Equal(got, want) {
+			t.Errorf("comment_mentions = %v, want %v", got, want)
+		}
+		deliveries := sections["comment_deliveries"]
+		if got, want := column(deliveries, "target", "attempt", "delivery", "state"), []string{"session:s-mention 1 steer failed", "session:s-mention 2 btw failed"}; !slices.Equal(got, want) {
+			t.Errorf("comment_deliveries = %v, want %v", got, want)
+		}
+		for _, attempt := range deliveries {
+			if attempt["error"] == "" && attempt["resolve_error"] == "" {
+				t.Errorf("a refused attempt carries no error: %v", attempt)
+			}
+		}
+		if got := column(sections["transaction_events"], "type"); !slices.Contains(got, "comment.created") {
+			t.Errorf("the mention's transaction = %v, want its comment.created", got)
+		}
+		if got, want := column(sections["thread"], "kind", "author", "is_comment"), []string{"root user:alice true"}; !slices.Equal(got, want) {
+			t.Errorf("thread = %v, want %v", got, want)
+		}
 	})
 }
 
-// psqlVariable matches psql's quoted interpolation of a variable, :'name'.
-var psqlVariable = regexp.MustCompile(`:'([A-Za-z_][A-Za-z0-9_]*)'`)
+// psqlFixture is the query whose psql --csv output testdata/psql-csv.csv holds.
+const psqlFixture = `select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as "m n"`
 
-// bind rewrites script's psql variables (:'name') as positional parameters, the first of names as
-// $1 and so on, so the statement psql runs is the statement a driver runs. A variable script uses
-// that names lacks, or a name script never uses, is an error.
-func bind(script string, names ...string) (string, error) {
-	used := map[string]bool{}
-	var missing []string
-	bound := psqlVariable.ReplaceAllStringFunc(script, func(match string) string {
-		name := psqlVariable.FindStringSubmatch(match)[1]
-		index := slices.Index(names, name)
-		if index < 0 {
-			if !slices.Contains(missing, name) {
-				missing = append(missing, name)
-			}
-			return match
-		}
-		used[name] = true
-		return "$" + strconv.Itoa(index+1)
-	})
-	if len(missing) > 0 {
-		return "", fmt.Errorf("script uses psql variables %v that are not bound", missing)
+// The runner writes a result in the bytes psql --csv writes. testdata/psql-csv.csv is what the
+// real psql (PostgreSQL 18.7) wrote for psqlFixture over a test Postgres, run as
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q\"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as \"m n\""
+//
+// A NULL and an empty text are both an empty field; a leading or a trailing space is written bare;
+// a comma, a double quote or a line break quotes its field, a double quote doubled; true is t, and
+// a number, an array and a timestamp are the server's text form. psql also quotes a field that is
+// exactly \. and no other backslash, and a CR: the second row is what the same psql wrote for
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select '\\.' as x, 'a\\b' as y, E'c\\rd' as z"
+func TestTheAuditWritesCSVAsPsqlDoes(t *testing.T) {
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	fixture, err := os.ReadFile(filepath.Join("testdata", "psql-csv.csv"))
+	if err != nil {
+		t.Fatalf("read psql's output: %v", err)
 	}
-	for _, name := range names {
-		if !used[name] {
-			return "", fmt.Errorf("script never uses psql variable %q", name)
+	for _, row := range []struct {
+		query string
+		psql  string
+	}{
+		{psqlFixture, string(fixture)},
+		{`select '\.' as x, 'a\b' as y, E'c\rd' as z`, "x,y,z\n\"\\.\",a\\b,\"c\rd\"\n"},
+	} {
+		var out bytes.Buffer
+		if err := deliveryaudit.Run(context.Background(), databaseURL, row.query, nil, &out); err != nil {
+			t.Fatalf("run %s: %v", row.query, err)
+		}
+		if out.String() != row.psql {
+			t.Errorf("the runner wrote %q for %s, psql wrote %q", out.String(), row.query, row.psql)
 		}
 	}
-	return bound, nil
 }
 
-// splitStatements splits script into its statements: each ends with a semicolon that ends its
-// line, which is how both scripts are written. A piece holding only comments and blank lines is
-// dropped.
-func splitStatements(script string) []string {
-	var statements []string
-	var current strings.Builder
-	code := false
-	for line := range strings.Lines(script) {
-		current.WriteString(line)
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
-			code = true
-		}
-		if strings.HasSuffix(trimmed, ";") && !strings.HasPrefix(trimmed, "--") {
-			if code {
-				statements = append(statements, current.String())
-			}
-			current.Reset()
-			code = false
-		}
+// The runner runs a script in one read-only transaction: a statement that writes is refused with
+// SQLSTATE 25006 (read_only_sql_transaction), the error the runner returns unwraps to it, the
+// result of the statement before it stays written, and the write is not made.
+func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select 'kept' as earlier;\ncreate table delivery_audit_wrote (id int);\n", nil, &out)
+	var refusal *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.Code != "25006" {
+		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE 25006 (read_only_sql_transaction)", err)
 	}
-	if code {
-		statements = append(statements, current.String())
+	if out.String() != "earlier\nkept\n" {
+		t.Errorf("the runner wrote %q, want the result of the statement before the write", out.String())
 	}
-	return statements
+	var absent bool
+	if err := database.Pool.QueryRow(context.Background(), `select to_regclass('delivery_audit_wrote') is null`).Scan(&absent); err != nil {
+		t.Fatalf("look for the table the script would have made: %v", err)
+	}
+	if !absent {
+		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+// A statement that fails after Postgres has sent its header and its first row writes nothing of
+// its result to out; the result of the statement before it stays written, as psql's does.
+func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE 22012", err)
+	}
+	if out.String() != "a\n1\n" {
+		t.Errorf("the runner wrote %q, want %q (only the first statement's result)", out.String(), "a\n1\n")
+	}
 }
