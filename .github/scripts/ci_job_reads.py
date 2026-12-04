@@ -1796,7 +1796,7 @@ ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
 # lane's race job runs, where counting them would add them to the run, each one's second in the
 # same CI run, and would count nothing. It names none today. The auth service's natscallout is in
 # the lane, and its hold rows open the broker's Postgres and skip without it, so a unit leg runs it
-# too, its second run in CI, for the count of its skips (`.github/go-legs.yaml#twice`).
+# too, its second run in CI, for the count of its skips (each entry's `twice` field).
 # DATABASE_SKIPS_PATTERN is built from the lane's declaration of those packages.
 # hold_database_skips_packages() below refuses a script whose table is not this list, or whose
 # DEFAULT_EXCEPT is not that pattern.
@@ -1910,7 +1910,7 @@ def database_skips_table():
 
 
 # The race legs' packages a plain leg runs too for a reason other than the count of their skips
-# (`.github/go-legs.yaml#twice`). internal/testnats, the test NATS servers: its reload tests fail
+# (each entry's `twice` field under `.github/go-legs/packages/envoy/entries/`). internal/testnats, the test NATS servers: its reload tests fail
 # only under the race detector, which its race leg runs them under, and envoy-go-natslive's
 # natslive step takes its -run from envoy-go's untagged run of the package (TAG_RUNS), so a plain
 # leg runs it too.

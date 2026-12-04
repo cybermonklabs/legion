@@ -3595,7 +3595,7 @@ their own times. Two more are envoy's own:
 
 - **The NATS auth service runs in two jobs, once in each.** Its hold rows read the broker's hold row
   from Postgres and skip without it, and only database-skips.sh counts skips, so a plain unit leg
-  runs it for that count beside its race leg. `go-legs.yaml` names it under `twice`, and go_legs.py
+  runs it for that count beside its race leg. Each entry's `twice` field names it, and go_legs.py
   holds a package `twice` names to exactly two places, a leg of each of two jobs.
 - **Every package of the counter's table is counted in some leg.** `--count-table` counts the skips
   of the table's packages among a leg's, and a leg with none of them prints `database_skips=NONE`
@@ -3858,7 +3858,7 @@ envoy-go because -race runs these packages several times slower, and each job ca
 package deadline of its own, since go test's ten-minute default is a whole package's.
 envoy-go runs none of these packages plain any more (INFRA-1408) but the NATS auth service,
 whose skips its unit legs count, and the test NATS servers, whose untagged run envoy-go-natslive's
-natslive step takes its -run from (`.github/go-legs.yaml#twice` and
+natslive step takes its -run from (each entry's `twice` field under `.github/go-legs/packages/envoy/entries/` and
 `.github/scripts/ci_job_reads.py#ENVOY_RACE_AND_PLAIN`): its unit legs leave out every other
 package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no

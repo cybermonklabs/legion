@@ -16,7 +16,7 @@ hold's client, `./internal/holdrecord/`, and fails on any there but the airlock'
 comparisons, which the script's `EXPECTED_SKIPS` names (each needs a built Lean model of the
 airlock, and the airlock-lean job runs them). The auth service's natscallout runs in a leg here
 too, beside its race run in envoy-go-race, since its hold rows open the broker's Postgres and skip
-without it: this run counts their skips (`.github/go-legs.yaml#twice`). A report that shows no run
+without it: this run counts their skips (each entry's `twice` field under `.github/go-legs/packages/envoy/entries/`). A report that shows no run
 of one of those packages prints `database_skips=UNKNOWN` and fails too, a leg that holds none of
 them prints `database_skips=NONE`, and a failed test of any package of the leg fails it. The skips
 of the rest of the module are not counted; `hold_envoy_legs` holds every package of the broker's

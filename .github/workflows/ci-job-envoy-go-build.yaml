@@ -158,7 +158,7 @@ jobs:
       # listenerwire's tests and wirecheck's need no database, and listenerwire's clients test
       # type-checks the daemon's listener clients, so they run here, their one run, and a change to
       # only those daemon packages starts this job rather than envoy-go's: envoy-go's unit legs
-      # leave both packages out, .github/go-legs.yaml naming them under `elsewhere`, which
+      # leave both packages out, each entry naming them under `elsewhere` in `.github/go-legs/packages/envoy/entries/`, which
       # ci_job_reads.py holds to this step's package list, built from LISTENERWIRE_PACKAGES in
       # .github/scripts/ci_job_reads.py.
       - name: Test the listener's wire package, its clients and wirecheck
