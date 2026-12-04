@@ -1,0 +1,9 @@
+{
+  "path": "packages/envoy/infra/scripts/race-unit.sh",
+  "module": "packages/envoy/infra",
+  "commands": {
+    "run": "go list ./... | grep -Ev '/internal/textcheck$' | xargs go test -count=1 -race"
+  },
+  "sha256": "fe7ef47be692d2001af60af1a44327d78993e02a9faac6fc13c8856765063280",
+  "xargs": {}
+}

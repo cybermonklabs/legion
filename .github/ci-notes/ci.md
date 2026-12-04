@@ -3702,8 +3702,7 @@ this of go test, go run, go vet and go list). So that one line reaches every go 
 jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those
 the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's
 own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the
-pins of `.github/ci-gates/envoy-go.py` and the hashes
-`.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
+pins in `.github/ci-gates/envoy-go.py` and the digests in `.github/scripts/audited-scripts/` stay the same. The wrapper runs
 the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
 exits as the binary did; its header says what it passes on and what a row holds.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
@@ -3789,7 +3788,7 @@ each run's output is printed whole under its own heading as that run ends, and t
 naming each package that failed. Each go test's -timeout is 25m, which fires before the runner
 cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
 not a run: block, because what a script runs cannot be read line by line: one reading of it is
-pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's race-unit.sh is,
+pinned by its SHA-256 in a file in `.github/scripts/audited-scripts/`, such as `race-unit.sh.json`,
 and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
 that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered

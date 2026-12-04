@@ -1,0 +1,9 @@
+{
+  "path": "packages/envoy/infra/scripts/natslive.sh",
+  "module": "packages/envoy/infra",
+  "commands": {
+    "./core ./seed ./gcp": "for pkg in ./core ./seed ./gcp; do\n  pattern=$(../../../.github/scripts/go-tagged-tests.sh natslive \"$pkg\")\n  go test -count=1 -timeout 25m -tags natslive -run \"$pattern\" \"$pkg\"\ndone"
+  },
+  "sha256": "df97eb8affaed1e18bf1f94b9be30917d479c27f92f6f4566d759f1274fc2781",
+  "xargs": {}
+}
