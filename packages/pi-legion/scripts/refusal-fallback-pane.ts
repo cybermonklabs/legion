@@ -91,8 +91,8 @@ const STRONG = `${PROVIDER}/${STRONG_ID}`;
 const WEAK = `${PROVIDER}/${WEAK_ID}`;
 
 /**
- * Oh My Pi's own floor for how long it suppresses a model it could not classify
- * (`packages/coding-agent/src/session/turn-recovery.ts:2645-2652` at the pinned tag): five
+ * Oh My Pi's default cooldown for a retryable error with no retry delay or known rate-limit
+ * reason (`noteRetryFallbackCooldown`, `session/turn-recovery.ts:2654-2662`): five
  * minutes. Without `retry.fallbackRevertPolicy: never` the host's own restore would come at about
  * this mark, so a pane with no request to the refused model between it and the cooldown's end
  * is the proof that the overlay's `never` and the plugin's ten minutes are both in force.
@@ -423,9 +423,9 @@ async function writeProfile(home: string, base: string): Promise<void> {
       "  modelFallback: true",
       "  fallbackRevertPolicy: never",
       // Admit a surfaced rate limit to the chain consult (`sourceRateLimited` and
-      // `deferToSameModel`, `session/turn-recovery.ts:3909-3911` and `:4273` at the pinned tag),
+      // `deferToSameModel`, `session/turn-recovery.ts:3930-3932` and `:4294` at the pinned tag),
       // for a context no larger than `retry.rateLimitFallbackMaxContextTokens`, 100,000 tokens by
-      // default (`rateLimitHoldsModel`, `:4287-4288` and `:4298`). A 429 retried inside the
+      // default (`rateLimitHoldsModel`, `:4308-4309` and `:4319`). A 429 retried inside the
       // transport reaches this recovery only as the timeout of its first-event budget.
       "  rateLimitWalksChain: true",
       "  fallbackChains:",

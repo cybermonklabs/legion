@@ -1,0 +1,34 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261204-060243` (`8eeb88bc`) in place of
+  `v18.18.6-sami.20261201-121057`. The new release lets extensions withdraw tagged queued input.
+  The releases since the previous pin carry these member changes:
+
+  - `20261201-143614`: agent-session cleanup (`98757faa`) and removal of stale device notices
+    from append-only prompts (`aa37258d`).
+  - `20261201-151610`: `fix/vendor-base-url-env` (`5eb7b2e6`) trusts `NODE_EXTRA_CA_CERTS` for
+    redirected vendor requests.
+  - `20261201-164152`: the bounded-session-memory landing (`7bf3485c`, including the parked-subagent
+    memory member `2855ecbd` and the SQL storage member at `afa03be0`, with tests through `d3c28e17`).
+  - `20261201-172458`: append-only Responses prefix binding and cache warming (`846759c2`),
+    and the prune fix that retains request controls on empty error turns (`74847fa4`).
+  - `a7678777`: removes group 1 unread-process reporting from native process scans.
+    `20261202-115805` follows with a test fix and adds no member.
+  - `20261203-024609`: the resume working-directory fix (`f0769d84`, with `0b6c7e1b`'s
+    merge resolution) and the `jq` cancellation-wrapper size-bound fix (`66f69bc3`).
+  - `20261203-063141`: adds `sami-member/fix-agent-id-reserves-local` (`67ae911c`).
+  - `20261203-095017`: advances `sami-member/fix-agent-id-reserves-local` to `6bf265c3` and adds
+    `sami-member/feat-session-sql-storage-member` at `8998e86a` and `fix/pr-diff-shared-fetch` at
+    `baccf699`.
+  - `20261203-173629`: adds the encrypted OpenAI compaction persistence fix (`7c068630`).
+  - `20261203-210257`: advances `fix/pr-diff-shared-fetch` to `7f4d711d`.
+  - `20261204-001009`: adds `sami-member/feat-session-max-model-calls` (`92b7067f`) temporarily.
+  - `20261204-060243`: adds tagged queue withdrawal (`a1afd133`) and removes the per-prompt
+    model-call limit (`sami-member/revert-session-max-model-calls`, `53d130db`).
+
+  The SQL session store's `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW`, and
+  `ALTER TABLE … ADD COLUMN` statements are unchanged from the previous pin. The storage
+  implementation did change.
+time: 2026-12-04T08:44:33Z
+custom:
+  Issue: omp-pin-queue-withdrawal

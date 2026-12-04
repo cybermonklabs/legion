@@ -925,12 +925,12 @@ test.skipIf(skip)(
 // A card that reaches pi-envoy while Oh My Pi starts holds none of the host's RPC input. The
 // stand-in holds the registration envoy.ts's `session_start` awaits, with the relay subject
 // already open (it is opened before the registration that asks for the consumer), so both cards
-// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261201-121057) reads
-// RPC input while its startup runs (`rpc-mode.ts` `runRpcMode`): it answers at once a command
-// that starts no turn, as `get_state`, holds one that starts a turn or changes the session
-// (`waitsForStartup`) until its startup is over, and calls `initializeExtensions` with
-// `drainSends: false`, so that startup waits on no extension send. So the `get_state` written
-// once both cards are in is answered while the startup is still held. The row reads that from the
+// reach pi-envoy inside the host's startup. In 18.18.6-sami.20261204-060243, `rpc-mode.ts`'s
+// `runRpcMode` reads input during startup. `waitsForStartup` holds prompts, session changes,
+// and other commands that change session state, but does not hold `get_state`. `runRpcMode`
+// calls `initializeExtensions` with `drainSends: false`, so startup does not wait for the
+// extension sends to finish. The host answers the `get_state` sent after both cards arrive while
+// the startup is still held. The row reads that from the
 // order of events, not a clock: `get_state`'s answer must come before whatever ended the held
 // startup, which the stand-in names (`startupEnded`), and a failure says which bound it was: the
 // row's own release, the client giving up its registration call (two attempts of 5 s plus the

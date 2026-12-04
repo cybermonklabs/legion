@@ -139,12 +139,11 @@ export interface PhaseReminder {
    * running, which buys the same quiet wait a WAITING line does. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
-   * takes no continuation on a route that refuses one (`STOP_CONTINUATION`,
-   * `packages/coding-agent/src/session/agent-session.ts:886-897, 7401-7404` at the pinned tag),
-   * and publishes the run's end with no `willContinue`. If it took the continuation but declined
-   * to start its hidden turn, `#maybeFinishDeferredAgentEnd` publishes the saved end
-   * (`:7310-7327, 7425-7427`). Prompt setup can decline at the usage preflight or cost cap
-   * (`:11536-11539`). Returns true if the continuation was still current and this armed its
+   * takes no continuation on a route that refuses one (`AgentSession.#emitSessionStopEvent`).
+   * It publishes the run's end with no `willContinue`. If it takes the continuation but
+   * starts no hidden turn, `#maybeFinishDeferredAgentEnd` publishes the saved end. Prompt
+   * setup can decline at the usage preflight or cost cap (`#promptWithMessage`). Returns true
+   * if the continuation was still current and this armed its
    * replacement timer. */
   readonly continuationDropped: () => boolean;
   /** The `agent_end` of a turn that no `session_stop` pass reported (`endClosedTurn` in
@@ -523,10 +522,10 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     }
   };
 
-  /** A reminder that started no turn counts for nothing, unless the state already moved on. A
-   * dropped continuation can still reach the worker later: when its hidden turn's prompt setup
-   * throws, the host keeps it queued for its next prompt (`agent-session.ts:12745-12748` at the
-   * pinned tag). */
+  /** A reminder that started no turn counts for nothing, unless the state already moved on.
+   * If hidden prompt setup throws, `AgentSession.#promptQueuedHiddenNextTurnMessages` restores
+   * its queue. `#maybeFinishDeferredAgentEnd` clears the `session-stop-continuation` entries
+   * before it publishes the terminal end of a dropped continuation. */
   const uncountReminder = (counted: PhaseStallState, uncounted: PhaseStallState): void => {
     if (stall !== counted) return;
     stall = uncounted;
