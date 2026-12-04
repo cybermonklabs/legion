@@ -731,22 +731,24 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 }
 
 // identityKeysReserve is the most of a request's time that identityAccount keeps for the steps
-// after its wait for the key set of its caller's issuer: the wait ends at most this long before
-// the request's deadline, as a keys deadline, which ends the wait and leaves the request live
-// (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds the
-// token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE with
-// Retry-After. Without it the wait runs to the read's own oidc.DefaultKeysFetchTimeout, 10
-// seconds, longer than the bound of every bounded route that checks such a token
-// (wire.RelayedDeadline's 4 seconds, wire.OAuthDeadline's 8): the bound ends the request first,
-// and a check whose request has ended is oidc.ErrCancelled, a 401 refusal of a token that may be
-// sound. The 503 needs only to be written, which takes milliseconds of the reserve even on a
-// loaded pod. The rest is for a wait the cached set answered, whose route goes on to its own work:
-// 2 seconds is what the token exchange keeps of its bound for the steps after its own waits
-// (internal/cipher/oauth's exchangeReadReserve). identityKeysContext says how much of it a request
-// keeps on each bound, and why a request with little time left keeps less.
+// after its wait for its caller's issuer, for the issuer's key set and, for a Kubernetes issuer the
+// broker has not read yet, for its discovery document first: the wait ends at most this long
+// before the request's deadline, as a keys deadline, which ends the wait and leaves the request
+// live (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds
+// the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
+// with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
+// (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
+// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
+// written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
+// cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
+// keeps of its bound for the steps after its own waits (internal/cipher/oauth's
+// exchangeReadReserve). identityKeysContext says how much of it a request keeps on each bound, and
+// why a request with little time left keeps less.
 const identityKeysReserve = 2 * time.Second
 
-// identityKeysContext is the keys deadline of identityAccount's wait for its caller's key set
+// identityKeysContext is the keys deadline of identityAccount's wait for its caller's issuer
 // (oidc.WithKeysDeadline) on ctx, the request's context, with the CancelFunc the caller calls once
 // the check returns: projectaccess.ReadContext with no limit of its own and a reserve that is at
 // most identityKeysReserve and at most half of the time ctx has left at the check. So a request
@@ -763,9 +765,9 @@ const identityKeysReserve = 2 * time.Second
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
 // the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
 // its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
-// wait never reaches that keys deadline: the read's own oidc.DefaultKeysFetchTimeout, 10 seconds,
-// ends it first. A ctx with no deadline is answered as it is, as ReadContext answers one: the wait
-// then ends with the request or at the read's own timeout.
+// wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
+// with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
+// request or at the read's own timeout.
 func identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	reserve := identityKeysReserve
 	if deadline, ok := ctx.Deadline(); ok {
@@ -789,9 +791,9 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 // repeats the token. A token whose check reached no verdict because its issuer's key set could
 // not be read, or, for a Kubernetes issuer the broker reads in the background, its discovery
 // document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
-// (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set ends before
-// the request's deadline (identityKeysContext), so a key set that does not answer is that 503
-// too, never the 401 of a check whose request ended first.
+// (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set, or for that
+// discovery document, ends before the request's deadline (identityKeysContext), so an issuer that
+// does not answer is that 503 too, never the 401 of a check whose request ended first.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")

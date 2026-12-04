@@ -134,12 +134,14 @@ var subjectTokenAlgorithms = []jose.SignatureAlgorithm{
 
 // exchangeReadLimit and exchangeReadReserve bound each wait of a token exchange on Dispatch or on
 // an issuer before its transaction: the approver's member kind (approverKind), the projects check
-// (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each wait ends
-// exchangeReadLimit after it starts, or exchangeReadReserve before the token route's bound
-// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext). A read of
-// Dispatch cut short is one Dispatch did not answer, decided by the answer the broker kept, and a
-// key-set read cut short is answered from the cached set, as each is during an outage; either way
-// the request goes on with time left.
+// (projectAccess) and the subject token's key set, or the discovery document of its issuer where
+// the broker has not read it yet (keyFunc, exchangeKeysContext). Each wait ends exchangeReadLimit
+// after it starts, or exchangeReadReserve before the token route's bound (wire.OAuthDeadline, 8
+// seconds), whichever comes first (projectaccess.ReadContext). A read of Dispatch cut short is one
+// Dispatch did not answer, decided by the answer the broker kept, and a key-set read cut short is
+// answered from the cached set, as each is during an outage; either way the request goes on with
+// time left. A discovery read cut short is answered 503 ISSUER_UNAVAILABLE (keySetUnreadable)
+// with that time left to write it.
 //
 // The waits run in turn, with the hold gate's ask between them (heldRefusal), which ends at the
 // gate's own 3 seconds or half a second before the route's bound. A trade waits on the key set or
@@ -381,7 +383,9 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 // than the key source's MinRefresh, costs no read and answers at once; an older one is read
 // again, and while the issuer does not answer by the keys deadline it answers the key it holds,
 // so the wait ends inside the token route's bound rather than at the key source's own fetch
-// timeout.
+// timeout. The wait for the discovery document of an issuer the broker has not read yet ends at
+// the same keys deadline, as oidc.ErrIssuerUnavailable (keySetUnreadable's 503), rather than at
+// the route's bound.
 func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	return func(token *jwt.Token) (any, error) {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {

@@ -474,14 +474,15 @@ func (k *Keys) complete(ctx context.Context, inflight *keysFetch) {
 type keysDeadlineKey struct{}
 
 // WithKeysDeadline returns ctx carrying deadline for every key-set read a verification under it
-// waits for: each wait ends once deadline ends and fails as ErrKeySet, which a verifier reports
-// as ErrIssuerUnavailable, while ctx itself goes on. That is the difference from a deadline on
-// ctx, whose end a verifier reports as ErrCancelled: a server that must answer within a window
-// uses it to bound the key read without turning a slow issuer into a refused token. deadline is a
-// context whose end is the keys deadline, which the caller arms on its own clock (a
-// clock.Clock's WithTimeout, as the listener arms its identity budget): only its end is read,
-// never a moment, so a caller whose clock a test fakes has its wait end where the test moves the
-// fake.
+// waits for, and for every read of its issuer's discovery document it waits for (a LazyVerifier's,
+// an IssuerSet's issuer's): each wait ends once deadline ends, a key-set wait failing as ErrKeySet,
+// which a verifier reports as ErrIssuerUnavailable, and a discovery wait as ErrIssuerUnavailable,
+// while ctx itself goes on. That is the difference from a deadline on ctx, whose end a verifier
+// reports as ErrCancelled: a server that must answer within a window uses it to bound the issuer's
+// reads without turning a slow issuer into a refused token. deadline is a context whose end is the
+// keys deadline, which the caller arms on its own clock (a clock.Clock's WithTimeout, as the
+// listener arms its identity budget): only its end is read, never a moment, so a caller whose
+// clock a test fakes has its wait end where the test moves the fake.
 func WithKeysDeadline(ctx, deadline context.Context) context.Context {
 	return context.WithValue(ctx, keysDeadlineKey{}, deadline)
 }

@@ -93,8 +93,13 @@ func (d *discovery[T]) done() bool {
 // discover reads the discovery document unless it has been read, joining an attempt already in
 // flight, or fails at once with the last attempt's error when that attempt failed less than
 // spacing ago. The attempt runs on a context of its own, detached from ctx's cancellation, since
-// its result belongs to every caller; ctx ending stops only this caller's wait. Every error
-// matches ErrIssuerUnavailable.
+// its result belongs to every caller. This caller waits for it only until ctx ends or until the
+// keys deadline ctx carries (WithKeysDeadline) ends, as a wait for a key set does (Keys.wait): the
+// attempt carries on for the next caller. A wait the keys deadline ends leaves ctx live, so a
+// verifier answers the token ErrIssuerUnavailable, the issuer it could not read within the
+// caller's window, and never ErrCancelled, the caller's own end. A wait that has ended before it
+// begins fails without looking at the attempt, as Keys.wait's does. Every error matches
+// ErrIssuerUnavailable.
 func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 	var zero T
 	if value, err, settled := d.settled(); settled {
@@ -118,15 +123,23 @@ func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 		d.value, d.discovered = value, true
 		return value, nil
 	})
-	select {
-	case result := <-attempt:
-		if result.Err != nil {
-			return zero, result.Err
+	deadline := keysDeadline(ctx)
+	if waitEnded(ctx, deadline) == nil {
+		var expired <-chan struct{}
+		if deadline != nil {
+			expired = deadline.Done()
 		}
-		return result.Val.(T), nil
-	case <-ctx.Done():
-		return zero, fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), ctx.Err())
+		select {
+		case result := <-attempt:
+			if result.Err != nil {
+				return zero, result.Err
+			}
+			return result.Val.(T), nil
+		case <-ctx.Done():
+		case <-expired:
+		}
 	}
+	return zero, fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), waitEnded(ctx, deadline))
 }
 
 // settled is the discovered value, or the last attempt's error while it is younger than spacing;
