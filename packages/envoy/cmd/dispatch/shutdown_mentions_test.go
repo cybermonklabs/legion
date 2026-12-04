@@ -139,7 +139,8 @@ type handover struct{ session, key string }
 // repeats an idempotency key it has seen, and it answers that repeat as a duplicate without
 // handing it over again, as the real listener's stream and its hosts drop a repeated Dispatch key.
 // No send is answered until the test calls letAnswer. It notes when the last send arrived, by the
-// test's clock, so a test that pauses (t.Parallel) still reads when the sends it waits for came.
+// test's clock: both mention rows read their bound off lastSend(), when the listener took the last
+// send, not when their wait's poll of the database saw the attempts settled.
 type handoverListener struct {
 	url       string
 	letAnswer func()
