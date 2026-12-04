@@ -444,23 +444,28 @@ function isSyncStatusFrame(message: string | Buffer): boolean {
  * does not sync: the open document reports no layout and every anchored card is still stacked at
  * the top of the margin, which is the state the link's hold exists for, and a reconnect after
  * `sever()` waits. `release()` connects what is held and anything that arrives afterwards.
- * `holdServerFrames()` holds only tag-8 server acknowledgements on connected routes, while still
- * applying each client update to the server. Install it before the page's first navigation: only
- * sockets opened afterwards are routed, and Playwright has no fallthrough for WebSocket routes.
+ * `holdClientFrames()` buffers outgoing frames on connected routes until `releaseClientFrames()`,
+ * while the server's frames keep flowing. `holdServerFrames()` holds only tag-8 server
+ * acknowledgements, while still applying each client update to the server. Install the proxy
+ * before the page's first navigation: only later sockets are routed, with no fallthrough.
  */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
 ): Promise<{
   hold: () => void;
+  holdClientFrames: () => void;
   holdServerFrames: () => void;
   release: () => Promise<void>;
+  releaseClientFrames: () => Promise<void>;
   releaseServerFrames: () => Promise<void>;
   sever: () => Promise<void>;
 }> {
   const connects: (() => void)[] = [];
+  const heldClientFrames: { message: string | Buffer; server: WebSocketRoute }[] = [];
   const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
   const live: WebSocketRoute[] = [];
+  let holdingClientFrames = false;
   let holdingServerFrames = false;
   let releasing = !holding;
   const connect = (route: WebSocketRoute): WebSocketRoute => {
@@ -475,11 +480,14 @@ export async function documentTransport(
     });
     return server;
   };
-  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
-    if (releasing) {
-      connect(route);
+  const sendClientFrame = (server: WebSocketRoute, message: string | Buffer) => {
+    if (holdingClientFrames) {
+      heldClientFrames.push({ message, server });
       return;
     }
+    server.send(message);
+  };
+  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
     // The page's sync messages are buffered rather than dropped: the provider sends its first
     // one the moment the socket opens, and a connection that misses it never syncs at all.
     let server: WebSocketRoute | undefined;
@@ -489,18 +497,23 @@ export async function documentTransport(
         pending.push(message);
         return;
       }
-      server.send(message);
+      sendClientFrame(server, message);
     });
-    connects.push(() => {
+    const connectRoute = () => {
       server = connect(route);
       for (const message of pending.splice(0)) {
-        server.send(message);
+        sendClientFrame(server, message);
       }
-    });
+    };
+    if (releasing) connectRoute();
+    else connects.push(connectRoute);
   });
   return {
     hold: () => {
       releasing = false;
+    },
+    holdClientFrames: () => {
+      holdingClientFrames = true;
     },
     holdServerFrames: () => {
       holdingServerFrames = true;
@@ -509,6 +522,12 @@ export async function documentTransport(
       releasing = true;
       for (const connectHeld of connects.splice(0)) {
         connectHeld();
+      }
+    },
+    releaseClientFrames: async () => {
+      holdingClientFrames = false;
+      for (const { message, server } of heldClientFrames.splice(0)) {
+        server.send(message);
       }
     },
     releaseServerFrames: async () => {

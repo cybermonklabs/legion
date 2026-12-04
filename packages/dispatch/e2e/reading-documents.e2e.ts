@@ -56,14 +56,12 @@ const ANCHOR = "The reading anchor sits here.";
 const SHAPED = "The reading host stores each notice.";
 const DECISION = "Store the notices";
 
-/** Makes the project document the margin rows are reached on: one paragraph, the anchor, and
- *  the question block. A review of the document and a comment anchored to it are read against
- *  the document itself, so it declares the question a `#id` in them names, and a row whose text
- *  is one of those records takes its world through `scopedTo`. */
-async function seedReadingDocument(): Promise<{ id: string; slug: string }> {
+/** Makes the project document the margin and version rows read, with a question the body's `#id`
+ *  can name. A row whose text names that question takes its world through `scopedTo`. */
+async function seedReadingDocument(body = ANCHOR): Promise<{ id: string; slug: string }> {
   const { artifact } = await createProjectDocument(
     "CORE",
-    { content: `${ANCHOR}\n\n${readingQuestionBlock()}\n`, name: "reading.md" },
+    { content: `${body}\n\n${readingQuestionBlock()}\n`, name: "reading.md" },
     readingAgent
   );
   return { id: artifact.id, slug: artifact.slug };
@@ -85,6 +83,27 @@ function anchoredThread(document: { id: string; slug: string }, body: string) {
     readingAgent
   );
 }
+
+// SLOW(>=2s): the reading world, two project document versions, and the stored references read
+// when the page draws version 1.
+test("document-version-body: a past version draws every form of a stored reference through the renderer", async ({
+  page,
+}) => {
+  const seeded = await seedReadingWorld();
+  const document = await seedReadingDocument(`${ANCHOR}\n\n${readingText(seeded)}`);
+  const world = await scopedTo(seeded, document.id);
+  await editArtifact(
+    document.id,
+    { ops: [{ find: ANCHOR, op: "replace", with: "This is the current opening." }] },
+    readingAgent
+  );
+
+  await page.goto(`/projects/CORE/documents/${document.slug}?version=1`);
+  const version = page.getByRole("region", { name: "Document version 1" });
+  const article = version.getByRole("article", { name: "Document" });
+  await expect(article.getByText(ANCHOR, { exact: true })).toBeVisible();
+  await expectReadsReferences(article.locator(`:scope > ${RENDERED_BODY}`), world, "link");
+});
 
 // SLOW(>=2s): the reading world, a project document reviewed, and its page drawn with the
 // Reviews dialog open.

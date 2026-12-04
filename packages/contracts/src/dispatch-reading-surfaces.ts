@@ -972,7 +972,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     ],
     reach: "/projects/<PROJECT>/documents/<SLUG>, Compare between two versions",
     reason:
-      "A diff shows the exact characters a change swaps, the removed beside the added, so it is drawn as the characters each version holds rather than rendered (R6): a rendered `**` or `[` would hide the change it is. Each version itself is drawn by the document's editor (`document-body`, `document-version-body`).",
+      "A diff shows the exact characters a change swaps, the removed beside the added, so it is drawn as the characters each version holds rather than rendered (R6): a rendered `**` or `[` would hide the change it is. The current text is drawn by the editor (`document-body`); a past version is drawn by the renderer (`document-version-body`).",
     record: false,
     rendered: false,
     surface: "change-view-diff",
@@ -1090,11 +1090,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/doc/VersionView.tsx"],
-    reach: "/projects/<PROJECT>/documents/<SLUG>?v=<N>, a past version's body",
-    reason: `${EDITOR_REASON} A past version is drawn by the same editor, read-only.`,
+    files: [
+      "packages/dispatch/web/src/features/doc/DocumentView.tsx",
+      "packages/dispatch/web/src/features/doc/VersionView.tsx",
+    ],
+    reach: "/projects/<PROJECT>/documents/<SLUG>?version=<N>, a past version's body",
     record: true,
-    rendered: false,
+    rendered: true,
     surface: "document-version-body",
   },
   {

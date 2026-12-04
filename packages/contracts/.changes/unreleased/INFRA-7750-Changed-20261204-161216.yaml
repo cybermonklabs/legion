@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The reading-surface inventory lists past document versions as rendered rather than drawn by
+  the editor, and gives the `?version=` address for a project document's past version.
+time: 2026-12-04T16:12:16Z
+custom:
+    Issue: INFRA-7750
