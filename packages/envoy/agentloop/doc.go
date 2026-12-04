@@ -78,12 +78,13 @@
 // (a 400) from one it failed to serve. Where that status is an outage whose response named a wait
 // the run did not wait out - one longer than the run had time for, or one named on the retry's
 // refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
-// first. Each 429 is logged at WARN as the transport reads it, once for each attempt, with the
-// deployment the request names, the attempt, the wait before the retry and whether the call is
-// made again, so every caller's 429 is logged in this one place. A 429 the run waits out itself
-// is told to Request.OnWait twice: with the moment the wait ends as it begins, and with the zero
-// time once it ended, before the retry, so a caller can say that the call waits for the model
-// service, and until when.
+// first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
+// answered 429, its rate limit", once for each attempt, with the deployment the request names,
+// the attempt, the wait before the retry and whether the call is made again, so every caller's
+// 429, the command bar agent's and the server's short answers' alike, is logged in this one
+// place. A 429 the run waits out itself is told to Request.OnWait twice: with the moment the wait
+// ends as it begins, and with the zero time once it ended, before the retry, so a caller can say
+// that the call waits for the model service, and until when.
 //
 // # The provider's own chunks
 //

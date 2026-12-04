@@ -1046,7 +1046,7 @@ const cpuAgentShare = 4
 // 9 to 10 ms beside it idle; on a GKE node of the 6.12 line production runs it was 1.00 and 1.06
 // times. So check c29 runs it as a builds Job on a build-nosandbox node
 // of its own, since other pods on a shared node delay every process of the test's pod, the agent
-// included (cmd/dispatch/README.md, "c29").
+// included (.dispatch/architecture/dispatch-server.md, "c29").
 func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {
 	// Not parallel: it holds the server's read latency beside its agent to its idle latency on the
 	// runner's CPUs, which the servers of the parallel memory tests would share.
