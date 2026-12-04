@@ -358,8 +358,14 @@ func (s Shape) factsRefusal() string {
 			return name + " is a question naming documents to approve"
 		case g.LastTurn != nil && !slices.Contains(turns, *g.LastTurn):
 			return fmt.Sprintf("%s.last_turn %q is neither human nor agent", name, *g.LastTurn)
-		case g.Block && g.N > 0 && !unloaded:
-			return name + " makes block asks, and the issue holds no document the run's writes do not upload to hold their blocks"
+		// A decided block ask may name a document the writes upload, by a block id no upload's
+		// text holds: production keeps such asks after their block left the document, and the
+		// upload's settlement changes no decided ask (docs' reconcileAskBlocks). An open one would
+		// be the settlement's to retract, so it needs a document no upload touches.
+		case g.Block && g.N > 0 && len(documents) == 0:
+			return name + " makes block asks, and the issue holds no document to hold their blocks"
+		case g.Block && g.N > 0 && g.State == "open" && !unloaded:
+			return name + " makes open block asks, and the issue holds no document the run's writes do not upload to hold their blocks"
 		}
 		replies += g.N * g.Replies
 	}

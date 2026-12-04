@@ -176,7 +176,10 @@ type askRow struct {
 // open request, so each such document reads that request, handed back where its facts say so),
 // and removed documents past those (approvalOf), the first moved where the group says; a group's
 // block asks name an ask block (b-ask-<n>) of a document of the issue the run's writes do not
-// upload, whose uploads make the other block asks again; and its replies are comments naming it,
+// upload, whose uploads make the other block asks again, or, for a decided ask of an issue all of
+// whose documents the writes upload, of one of those, by a block id no upload's text holds (an ask
+// whose block left its document, as production keeps it; the upload's settlement changes no
+// decided ask); and its replies are comments naming it,
 // the newest by the group's last_reply in its last_turn. reviewAsks gets, for each document an
 // approval names first, the approval to name as its latest review's ask (an answered one before
 // an open one), and for every other document of the issue the issue's first approval.
@@ -246,8 +249,11 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 			text := string(encoded)
 			ask.Anchor, row.anchor = &anchor, &text
 		}
-		if g.Block && len(unloaded) > 0 {
-			document := unloaded[blocks%len(unloaded)]
+		if holders := unloaded; g.Block && (len(holders) > 0 || g.State != asks.StateOpen) {
+			if len(holders) == 0 {
+				holders = documents
+			}
+			document := holders[blocks%len(holders)]
 			blocks++
 			blockID := fmt.Sprintf("b-ask-%d", s.placeholder("block ask"))
 			ask.BlockID, ask.BlockArtifactID = &blockID, &document.id

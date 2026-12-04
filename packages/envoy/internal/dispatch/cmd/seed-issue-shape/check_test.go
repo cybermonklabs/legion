@@ -233,7 +233,7 @@ func checkTheRefusals(t *testing.T) {
 			for index := range 6 {
 				s.Artifacts[index].TextTarget = true
 			}
-		}), "facts.asks[2] makes block asks, and the issue holds no document the run's writes do not upload to hold their blocks"},
+		}), "facts.asks[2] makes open block asks, and the issue holds no document the run's writes do not upload to hold their blocks"},
 		{listed(3, func(s *Shape) { s.OwnComments = 6 }), "facts.asks reply 7 times, more than own_comments, 6, which counts every reply"},
 		{listed(3, func(s *Shape) { s.Artifacts[0].Facts.Authors[0].Authors = json.RawMessage(`{"kind":"user"}`) }),
 			"artifact doc-1 of issue PRJB-1: authors group 0's authors are neither a list nor null"},
@@ -271,6 +271,12 @@ func checkTheRefusals(t *testing.T) {
 		})},
 		{"a project's approval request naming more documents than its project holds", listed(4, func(s *Shape) {
 			s.Artifacts[0].Facts.Approval.Request.Documents = 3
+		})},
+		{"a resolved block ask of an issue all of whose documents the writes upload", listed(3, func(s *Shape) {
+			for index := range 6 {
+				s.Artifacts[index].TextTarget = true
+			}
+			s.Facts.Asks[2].State = "resolved"
 		})},
 	} {
 		if got := kept.shape().refusal(); got != "" {
