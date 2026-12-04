@@ -1360,15 +1360,17 @@ says why), so this budget is its bound in CI: a walk that has to pass over a can
 it and fails the step by name. The first runs at the head that need a retention pair re-derive
 it.
 
-One case walks further than that, and it is a reading of the sources, not a measurement. A build
-stamps its entry chunk with GITHUB_SHA where no DISPATCH_BUILD is set
-(`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and build-dispatch-build.sh sets
-neither, so the restored previous build carries the stamp of the push to main that filled it,
-while one built here on a miss, and each candidate the tool builds, carries this run's, which A's
-dashboard carries too. A release whose build reads the same sources as this tree's then builds
-byte for byte as A, the pair is one build, and every such candidate is passed over as one build
-at the cost of its build, so the walk can outrun 3 minutes on a miss. The restore hit on 11 of the
-13 runs the job budget's section counts.
+A build stamps its entry chunk with `DISPATCH_BUILD`, then GITHUB_SHA, then the clock
+(`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`), and every chunk that imports the
+entry carries that stamp in its hash. build-dispatch-build.sh sets `DISPATCH_BUILD` to the commit
+it builds, so a release builds to the same bytes in the push to main that fills the cache, in this
+job on a miss, and in each candidate the tool builds, and none of them carries the stamp of the run
+that builds it, which A's dashboard carries (GITHUB_SHA). A release that reads the same sources as
+this tree therefore still pairs with A as two builds with witnesses both ways, and the tool builds
+nothing, on a hit and on a miss. That holds only while the stamp exists: a release and this tree
+with the same sources are one build once a change removes `__DISPATCH_BUILD__`, and the tool then
+walks down to the newest release whose lazily loaded files differ, which can take many builds. The
+budget above re-derives from the first runs after that change.
 
 ## Why the two-process job builds the Dispatch server itself
 
