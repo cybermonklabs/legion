@@ -42,12 +42,12 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch, and each that does not hold the issue's own branch, or
-// that needs other tasks, queues one task_branch row that names it: the row makes its branch on
-// GitHub, at the work of its needs. register_plan takes no plan of several tasks (plan.Supported),
-// so each case writes the plan's rows through the record and gives each task its branch on its scope
-// itself, as the start of each ready task gives it (startReady); the third is a state no start
-// writes (see the case).
+// Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
+// own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
+// row that names it (start): the row makes its branch on GitHub, at the work of its needs.
+// register_plan takes no plan of several tasks (plan.Supported), so each case writes the plan's
+// rows through the record and starts each task on its scope itself, as startReady does; the third
+// is a state no start writes (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -78,7 +78,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 		{
 			// A state no start writes: once plans with needs run, a task starts after the tasks it
 			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds startTaskCopy's rule alone: a task that needs others
+			// given already. The case holds joinsNeeds's rule alone: a task that needs others
 			// queues its row whatever branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
@@ -113,6 +113,12 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 						return err
 					}
 					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
+						return err
+					}
+					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}); err != nil {
 						return err
 					}
 				}
