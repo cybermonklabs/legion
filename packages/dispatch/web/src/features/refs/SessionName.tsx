@@ -115,9 +115,10 @@ export type AgentVariant =
   /** `link` (default): the name links to the live conversation, pushing the address, so Back
    *   walks the pages the reader came from. `replace` is the rail's pinned rows alone
    *   (INFRA-812): a move from one pinned agent to another replaces the live view the reader is
-   *   in rather than stacking it. `onNavigate` is told the link was followed, which is how the
-   *   rail's sheet closes behind it. `static`: no link, for the places a link cannot sit (a
-   *   tooltip, a listbox option, the live page's own header). */
+   *   in rather than stacking it. `onNavigate` runs on click before navigation, including on
+   *   modifier clicks. Call `preventDefault()` to stop the link's own action.
+   *   `static`: no link, for places a link cannot sit (a tooltip, a listbox option, the live
+   *   page's own header). */
   | {
       kind?: "link" | "static";
       control?: never;

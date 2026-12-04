@@ -197,8 +197,6 @@ export interface UseDialogOptions {
   open: boolean;
   /** Overrides the saved return target on close. Return null to leave focus alone. */
   restoreFocusTo?: () => HTMLElement | null;
-  /** Whether to return focus on close. Other open dialogs still keep their own focus. */
-  shouldRestoreFocus?: () => boolean;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -226,22 +224,18 @@ export function useDialog<T extends HTMLElement>({
   onClose,
   open,
   restoreFocusTo,
-  shouldRestoreFocus,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
-  const shouldRestoreFocusRef = useRef(shouldRestoreFocus);
-  shouldRestoreFocusRef.current = shouldRestoreFocus;
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
     open
       ? [
           {
-            // The focus goes back to whatever opened the dialog.
             effect: "moves the reader",
             id: "dialog.close",
             inEditable: true,
@@ -394,9 +388,7 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo) || shouldRestoreFocusRef.current?.() === false) {
-        return;
-      }
+      if (handOverFocus(container, giveBackTo)) return;
       const restoreTo = restoreFocusToRef.current;
       if (restoreTo !== undefined) {
         restoreTo()?.focus({ preventScroll: true });

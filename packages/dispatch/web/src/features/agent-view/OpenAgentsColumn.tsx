@@ -315,8 +315,8 @@ export function OpenAgentsColumn({
     initialFocusRef: toggle,
     onClose: onSheetClose,
     open: sheetShown,
-    restoreFocusTo: getSheetTrigger,
-    shouldRestoreFocus: () => !navigatingFromSheet.current && isCompactWorkspaceViewport(),
+    restoreFocusTo: () =>
+      !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null,
   });
 
   const selectedRow = (): string | undefined => {

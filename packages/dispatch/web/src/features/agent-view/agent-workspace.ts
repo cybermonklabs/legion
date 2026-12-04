@@ -162,11 +162,11 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     [left, right]
   );
   const focusPane = useCallback(
-    (pane: AgentPane) => {
+    (pane: AgentPane, target?: HTMLElement) => {
       const session = sessionAt(pane);
       if (session === null) return;
       setSelected(session);
-      paneElement(area.current, pane)?.focus({ preventScroll: true });
+      (target ?? paneElement(area.current, pane))?.focus({ preventScroll: true });
     },
     [sessionAt]
   );
@@ -210,9 +210,11 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const entry = pendingPaneFocus.paneEntry;
     if (settling || entry === null) return;
     const pane = paneOf(entry);
-    if (pane === undefined || paneElement(area.current, pane) === null) return;
+    if (pane === undefined) return;
+    const target = paneElement(area.current, pane);
+    if (target === null) return;
     pendingPaneFocus.paneEntry = null;
-    focusPane(pane);
+    focusPane(pane, target);
   };
 
   const besideUnavailable = useCallback(
@@ -246,14 +248,11 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     },
     [besideUnavailable, focusPane, navigate, paneOf, sessionAt]
   );
-  const openFromSheet = useCallback(
-    (sessionId: string) => {
-      // The sheet closes in this update. Its destination can mount in a later commit.
-      pendingPaneFocus.paneEntry = sessionId;
-      if (paneOf(sessionId) === undefined) openAt(sessionId, active);
-    },
-    [active, openAt, paneOf, pendingPaneFocus]
-  );
+  const openFromSheet = (sessionId: string) => {
+    // The sheet closes in this update. Its destination can mount in a later commit.
+    pendingPaneFocus.paneEntry = sessionId;
+    if (paneOf(sessionId) === undefined) openAt(sessionId, active);
+  };
   const navigation = useMemo(
     () => ({
       activeSession,

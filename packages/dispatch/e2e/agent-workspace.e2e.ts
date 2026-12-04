@@ -924,16 +924,22 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(
     drawnLiveViews(page).and(page.locator(`[data-session-id="${first.id}"]`))
   ).toHaveCount(0);
-  for (const input of ["Enter", "click", "click without focus"] as const) {
+  const sheetOpeners = [
+    ["Enter", () => trigger.press("Enter")],
+    ["click", () => trigger.click()],
+    [
+      "click without focus",
+      async () => {
+        await preventMouseFocus(trigger);
+        await trigger.click();
+      },
+    ],
+  ] as const;
+  for (const [input, open] of sheetOpeners) {
     for (const key of ["o", "Enter"] as const) {
       const agent = key === "o" ? first : second;
       await test.step(`${key} on a row after ${input} on the header focuses its pane`, async () => {
-        if (input === "Enter") {
-          await trigger.press("Enter");
-        } else {
-          if (input === "click without focus") await preventMouseFocus(trigger);
-          await trigger.click();
-        }
+        await open();
         await expect(closeSheet).toBeFocused();
         await press("j");
         if (agent === second) await press("j");
@@ -947,9 +953,10 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await test.step("Opening a sheet link in a separate tab leaves this tab's pane unchanged", async () => {
     await trigger.press("Enter");
     const context = page.context();
-    const opened = context.waitForEvent("page");
-    await agentLink(openRow(sheet, third), third).click({ modifiers: ["ControlOrMeta"] });
-    const separate = await opened;
+    const [separate] = await Promise.all([
+      context.waitForEvent("page"),
+      agentLink(openRow(sheet, third), third).click({ modifiers: ["ControlOrMeta"] }),
+    ]);
     try {
       await expect(separate).toHaveURL(liveAddress(third));
       await expectPane(left, second);
