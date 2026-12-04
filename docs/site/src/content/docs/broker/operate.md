@@ -154,30 +154,31 @@ to start, naming it. It refuses to start as well when the setting names an issue
 not hold, names one twice or an empty one, names any while the list is one bare URL, or is set
 without `BROKER_EXCHANGE_K8S_AUDIENCE`.
 
-An entry of `BROKER_EXCHANGE_ACCOUNTS` may name its issuers in a fifth `=`-separated field, after
-its session field (empty for none), as
-`<service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…]`, and the
-exchange takes that account's token only from those issuers. A pod of that account names the
+Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of `BROKER_EXCHANGE_ACCOUNTS`
+is read as `<service account>=<project>=<person>[=<session>]`, with the session everything after
+the third `=`, so a fixed session may hold `=`, the entry gives no issuer field, and it takes the
+list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named `<name>=<issuer URL>` entries, an
+entry may name its issuers in a fifth `=`-separated field, after its session field (empty for
+none), as `<service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…]`, and
+the exchange takes that account's token only from those issuers. A pod of that account names the
 entry's project, for a private project's secrets, only while the issuer whose token enrolled it is
-one of them. An entry that names none takes the
-first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so an entry written for one cluster keeps its
-meaning while that cluster stays first in the list.
-A session may hold `=`, so the broker reads the issuer field after the entry's last `=`.
-An entry written as four fields whose session holds `=` is therefore read as five, and a fixed
-session that holds `=` is kept only by naming the issuers in `BROKER_K8S_OIDC_ISSUER` as
-`<name>=<issuer URL>` entries and writing `=<name>` after the session. The broker refuses to
-start, naming `BROKER_EXCHANGE_K8S_ISSUER`, for an entry that names an issuer that setting does
-not name, names one issuer twice, or names none while that setting leaves out the first issuer of
-`BROKER_K8S_OIDC_ISSUER`. It refuses to start as well, naming `BROKER_K8S_OIDC_ISSUER`, for an
-entry that names any issuer while that list is one bare URL. It refuses to start, too, for an
+one of them. An entry that names none takes the first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so
+an entry written for one cluster keeps its meaning while that cluster stays first in the list.
+Beside named issuers, a session may hold `=` and the broker reads the issuer field after the
+entry's last `=`: everything after the third `=` is the session when it holds no `=`, and
+otherwise the session up to its last `=` and the issuer field after it, so a fixed session that
+holds `=` is written with the issuer field after it (`=<name>`). The broker refuses to start,
+naming `BROKER_EXCHANGE_K8S_ISSUER`, for an entry that names an issuer that setting does not name,
+names one issuer twice, or names none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`. It refuses to start, too, for an entry with an empty issuer field, or an
 entry with no issuer field whose session is only issuer names of `BROKER_K8S_OIDC_ISSUER`, such as
 `<service account>=<project>=<person>=first,second`, which would write under the session
 `first,second`: write the names after an empty session,
 `<service account>=<project>=<person>==first,second`. An entry may leave its project empty,
 `<service account>==<person>`, which is the shared public-session account's entry: its tokens act
-for that person and name no project. Such an entry names its issuers the same way, so
-`<service account>==<person>==first,second` names no project, no session and the issuers `first`
-and `second`.
+for that person and name no project. Beside named issuers, such an entry names its issuers the same
+way, so `<service account>==<person>==first,second` names no project, no session and the issuers
+`first` and `second`.
 
 `BROKER_API_ACCOUNTS` lists the callers of the broker's named-caller routes, here Dispatch's
 server as the caller `dispatch`, each by its own account. An account is written in one of two
@@ -199,7 +200,9 @@ account that records no issuer, and logs how many it wrote
 ([Health and logs](#health-and-logs)), so a later change of the list's order does not change the
 issuer those rows read as. Keep the cluster the broker trusted before first until every broker pod
 runs a release with migration 0056: a pod of an earlier release still writes rows that record no
-issuer, and a broker writes the first issuer into them only at its next start. A listed account's
+issuer, and a broker writes the first issuer into them only at its next start. So once the last pod
+of an earlier release has stopped, restart the broker once more with that cluster still first, and
+change the order of `BROKER_K8S_OIDC_ISSUER` only after that restart. A listed account's
 token from an issuer its entry does not name is answered `403 ACCOUNT_NOT_LISTED`, as an account
 the list does not name is.
 A Google caller presents its machine's own Google identity token for `BROKER_GOOGLE_OIDC_AUDIENCE`
@@ -1035,24 +1038,25 @@ serves it on the GET routes it classes as reads, and answers it `403 READ_ONLY_T
 route. That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting
-holds a read entry to some projects. The Envoy listener answers it `401`. A read entry may name its
-issuers as an entry of `BROKER_EXCHANGE_ACCOUNTS` does, in a fourth `=`-separated field after its
-session, as `<service account>=<service>=<session>=<issuer name>[,<issuer name>…]`, and the exchange
-mints its account's read-only token only for a token of those issuers. A read entry that names none
-takes the first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so an entry written for one cluster keeps
-its meaning while that cluster stays first in the list. The exchange refuses a token of an issuer
-the entry does not name with `400 invalid_request`, so a read account's pods exchange only on the
-clusters of the issuers its entry names. The broker reads the issuer field after the entry's last
-`=`, so an entry written as three fields whose session holds `=` is read as four, and a session that
-holds `=` is kept only by naming the issuers in `BROKER_K8S_OIDC_ISSUER` as `<name>=<issuer URL>`
-entries and writing `=<name>` after the session. The broker refuses to start, naming
-`BROKER_EXCHANGE_READ_ACCOUNTS`, the entry and `BROKER_EXCHANGE_K8S_ISSUER`, for a read entry that
-names an issuer that setting does not name, names one issuer twice, or names none while that setting
-leaves out the first issuer of `BROKER_K8S_OIDC_ISSUER`. It refuses to start as well, naming
-`BROKER_K8S_OIDC_ISSUER`, for a read entry that names any issuer while that list is one bare URL.
-Both settings need
-`BROKER_K8S_OIDC_ISSUER` and `BROKER_EXCHANGE_K8S_AUDIENCE`, and the broker refuses to start on a
-read entry without the audience. It also refuses an entry with a missing field or an empty issuer
+holds a read entry to some projects. The Envoy listener answers it `401`. Beside one bare issuer URL
+in `BROKER_K8S_OIDC_ISSUER`, each read entry is read as `<service account>=<service>=<session>`,
+with the session everything after the second `=`, so a session may hold `=`, the entry gives no
+issuer field, and it takes the list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named
+`<name>=<issuer URL>` entries, a read entry may name its issuers as an entry of
+`BROKER_EXCHANGE_ACCOUNTS` does, in a fourth `=`-separated field after its session, as
+`<service account>=<service>=<session>=<issuer name>[,<issuer name>…]`, and the exchange mints its
+account's read-only token only for a token of those issuers. A read entry that names none takes the
+first issuer of `BROKER_K8S_OIDC_ISSUER` alone, so an entry written for one cluster keeps its
+meaning while that cluster stays first in the list. The exchange refuses a token of an issuer the
+entry does not name with `400 invalid_request`, so a read account's pods exchange only on the
+clusters of the issuers its entry names. Beside named issuers, the broker reads the issuer field
+after the entry's last `=`, so a session that holds `=` is written with the issuer field after it
+(`=<name>`). The broker refuses to start, naming `BROKER_EXCHANGE_READ_ACCOUNTS`, the entry and
+`BROKER_EXCHANGE_K8S_ISSUER`, for a read entry that names an issuer that setting does not name,
+names one issuer twice, or names none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`. Both settings need `BROKER_K8S_OIDC_ISSUER` and
+`BROKER_EXCHANGE_K8S_AUDIENCE`, and the broker refuses to start on a read entry without the
+audience. It also refuses an entry with a missing field or, beside named issuers, an empty issuer
 field, a namespace's `default` account, a service that is not lowercase letters, digits and hyphens
 of at most 64 or is `shared`, and an account that one setting lists twice or that both settings
 list. A broker of a build older than this setting does not read it, so it mints those accounts no
@@ -1089,27 +1093,29 @@ wherever a token that names no project may. An entry that fixes no session takes
 trade names, and the broker refuses a trade that names none; a daemon may register a pod of a job
 account whose entry fixes none (above).
 
-An entry of `BROKER_EXCHANGE_JOB_ACCOUNTS` may name its issuers as an entry of
+Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of
+`BROKER_EXCHANGE_JOB_ACCOUNTS` is read as `<service account>=<projects>[=<session>]`, with the
+session everything after the second `=`, so a fixed session may hold `=`, the entry gives no issuer
+field, and it takes the list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named
+`<name>=<issuer URL>` entries, an entry may name its issuers as an entry of
 `BROKER_EXCHANGE_ACCOUNTS` does, in a fourth `=`-separated field after its session field (empty for
 none), as `<service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…]`, for example
 `system:serviceaccount:example-ns:example-job=EXAMPLE==first,second`, and the exchange takes that
 account's token only from those issuers. An entry that names none takes the first issuer of
 `BROKER_K8S_OIDC_ISSUER` alone, and the exchange refuses a token of an issuer the entry does not
-name with `400 invalid_request`. The broker reads the issuer field after the entry's last `=`, so
-an entry written as three fields whose session holds `=` is read as four, and a session that holds
-`=` is kept only by naming the issuers in `BROKER_K8S_OIDC_ISSUER` as `<name>=<issuer URL>` entries
-and writing `=<name>` after the session. The broker refuses to start on the issuer field for what
-it refuses of a `BROKER_EXCHANGE_ACCOUNTS` entry's: naming `BROKER_EXCHANGE_K8S_ISSUER`, an issuer
-that setting does not name, one issuer named twice, or none while that setting leaves out the
-first issuer of `BROKER_K8S_OIDC_ISSUER`; naming `BROKER_K8S_OIDC_ISSUER`, any issuer while that
-list is one bare URL; and an entry with no issuer field whose session is only issuer names, such as
-`<service account>=<projects>=first,second`, whose names go after an empty session,
+name with `400 invalid_request`. Beside named issuers, the broker reads the issuer field after the
+entry's last `=`, so a fixed session that holds `=` is written with the issuer field after it
+(`=<name>`). The broker refuses to start on the issuer field for what it refuses of a
+`BROKER_EXCHANGE_ACCOUNTS` entry's: naming `BROKER_EXCHANGE_K8S_ISSUER`, an issuer that setting
+does not name, one issuer named twice, or none while that setting leaves out the first issuer of
+`BROKER_K8S_OIDC_ISSUER`; and an entry with no issuer field whose session is only issuer names, such
+as `<service account>=<projects>=first,second`, whose names go after an empty session,
 `<service account>=<projects>==first,second`. `BROKER_EXCHANGE_JOB_WORKFLOWS` and
 `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` name no issuer: their tokens come from GitHub's issuer and from
 Google.
 
 The broker refuses to start, naming the entry, on an entry of either setting not of its form or
-with a blank field or an empty issuer field, a pod account that is not
+with a blank field or, beside named issuers, an empty issuer field, a pod account that is not
 `system:serviceaccount:<namespace>:<name>` or is a namespace's `default` account, an identity
 listed twice, and projects of any other spelling. It also refuses an account that
 `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`
@@ -1746,7 +1752,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | The memory store (`memory`, development only) | `BROKER_SECRETS_STORE=memory` holds the agent secrets in the process, read from the JSON file `BROKER_MEMORY_SECRETS_FILE` names: each secret's `name`, `tags` and `value`, with `off_key: true` for one the policy must refuse as off the agent-secrets key, and no key of its own, since nothing here calls a cloud. The broker reads the file again on every call it makes of the store, so an edit is a write. It is the one development store: a start that sets a local-only setting (a port-0 `BROKER_PUBLIC_URL`, an `http` edge URL, the airlock's test settings) is refused with any other store. The [configuration reference](/legion/broker/reference/config/#variables-the-broker-reads) gives the file's format. |
 | Dispatch | Dispatch's server calls the broker's account routes as its own ServiceAccount: it lists the requests and machine logins waiting on the signed-in person, each secret request with its page on the broker (`approve_url`), which its Inbox links to, and relays a person's machine-login decisions and revokes. Set Dispatch's `DISPATCH_AGENT_SECRETS_URL` to the broker's URL and `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` to the path of its projected token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists, and list that account in the broker's `BROKER_API_ACCOUNTS`. Without the URL, Dispatch hides its credential pages. Deploy a broker with the approval page before a Dispatch whose Inbox links it ([Approval sign-in](#approval-sign-in)). |
 | The sign-in provider | A person's browser signs in to the broker at the provider (Google, under the Workspace's internal consent screen), and the broker reaches its token endpoint and keys over HTTPS at a sign-in, and its discovery document at the first sign-in each process serves (kept once a read succeeds) and at the client check it takes at startup and every hour after. A discovery that could not be read, a code exchange the token endpoint answers `408`, `429` or `5xx`, answers with a body cut off before it arrives whole, or does not answer, or a key set to check the ID token against that could not be read, answers the page `503` with `Retry-After: 5`, naming the issuer, and logs `approval sign-in: reach the provider`; machines are served as before, and `GET /signin/status` reports `issuer_unreachable`: in `last_failed_sign_in_reason` for a failure at the sign-in's callback, and in `client_check` once a client check finds the provider down, which is the only field that shows a failure at the sign-in's start ([What the sign-in is doing](#what-the-sign-in-is-doing)). |
-| Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the ServiceAccount token issuer of each cluster whose pods or services present a token, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences their projected tokens carry, one list that serves every issuer `BROKER_K8S_OIDC_ISSUER` names ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). At its start the broker tries to read each issuer's discovery document once, for at most 10 seconds, then reads in the background each one it could not, and starts whether or not it can; the token exchange reads the issuers `BROKER_EXCHANGE_K8S_ISSUER` names the same way. An issuer whose discovery document or key set cannot be read refuses no token: each route that checks a token of that issuer answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a discovery document or a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Meanwhile the broker serves every other issuer's tokens, and a token whose key it holds from its last good read of the issuer's key set still verifies. Every route still refuses a token of an issuer it does not take, since it reads the issuer from the token itself, and every route but the token exchange refuses a token of another audience, or an expired one, the same way; the token exchange checks the signature of a token of an issuer it takes first, so it answers a token of another audience, or an expired one, `503` too. |
+| Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the ServiceAccount token issuer of each cluster whose pods or services present a token, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences their projected tokens carry, one list that serves every issuer `BROKER_K8S_OIDC_ISSUER` names ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). At its start the broker tries to read each issuer's discovery document once, for at most 10 seconds, then reads in the background each one it could not, and starts whether or not it can; the token exchange reads the issuers `BROKER_EXCHANGE_K8S_ISSUER` names the same way. An issuer whose discovery document or key set cannot be read refuses no token: each route that checks a token of that issuer answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a discovery document or a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Meanwhile the broker serves every other issuer's tokens, and a token whose key it holds from its last good read of the issuer's key set still verifies. Every route but the token exchange still refuses a token of an issuer it does not take, since it reads the issuer from the token itself, and a token of another audience, or an expired one, the same way. A token exchange of two or more issuers also reads the issuer from the token first, and refuses a token of an issuer it does not take with `400 invalid_request`; a token exchange of one issuer checks every token's signature against that issuer's keys before it compares the token's issuer, so while that issuer cannot be read it answers a token of another issuer `503` too. The token exchange checks the signature of a token of an issuer it takes before its audience and its expiry, so it answers a token of another audience, or an expired one, `503` too. |
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
 | The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. `BROKER_NATS_SERVICES` lists whitespace-separated `<kind>/<machine id or ->/<* or ->=<account>[=<issuer name>[,<issuer name>…]]` entries, an `edge-listener` entry's projects in place of `*` or `-`. A Kubernetes account's token is verified against the issuer of `BROKER_K8S_OIDC_ISSUER` that it names, with the keys the broker reads for that issuer in the background, so an issuer it cannot read stops no start and its tokens are refused until it can. The token is taken only from the issuers the account's entry names, an `edge-listener` entry's and the `operator` entry's as any other's, by their names in `BROKER_K8S_OIDC_ISSUER`, and an entry that names none takes the first issuer of that list alone, so an entry written for one cluster keeps its meaning while that cluster stays first in the list. A listed account's token from an issuer its entry does not name is refused as an account no entry lists, and the broker refuses to start on an entry that names an issuer the list does not hold, names one twice, names one on a `google:` account, or names any while `BROKER_K8S_OIDC_ISSUER` is one bare URL or unset. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`, whose routes take the operator's token, as the auth service does, only from an issuer the `operator` entry names. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |

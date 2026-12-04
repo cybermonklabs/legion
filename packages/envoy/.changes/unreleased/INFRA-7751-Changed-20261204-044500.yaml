@@ -39,7 +39,8 @@ body: |-
   later change of the list's order does not change the issuer those rows read as. Keep the cluster
   the broker trusted before first until every broker pod runs this release: a pod of an earlier
   release still writes rows that record no issuer, and a broker writes the first issuer into them
-  only at its next start.
+  only at its next start. So once the last pod of an earlier release has stopped, restart the
+  broker once more with that cluster still first, and change the list's order only after that.
   A `BROKER_POD_OPERATORS` entry names an account and no issuer: the pod of a mapped account logs
   in only with a token of an issuer its `BROKER_SERVICE_LOGINS` entry names, and its token of
   another issuer is `403 ACCOUNT_NOT_LISTED`. The broker refuses to start on a mapped account that
@@ -65,19 +66,19 @@ body: |-
   broker from starting, and it answers that issuer's tokens `503 temporarily_unavailable` with the
   code `ISSUER_UNAVAILABLE` and `Retry-After` until it can. A token of an issuer the setting does
   not name is `400 invalid_request`.
-  An entry of `BROKER_EXCHANGE_ACCOUNTS` may name its issuers as
+  Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of `BROKER_EXCHANGE_ACCOUNTS`
+  is read as before: `<service account>=<project>=<person>[=<session>]`, with the session
+  everything after the third `=`, so a fixed session may hold `=`, the entry gives no issuer field,
+  and it takes the list's one issuer. Where `BROKER_K8S_OIDC_ISSUER` holds named
+  `<name>=<issuer URL>` entries, an entry of `BROKER_EXCHANGE_ACCOUNTS` may name its issuers in a
+  fifth `=`-separated field, after its session field (empty for none), as
   `<service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…]`, and the
   exchange takes that account's token only from those issuers. An entry that names none takes the
   first issuer of the list alone, so an existing entry keeps its meaning while the cluster the
-  broker trusted before stays first. An entry names its issuers in a fifth `=`-separated field,
-  after its session field (empty for none), and the broker reads that field after the entry's
-  last `=`. So from this release on, an entry written as four fields whose session holds `=` is
-  read as five: the session's text after its last `=` is read as issuer names. Beside one bare
-  issuer URL, as every deployment before this release has, every issuer name and an empty issuer
-  field are refused, so the broker refuses to start on such an entry. To keep such a session, name
-  the issuers in `BROKER_K8S_OIDC_ISSUER` as `<name>=<issuer URL>` entries and write `=<name>`
-  after the session, in one change. The broker refuses to start, too, on an entry with no issuer
-  field whose session is only issuer names, such as
+  broker trusted before stays first. Beside named issuers, the broker reads the issuer field after
+  the entry's last `=`, so a fixed session that holds `=` is written with the issuer field after it
+  (`=<name>`). The broker refuses to start, too, on an empty issuer field, or on an entry with no
+  issuer field whose session is only issuer names, such as
   `<service account>=<project>=<person>=first,second`, which would write under the session
   `first,second`: write those names after an empty session,
   `<service account>=<project>=<person>==first,second`. An entry that names no project names its
@@ -89,27 +90,33 @@ body: |-
   issuer's, which the broker writes into its enrollment at its start, and a pod enrolled with a
   token of another issuer, or of an issuer `BROKER_K8S_OIDC_ISSUER` no longer names, names no
   project.
-  A read entry of `BROKER_EXCHANGE_READ_ACCOUNTS` names its issuers the same way, in a fourth
-  `=`-separated field after its session, `<service account>=<service>=<session>=first,second`, and
-  the exchange mints its account's read-only token only for a token of those issuers. A read entry
-  that names none takes the first issuer of the list alone, so an existing entry keeps its meaning
-  while the cluster the broker trusted before stays first, and a token of an issuer the entry does
-  not name is `400 invalid_request`. The broker reads that field after the entry's last `=`, so a
-  read entry written as three fields whose session holds `=` is read as four: beside one bare
-  issuer URL the broker refuses to start on it, and the session is kept by naming the issuers in
-  `BROKER_K8S_OIDC_ISSUER` and writing `=<name>` after it, as for an exchange entry. The broker
-  refuses to start, naming `BROKER_EXCHANGE_READ_ACCOUNTS`, the entry and
-  `BROKER_EXCHANGE_K8S_ISSUER`, on a read entry that names an issuer that setting does not name,
-  names one twice, or names none while that setting leaves out the first issuer.
-  A `BROKER_EXCHANGE_JOB_ACCOUNTS` entry names its issuers the same way, in a fourth `=`-separated
-  field after its session field (empty for none), `<service account>=<projects>==first,second`. A
-  job entry that names none takes the first issuer of the list alone, and a token of an issuer the
-  entry does not name is `400 invalid_request`. A job's pod enrolled with a token of an issuer its
-  entry does not name is given no list. The broker reads that field after the entry's last `=`, so
-  a fixed session that holds `=` is kept by naming the issuers in `BROKER_K8S_OIDC_ISSUER` and
-  writing `=<name>` after it, as for an exchange entry. The broker refuses to start, naming
-  `BROKER_EXCHANGE_JOB_ACCOUNTS` and the entry, on what it refuses of an exchange entry's issuer
-  field.
+  Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each read entry of
+  `BROKER_EXCHANGE_READ_ACCOUNTS` is read as before: `<service account>=<service>=<session>`, with
+  the session everything after the second `=`, so a session may hold `=`, the entry gives no issuer
+  field, and it takes the list's one issuer. Beside named issuers, a read entry names its issuers
+  the same way as an exchange entry, in a fourth `=`-separated field after its session,
+  `<service account>=<service>=<session>=first,second`, and the exchange mints its account's
+  read-only token only for a token of those issuers. A read entry that names none takes the first
+  issuer of the list alone, so an existing entry keeps its meaning while the cluster the broker
+  trusted before stays first, and a token of an issuer the entry does not name is
+  `400 invalid_request`. Beside named issuers, the broker reads that field after the entry's last
+  `=`, so a session that holds `=` is written with the issuer field after it (`=<name>`), as for an
+  exchange entry. The broker refuses to start, naming `BROKER_EXCHANGE_READ_ACCOUNTS`, the entry
+  and `BROKER_EXCHANGE_K8S_ISSUER`, on a read entry that names an issuer that setting does not
+  name, names one twice, or names none while that setting leaves out the first issuer, or, beside
+  named issuers, has an empty issuer field.
+  Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of
+  `BROKER_EXCHANGE_JOB_ACCOUNTS` is read as before: `<service account>=<projects>[=<session>]`,
+  with the session everything after the second `=`, so a fixed session may hold `=`, the entry
+  gives no issuer field, and it takes the list's one issuer. Beside named issuers, a job entry names
+  its issuers the same way as an exchange entry, in a fourth `=`-separated field after its session
+  field (empty for none), `<service account>=<projects>==first,second`. A job entry that names none
+  takes the first issuer of the list alone, and a token of an issuer the entry does not name is
+  `400 invalid_request`. A job's pod enrolled with a token of an issuer its entry does not name is
+  given no list. Beside named issuers, the broker reads that field after the entry's last `=`, so a
+  fixed session that holds `=` is written with the issuer field after it (`=<name>`), as for an
+  exchange entry. The broker refuses to start, naming `BROKER_EXCHANGE_JOB_ACCOUNTS` and the entry,
+  on what it refuses of an exchange entry's issuer field.
 time: 2026-12-04T04:45:00Z
 custom:
     Issue: INFRA-7751
