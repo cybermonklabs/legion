@@ -373,10 +373,10 @@ func (r *ciResultsRig) readAttempt(t *testing.T, attempt int64) CIRunRead {
 }
 
 // results is every result of project CIRS at ciResultsHead, as the results read answers them
-// (specresults.Results, GET /api/v1/projects/{key}/results's read), newest first.
-func (r *ciResultsRig) results(t *testing.T) []model.SpecCheckResult {
+// (specresults.Results, the read of both versions of the results route), newest first.
+func (r *ciResultsRig) results(t *testing.T) []specresults.StoredResult {
 	t.Helper()
-	results, err := specresults.Results(t.Context(), r.pool, ciResultsProject, ciResultsHead, "")
+	results, err := specresults.Results(t.Context(), r.pool, ciResultsProject, ciResultsHead, "", 0, 0)
 	if err != nil {
 		t.Fatalf("read the results: %v", err)
 	}
@@ -402,7 +402,7 @@ func (r *ciResultsRig) recordedAttempt(t *testing.T, attempt int64) (specresults
 }
 
 // resultsByCheck is results keyed by check.
-func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckPredicate {
+func resultsByCheck(results []specresults.StoredResult) map[string]model.SpecCheckPredicate {
 	byCheck := map[string]model.SpecCheckPredicate{}
 	for _, result := range results {
 		byCheck[result.Attestation.Predicate.Check] = result.Attestation.Predicate

@@ -739,23 +739,38 @@ type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// Results is the results read, GET /api/v1/projects/{key}/results's: every stored result of
-// project at commit, of check alone where check is not empty, newest first by record number, each
-// as Insert answered it.
-func Results(ctx context.Context, q Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {
-	rows, err := q.Query(ctx, `
-		select id::text, seq, attestation from spec_check_results
-		where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)
-		order by seq desc`, project, commit, check)
+// StoredResult is one stored result as the results read reads it: the row as Insert answered it
+// (model.SpecCheckResult), and the commit and the check it is of, from its commit_sha and check_id
+// columns, which GET /api/v2/projects/{key}/spec-check-results carries beside the row.
+type StoredResult struct {
+	model.SpecCheckResult
+	Commit string
+	Check  string
+}
+
+// resultsOf is the rows of the results read: those of project ($1) at commit ($2), of check ($3)
+// alone where it is not empty.
+const resultsOf = `from spec_check_results
+ where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)`
+
+// Results is the results read of both versions of the route: every stored result of project at
+// commit, of check alone where check is not empty, newest first by record number, limit of them
+// from offset where limit is 1 or more and every one of them where it is 0. GET
+// /api/v1/projects/{key}/results reads every one of them; GET
+// /api/v2/projects/{key}/spec-check-results reads a page.
+func Results(ctx context.Context, q Queryer, project, commit, check string, limit, offset int) ([]StoredResult, error) {
+	rows, err := q.Query(ctx, `select id::text, seq, commit_sha, check_id, attestation `+resultsOf+`
+ order by seq desc
+ limit nullif($4::int, 0) offset $5`, project, commit, check, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("read spec check results: %w", err)
 	}
 	defer rows.Close()
-	results := []model.SpecCheckResult{}
+	results := []StoredResult{}
 	for rows.Next() {
-		result := model.SpecCheckResult{Kind: model.SpecCheckResultKindRun}
+		result := StoredResult{SpecCheckResult: model.SpecCheckResult{Kind: model.SpecCheckResultKindRun}}
 		var stored []byte
-		if err := rows.Scan(&result.ID, &result.Seq, &stored); err != nil {
+		if err := rows.Scan(&result.ID, &result.Seq, &result.Commit, &result.Check, &stored); err != nil {
 			return nil, fmt.Errorf("read a spec check result: %w", err)
 		}
 		if err := json.Unmarshal(stored, &result.Attestation); err != nil {
@@ -767,4 +782,15 @@ func Results(ctx context.Context, q Queryer, project, commit, check string) ([]m
 		return nil, fmt.Errorf("read spec check results: %w", err)
 	}
 	return results, nil
+}
+
+// ResultsCount is how many rows Results reads of project at commit, of check alone where check is
+// not empty, with no limit and no offset: the total GET /api/v2/projects/{key}/spec-check-results
+// carries.
+func ResultsCount(ctx context.Context, q RowQueryer, project, commit, check string) (int, error) {
+	var total int
+	if err := q.QueryRow(ctx, `select count(*) `+resultsOf, project, commit, check).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count spec check results: %w", err)
+	}
+	return total, nil
 }
