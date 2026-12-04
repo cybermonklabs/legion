@@ -1,25 +1,18 @@
 name: CI job download-retry
 
-# The three jobs of `.github/workflows/ci.yaml#download-retry` job, in a file of their own:
+# The four jobs of `.github/workflows/ci.yaml#download-retry`, in a file of their own:
 # `download-retry`, which proves the retries of the workflows' own sites, and
-# `download-retry-images` and `download-retry-images-worker`, which prove the inline retries of
-# the four Dockerfiles, the worker image's alone in the second, as six runs of one matrix, and
-# the other three in the first. ci.yaml's job of the same
-# id calls this file, and that caller keeps `needs: changes` and the `if:` that decides whether
-# any runs, on the `changes` output download_retry: 'true' on a dispatched run that selects every
-# job (`-f every-job=true`, or a dispatch of main or a tag), 'false' on ci.yaml's daily scheduled
-# run, in a merge group, on any other dispatch of a branch and on an approval's run, and otherwise
-# the download_retry filter, which is both lanes' filters together, read on a pull request only under
-# its `lane:download_retry` label (ci.yaml's changes job). Each lane of this file runs behind an input of its own, which the caller fills
-# from the `changes` output of that lane's own filter (download_retry_sites,
-# download_retry_images), so each lane runs on exactly the changes its own filter selects, once
-# the caller runs; the two images jobs are one lane and read the one input. A job of a called
-# workflow cannot read `needs.changes.outputs.<name>`, so each is an input here. The two lanes
-# share one ci.yaml job, and so one call, because ci.yaml already calls close to as many unique
-# reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT` allows.
+# `download-retry-images`, `download-retry-images-apk` and `download-retry-images-worker`, which
+# prove the inline retries of the four Dockerfiles (the worker image in the third as six matrix
+# legs, the Envoy and held-port images' `apk add` lines in the second as two matrix legs, and the
+# Envoy, held-port and two browser runs in the first). ci.yaml's job of the same id calls this file
+# and keeps `needs: changes` and the `if:` on `download_retry` (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
+# Each lane runs behind an input of its own (download_retry_sites, download_retry_images); the three
+# images jobs are one lane and read the one input. The two lanes share one ci.yaml job because
+# ci.yaml stays under `.github/scripts/check-workflow-files.sh#CALL_LIMIT`.
 #
-# The split is for the filters. Each lane's filter names this file beside ci.yaml, so a change to
-# these steps selects these three jobs alone, where a change to ci.yaml selects every job.
+# The split is for the filters: each lane's filter names this file beside ci.yaml, so a change to
+# these steps selects these four jobs alone, where a change to ci.yaml selects every job.
 on:
   workflow_call:
     inputs:
@@ -37,8 +30,9 @@ on:
         required: true
       download_retry_images:
         description: >-
-          ci.yaml passes `needs.changes.outputs.download_retry_images`: the download-retry-images
-          and download-retry-images-worker jobs below run when that filter matched.
+          ci.yaml passes `needs.changes.outputs.download_retry_images`: the download-retry-images,
+          download-retry-images-apk and download-retry-images-worker jobs below run when that filter
+          matched.
         type: string
         required: true
 
@@ -671,51 +665,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The same recovering fault, inside the Dockerfiles whose network RUN lines carry the inline
-  # retry: this job builds the Envoy and held-port images under it and the browser image twice,
-  # and download-retry-images-worker below builds the worker image six times. The rig:
-  # .github/ci-budgets.md, "The download-retry-images job's rig". Each build has a proxy of its
-  # own, started with --coalesce-outage-gap <G>: the first request of a listed host opens an
-  # outage of 60 s, a host first reached while it is open joins it, a host first reached less
-  # than G s after it ended is passed on, and the first host reached G s or more after it ended
-  # opens the next (.github/scripts/ci-fault-proxy.py's header). G is 190 s for the Envoy image,
-  # 290 for the held-port image, 380 for the browser image and 230 for the worker image: 80 s,
-  # the inline retry's last sleep, plus the longest single attempt of a retried call in that
-  # arm's own builds, rounded up to the next whole 10 s, as the comment beside each start step
-  # derives. Why each host is listed, which RUN lines each run faults and the ones none faults:
-  # .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
-  # Each report holds its build to the price the gate puts on that build where the image is built
-  # for real (.github/scripts/check-download-retry.sh, rule 10), plus the probe's 20 s, plus 150
-  # s for each retried call of its Dockerfile and the time this head's run measured its calls'
-  # failed attempts taking. The `# why:` above each report step names the key of that build, and
-  # the note it points to derives the third term.
-  #
-  # timeout-minutes (ci-budgets.md's Budgets note): this job's unretried duration is what it costs
-  # when nothing outside its own injected faults goes wrong — 300 s for the base image pulls,
-  # 900 s for the unfaulted smoke build, the four faulted builds at the budgets their report
-  # steps enforce, 4263 + 3360 + 2213 + 2213 s (the browser image twice), and about 200 s of
-  # checkout, bypass clearing and rig steps, which is 13449 s — and the rule adds its single
-  # slowest retried step. That step is a build, priced at the longest single ladder of the
-  # Dockerfiles this job builds: a fault window of its own, outside the injected ones, is paid
-  # once, through one build's first fetch that meets it, and the longest such ladder is
-  # 5 x 600 + 150 = 3150 s, the Envoy image's `bun install` and `go mod download` and the
-  # held-port image's `go mod download`, above the browser image's package set at
-  # 5 x 300 + 150 = 1650 s, and the ci-ok report, the one download of this job that is not a
-  # faulted build: its `gh api` reads of the jobs and of the queue's tip and the POST of the
-  # check run, 3 x (5 x 30 + 150) = 900 s, and two calls of runner-shutdown.sh's check-run read
-  # and annotations loop, 2 x (300 + 480) = 1560 s, 2460 s together (ci-budgets.md's Budgets
-  # note, "The ci-ok report"). So 13449 + 3150 = 16599 s -> 277 min, the whole minute strictly
-  # above the 276.65 that sum gives, inside the 360 minutes GitHub gives a job on a hosted
-  # runner.
-  # The pulls' 300 s still holds the browser image's two bases, the Playwright copy among them,
-  # 990,220,611 bytes: the three images' pulls took 16 to 24 s in this job's ten runs from run
-  # 43761695707 to run 43987988192, and the browser image's whole build, which fetches those
-  # bases inside BuildKit, took 71 s at most over the cold builds browser-image.yaml's build job
-  # names.
+  # The recovering fault inside the Envoy, held-port and browser (twice) Dockerfiles;
+  # download-retry-images-apk below faults Envoy's and held-port's `apk add` lines, and
+  # download-retry-images-worker builds the worker image six times.
+  # why: .github/ci-budgets.md#the-download-retry-images-jobs-rig
+  # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
+  # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
+  # Unretried duration: 300 (base pulls) + 900 (smoke build) + 200 (rig) + 4417 + 3514 + 2213 + 2213
+  # = 13757 s; slowest retried step: 5 x 600 + 150 = 3150 s (above ci-ok's 2460 s).
+  # 13757 + 3150 = 16907 s -> 282 min.
   download-retry-images:
     if: inputs.download_retry_images == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 277
+    timeout-minutes: 282
     env:
       SMOKE_IMAGE: legion-envoy-smoke:download-retry
     steps:
@@ -730,14 +692,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Every FROM of the three files this job builds that names an image rather than a build
-      # argument or a stage of the file it is in: the builds are the unfaulted smoke build, the
-      # Envoy and held-port images and the browser image, twice. Pulled before any proxy exists,
-      # for the reason the job's comment gives. A FROM naming an earlier stage (`FROM
-      # runtime-base AS debian-packages`) is no registry reference, and `docker pull` of one
-      # is refused as a repository that does not exist, which is how this step first failed: run
-      # 42372090039's job 128402159563 ended at `pull access denied for runtime-base`. The worker
-      # image's bases are pulled by its own build, in the download-retry-images-worker job.
+      # Every non-stage, non-ARG FROM of the three files this job builds, pulled before any proxy
+      # exists. The apk and worker jobs let BuildKit pull their own bases inside the build.
       - name: Pull every base image the four builds read
         run: |
           for file in packages/envoy/docker/Dockerfile \
@@ -757,12 +713,10 @@ jobs:
           --tag ${{ env.SMOKE_IMAGE }}
           --file packages/envoy/docker/Dockerfile
 
-      # The Envoy image: apt, the npm registry, the Go module proxy and the module hosts a go
-      # command falls through `|direct` to. G = 80 + 110 = 190 s: the inline retry's last sleep,
-      # and the longest single attempt of a retried call in this arm's builds, rounded up to the
-      # next whole 10 s. That attempt is its `bun install`'s failed one, 108.5 s in job
-      # 138409597173 (at fbcc6647), longer than its go-licenses install's passing one of 92 s in
-      # job 138666740472 (at e3e586f3).
+      # Envoy image: apt, npm, Go proxy and direct module hosts; G = 190 s.
+      # alpinelinux.org is omitted here so apk add does not open outage 1 ahead of go-licenses;
+      # download-retry-images-apk faults it alone.
+      # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
       - name: Start the recovering fault for the Envoy image build
         id: envoy-proxy
         run: |
@@ -781,25 +735,23 @@ jobs:
         id: report-envoy
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 203 + 3150 + 20 + 5 x 150 + 140 = 4263 s: this build's figures in ci-job-envoy-smoke.yaml's job key comment, the probe's 20 s, and its five retried calls' sleeps and measured failed attempts.
+        # 203 + 3150 + 20 + 6 x 150 + 144 = 4417 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its six retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 4263 s = the gate's price for this build, 203 + 3150 s (ci-job-envoy-smoke.yaml, the job key's comment: this build's measured 203 s in job 133743044741 and its Dockerfile's longest single ladder), + the probe's 20 s, + 5 x 150 + 140 s, the sleeps of each of its five retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 4417 s = 203 + 3150 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 6 x 150 + 144 s (six retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report envoy \
             --what "the Envoy image (packages/envoy/docker/Dockerfile)" \
-            --outcome ${{ steps.envoy-build.outcome }} --attempts 5 --floor 0 --budget 4263
+            --outcome ${{ steps.envoy-build.outcome }} --attempts 5 --floor 0 --budget 4417
 
-      # The held-port image: one `go mod download` in its wrapper stage, on the smoke image built
-      # above as its BASE, and the module hosts it falls through `|direct` to. G = 80 + 210 =
-      # 290 s: the inline retry's last sleep, and the longest single attempt of a retried call in
-      # this arm's builds, rounded up to the next whole 10 s. That attempt is its `go mod
-      # download`'s fifth, which ran from about 172.5 s to 373.5 s, about 201 s, in job
-      # 138666740472.
+      # Held-port image: Go proxy and direct module hosts; G = 290 s.
+      # alpinelinux.org is omitted here so apk add does not open outage 1 ahead of go mod download;
+      # download-retry-images-apk faults it alone.
+      # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
       - name: Start the recovering fault for the held-port image build
         id: heldport-proxy
         run: |
           .github/scripts/download-retry-proof.sh start heldport --mode recover --recover-after 60 \
             --coalesce-outage-gap 290 --bind docker-bridge \
-            --hosts golang.org,github.com,githubusercontent.com,googleapis.com,authelia.com,cel.dev,charm.land,cloud.google.com,codeberg.org,dario.cat,git.sr.ht,go.mongodb.org,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,gocloud.dev,gonum.org,gopkg.in,gotest.tools,honnef.co,lukechampine.com,modernc.org,mvdan.cc,pgregory.net,rsc.io
+            --hosts golang.org,googlesource.com,github.com,githubusercontent.com,googleapis.com,authelia.com,cel.dev,charm.land,cloud.google.com,codeberg.org,dario.cat,git.sr.ht,go.mongodb.org,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,gocloud.dev,gonum.org,gopkg.in,gotest.tools,honnef.co,lukechampine.com,modernc.org,mvdan.cc,pgregory.net,rsc.io
           .github/scripts/download-retry-proof.sh probe heldport
       - name: Build the held-port image under the recovering fault
         id: heldport-build
@@ -813,18 +765,15 @@ jobs:
         id: report-heldport
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 11 + 3150 + 20 + 150 + 29 = 3360 s: this build's figures in ci-job-envoy-smoke.yaml's job key comment, the probe's 20 s, and its one retried call's sleeps and measured failed attempts.
+        # 11 + 3150 + 20 + 2 x 150 + 33 = 3514 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its two retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 3360 s = the gate's price for this build, 11 + 3150 s (ci-job-envoy-smoke.yaml, the job key's comment: this build's measured 11 s in job 133743044741 and its Dockerfile's longest single ladder), + the probe's 20 s, + 150 + 29 s, the sleeps of its one retried call and the time its failed attempts took in job 138409597173"
+          echo "download-retry: budget 3514 s = 11 + 3150 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 2 x 150 + 33 s (two retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report heldport \
             --what "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile)" \
-            --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3360
+            --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3514
 
-      # The browser image, run 1: Ubuntu's apt mirror, PostgreSQL's signing key and apt repository
-      # and NodeSource's apt repository. G = 80 + 300 = 380 s for both runs: the inline retry's
-      # last sleep, and the longest single attempt of a retried call in this arm's builds, the
-      # 300 s bound of an `apt-get install` attempt, which two of them ran to in job
-      # 136575882603. Run 2 below says why there are two runs.
+      # Browser image, run 1: signing key and apt hosts; G = 380 s.
+      # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
       - name: Start the recovering fault for the browser image build
         id: browser-proxy
         run: |
@@ -850,12 +799,8 @@ jobs:
             --what "the browser image (.github/docker/browser.Dockerfile)" \
             --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2213
 
-      # The browser image, run 2, with run 1's G. In run 1 the signing key's host,
-      # www.postgresql.org, is the first listed host reached, at 5.4 s in job 138409597173, so it
-      # opens the first outage, which ends at 65.4 s; the apt hosts are first reached at 76.4 s,
-      # about 11 s after that, inside G, so they are passed on and run 1 drives only the key. Run 2
-      # lists the apt hosts alone, so `apt-get update` opens an outage of its own and the apt calls
-      # are driven.
+      # Browser image, run 2: apt hosts alone so apt-get update opens outage 1; G = 380 s.
+      # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
       - name: Start the recovering fault for the browser image build, the apt hosts alone
         id: browser-apt-proxy
         run: |
@@ -910,19 +855,113 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
+  # The Envoy and held-port images' `apk add --no-cache git` RUN lines, faulted on alpinelinux.org
+  # alone as two matrix legs so neither run shifts outage 1 onto go-licenses or go mod download in
+  # download-retry-images.
+  # why: .github/ci-notes/ci-job-download-retry.md#the-apk-runs-in-a-job-of-their-own
+  # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
+  # Larger leg (envoy-apk): 300 + 200 + 4417 = 4917 s (heldport-apk: 300 + 900 + 200 + 3514 = 4914 s);
+  # slowest retried step: 5 x 600 + 150 = 3150 s (above ci-ok's 2460 s).
+  # 4917 + 3150 = 8067 s -> 135 min.
+  download-retry-images-apk:
+    if: inputs.download_retry_images == 'true'
+    name: download-retry-images-${{ matrix.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    env:
+      SMOKE_IMAGE: legion-envoy-smoke:download-retry
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: envoy-apk
+            file: packages/envoy/docker/Dockerfile
+            what: "the Envoy image (packages/envoy/docker/Dockerfile), alpinelinux.org alone"
+            gap: 190
+            budget: 4417
+            needs_smoke: false
+          - run: heldport-apk
+            file: packages/envoy/infra/host/heldportwrapper/Dockerfile
+            what: "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile), alpinelinux.org alone"
+            gap: 290
+            budget: 3514
+            needs_smoke: true
+    steps:
+      - name: Clear the proxy bypass this runner image may carry
+        run: |
+          printf 'the runner carried no_proxy=%s and NO_PROXY=%s; both are emptied for every step below\n' \
+            "${no_proxy:-<unset>}" "${NO_PROXY:-<unset>}"
+          printf '%s\n' 'no_proxy=' 'NO_PROXY=' >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the smoke image the held-port wrapper takes as its base, with no proxy
+        if: matrix.needs_smoke
+        run: >-
+          .github/scripts/download-retry-proof.sh build none
+          --tag ${{ env.SMOKE_IMAGE }}
+          --file packages/envoy/docker/Dockerfile
+      - name: Start the recovering fault for the apk add build
+        id: apk-proxy
+        run: |
+          .github/scripts/download-retry-proof.sh start ${{ matrix.run }} --mode recover --recover-after 60 \
+            --coalesce-outage-gap ${{ matrix.gap }} --bind docker-bridge \
+            --hosts alpinelinux.org
+          .github/scripts/download-retry-proof.sh probe ${{ matrix.run }}
+      - name: Build the image under the recovering fault on alpinelinux.org
+        id: apk-build
+        continue-on-error: true
+        env:
+          NEEDS_SMOKE: ${{ matrix.needs_smoke }}
+        run: |
+          base_arg=()
+          if [ "$NEEDS_SMOKE" = true ]; then
+            base_arg=(--build-arg "BASE=$SMOKE_IMAGE")
+          fi
+          .github/scripts/download-retry-proof.sh build ${{ matrix.run }} \
+            "${base_arg[@]}" \
+            --tag legion-${{ matrix.run }}:download-retry \
+            --file ${{ matrix.file }}
+      - name: What the image build did under the recovering fault on alpinelinux.org
+        id: report-apk
+        continue-on-error: true
+        # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
+        run: |
+          .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
+            --what "${{ matrix.what }}" \
+            --outcome ${{ steps.apk-build.outcome }} --attempts 5 --floor 0 --budget ${{ matrix.budget }}
+      - name: Leave no proxy behind the ci-ok report
+        if: always()
+        run: .github/scripts/download-retry-proof.sh clear
+      - name: Check report outcomes
+        # why: .github/ci-notes/ci-job-download-retry.md#report-verdict
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          errors=$(jq -r 'to_entries[] | select((.key | startswith("report-")) and .value.outcome == "failure")
+            | "::error::\(.key) failed"' <<<"$STEPS") || exit 1
+          if [ -n "$errors" ]; then
+            printf '%s\n' "$errors"
+            exit 1
+          fi
+      - name: Report ci-ok when this is the run's last job
+        if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        timeout-minutes: 43
+        env:
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: download-retry
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
   # The worker image's build under the same recovering fault, in a job of its own and six times.
   # why: .github/ci-notes/ci-job-download-retry.md#the-worker-images-job-of-its-own
-  #
-  # timeout-minutes (ci-budgets.md's Budgets note): each run is a runner job of its own, so this
-  # key bounds one run, whose unretried duration is what it costs when nothing outside its own
-  # injected faults goes wrong — the faulted build at the 16449 s its report step enforces, about
-  # 200 s of checkout, bypass clearing and rig steps, and the stamp step's blobless fetch, about
-  # 30 s (main's #5399 measured a whole blobless clone of this repository from GitHub at about
-  # 30 s on 2026-11-24), which is 16679 s — and the rule adds its single slowest retried step,
-  # the worker Dockerfile's longest single ladder, its `go mod download` at 5 x 900 + 150 =
-  # 4650 s, a fault window of its own outside the injected ones, above the ci-ok report's 2460 s
-  # (ci-budgets.md's Budgets note, "The ci-ok report").
-  # So 16679 + 4650 = 21329 s -> 356 min, for each of the six runs.
+  # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
+  # One run: 200 (rig) + 30 (blobless fetch) + 16449 (report budget) = 16679 s; slowest retried
+  # step: 5 x 900 + 150 = 4650 s (above ci-ok's 2460 s). 16679 + 4650 = 21329 s -> 356 min.
   download-retry-images-worker:
     if: inputs.download_retry_images == 'true'
     name: download-retry-images-${{ matrix.run }}

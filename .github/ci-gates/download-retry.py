@@ -1,9 +1,10 @@
 # The jobs that prove the retry rather than the build (dispatch://INFRA-1545, T7):
 # download-retry runs each real site under .github/scripts/ci-fault-proxy.py, and
-# download-retry-images and download-retry-images-worker build the four Dockerfiles under the
-# same fault, the first with the browser image twice and the second with the worker image six
-# times, as six runs of one matrix, both on the download_retry_images input, which the gate
-# below names through the first of them; its reads are both jobs'. Each gate declares
+# download-retry-images, download-retry-images-apk and download-retry-images-worker build the four
+# Dockerfiles under the same fault (the Envoy, held-port and two browser runs in the first, the
+# Envoy and held-port alpinelinux.org runs as two matrix legs in the second, and the worker image
+# as six matrix legs in the third), all three on the download_retry_images input, which the gate
+# below names through the first of them; its reads are all three jobs'. Each gate declares
 # the machinery alone — the retry loop, the fault, the rig, and the composite actions or
 # Dockerfiles whose own downloads run under it — and nothing those downloads read. A
 # manifest, a lockfile, a pin or a module file moves the bytes that come down the wire; what

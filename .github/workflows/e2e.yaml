@@ -251,18 +251,16 @@ jobs:
       # called-script limit that rule's reach paragraph names. setup-go above restores no cache
       # (`cache: false`), so every run of every row fetches the module graph from
       # proxy.golang.org, with no cache to hide it; this step is where that fetch retries.
-      # One download serves every row whichever module its script builds: go.work binds both,
-      # so `go mod download` resolves the workspace's whole build list wherever it is run.
-      # Measured with an empty module cache and GOPROXY=off: the same count from the root,
-      # from packages/daemon and from packages/envoy alike, against 1 from packages/daemon
-      # with GOWORK=off. The count itself moves with the tree and the equality is the point -
-      # 193 at 40e742825e46, 249 at 320149433211 once main's b2a914bef2de was folded in.
+      # Two calls cover every row whichever workspace its script builds in: the root go.work
+      # (packages/daemon) and packages/envoy's own go.work.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
+        # -> 36 min.
+        timeout-minutes: 36
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's Go modules" 180 -- go mod download
+          retry_fetch "the root workspace's Go modules" 180 -- go mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
 
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.

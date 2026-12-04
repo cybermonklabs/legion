@@ -16,13 +16,12 @@
     "and the slowest retried step the row selects. Which step that is, is the row's own: a row",
     "whose `jj` is true carries install-jj's two `ci_tools_fetch` calls and its `mise install`",
     "of the jj release, 3416 + 450 = 3866 s; a row whose `jj` is false and whose `bun` is true",
-    "carries setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s; a row with neither that",
-    "carries `apt` carries the apt steps' 625 + 775 = 1400 s; and a row with none of the three",
-    "carries the Go module download every row runs, 5 x 180 + 150 = 1050 s, unless its proof step",
-    "retries more than that, as the four Kind rows' do (`run_timeout_minutes` below). The",
-    "workspace install a `bun` row also runs, 1050 s too, is under the first three, so it sizes no",
-    "row, and the fetch of install-omp an `omp` row also runs, 5 x 60 + 150 = 450 s, is under all",
-    "four, so it sizes none either. Each figure is the one e2e.yaml writes beside that step's own",
+    "carries setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s; and a row with neither",
+    "carries the Go module download every row runs, two workspace calls at 2 x (5 x 180 + 150) =",
+    "2100 s (above the apt steps' 625 + 775 = 1400 s), unless its proof step retries more than",
+    "that, as the three 120-minute Kind rows' do (`run_timeout_minutes` below). The workspace",
+    "install a `bun` row also runs, 1050 s, and install-omp's fetch, 5 x 60 + 150 = 450 s, are",
+    "under all three, so neither sizes a row. Each figure is the one e2e.yaml writes beside that step's own",
     "`timeout-minutes`. A budget under the step its row selects would cut a retry part way",
     "rather than let the step fail naming itself, and .github/scripts/check-download-retry.sh's",
     "rule 8 cannot say so for these rows: the proof job's limit is the expression",
@@ -41,10 +40,9 @@
     "script that sources one takes 1500 + 1050 = 2550 s -> 43 min, and a 25-minute script that",
     "sources neither takes 1500 s -> 26 min. That 1050 s is under all three figures above, so it",
     "sizes no `timeout_minutes`. The Kind rows retry their downloads at 60 s an attempt: shared-clone-kind.sh",
-    "fetches kind, Agent Sandbox's manifest and gVisor's tarball once each, 3 x (5 x 60 + 150) =",
-    "1350 s, and issue-pod-start-kind.sh, its --small row and cache-remake-kind.sh each install kind once and the other two in each of their two arms, 5 x 450 = 2250 s. Each Kind row's proof step is its job's slowest and holds the script's own work beside those ladders, so its job limit is the first sum .github/ci-budgets.md#the-budgets-note gives such a step, 1500 s plus the step's figure:",
-    "1500 + 4500 + 1350 = 7350 s -> 123 min for shared-clone-kind.sh and 1500 + 7200 + 2250 = 10950 s -> 183 min",
-    "for each of the other three, above that note's second sum for each row whose runs are measured.",
+    "fetches kind, Agent Sandbox's manifest and gVisor's tarball once each, 3 x (5 x 60 + 150) = 1350 s, and issue-pod-start-kind.sh, its --small row and cache-remake-kind.sh each install kind once and the other two in each of their two arms, 5 x 450 = 2250 s. Each Kind row's job limit is the second sum of .github/ci-budgets.md#the-budgets-note (the pre-proof steps, including the two-call 2100 s Go module download, plus the proof step's rounded limit), which sits above the first sum:",
+    "42 + 2100 + 5880 = 8022 s -> 134 min for shared-clone-kind.sh (above 1500 + 5850 = 7350 s) and 46 + 2100 + 9480 = 11626 s -> 194 min",
+    "for each of the other three (above 1500 + 9450 = 10950 s; issue-pod-start-small-kind.sh is 41 + 2100 + 9480 = 11621 s -> 194 min).",
     "Those runs are named in .github/ci-notes/e2e.md, shared-clone-kind.sh's in \"The Kind row's job limit\" and the two issue-pod-start rows' in \"The proof step's own limit\", which also derives cache-remake-kind.sh's figures and says no run of that row is measured.",
     ".github/scripts/select-e2e-proofs.sh refuses a row whose",
     "`run_timeout_minutes` is not below its `timeout_minutes`: a job limit at or under the step's",
@@ -377,6 +375,18 @@
       "jj": true
     },
     {
+      "script": "register-gate-basis-across-projects.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "REGISTER_GATE_BASIS_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "run_timeout_minutes": 43,
+      "why_hosted": "register-gate-basis.sh across two projects through Dispatch's own parent route, so it takes what that script takes: a checkout on a Linux host with go, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/register-gate-basis-across-projects.sh; CI's pgvector service is the server it needs, the rig builds and starts a scratch Dispatch of this checkout, which takes a parent of another project, and the daemon itself, the lib installs the nats-server it needs with go install, and it starts no container; a measured run took 42 seconds with a warm Go build cache, most of it building the driver and Dispatch",
+      "jj": true
+    },
+    {
       "script": "register-gate-basis.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -407,7 +417,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "",
-      "timeout_minutes": 44,
+      "timeout_minutes": 56,
       "run_timeout_minutes": 21,
       "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; with LEGION_E2E_PG_DSN set the script starts no container of its own, which is how ci.yaml's daemon-go job already runs it",
       "jj": false
@@ -455,7 +465,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "TAR_PIN_EVIDENCE_DIR",
-      "timeout_minutes": 28,
+      "timeout_minutes": 46,
       "run_timeout_minutes": 11,
       "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the alpine 3.24.4, ubuntu 26.04 and debian trixie-slim copies .github/ci-images.yaml makes by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the label's merge commit and the nightly's main both run it, the nightly being what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
       "jj": false
@@ -467,7 +477,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "SHARED_CLONE_EVIDENCE_DIR",
-      "timeout_minutes": 123,
+      "timeout_minutes": 134,
       "run_timeout_minutes": 98,
       "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/shared-clone-kind.sh; it installs kind v0.33.0 by sha256, makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>), which needs no secret. It is dispatch_only: worker-image.yaml publishes that image for a pull request's head, and `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind` checks that head out, where a label run checks out the merge commit, for which no image is built, and the nightly main's head, whose image release.yaml builds only for a push whose paths call it, so the nightly cannot rely on the tag existing yet",
       "jj": false,
@@ -480,7 +490,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "CACHE_REMAKE_EVIDENCE_DIR",
-      "timeout_minutes": 183,
+      "timeout_minutes": 194,
       "run_timeout_minutes": 158,
       "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, kubectl, curl, jq, zstd and tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner. As shared-clone-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor. It runs two arms in turn, each on its own kind cluster. Both use the checkout head's worker image. The base driver restores the Sandbox runtime from the merge base that GitHub's anonymous compare gives. It needs no secret and is dispatch_only because the worker image is published for the branch's head, not the label run's merge commit.",
       "jj": false,
@@ -493,7 +503,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "ISSUE_POD_START_EVIDENCE_DIR",
-      "timeout_minutes": 183,
+      "timeout_minutes": 194,
       "run_timeout_minutes": 158,
       "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/issue-pod-start-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its kind clusters with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot. It runs two arms in turn on the one runner, each a cluster of its own starting two issue pods of rust-lang/crates.io-index: the base, its merge base with main, which it reads from GitHub's anonymous compare answer, and the head, each on the worker image ghcr.io/cybermonklabs/legion-worker publishes for that commit (sha-<12 hex>), which needs no secret; the volumes go to /mnt/legion-e2e, the runner's disk with room for them. It is dispatch_only, as shared-clone-kind.sh is: worker-image.yaml publishes the head's image for a pull request's head, and `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind` checks that head out, where a label run checks out the merge commit, for which no image is built, and the nightly main's head, whose image release.yaml builds only for a push whose paths call it",
       "jj": false,
@@ -506,7 +516,7 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "ISSUE_POD_START_SMALL_EVIDENCE_DIR",
-      "timeout_minutes": 183,
+      "timeout_minutes": 194,
       "run_timeout_minutes": 158,
       "why_hosted": "issue-pod-start-kind.sh --small: the same two arms, base and head, on the same runner and with the same tools, starting two issue pods of tmux/tmux in each, so a GitHub-hosted ubuntu-24.04 runner runs it as it runs that script, as bash scripts/e2e/issue-pod-start-small-kind.sh. It is dispatch_only for that script's reason: `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-small-kind` checks out the branch's head, for which worker-image.yaml publishes the head's image",
       "jj": false,
@@ -527,20 +537,12 @@
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
     },
     {
-      "script": "claude-backend-sandbox.sh",
-      "needs": "a real cluster (LEGION_E2E_RUNTIME_CONTEXT and a worker image by digest), a devbox daemon, a real Claude Code and Oh My Pi on a model route, and the smoke repository"
-    },
-    {
       "script": "claude-backend-tmux.sh",
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
-    },
-    {
-      "script": "controller-start-tmux.sh",
-      "needs": "a devbox: tmux, the pinned Oh My Pi through mise, and its own Postgres and NATS containers, which it fetches from a registry outside this repository's own package (sjawhar/legion#2512)"
     },
     {
       "script": "controller-sweep-kind.sh",
@@ -565,10 +567,6 @@
     {
       "script": "dispatch-session-settings.sh",
       "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: no API key goes into cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on workload identity federation"
-    },
-    {
-      "script": "dispatch-user-turns.sh",
-      "needs": "a devbox: tmux, the pinned Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE), a Chromium that Playwright drives, and its own Postgres and NATS containers"
     },
     {
       "script": "envoy-session-delivery.sh",
@@ -615,10 +613,6 @@
       "needs": "a live multi-repository run on the production cluster: it is the operator's acceptance observer, reads that run's daemon, Dispatch, GitHub and kubectl, and starts nothing of its own"
     },
     {
-      "script": "parked-decision-devbox.sh",
-      "needs": "a devbox, run from the operator's own Oh My Pi session: a model route (LEGION_E2E_MODEL_ROUTE), docker for its Postgres and NATS containers, Legion's two role Apps, and the proof human's gh, as Stage 3's rig"
-    },
-    {
       "script": "plan-pointer-drive.sh",
       "needs": "a host that reaches a model: a real Oh My Pi on a model route (LEGION_OMP_PATH) for one headless session per arm, a loopback PostgreSQL it creates a database of its own on (LEGION_TEST_PG_DSN), and jj, git, go, bun, psql, curl, the dispatch CLI, gh, python3 and openssl, each of which it refuses to start without: jj and git read the control's commit and extract its daemon module, go and bun run the daemon's prompt composer, gh is the one the composer is told, and psql, curl, python3 and openssl make and reach the e2e Dispatch server it starts"
     },
@@ -631,36 +625,12 @@
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
     {
-      "script": "stage2-tmux-supervision.sh",
-      "needs": "a devbox: tmux, a real Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE), docker, and the secret store's GEMINI_API_KEY_TESTS"
-    },
-    {
-      "script": "stage3-4b13b-acceptance.sh",
-      "needs": "a devbox, run from the operator's own Oh My Pi session: LEGION_E2E_MODEL_GATEWAY_URL, SMOKE_UPSTREAM_NATS, a running Postgres container (ACCEPT_PG_CONTAINER, ACCEPT_PG_PORT), a nats-server (ACCEPT_NATS_BIN), and the proof human's gh"
-    },
-    {
-      "script": "stage3-devbox-workflow.sh",
-      "needs": "a devbox, run from the operator's own Oh My Pi session: a model route (LEGION_E2E_MODEL_ROUTE), SMOKE_UPSTREAM_NATS, Legion's two role Apps, and the proof human's gh"
-    },
-    {
-      "script": "stage4a-sandbox-runtime.sh",
-      "needs": "a real cluster from the devbox: LEGION_E2E_PLATFORM, LEGION_E2E_POD_REACHABILITY and LEGION_E2E_MODEL_ROUTE, the daemon's restricted identity, and a worker image by digest"
-    },
-    {
-      "script": "stage4b-sandbox-tree.sh",
-      "needs": "the production cluster from the devbox, against production Dispatch, the production Envoy listener and production NATS, with real agents in the smoke repository"
-    },
-    {
       "script": "step-models-check.sh",
       "needs": "a deployed Dispatch and the operator's own credential. It runs the dispatch command on PATH in the operator's own shell. That shell names the session (DISPATCH_HOST, DISPATCH_SESSION_ID) and the Dispatch and token (envoy.json, or DISPATCH_URL and DISPATCH_TOKEN). It also needs bun on PATH and the keys of issues a deployed Legion ran after the release that counts each step's models. It needs the daemon's JSON log of those runs, and each agent's transcript and set model. It reads those issues' step records and starts nothing"
     },
     {
       "script": "step-records-read.sh",
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, and the key of one issue a deployed Legion ran to done after the release that records each step; it reads that issue's step records and its project's plans, and starts nothing"
-    },
-    {
-      "script": "verifiers-staging-token.sh",
-      "needs": "a projected service-account token the staging EKS cluster minted, and its own Postgres and NATS containers"
     },
     {
       "script": "with-managed-settings.sh",

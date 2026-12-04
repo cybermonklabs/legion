@@ -96,8 +96,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in two
-workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -320,8 +320,9 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
+(`go test -tags smoke ./internal/smoke/`) in packages/envoy's own workspace, and envoy-infra's host
+live tests (`go test -tags pulumilive ./host/`) and plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
@@ -336,9 +337,10 @@ Why a family of its own. No other family holds the build of these three packages
 builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
 infra modules' commands"), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: the
-infra workspace chooses other versions of the modules the two share (golang.org/x/sys 0.49 there,
-0.50 in the root workspace), and holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
+14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
+that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
+chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
+workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
@@ -395,11 +397,13 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest, testdb, testnats and cmdtest are lazy), so each binary starts and
-exits; the fill has no Postgres, so a TestMain that opened one at its start would fail the fill
-and say so. The natslive build covers the five packages envoy-go's natslive step tests, not
-internal/testnats alone. -count=1 keeps the fill from saving test results, as every reader passes
-it too.
+a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
+storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
+is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
+that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
+TestMain that always opened one at its start would fail the fill and say so. The natslive build
+covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
+keeps the fill from saving test results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -589,25 +593,21 @@ Retries note of .github/ci-budgets.md; the retried unit is the download, never t
 never the test). On every run, as the builds run on every push now: the restored entry's module
 cache holds what the last fill downloaded, so the call fetches only what moved since.
 
-- The daemon job makes one call: the root go.work binds packages/daemon and packages/envoy, and a
-  download in either reads both modules' requirements.
-- The notices job makes two calls for the three module directories the notices script builds in:
-  in workspace mode `go mod download` with no arguments downloads the pattern `all` of the whole
-  workspace, so the first call, made in the root go.work, brings down both modules'
-  requirements. packages/envoy/infra the root go.work does not bind (its own go.work binds it and
-  packages/envoy), so it takes the second call. packages/daemon is downloaded there though the
-  daemon job downloads it too: the two jobs answer different keys on runners of their own, so
-  neither can lean on the other's module cache.
+- The daemon job makes one call: the root go.work binds packages/daemon and packages/envoy, so a
+  download in packages/daemon reads the root workspace's requirements.
+- The notices job makes three calls, one for each workspace the notices script builds in: the root
+  go.work (packages/daemon), packages/envoy's own go.work and packages/envoy/infra's own go.work.
+  packages/daemon is downloaded there though the daemon job downloads it too: the two jobs answer
+  different keys on runners of their own, so neither can lean on the other's module cache.
 - The envoy job makes one call for its build, and the envoy-test job, a job of its own, one for
   its builds, each after its job's restore, which would otherwise unpack over what the call
   wrote.
 - The envoy-race job makes one call for its race build and the sizing program, after its restore
   for the same reason (main's #5662 added the job; the merge of main at c62975ce gave it the
   call).
-- The envoy-smoke job makes two calls, one for each workspace its three builds compile in: the
-  root go.work for the smoke test, and packages/envoy/infra's own go.work, which the root one
-  does not bind, for the host live tests and the plugin. Both run after its restore, for the
-  same reason (main's #5843 added the job; the merge of main at b44c810e gave it the calls).
+- The envoy-smoke job makes two calls, one for each workspace its three builds compile in:
+  packages/envoy's own go.work for the smoke test, and packages/envoy/infra's own go.work for the
+  host live tests and the plugin. Both run after its restore, for the same reason.
 - The darwin vet's call runs on top of the module cache go-envoy's newest entry gave. `go mod
   download` with no arguments takes the whole build list, every platform's modules among them, so
   the darwin vet finds its own.
@@ -627,9 +627,9 @@ the module cache for the next one to resume from. A run with no entry of its Go 
 after a Go bump, starts from an empty module cache, and that cold figure is what it pays.
 
 Each of those steps carries its own retry arithmetic, so an exhausted download fails the step by
-name rather than being cut part way by the job: one call, 5 x 180 + 150 = 1050 s -> 18 min, and
-two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of minutes, so the budget is the next one
-strictly above it -> 36 min.
+name rather than being cut part way by the job: one call, 5 x 180 + 150 = 1050 s -> 18 min; two
+calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes -> 36 min; and three calls,
+3 x (5 x 180 + 150) = 3150 s -> 53 min.
 
 ## The go-browser-binaries family
 
@@ -1069,13 +1069,13 @@ carried for this build while it filled this family, and this job carries since m
 notices of, and cross-compiles, every release target of three modules on a cold module
 cache — plus its slowest retried step alone: the notices step, whose retried calls are the
 go-licenses install's 1050 s and one run of release-push.sh, 2700 s, 3750 s together
-(#the-notices-step-whose-script-the-gate-does-not-read), above the notices download's two calls,
-2 x (5 x 180 + 150) = 2100 s. The 5400 s hold the step's own build, so its measured 674 s is not
+(#the-notices-step-whose-script-the-gate-does-not-read), above the notices download's three calls,
+3 x (5 x 180 + 150) = 3150 s. The 5400 s hold the step's own build, so its measured 674 s is not
 added again. 5400 + 3750 = 9150 s -> 153 min. The second sum is below it: main's runs of this job
-carry no download step, so it counts at its 2100 s, and the steps they ran before the notices step
+carry no download step, so it counts at its 3150 s, and the steps they ran before the notices step
 took at most 99 s together over the six notices jobs of ci-caches.yaml's runs on main from run
 46224212989 to run 46234529241 (job 141246503500); with the notices step's 74 minutes that is
-99 + 2100 + 4440 = 6639 s.
+99 + 3150 + 4440 = 7689 s.
 
 ## The envoy-smoke job's budget
 

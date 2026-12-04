@@ -90,8 +90,8 @@ jobs:
 
       # The modules the harness's build of ./cmd/legion compiles, downloaded once and retried
       # before it (ci-budgets.md's Retries note; the retried unit is the download, never the
-      # build). One call: the root go.work binds packages/daemon and packages/envoy, and a
-      # download in either reads both modules' requirements. 180 s per attempt, as that note
+      # build). One call: the root go.work binds packages/daemon and packages/envoy, so a download
+      # in packages/daemon reads the root workspace's requirements. 180 s per attempt, as that note
       # derives; this job restores no cache, so every run makes this download.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than

@@ -144,9 +144,9 @@ jobs:
 
       # The modules the test binary compiles, downloaded once and retried before it
       # (ci-budgets.md's Retries note; the retried unit is the download, never the build and
-      # never the test). One call: the root go.work binds packages/daemon and packages/envoy,
-      # and a download in either reads both modules' requirements. 180 s per attempt, as that
-      # note derives; the restore above makes the common run cost nothing.
+      # never the test). One call: the root go.work binds packages/daemon and packages/envoy, so
+      # a download in packages/daemon reads the root workspace's requirements. 180 s per attempt,
+      # as that note derives; the restore above makes the common run cost nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.

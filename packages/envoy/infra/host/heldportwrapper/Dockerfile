@@ -23,6 +23,21 @@ WORKDIR /src/packages/envoy/infra
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
+# The direct fallback uses Git, which the Alpine Go image does not include. The package carries no
+# version pin: Alpine's repository serves only its branch's current version of a package, so a
+# pinned version stops resolving at the next update, and the base image's digest is the pin.
+# The fetch retries on this file's canonical loop, five attempts, the fifth starting 150 s after
+# the first; this base's busybox carries the `timeout` the loop bounds an attempt with. 420 s an
+# attempt, as the go-base stage of packages/daemon/docker/worker.Dockerfile gives its own
+# `apk add`: under `--no-cache` each attempt reads Alpine's index from its CDN again and then
+# fetches git's packages, so a retry also retries the index read.
+# hadolint ignore=DL3018
+RUN retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 420 "apk add" apk add --no-cache git
+
 # The module builds in the workspace of packages/envoy/infra/go.work, as the envoy-infra-go job
 # builds it, which settles the two modules' requirements. Both modules are copied whole, so a new
 # import of the wrapper builds with no edit to this file; Dockerfile.dockerignore beside this file

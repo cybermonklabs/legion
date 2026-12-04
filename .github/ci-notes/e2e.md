@@ -7,7 +7,7 @@ in the workflow file, or, for a value the proof job's matrix carries, in the com
 
 ## The proof step's own limit
 
-`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-seven of the thirty-eight hosted
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-eight of the thirty-nine hosted
 scripts source `scripts/e2e/lib/live-daemon-proof.sh`, whose `require_nats_server`, called by its
 `live_daemon_proof` and by the rig's `live_rig_proof`, installs
 nats-server with `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
@@ -33,7 +33,8 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   experiment.sh, handoff-records.sh, late-completion.sh, left-session-claims.sh,
   merge-wait-readable.sh, owner-steps.sh,
   parent-waits.sh, plan-ratings.sh, production-check-look-id.sh, provider-error-retry.sh,
-  register-gate-basis.sh, retro-after-close.sh, review-range.sh, role-prompt-rule.sh,
+  register-gate-basis.sh (and register-gate-basis-across-projects.sh, which execs it),
+  retro-after-close.sh, review-range.sh, role-prompt-rule.sh,
   step-records.sh and sub-architect.sh
   at 25 minutes, 1500 + 1050 = 2550 s -> 43 min,
   owner-steps-client.sh and look-names-its-check.sh at 30 minutes, 1800 + 1050 = 2850 s -> 48 min,
@@ -73,10 +74,12 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
   reads, GitHub's compare answer and git's fetch of a missing merge base are one attempt each,
   as issue-pod-start-kind.sh's are.
 
-The Go module download before the proof has retry arithmetic of 1050 s.
-It is shorter than the slowest retried step in rows that select `jj`, `bun` or `apt`.
-install-omp's fetch of the release archive, which a row whose `omp` is true runs after install-jj,
-is 5 x 60 + 150 = 450 s, shorter still, so it sizes no row.
+The Go module download before the proof runs two workspace calls (the root go.work and
+packages/envoy's own go.work) with retry arithmetic of 2 x (5 x 180 + 150) = 2100 s -> 36 min.
+It is shorter than the slowest retried step in rows that select `jj` (3866 s) or `bun` (3416 s),
+and longer than the apt steps (1400 s) and install-omp's fetch (450 s), so it sizes rows with
+neither `jj` nor `bun`: stage1-skeleton.sh at 1200 + 2100 = 3300 s (whole 55 minutes) -> 56 min,
+and tar-pin.sh below.
 shared-clone-kind.sh's job limit is derived in this file's section "The Kind row's job limit".
 issue-pod-start-kind.sh's, issue-pod-start-small-kind.sh's and cache-remake-kind.sh's are derived
 below, after main's other rows.
@@ -94,10 +97,11 @@ with its `jj` false and its `bun` true, now carries setup-bun's 1500 + 3416 = 49
 over 26 (dispatch://INFRA-1545, round 66). Main's #5463's
 look-names-its-check.sh row, added with its measured 30 minutes alone and no
 `run_timeout_minutes`, with its `jj` and `bun` true, now carries owner-steps-client.sh's
-1800 + 3866 = 5666 s -> 95 min over 48 (dispatch://INFRA-1545, round 68). Main's #4592's
-parent-waits.sh and register-gate-basis.sh rows, added with their measured 25 minutes alone and
-no `run_timeout_minutes`, each with its `jj` true, now carry 1500 + 3866 = 5366 s -> 90 min over
-43 (dispatch://INFRA-1545, round 71). Main's #5360 moved role-prompt-rule.sh, late-completion.sh,
+1800 + 3866 = 5666 s -> 95 min over 48 (dispatch://INFRA-1545, round 68). parent-waits.sh,
+register-gate-basis.sh and register-gate-basis-across-projects.sh (which execs
+register-gate-basis.sh) each carry a 25-minute measured figure with `jj` true, so each step carries
+1500 + 1050 = 2550 s -> 43 min and each job install-jj's 1500 + 3866 = 5366 s -> 90 min. Main's
+#5360 moved role-prompt-rule.sh, late-completion.sh,
 claim-compaction.sh, provider-error-retry.sh and refusal-fallback-omp.sh from the `elsewhere` list
 to `hosted`, each with its `omp` true, its measured figure alone and no `run_timeout_minutes`.
 The first four, at 25 minutes with their `jj` and `bun` true, now carry 1500 + 3866 = 5366 s ->
@@ -149,14 +153,14 @@ smaller whenever the steps before install-jj take under 1166 s, where the rows a
 most. Its fetches of the listener's and the grants' pinned commits from the public repository,
 where the checkout's git holds neither, are one attempt each, as issue-pod-start-kind.sh's reads
 of the repository's tip are, and dispatch://INFRA-6158 decides whether they retry.
-Main's #6697 added tar-pin.sh with its `jj`, `bun` and `omp` false, no `apt`, 10 minutes, its
-measured figure, and no `run_timeout_minutes`. It sources neither Go helper and runs no retry of
-its own, so its step carries its own 600 s -> 11 min, and its slowest retried step is the Go
-module download every row runs: its job carries 600 + 1050 = 1650 s -> 28 min. The second sum,
-the steps before that download and its 18 minutes, is the smaller. Its pulls of the three images
-.github/ci-images.yaml copies, made by its `docker run`s, are one attempt each, and its apt reads
-are apt's own retries (`-o Acquire::Retries=3`); dispatch://INFRA-6158 decides whether they retry
-through ci-retry.sh.
+tar-pin.sh has `jj`, `bun` and `omp` false, no `apt`, and a 10-minute measured figure. It sources
+neither Go helper and runs no retry of its own, so its step carries its own 600 s -> 11 min, and
+its slowest retried step is the Go module download every row runs (two workspace calls, 2100 s):
+its job carries 600 + 2100 = 2700 s (whole 45 minutes) -> 46 min. The second sum (checkout and
+setup-go inside 600 s plus the download's 36-minute rounded limit, 2160 s) is at most 2760 s ->
+46 min. Its pulls of the three images .github/ci-images.yaml copies, made by its `docker run`s,
+are one attempt each, and its apt reads are apt's own retries (`-o Acquire::Retries=3`);
+dispatch://INFRA-6158 decides whether they retry through ci-retry.sh.
 
 Main's #5882 added issue-pod-start-kind.sh and issue-pod-start-small-kind.sh, each
 `dispatch_only` with its `jj` and `bun` false, at 120 minutes and with no `run_timeout_minutes`;
@@ -170,21 +174,20 @@ so the 7200 s is 3.7 times its slowest run. issue-pod-start-small-kind.sh's took
 140891055344, 140904686573, 140981654080 and 140992657984 of the runs 46059914333,
 46093131672, 46096204148, 46116348341, 46120277261, 46145821892 and 46149413570 (2026-11-27
 and 2026-11-28), 13.3 times its slowest. Each step carries the bullet's 7200 + 2250 = 9450 s ->
-158 min, above main's job limit of 120. That step is each job's slowest retried step, its 2250 s
-above the module download's 1050 s, and it holds the script's own work beside its ladders, so
-each job's limit follows the rule .github/ci-budgets.md#the-budgets-note gives such a step: 1500 s
-for everything else the job runs plus the step's figure, 1500 + 9450 = 10950 s -> 183 min, as
-shared-clone-kind.sh's does. That first sum is the larger. The second, the time before the proof
-step, at most 46 s in the first row's runs (job 140992651647) and 41 s in the second's (job
-140711545182), plus the module download's 1050 s, a bound, since none of those runs had that
-step, plus the step's rounded 9480 s, is 46 + 1050 + 9480 = 10576 s and 41 + 1050 + 9480 =
-10571 s, each -> 177 min.
+158 min. That step is each job's slowest retried step, its 2250 s above the two-call module
+download's 2100 s, and it holds the script's own work beside its ladders, so the first sum is
+1500 + 9450 = 10950 s -> 183 min. The second sum is the larger: the time before the proof step, at
+most 46 s in the first row's runs (job 140992651647) and 41 s in the second's (job 140711545182),
+plus the two-call module download's 2100 s bound, since none of those runs had that step, plus the
+step's rounded 9480 s, is 46 + 2100 + 9480 = 11626 s and 41 + 2100 + 9480 = 11621 s, each ->
+194 min.
 
-Main's #6341 added cache-remake-kind.sh the same way, `dispatch_only` with its `jj` and `bun`
-false, at 120 minutes and with no `run_timeout_minutes`, so its 120 minutes are its measured
-figure too. No e2e.yaml run has made a job of it yet, so none of its runs is measured. Its step
-carries the bullet's 7200 + 2250 = 9450 s -> 158 min, and its job, by the same rule as the two
-rows above, 1500 + 9450 = 10950 s -> 183 min.
+cache-remake-kind.sh is `dispatch_only` with its `jj` and `bun` false and a 120-minute measured
+figure. No e2e.yaml run has made a job of it yet, so none of its runs is measured. Its step
+carries the bullet's 7200 + 2250 = 9450 s -> 158 min. Its pre-proof steps (checkout, setup-go,
+module download and service settings) match issue-pod-start-kind.sh's, so its second sum
+(46 + 2100 + 9480 = 11626 s -> 194 min, above the first sum's 10950 s -> 183 min) sets its job
+limit at 194 min.
 
 Every figure here is derived by hand. What holds them is
 `.github/scripts/select-e2e-proofs.sh`, which refuses a row whose `run_timeout_minutes` is
@@ -195,14 +198,14 @@ the step's own would cut the step before the step's limit could name it.
 
 shared-clone-kind.sh's row is `dispatch_only`, so no label run and no nightly makes a job of it,
 and a `workflow_dispatch` that names it is the only run that does. Its `timeout_minutes` follows
-the Budgets note, .github/ci-budgets.md#the-budgets-note. Its slowest retried step is the proof
-step, whose 1350 s is above the module download's 1050 s, and that step holds the script's own
-75 minutes beside its ladders, so the key is that note's rule for such a step: 1500 s for
-everything else the job runs plus the step's figure, 4500 + 1350 = 5850 s.
+the Budgets note, .github/ci-budgets.md#the-budgets-note. The proof step holds the script's own
+75 minutes beside its three downloads (4500 + 1350 = 5850 s -> 98 min, 5880 s rounded). Its first
+sum is 1500 + 5850 = 7350 s -> 123 min (and for the two-call 2100 s module download,
+4500 + 2100 = 6600 s -> 111 min).
 
-1500 + 5850 = 7350 s -> 123 min, the larger of the note's two sums. The second is the time before
-the proof step plus the proof step's rounded limit, 98 minutes, 5880 s, and the time before the
-proof step is two figures, one observed and one a bound:
+The second sum for the proof step is the larger: the time before the proof step plus the proof
+step's rounded limit, 98 minutes (5880 s), where the time before the proof step is two figures,
+one observed and one a bound:
 
 - 42 s, observed: the longest of four `workflow_dispatch` runs of `e2e.yaml` that ran this row,
   from the job's start to the start of its step `Run the proof`: 35 s in run 45875411054 (job
@@ -211,7 +214,7 @@ proof step is two figures, one observed and one a bound:
   no retried module download, so they observe the other steps before the proof, the checkout,
   setup-go and the read of the service's settings among them, and none of them is a run of this
   branch's whole proof job.
-- 1050 s, a bound: this branch's step "Download the Go modules this job builds",
-  5 x 180 + 150 = 1050 s, which those runs did not have.
+- 2100 s, a bound: this branch's step "Download the Go modules this job builds", two workspace
+  calls at 2 x (5 x 180 + 150) = 2100 s, which those runs did not have.
 
-42 + 1050 + 5880 = 6972 s -> 117 min, below the first sum.
+42 + 2100 + 5880 = 8022 s -> 134 min, above the first sum.

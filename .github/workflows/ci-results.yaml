@@ -51,13 +51,14 @@ jobs:
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
-    # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes main's #6740 gives this job,
-    # plus its slowest retried step alone, the Go module download's 5 x 180 + 150 = 1050 s: the
-    # first sum is 1800 + 1050 = 2850 s. The steps before the download, the checkout, setup-go
-    # and the cache restore, have no measurement of their own and sit inside those 1800 s, so with
-    # the download's rounded limit of 18 minutes, 1080 s, the second sum is at most
-    # 1800 + 1080 = 2880 s, the larger, a whole 48 minutes.
-    timeout-minutes: 48
+    # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carries, plus its
+    # slowest retried step alone, the Go module download's two calls at
+    # 2 x (5 x 180 + 150) = 2100 s: the first sum is 1800 + 2100 = 3900 s (whole 65 min, next
+    # whole minute strictly above is 66 min). The steps before the download (checkout, setup-go
+    # and cache restore) have no measurement of their own and sit inside those 1800 s, so with
+    # the download's rounded limit of 36 minutes, 2160 s, the second sum is at most
+    # 1800 + 2160 = 3960 s -> 66 min.
+    timeout-minutes: 66
     permissions:
       contents: read
     services:
@@ -104,15 +105,16 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The modules spec-check and the tests below build, downloaded once and retried before the
       # first go command (ci-budgets.md's Retries note; the retried unit is the download, never
-      # the build or the test). The root go.work binds packages/daemon and packages/envoy, so the
-      # download in packages/envoy reads both modules' requirements. The restore above makes the
-      # common run cost nothing.
+      # the build or the test). Two calls: the root go.work (packages/daemon) and
+      # packages/envoy's own go.work. The restore above makes the common run cost nothing.
       - name: Download the Go modules this job builds
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
+        # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
+        # -> 36 min.
+        timeout-minutes: 36
         run: |
           . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's Go modules" 180 -- go -C packages/envoy mod download
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back

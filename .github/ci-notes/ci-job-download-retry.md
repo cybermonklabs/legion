@@ -3,15 +3,15 @@
 The derivations and the history of `.github/workflows/ci-job-download-retry.yaml`, which points
 into this file with `# why:` lines. A value's own arithmetic stays beside the value. What the
 jobs' rigs are and how they work is in `.github/ci-budgets.md`, "The download-retry job's rig" and
-"The download-retry-images job's rig"; the second rig is the download-retry-images job's and the
-download-retry-images-worker job's both.
+"The download-retry-images job's rig"; the second rig serves the download-retry-images,
+download-retry-images-apk and download-retry-images-worker jobs.
 
 <a id="each-image-builds-budget-the-gates-price-for-that-build"></a>
 
 ## Each image build's budget: its key's price, the probe and what the fault adds
 
-The `--budget` each report step of the download-retry-images and download-retry-images-worker
-jobs holds its build to has three terms.
+The `--budget` each report step of the download-retry-images, download-retry-images-apk and
+download-retry-images-worker jobs holds its build to has three terms.
 
 The first is the price the key holding that build puts on it where the image is built for real:
 its measured build time plus the longest single ladder of the Dockerfile it builds, the two terms
@@ -77,17 +77,21 @@ images jobs as the third term above says:
   1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
-  download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its five
-  retried calls are in four RUN lines (`apt-get update` and `apt-get install`, `bun install`, the
-  go-licenses install and `go mod download`), and their failed attempts took 139.7 s in job
-  138409597173, 140 s rounded up: the `bun install`'s one, 108.5 s, which bun's own retries of
-  each tarball kept running across the window; the `apt-get update`'s three, 21.5 s; `go mod
-  download`'s three, 9.3 s; and the go-licenses install's four, 0.5 s.
-  203 + 3150 + 20 + 5 x 150 + 140 = 4263 s.
+  download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its six
+  retried calls are in five RUN lines (`apk add --no-cache git`, `apt-get update` and `apt-get
+  install`, `bun install`, the go-licenses install and `go mod download`). The failed attempts of
+  five of them took 139.7 s in job 138409597173, 140 s rounded up: the `bun install`'s one, 108.5
+  s, which bun's own retries of each tarball keep running across the window; the `apt-get update`'s
+  three, 21.5 s; `go mod download`'s three, 9.3 s; and the go-licenses install's four, 0.5 s. Its
+  `apk add` is charged four failed attempts of 1 s each (as the worker tar stage's `apk add`
+  above), adding 4 s for 144 s in all.
+  203 + 3150 + 20 + 6 x 150 + 144 = 4417 s.
 - The held-port image: the same key, whose comment names this build's 11 s in the same job, plus
   the `go mod download` that packages/envoy/infra/host/heldportwrapper/Dockerfile runs in its
-  wrapper stage, 5 x 600 + 150 = 3150 s. That `go mod download` is its one retried call, and its
-  four failed attempts took 28.7 s, 29 s rounded up. 11 + 3150 + 20 + 150 + 29 = 3360 s.
+  wrapper stage, 5 x 600 + 150 = 3150 s. Its two retried calls are in two RUN lines (`apk add
+  --no-cache git` and `go mod download`): `go mod download`'s four failed attempts took 28.7 s, 29
+  s rounded up, and `apk add` is charged four failed attempts of 1 s each, 4 s, for 33 s in all.
+  11 + 3150 + 20 + 2 x 150 + 33 = 3514 s.
 - The browser image: the key of `.github/workflows/browser-image.yaml`'s "Build and push" step:
   71 s, the slowest of the image's cold builds measured in that job (its comment names them),
   plus the `apt-get install` of the package set in .github/docker/browser.Dockerfile,
@@ -98,17 +102,25 @@ images jobs as the third term above says:
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
-(twice) and worker builds would come to 1400 + 16449 + 4263 + 3360 + 2213 + 2213 = 29898 s, and
+(twice) and worker builds would come to 1400 + 16449 + 4417 + 3514 + 2213 + 2213 = 30206 s, and
 with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
-to 34548 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
+to 34856 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
 build runs in a job of its own, download-retry-images-worker, six times: the six runs of its
 matrix are six runner jobs, so its one key bounds one run, at 200 + 30 + 16449 = 16679 s, the
 30 s being its step that fetches the history the worker build's contract stamp is read from, and
-16679 + 4650 = 21329 s, 356 minutes. The other builds stay in download-retry-images, at
-1400 + 4263 + 3360 + 2213 + 2213 = 13449 s and 13449 + 3150 = 16599 s, 277 minutes, the browser
-image's two runs among them; 3150 s is the longest single ladder of the three Dockerfiles that job
-builds. Each key is the whole minute strictly above its sum, 16599 s being 276.65 minutes and
-21329 s 355.48, and each job's comment derives it.
+16679 + 4650 = 21329 s, 356 minutes. The Envoy, held-port and two browser runs stay in
+download-retry-images, at 1400 + 4417 + 3514 + 2213 + 2213 = 13757 s and 13757 + 3150 = 16907 s,
+282 minutes; 3150 s is the longest single ladder of the three Dockerfiles that job builds. Its
+300 s base-pull allowance holds the browser image's two bases too (the Playwright copy among them,
+990,220,611 bytes): the three images' pulls took 16 to 24 s in ten runs from run 43761695707 to
+run 43987988192, and the browser image's whole cold build, which fetches those bases inside
+BuildKit, took 71 s at most. Adding the two `alpinelinux.org` runs (`envoy-apk` at 4417 s and
+`heldport-apk` at 3514 s) to download-retry-images would reach
+13757 + 4417 + 3514 + 3150 = 24838 s, 414 minutes, above the 360-minute limit too, so they run in
+a 2-leg matrix job of their own, download-retry-images-apk: `envoy-apk` costs
+300 + 200 + 4417 = 4917 s and `heldport-apk` costs 300 + 900 + 200 + 3514 = 4914 s, so with the
+same 3150 s longest ladder its key is 4917 + 3150 = 8067 s, 135 minutes. Each key is the whole
+minute strictly above its sum: 16907 s is 281.78 minutes, 8067 s is 134.45 and 21329 s is 355.48.
 
 The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
 rather than the 1200 s that key carries for its whole job: that term holds both builds and the
@@ -160,6 +172,26 @@ LEGION_CONTRACT_ORDER. It runs before the proxy starts, so it meets no fault: th
 build's alone. That fetch and the stamp took 8 s from a one-commit-deep clone of main's d41b74eb
 in an issue pod on 2026-11-25; the job's key counts the 30 s main's #5399 measured for a whole
 blobless clone of this repository.
+
+## The apk runs in a job of their own
+
+download-retry-images-apk builds the Envoy and held-port images with `--hosts alpinelinux.org`
+alone, as two legs of one matrix (`envoy-apk` and `heldport-apk`, shown as
+download-retry-images-envoy-apk and download-retry-images-heldport-apk). Each leg is a runner job
+of its own: `envoy-apk` builds packages/envoy/docker/Dockerfile with G = 190 s and report budget
+4417 s, and `heldport-apk` builds the smoke image unproxied and then builds
+packages/envoy/infra/host/heldportwrapper/Dockerfile with G = 290 s and report budget 3514 s.
+
+Neither the `envoy` nor the `heldport` run of download-retry-images lists `alpinelinux.org`: in
+both Dockerfiles `apk add --no-cache git` runs first in the Go build stage, so listing
+`alpinelinux.org` in those runs would open outage 1 on `dl-cdn.alpinelinux.org` and put Envoy's
+go-licenses install and held-port's `go mod download` inside G, leaving both unfaulted. Running
+`alpinelinux.org` alone in download-retry-images-apk faults both `apk add` RUN lines while keeping
+the existing runs' coverage of go-licenses and `go mod download` intact.
+
+As in download-retry-images-worker, BuildKit pulls the FROM images inside the build through the
+daemon's own configuration and not the build's `http_proxy` argument, so no base image pull meets
+the fault; each base is an image this repository publishes.
 
 ## The image arms' outages and their coverage
 
@@ -237,20 +269,20 @@ what each arm faults, not a price: the budgets count retried calls.
   #6697 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
   launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
   runs 2 to 6 the clusters THE SIX WORKER RUNS names.
-- The Envoy image, 24 hosts: registry.npmjs.org; deb.debian.org; proxy.golang.org,
-  sum.golang.org, golang.org and google.golang.org; storage.googleapis.com; github.com, which its
-  proxy passed ten requests to in job 138228770096; and the go-get hosts authelia.com and
-  www.authelia.com, cloud.google.com, dario.cat, dmitri.shuralyov.com, go.opencensus.io,
-  go.opentelemetry.io, go.uber.org, go.yaml.in, gonum.org and www.gonum.org, gopkg.in,
-  gotest.tools, honnef.co, k8s.io and rsc.io.
-- The held-port image, 30 hosts: proxy.golang.org, sum.golang.org, golang.org and
-  google.golang.org; storage.googleapis.com; and the go-get hosts authelia.com and
-  www.authelia.com, cel.dev, charm.land, cloud.google.com, codeberg.org, dario.cat, git.sr.ht,
-  go.mongodb.org, go.opencensus.io and contrib.go.opencensus.io, go.opentelemetry.io, go.uber.org,
-  go.yaml.in, gocloud.dev, gonum.org and www.gonum.org, gopkg.in, gotest.tools, honnef.co,
-  lukechampine.com, modernc.org, mvdan.cc, pgregory.net and rsc.io. Its golang image carries no
-  git, so it clones nothing. contrib.go.opencensus.io's go-get page is one its `go mod download`
-  asked for after a proxy error in job 138409597173, first at 87.7 s.
+- The Envoy image, 25 hosts: dl-cdn.alpinelinux.org (faulted alone in `envoy-apk`);
+  registry.npmjs.org; deb.debian.org; proxy.golang.org, sum.golang.org, golang.org and
+  google.golang.org; storage.googleapis.com; github.com, which its proxy passed ten requests to in
+  job 138228770096; and the go-get hosts authelia.com and www.authelia.com, cloud.google.com,
+  dario.cat, dmitri.shuralyov.com, go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in,
+  gonum.org and www.gonum.org, gopkg.in, gotest.tools, honnef.co, k8s.io and rsc.io.
+- The held-port image, 32 hosts: dl-cdn.alpinelinux.org (faulted alone in `heldport-apk`);
+  proxy.golang.org, sum.golang.org, golang.org and google.golang.org; go.googlesource.com;
+  storage.googleapis.com; and the go-get hosts authelia.com and www.authelia.com, cel.dev,
+  charm.land, cloud.google.com, codeberg.org, dario.cat, git.sr.ht, go.mongodb.org,
+  go.opencensus.io and contrib.go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in,
+  gocloud.dev, gonum.org and www.gonum.org, gopkg.in, gotest.tools, honnef.co, lukechampine.com,
+  modernc.org, mvdan.cc, pgregory.net and rsc.io. contrib.go.opencensus.io's go-get page is one its
+  `go mod download` asked for after a proxy error in job 138409597173, first at 87.7 s.
 - The browser image, 5 hosts: www.postgresql.org and apt.postgresql.org;
   azure.archive.ubuntu.com and security.ubuntu.com; deb.nodesource.com. Run 1 lists all five
   (`postgresql.org,ubuntu.com,nodesource.com`) and run 2 the four apt hosts without
@@ -261,8 +293,11 @@ through `|direct` to after a proxy error: the go-get page of each module path's 
 go.sum files of their Go fetches name (the Envoy image's two, packages/envoy's and go-licenses
 v2.0.1's, which scripts/go-third-party-notices.sh installs; the held-port image's, those of
 packages/envoy/infra's workspace: its go.sum and go.work.sum, and packages/envoy's), where
-golang.org already holds google.golang.org. Their golang image carries no git, so the fall-through
-reads those pages and clones nothing (dispatch://INFRA-1545, round 61). The Envoy image's notices
+golang.org already holds google.golang.org, and the repository hosts (`github.com`,
+`go.googlesource.com`, and the self-hosted go-get hosts) that `git` clones when falling through
+`|direct` after `apk add --no-cache git` runs. Both images' `apk add --no-cache git` calls read
+Alpine's index and packages from `dl-cdn.alpinelinux.org`, faulted alone in
+download-retry-images-apk. The Envoy image's notices
 RUN's go-licenses report reads the same pages unretried, and a page it cannot read leaves only
 that module's license URL unknown, which the notices do not print. proxy.golang.org serves its
 module zips from storage.googleapis.com (googleapis.com), which images job 138228770096 showed
@@ -385,7 +420,7 @@ outage ends (sum.golang.org at 77.2 s, storage.googleapis.com at 105.9 s and its
 156.9 s), so none is faulted. An Envoy run that listed storage.googleapis.com and those go-get
 hosts alone would open its outage at the download's first request there and fault it.
 INFRA-1310's architect ruled at 07:29Z on 2026-11-25 that the arm adds no such run: it would run
-every lane for about two hours more and add its build's 4263 s to download-retry-images' key, to
+every lane for about two hours more and add its build's 4417 s to download-retry-images' key, to
 prove the inline `retry()` that other RUN lines prove under fault, the same `go mod download`
 among them in the held-port image's wrapper 4/4 and the worker image's go-modules 4/4. The last
 run in which this line met a fault is round 63's run 45383555145 (job 138409597173, at fbcc6647),
@@ -539,9 +574,10 @@ site that apt passes on its own path.
 
 Each report uses `continue-on-error: true` so a failed report does not skip later arms.
 GitHub Actions includes only steps with an `id` in the `steps` context. Each report has an
-ID of the form `report-<arm>`, where `<arm>` is its proxy name, but for the six runs of the
-worker job, which are one job's steps and so share `report-worker` and name their proxies by the
-matrix's `run`. The verdict checks all steps with that prefix. It reads `outcome`, the result
+ID of the form `report-<arm>`, where `<arm>` is its proxy name, except for the two legs of
+download-retry-images-apk (which share `report-apk`) and the six legs of
+download-retry-images-worker (which share `report-worker`), each naming its proxy by the matrix's
+`run`. The verdict checks all steps with that prefix. It reads `outcome`, the result
 before `continue-on-error` changes a failed report's `conclusion` to `success`.
 
 The verdict does not count failures of the tested downloads or image builds directly.

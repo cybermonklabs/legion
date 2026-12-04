@@ -287,10 +287,9 @@ jobs:
       # build (ci-budgets.md's Retries note; the retried unit is the download, never the build), on
       # every change, as that step runs: the download further down runs only on the notices step's
       # condition, as the go-notices restore above does, so a run without it restores no module
-      # cache before this. One call: the root go.work
-      # binds packages/daemon and packages/envoy, and a download in either reads both modules'
-      # requirements, as ci-job-test.yaml's "Download the Go modules this job builds" step says.
-      # 180 s per attempt, as that note derives.
+      # cache before this. One call in packages/envoy for packages/envoy's own go.work, which is
+      # the workspace `natsfloor` builds in.
+      # 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: Download the Go modules the NATS floor's command builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
@@ -337,9 +336,9 @@ jobs:
       # The modules the release-paths check and the notices step load for every release target,
       # downloaded once and retried before both (ci-budgets.md's Retries note; the retried unit is
       # the download, never the build). It runs on the two steps' own condition, so a run that
-      # skips them downloads nothing. Three calls, because the notices step builds in three module
-      # directories and packages/envoy/infra is a workspace of its own, which the root go.work does
-      # not bind.
+      # skips them downloads nothing. Three calls, one for each workspace the notices step builds
+      # in: the root go.work (packages/daemon), packages/envoy's own go.work and
+      # packages/envoy/infra's own go.work.
       #
       # 180 s per attempt, as ci-budgets.md's Retries note derives. The cache restored above
       # makes the common run cost nothing.

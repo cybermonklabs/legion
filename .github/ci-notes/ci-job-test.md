@@ -17,19 +17,19 @@ every attempt wait nothing, each run with a stub sleep that returns at once: thr
 carries an E404's text, a 504 whose body holds a carriage return, a 200 that names no version, a
 refused connection and a failure that prints nothing. 2177 + 10 + 151 = 2338 s, the unretried term.
 To it the budget adds its slowest retried step alone: setup-bun's two `ci_tools_fetch` calls at
-3416 s, above the ci-ok report's 2460 s, install-changie's one at 1708 s and the workspace
-install's, the Go module download's and the root workspace checksum check's 1050 s each. The
-changelog render, whose run of release-push.sh carries that script's retried calls, runs in
-tooling-checks. 2338 + 3416 = 5754 s -> 96 min.
+3416 s, above the ci-ok report's 2460 s, the Go module download's and the checksum check's two
+downloads each at 2 x 1050 = 2100 s, install-changie's one at 1708 s and the workspace install's
+1050 s. The changelog render, whose run of release-push.sh carries that script's retried calls,
+runs in tooling-checks. 2338 + 3416 = 5754 s -> 96 min (and the second sum for setup-bun, which
+runs right after checkout with a 57-minute limit, is well below it).
 
 ## The test job's Go module download
 
 The modules this job's Go steps build are downloaded once and retried before the first of them
 (ci-budgets.md's Retries note; the retried unit is the download, never the build and never the
-test). One call: the root go.work binds packages/daemon and packages/envoy, and a download in
-either reads both modules' requirements, so this call also fetches what
-scripts/e2e/lib/held-port.test.ts builds packages/envoy's listener from (measured: the second
-call takes a second).
+test). Two calls: one in packages/daemon for the root go.work, and one in packages/envoy for
+packages/envoy's own go.work, which scripts/e2e/lib/held-port.test.ts builds packages/envoy's
+listener in.
 
 180 s per attempt, as ci-budgets.md's Retries note derives. No cache is restored in this job (the
 comment on its setup-go step says why), so every run makes this download.

@@ -132,13 +132,14 @@ def ci_retry(why):
 GO_DOWNLOAD_STEP = "Download the Go modules this job builds"
 # The jobs that prove the retry against the fault it answers (dispatch://INFRA-1545, T7): the
 # fault, the rig that puts one in front of one step or one image build at a time, and the steps
-# their gates cite. The worker image's build has a job of its own beside the other three builds'
-# (dispatch://INFRA-1545, round 63, which priced the four together above a hosted runner's 360
-# minutes), and both read the one images input.
+# their gates cite. The worker image's build and the Envoy and held-port images' apk runs each have
+# a matrix job of their own beside download-retry-images (together the builds exceed a hosted
+# runner's 360 minutes), and all three read the one images input.
 FAULT_PROXY = ".github/scripts/ci-fault-proxy.py"
 RETRY_RIG = ".github/scripts/download-retry-proof.sh"
 RETRY_JOB = "download-retry"
 IMAGES_JOB = "download-retry-images"
+IMAGES_APK_JOB = "download-retry-images-apk"
 IMAGES_WORKER_JOB = "download-retry-images-worker"
 RETRY_FIRST_PROXY = "Start the recovering fault for install-changie on github.com"
 RETRY_FIRST_REPORT = "What install-changie's curl did under the recovering fault on github.com"
@@ -2988,9 +2989,10 @@ PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
 # The two lanes of ci.yaml's download-retry job, each in .github/workflows/ci-job-download-retry.yaml
 # and gated by an input of its own (dispatch://INFRA-1545, T7; the gates below say why each declares
 # the machinery alone). download-retry runs each real site under .github/scripts/ci-fault-proxy.py,
-# and download-retry-images and download-retry-images-worker build the four Dockerfiles under the
-# same fault, the worker image's in the second, as six runs of one matrix, and the other three in
-# the first, which builds the browser image twice.
+# and download-retry-images, download-retry-images-apk and download-retry-images-worker build the
+# four Dockerfiles under the same fault: the Envoy, held-port and two browser runs in the first,
+# Envoy's and held-port's alpinelinux.org runs in the second as two matrix legs, and the worker
+# image in the third as six matrix legs.
 RETRY_FILE = job_file(RETRY_JOB)
 RETRY_SITE_READS = reads(
     *ci_retry(f"{at(RETRY_JOB, RETRY_GO_STEP)} and every other faulted site written as a run: step "

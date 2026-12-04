@@ -167,11 +167,12 @@ jobs:
       # The modules the notices script builds, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules the notices script builds
-        # 2 x (5 x 180 + 150) = 2100 s -> 36 min.
-        timeout-minutes: 36
+        # 3 x (5 x 180 + 150) = 3150 s -> 53 min.
+        timeout-minutes: 53
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
 
       # As the daemon job's step of this name: the script's builds mark what they use.
@@ -388,8 +389,8 @@ jobs:
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
-  # smoke test in the root workspace, and envoy-infra's host live tests and plugin in the infra
-  # module's go.work.
+  # smoke test in packages/envoy's own workspace, and envoy-infra's host live tests and plugin in
+  # the infra module's go.work.
   # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
   envoy-smoke:
     if: inputs.only != 'dispatch-builds'

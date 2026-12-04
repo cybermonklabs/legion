@@ -87,18 +87,19 @@ jobs:
     # the pod that measured the five against the four, left that nearly as it was.
     #
     # Budget (ci-budgets.md's Budgets note): those 15 minutes, 900 s, plus its slowest retried
-    # step alone — install-jj, which main's #6708 added, whose two `ci_tools_fetch` calls and whose
-    # `mise install` of the jj release are 3416 + 450 = 3866 s, above the ci-ok report's 2460 s,
-    # the Go module download, two calls at 2 x (5 x 180 + 150) = 2100 s, and install-gotestsum's
-    # one `ci_tools_fetch` at 1708 s. The first sum is 900 + 3866 = 4766 s. The steps before
+    # step alone — install-jj, whose two `ci_tools_fetch` calls and `mise install` of the jj
+    # release are 3416 + 450 = 3866 s, above the Go module download (three calls at
+    # 3 x (5 x 180 + 150) = 3150 s), the ci-ok report (2460 s) and install-gotestsum's one
+    # `ci_tools_fetch` (1708 s). The first sum is 900 + 3866 = 4766 s. The steps before
     # install-jj are among the steps before the report, which took 294 s at most in this pull
     # request's runs (job 140913863344 of run 46123624593, 269 s in job 140881911930 of run
-    # 46113397622) and had no gotestsum install, so that step counts at its 1708 s, and with
-    # install-jj's rounded limit of 65 minutes, 3900 s, the second sum is the larger.
-    # 294 + 1708 + 3900 = 5902 s -> 99 min.
-    timeout-minutes: 99
+    # 46113397622); those runs lacked the third module download call (1050 s) and gotestsum
+    # install (1708 s), so both count at their retry arithmetic, and with install-jj's rounded
+    # limit of 65 minutes (3900 s), the second sum is the larger.
+    # 294 + 1050 + 1708 + 3900 = 6952 s -> 116 min.
+    timeout-minutes: 116
     env:
-      JOB_TIMEOUT_MINUTES: 99 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 116 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,20 +112,19 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The modules the five calls below compile, downloaded once and retried before the first
-      # of them (ci-budgets.md's Retries note; the retried unit is the download, never the
-      # build and never the test). Two calls: the root go.work binds packages/daemon and
-      # packages/envoy, so a download in packages/envoy reads both modules' requirements, and
-      # packages/envoy/infra is a workspace of its own, which the root go.work does not bind.
+      # The modules the Go calls below compile, downloaded once and retried before the first of
+      # them (ci-budgets.md's Retries note; the retried unit is the download, never the build and
+      # never the test). Three calls, one per workspace the job tests in: the root go.work
+      # (packages/daemon), packages/envoy's own go.work and packages/envoy/infra's own go.work.
       # 180 s per attempt, as that note derives; this job restores no cache (the header), so
       # every run makes this download.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
-        # being cut part way by the job: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number
-        # of minutes, so the budget is the next one strictly above it -> 36 min.
-        timeout-minutes: 36
+        # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
+        timeout-minutes: 53
         run: |
           . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Install gotestsum
