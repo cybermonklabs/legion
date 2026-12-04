@@ -3474,17 +3474,18 @@ async function seedColourStates(): Promise<ColourSeed> {
 
 /** Each part's bound keeps a margin of two against its slowest run under four workers on 4 CPUs:
  *  each part ran four times at once beside the other parts' runs, sixteen runs on four workers, in
- *  builds Job `e2e-rows-wx8j6` on the merge of `main` at `37a578d5`, every run passing, and each
- *  bound is twice its part's slowest run there as the runner reported it, to the tenth of a minute. */
+ *  builds Job `e2e-rows-js9b6` on this part's tree with the colours row's wait for a row of the
+ *  outline (`colourRowFacts`), every run passing. The runner reports a run to the tenth of a
+ *  minute, so each bound is at least twice the most that its part's slowest run there can be. */
 const COLOUR_PART_BOUNDS: Readonly<Record<(typeof COLOUR_STATE_PARTS)[number]["name"], number>> = {
-  // Its slowest run there: 1.7 min.
-  "Conversation with Details open": 210_000,
-  // Its slowest run there: 1.0 min.
+  // Its slowest run there: 1.8 min, at most 111 s.
+  "Conversation with Details open": 230_000,
+  // Its slowest run there: 1.0 min, at most 63 s.
   "Dashboard, Documents' list, a view's loading line and an item address's matches": 130_000,
-  // Its slowest run there: 1.2 min.
-  "an opened document, its short marks and its questions": 150_000,
-  // Its slowest run there: 1.0 min.
-  "the four views and Threads": 130_000,
+  // Its slowest run there: 1.3 min, at most 81 s.
+  "an opened document, its short marks and its questions": 170_000,
+  // Its slowest run there: 1.1 min, at most 69 s.
+  "the four views and Threads": 140_000,
 };
 
 // R13 (c-page-colours, INV-3): every colour an element of the new page or of Details computes -
