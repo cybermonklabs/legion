@@ -93,13 +93,10 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
-  /** The row `step(delta)` would select, by its `rowId`, or undefined where it would select none:
-   *  what a phone's reading view enables its previous and next controls by. */
+  /** The row ID the selection would move to, or undefined when there is no destination. */
   neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
-  /** Selects the visible neighbour for the phone reading view's previous and next arrows. */
-  step: (delta: 1 | -1) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
@@ -251,11 +248,6 @@ export function usePaneSelection({
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
     return next === undefined ? undefined : rowId(next.row);
-  };
-
-  const step = (delta: 1 | -1): void => {
-    const next = neighbour(delta);
-    if (next !== undefined) select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */
@@ -523,7 +515,6 @@ export function usePaneSelection({
     selectedNow,
     selectedRow,
     showing,
-    step,
   };
 }
 

@@ -1223,11 +1223,11 @@ export function Inbox({
   const step = (delta: 1 | -1) => roveFocus(rows(), rowAround(document.activeElement), delta);
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
-  /** Find a row in the list, whether a key recorded it earlier or the next step just chose it. */
-  const originRow = (origin: string | null): HTMLElement | null =>
-    origin === null
+  /** The list's element for a row ID, or null if the ID is absent or the list does not draw it. */
+  const listedRow = (id: string | null): HTMLElement | null =>
+    id === null
       ? null
-      : (listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${origin}"]`) ?? null);
+      : (listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${id}"]`) ?? null);
   /** The row `l` was pressed on, which may differ from the selected row when the reader focuses
    *  another row without selecting it. Escape returns there from the column. Other ways in
    *  leave this unset or record the row the column shows.
@@ -1353,7 +1353,7 @@ export function Inbox({
    *  record - the binding's `when` tests it against null, its `run` focuses it, and there is no
    *  second spelling of the way back for the two of them to disagree over. */
   const paneWayBack = (): HTMLElement | null =>
-    originRow(paneReturn.current) ?? paneSelection.selectedRow();
+    listedRow(paneReturn.current) ?? paneSelection.selectedRow();
   /** Focus the destination before the column changes. `heldRow` retains a focused row even if
    *  the server removes it, and replacing the pane's scroller would drop focus to the body.
    *  If the displayed question no longer has a row, leave the pane's focus alone. The narrow
@@ -1367,7 +1367,7 @@ export function Inbox({
     if (next === undefined) return;
     const from = mode === "columns" ? paneSelection.selectedRow() : null;
     if (from !== null && (focusInPane() || from.contains(document.activeElement))) {
-      originRow(next)?.focus({ preventScroll: true });
+      listedRow(next)?.focus({ preventScroll: true });
     }
     paneSelection.select(next);
   };
@@ -1572,12 +1572,6 @@ export function Inbox({
       keys: "Escape",
       label: "Back to the row, then clear the focused row",
       run: () => {
-        // From the reading column, Escape is the way back to the row the reader came from: `l`
-        // recorded that row, which is not the selected one whenever `j` moved the selection
-        // without moving the focus. Every other way in records nothing, or the row the column
-        // is showing, and returns, as it always has, to that row. `paneWayBack` is both of
-        // those, and the `when` below asks it the same question, so the key never fires on a way
-        // back the run then cannot find.
         if (mode === "columns" && focusInPane()) {
           paneWayBack()?.focus();
           return;
@@ -1739,7 +1733,7 @@ export function Inbox({
         // level out: it holds the count and the way to clear it.
         (mode === "reading"
           ? (paneScroller() ?? bulkBarRef.current)
-          : (originRow(pickerOrigin.current) ?? rows()[0] ?? bulkBarRef.current)
+          : (listedRow(pickerOrigin.current) ?? rows()[0] ?? bulkBarRef.current)
         )?.focus();
       },
       when: () => document.activeElement?.matches(BULK_PICKER_SELECTOR) === true,
@@ -2153,16 +2147,10 @@ export function Inbox({
                       onBack={paneSelection.close}
                       row={subject}
                       steps={{
-                        // The rows the selection's own step goes to, so an arrow is enabled
-                        // exactly where it moves (`PaneSelection.neighbour`).
-                        next:
-                          paneSelection.neighbour(1) === undefined
-                            ? undefined
-                            : () => paneSelection.step(1),
+                        // An arrow is enabled only when the move has a destination.
+                        next: paneSelection.neighbour(1) === undefined ? undefined : () => move(1),
                         previous:
-                          paneSelection.neighbour(-1) === undefined
-                            ? undefined
-                            : () => paneSelection.step(-1),
+                          paneSelection.neighbour(-1) === undefined ? undefined : () => move(-1),
                       }}
                       viewRef={holdPane}
                     >

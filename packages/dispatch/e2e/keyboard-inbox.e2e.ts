@@ -789,16 +789,16 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
 
-    // `j` selects and focuses its destination. Entering the pane again makes Escape return
-    // to that row, not the row the first `l` was pressed on.
+    // `j` focuses its destination. Enter the pane from the first row without selecting it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
     await expect(selectedRow(page)).toBeFocused();
+    await rows.nth(0).focus();
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
-    await expect(selectedRow(page)).toBeFocused();
+    await expect(rows.nth(0)).toBeFocused();
   } finally {
     await context.close();
   }

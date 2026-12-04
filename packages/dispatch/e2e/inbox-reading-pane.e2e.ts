@@ -1,4 +1,3 @@
-import type { BrowserContext } from "@playwright/test";
 import {
   createAsk,
   createIssue,
@@ -62,7 +61,7 @@ import {
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -231,42 +230,6 @@ function paneHoldsText(page: Page, text: string): Promise<boolean> {
   }, text);
 }
 
-test("a question the server withdraws leaves the list at once and the next row is selected", async ({
-  browser,
-}) => {
-  const seed = await seedInbox();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    const list = inboxList(page);
-    const pane = inboxPane(page);
-    await page.goto(INBOX);
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
-
-    // The server takes the selected question away. The reader has typed nothing into it: the
-    // Inbox selected its row for them when the page opened.
-    await resolveAsk(
-      seed.decisionAskId,
-      { kind: "retracted", reason: "A newer question supersedes this one." },
-      session
-    );
-
-    // It leaves at once, with no reload and no second look: a withdrawn question with a live
-    // answer form invites an answer the server refuses. The next visible row in list order is
-    // selected, as after an answer in the column, and the address follows it.
-    await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
-    await expect(page).toHaveURL(inboxAt(seed.approvalAskId));
-    await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
-    ).toBeVisible();
-    await expect(pane.getByTestId(`ask-${seed.decisionAskId}`)).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
-
 async function openQuestionInColumns(context: BrowserContext, askId: string) {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -283,6 +246,38 @@ function omitsAsk(body: unknown, askId: string): boolean {
 function retractQuestion(askId: string, reason = "No longer needed.") {
   return resolveAsk(askId, { kind: "retracted", reason }, session);
 }
+
+test("a question the server withdraws leaves the list at once and the next row is selected", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const list = inboxList(page);
+    const pane = inboxPane(page);
+    await page.goto(INBOX);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
+
+    // The server takes the selected question away. The reader has typed nothing into it: the
+    // Inbox selected its row for them when the page opened.
+    await retractQuestion(seed.decisionAskId, "A newer question supersedes this one.");
+
+    // It leaves at once, with no reload and no second look: a withdrawn question with a live
+    // answer form invites an answer the server refuses. The next visible row in list order is
+    // selected, as after an answer in the column, and the address follows it.
+    await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+    await expect(page).toHaveURL(inboxAt(seed.approvalAskId));
+    await expect(
+      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
+    ).toBeVisible();
+    await expect(pane.getByTestId(`ask-${seed.decisionAskId}`)).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
   browser,
