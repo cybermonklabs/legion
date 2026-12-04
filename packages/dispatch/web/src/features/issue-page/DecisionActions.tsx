@@ -43,6 +43,7 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -437,7 +438,9 @@ function ChangeComposer({
       />
       {send.error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
-          {ANSWER_LINES.change_not_sent}
+          {send.error instanceof SendStoppedError
+            ? ANSWER_LINES.change_not_confirmed
+            : ANSWER_LINES.change_not_sent}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">

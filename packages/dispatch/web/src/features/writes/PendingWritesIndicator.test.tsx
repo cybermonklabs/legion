@@ -12,12 +12,7 @@ import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import {
-  expiredRetryNote,
-  FIRST_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  sameKeyRetryNote,
-} from "./keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -966,7 +961,8 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
     const indicator = screen.getByTestId("pending-writes");
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${expiredRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. The first try is 24 hours " +
+          "old or more, so a Retry is a new write. It can be saved a second time if the first try was."
       )
     ).toBeTruthy();
     expect(attempts).toBe(1);
@@ -1221,7 +1217,9 @@ test("a stopped write that goes under its key says its Retry asks again under th
   try {
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+          "After 24 hours, a Retry is a new write, and it can be saved twice."
       )
     ).toBeTruthy();
   } finally {

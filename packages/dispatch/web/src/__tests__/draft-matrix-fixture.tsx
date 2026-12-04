@@ -44,7 +44,6 @@ import {
 } from "../features/margin/margin-fixture";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
 import { commentDeliveryFields } from "./comment-fixture";
@@ -60,7 +59,10 @@ export const REFUSAL = new ApiError(400, {
 /** What a composer says of a send Dispatch refused, and of a send the reader stopped, at the
  *  send's own address. */
 export const REFUSED_NOTE = "Couldn't send — Dispatch refused the message";
-export const STOPPED_NOTE = new SendStoppedError().message;
+export const STOPPED_NOTE =
+  "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+  "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+  "After 24 hours, a Retry is a new write, and it can be delivered twice.";
 
 /** What a composer says of a stopped send the reader took to another address with its own
  *  control, the send having gone `sent`: as a reply, or as a direct message (`SendMovedError`). */

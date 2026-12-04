@@ -60,7 +60,7 @@ import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 // The page itself is a lazy route of the app too, loaded here for the same reason.
@@ -4208,9 +4208,7 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
 
     await user.click(within(sends).getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(
-      within(sends).getByText(`Stopped sending to 1 agent: ${new SendStoppedError().message}`)
-    ).toBeTruthy();
+    expect(within(sends).getByText(`Stopped sending to 1 agent: ${keyedStopped}`)).toBeTruthy();
     expect(within(sends).getByRole("button", { name: "Restore draft" })).toBeTruthy();
     await jump(30 * 60_000);
     expect(page.createBroadcast).toHaveBeenCalledTimes(5);
@@ -5436,7 +5434,10 @@ test("/ falls through to the Dispatch-wide search dialog when no agents are conn
   }
 });
 
-const keyedStopped = new SendStoppedError().message;
+const keyedStopped =
+  "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+  "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+  "After 24 hours, a Retry is a new write, and it can be delivered twice.";
 
 /** Opens `name`'s live view from its Agents row, by the row's own live link (`AgentName`'s). */
 async function openLiveView(user: UserEvent, name: string): Promise<void> {

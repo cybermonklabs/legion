@@ -19,7 +19,6 @@ import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
-import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
 import { IssueComposer } from "./IssueComposer";
 import { IssueTree } from "./IssueTree";
@@ -497,8 +496,11 @@ export function keptReplyLine(
   return `${before}${author}${after}`;
 }
 
-/** What the box says of a send the reader stopped before Dispatch confirmed it. */
-export const STOPPED_IN_BOX = `${COMPOSER_ANSWER_WORDS.stopped.unconfirmed.before}${KEY_HOURS}${COMPOSER_ANSWER_WORDS.stopped.unconfirmed.after}`;
+/** What the box says of a comment the reader stopped before Dispatch confirmed it. */
+export const STOPPED_IN_BOX =
+  "Dispatch has not confirmed your comment, which may have been posted: if you retry within " +
+  "24 hours of the first try, Dispatch keeps it only once, and after that a Retry is a new write " +
+  "that can be posted twice.";
 
 /** The outline's row of `nodeId`. */
 export function rowOf(nodeId: string): HTMLElement {

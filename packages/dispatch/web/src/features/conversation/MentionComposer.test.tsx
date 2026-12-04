@@ -43,12 +43,7 @@ import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
-import {
-  KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
-  SendExpiredError,
-  SendStoppedError,
-} from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
@@ -3711,7 +3706,10 @@ async function failToTheDeadline(): Promise<void> {
   await jump(15_000);
 }
 
-const stoppedText = new SendStoppedError().message;
+const stoppedText =
+  "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+  "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+  "After 24 hours, a Retry is a new write, and it can be delivered twice.";
 
 // A lasting outage would hold a message to one session, its draft and its Send, for good. Once it
 // is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
@@ -3802,7 +3800,12 @@ test("a stopped send the reader comes back to a day later says its key has run o
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(tried);
-    expect(screen.getByText(new SendExpiredError().message)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Dispatch has not confirmed your message: it may have been delivered. The first try is " +
+          "24 hours old or more, so a Retry is a new write. It can be delivered a second time if the first try was."
+      )
+    ).toBeTruthy();
     expect(field.value).toBe("Status please");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();

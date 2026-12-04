@@ -43,12 +43,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Sidebar } from "../sidebar/Sidebar";
-import {
-  KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
@@ -1146,7 +1141,11 @@ test("Stop trying ends a late live view send, and its Retry goes under the same 
 
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(new SendStoppedError().message);
+    expect(screen.getByTestId("agent-send-error").textContent).toBe(
+      "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+        "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+        "After 24 hours, a Retry is a new write, and it can be delivered twice."
+    );
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
 

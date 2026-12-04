@@ -19,10 +19,10 @@ import {
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
-  EXPIRED_RETRY_WORDS,
-  SAME_KEY_RETRY_WORDS,
+  expiredRetryNote,
+  notConfirmedText,
   STOPPED_SEND_WORDS,
-  STOPPED_WRITE_WORDS,
+  sameKeyRetryNote,
 } from "./write-words";
 
 /**
@@ -46,30 +46,6 @@ export const KEYED_SEND_ATTEMPT_MS = 15_000;
  *  something else meanwhile. */
 export const FIRST_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
-
-/**
- * What a Retry under a write's own key promises, and where that promise ends: Dispatch keeps a key
- * `IDEMPOTENCY_KEY_TTL_MS` from its first request, so a Retry later than that is a new write to
- * Dispatch, which may make it a second time. `made` is what the write does once it lands
- * (`delivered`, `saved`).
- */
-export function sameKeyRetryNote(made: string): string {
-  const { after, before, between } = SAME_KEY_RETRY_WORDS;
-  return `${before}${made}${between}${made}${after}`;
-}
-
-/**
- * What a Retry promises once Dispatch has forgotten the write's key: the key has reached the
- * `IDEMPOTENCY_KEY_TTL_MS` Dispatch keeps one for, so Dispatch holds nothing under it and a Retry
- * is a new write, done a second time if the first one landed. `made` is what the write does once
- * it lands (`delivered`, `saved`). The words say "or more" because `keyExpired` turns true at the
- * lifetime itself, not past it: at exactly that hour the key is spent and "more than" would say
- * something the code does not.
- */
-export function expiredRetryNote(made: string): string {
-  const { after, before } = EXPIRED_RETRY_WORDS;
-  return `${before}${made}${after}`;
-}
 
 /**
  * Whether Dispatch has forgotten `key` by `now`: the key was minted `IDEMPOTENCY_KEY_TTL_MS` ago
@@ -246,8 +222,7 @@ export type StoppedControl =
  * these instead.
  */
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const { after, before, between } = STOPPED_WRITE_WORDS;
-  const unconfirmed = `${before}${what}${between}${made}${after}`;
+  const unconfirmed = notConfirmedText(what, made);
   if ("anew" in control) {
     return `${unconfirmed} ${control.anew}`;
   }

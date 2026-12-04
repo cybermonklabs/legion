@@ -2,7 +2,6 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
-import { expiredRetryNote } from "../web/src/features/writes/keyed-write";
 import {
   baseUrl,
   createAsk,
@@ -259,13 +258,24 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     const spent = attempts.length;
     await runClockUntil(
       page,
-      expect(indicator).toContainText(`Not saved: ${issue.key} set to todo`)
+      expect(
+        indicator.getByText(
+          `Not saved: ${issue.key} set to todo — Dispatch has not confirmed it. ` +
+            "The first try is 24 hours old or more, so a Retry is a new write. " +
+            "It can be saved a second time if the first try was.",
+          { exact: true }
+        )
+      ).toBeVisible()
     );
-
-    await expect(indicator).toContainText(expiredRetryNote("saved"));
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(composer).toContainText(expiredRetryNote("delivered"));
+    await expect(
+      composer.getByText(
+        "Dispatch has not confirmed your message: it may have been delivered. The first try is " +
+          "24 hours old or more, so a Retry is a new write. It can be delivered a second time if the first try was.",
+        { exact: true }
+      )
+    ).toBeVisible();
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
     // Nothing more went out under either key, and nothing of either write was made. Running the

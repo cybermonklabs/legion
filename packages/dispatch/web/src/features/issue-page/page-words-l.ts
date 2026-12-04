@@ -20,7 +20,12 @@
 import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversation/composer-words";
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
-import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "../writes/write-words";
+import {
+  KEY_HOURS,
+  STOP_TRYING_LABEL,
+  STOPPING_LABEL,
+  STOPPING_REASON,
+} from "../writes/write-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
 
@@ -217,7 +222,12 @@ export const COMPOSER_ANSWER_WORDS = freeze({
       before: "Your reply to the message by ",
     },
   },
-  late: "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the message is delivered once.",
+  late: {
+    comment:
+      "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the comment is posted once.",
+    message:
+      "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the message is delivered once.",
+  },
   refused: {
     ANCHOR_MISSING:
       "The words this comment is on are no longer in their document, so it cannot be placed there and your words are kept.",
@@ -236,8 +246,10 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   },
   send_refusals: COMPOSER_WORDS.refusals,
   stopped: {
-    expired:
-      "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
+    expired: {
+      comment: `Dispatch has not confirmed your comment, which may have been posted, and the first try is ${KEY_HOURS} hours old or more, so a Retry is a new write that can be posted a second time if the first try was.`,
+      message: `Dispatch has not confirmed your message, which may have been delivered, and the first try is ${KEY_HOURS} hours old or more, so a Retry is a new write that can be delivered a second time if the first try was.`,
+    },
     interrupted: {
       after:
         " hours of the first try delivers it at most once, while a later one may deliver it twice.",
@@ -249,9 +261,18 @@ export const COMPOSER_ANSWER_WORDS = freeze({
       before: "Dispatch has not confirmed this message, sent ",
     },
     unconfirmed: {
-      after:
-        " hours of the first try delivers it at most once, while a later one may deliver it twice.",
-      before: "Dispatch has not confirmed this message, and a Retry within ",
+      comment: {
+        after:
+          " hours of the first try, Dispatch keeps it only once, and after that a Retry is a new write that can be posted twice.",
+        before:
+          "Dispatch has not confirmed your comment, which may have been posted: if you retry within ",
+      },
+      message: {
+        after:
+          " hours of the first try, Dispatch keeps it only once, and after that a Retry is a new write that can be delivered twice.",
+        before:
+          "Dispatch has not confirmed your message, which may have been delivered: if you retry within ",
+      },
     },
   },
   stopping_reason: STOPPING_REASON,

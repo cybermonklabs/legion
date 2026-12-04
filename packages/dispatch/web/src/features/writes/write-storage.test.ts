@@ -205,7 +205,9 @@ test("a kept refusal is rebuilt as the error it was", () => {
   // A Retry under the same key is made once only while Dispatch still knows the key: one later
   // than its 24 hours is a new write, and the text says so.
   expect(interrupted.message).toBe(
-    "Not sent: this page was closed before Dispatch confirmed it. Retry asks again under the same key, so it is delivered at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be delivered twice."
+    "Not sent: this page was closed before Dispatch confirmed it. Retry sends it again. " +
+      "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+      "After 24 hours, a Retry is a new write, and it can be delivered twice."
   );
   expect(
     refusalFrom(keptRefusal(new Error("no route")), KEY, KEYED_METHOD, PRESSED_AT)
@@ -227,7 +229,8 @@ test("a write kept without a verdict comes back expired once its key has run out
     const spent = refusalFrom(kept, KEY, KEYED_METHOD, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS);
     expect(spent).toBeInstanceOf(SendExpiredError);
     expect(spent.message).toBe(
-      "Dispatch has not confirmed this message. Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be delivered a second time if the first one was."
+      "Dispatch has not confirmed your message: it may have been delivered. The first try is " +
+        "24 hours old or more, so a Retry is a new write. It can be delivered a second time if the first try was."
     );
     expect(
       refusalFrom(kept, KEY, KEYED_METHOD, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS - 1)

@@ -96,7 +96,7 @@ import {
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS } from "../writes/write-words";
+import { KEY_HOURS, type SEND_KIND_WORDS } from "../writes/write-words";
 import {
   carriedIdsOf,
   type FollowedBlocks,
@@ -214,6 +214,16 @@ function draftRefusal(
   return undefined;
 }
 
+/** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
+ *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
+ *  of a comment among them. */
+function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+  return request.edit === undefined &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
+    ? "message"
+    : "comment";
+}
+
 /** What the composer shows for `refusal`: the host's own words, where it has some about the mark
  *  this send names - the margin's, when the server refused the send for a mark it cannot see and
  *  the margin could not write that mark again - else the words of a refusal written for the
@@ -318,14 +328,16 @@ export interface OutlineAnswers {
   };
   readonly goneReply: GoneReplyWords;
   readonly keptReply: KeptReplyWords;
-  readonly late: string;
+  readonly late: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
-    readonly expired: string;
+    readonly expired: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly interrupted: { readonly after: string; readonly before: string };
     readonly moved: { readonly after: string; readonly before: string };
-    readonly unconfirmed: { readonly after: string; readonly before: string };
+    readonly unconfirmed: Readonly<
+      Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
+    >;
   };
   readonly upload: {
     readonly other: string;
@@ -357,18 +369,22 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
  *  for every other end - never Dispatch's own words. A sentence that names how many hours
  *  Dispatch keeps a write's key is joined around them (`KEY_HOURS`), as `moved` is around where
  *  the send went. */
-function outlineRefusalMessage(refusal: Error, answers: OutlineAnswers): string {
+function outlineRefusalMessage(
+  refusal: Error,
+  request: SentRequest,
+  answers: OutlineAnswers
+): string {
   if (refusal instanceof SendMovedError) {
     const { after, before } = answers.stopped.moved;
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
-  if (refusal instanceof SendExpiredError) return answers.stopped.expired;
+  if (refusal instanceof SendExpiredError) return answers.stopped.expired[sendKind(request)];
   if (refusal instanceof SendInterruptedError) {
     const { after, before } = answers.stopped.interrupted;
     return `${before}${KEY_HOURS}${after}`;
   }
   if (refusal instanceof SendStoppedError) {
-    const { after, before } = answers.stopped.unconfirmed;
+    const { after, before } = answers.stopped.unconfirmed[sendKind(request)];
     return `${before}${KEY_HOURS}${after}`;
   }
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
@@ -1834,7 +1850,7 @@ export function MentionComposer({
           {outlineReason}
         </p>
       )}
-      {refusal === undefined ? null : (
+      {refusal === undefined || held === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {outlined ? (
             <OutlineRefusal
@@ -1842,7 +1858,7 @@ export function MentionComposer({
                 statementTwice ??
                 (answers === undefined
                   ? refusalMessage(refusal, anchor, anchorRefusal)
-                  : outlineRefusalMessage(refusal, answers))
+                  : outlineRefusalMessage(refusal, held, answers))
               }
               onRetry={retry}
               retryLabel={outline.retry}
@@ -2300,7 +2316,7 @@ export function MentionComposer({
     heldLate === undefined ? null : (
       <div className="flex flex-wrap items-center gap-3">
         <p className={`text-sm ${quietTone}`} role="status">
-          {answers?.late ?? COMPOSER_WORDS.late}
+          {answers?.late[sendKind(heldLate.request)] ?? COMPOSER_WORDS.late}
         </p>
         <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
       </div>

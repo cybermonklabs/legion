@@ -25,6 +25,7 @@ import {
 } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { SendExpiredError, SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
@@ -281,7 +282,7 @@ test("a refused send shows the plain words and keeps the draft", async () => {
     await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
+    expect(alert.textContent).toBe("Could not send the change.");
     expect(document.body.textContent, "the row draws the server's own words").not.toContain(
       "occurrence"
     );
@@ -292,6 +293,28 @@ test("a refused send shows the plain words and keeps the draft", async () => {
     createComment.mockRestore();
   }
 });
+
+test.each([new SendStoppedError(), new SendExpiredError()])(
+  "a Change that ends with $name says it may have been posted and keeps the draft",
+  async (error) => {
+    const createComment = spyOn(api, "createComment").mockRejectedValue(error);
+    const user = userEvent.setup();
+    const { unmount } = renderActions();
+    try {
+      await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+      const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+      await user.type(field, "Keep one preset.");
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+      );
+      expect(field).toHaveValue("Keep one preset.");
+    } finally {
+      unmount();
+      createComment.mockRestore();
+    }
+  }
+);
 
 /** The colours of the Change form's lines on each surface: `main`'s on today's page, and the new
  *  page's own pairs inside `NoTooltips`. */

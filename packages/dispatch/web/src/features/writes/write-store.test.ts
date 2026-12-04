@@ -406,7 +406,7 @@ test("a 4xx, or an error of the page's own, refuses at once and waits for the re
 });
 
 // Past its deadline a write is late and the reader may stop it: no attempt follows the one in
-// flight, it ends with `SendStoppedError`, and Retry asks again under the same key. A Retry after
+// flight, it ends with `SendStoppedError`, and Retry uses the same key. A Retry after
 // Dispatch's own refusal goes under a new key, since Dispatch replays the refusal it stored.
 test("Stop trying ends a late write, and Retry keeps its key until Dispatch has refused", async () => {
   await onFakeClock(async () => {
@@ -433,7 +433,14 @@ test("Stop trying ends a late write, and Retry keeps its key until Dispatch has 
     const before = keys.length;
     expect(writes.stop(late?.id ?? 0)).toBe(true);
     await tick(30 * 60_000);
-    expect(await stopped).toBeInstanceOf(SendStoppedError);
+    const refusal = await stopped;
+    expect(refusal).toBeInstanceOf(SendStoppedError);
+    expect(refusal).toMatchObject({
+      message:
+        "Dispatch has not confirmed your message: it may have been delivered. Retry sends it again. " +
+        "If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+        "After 24 hours, a Retry is a new write, and it can be delivered twice.",
+    });
     expect(keys).toHaveLength(before);
     expect(row(writes)?.status).toBe("refused");
 
