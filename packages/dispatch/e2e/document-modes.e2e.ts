@@ -7,6 +7,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   editArtifact,
   getArtifactText,
@@ -165,16 +166,24 @@ test("R8: turning to a past version and back keeps one room and its unsent chara
   await expectLiveControl(browser);
 });
 
-// SLOW(>=2s): the Inbox and both reference cards fetch the referenced spec, then the live control opens.
-test("R9: the Inbox reference card and hover card draw a spec without a room @display-mode", async ({
+// SLOW(>=2s): the Inbox and both reference cards fetch the referenced document, then the live control opens.
+test("R9: the Inbox reference card and hover card draw a document without a room @display-mode", async ({
   browser,
   page,
 }) => {
   await createProject(PROJECT);
   const text = "The mirror replays the ledger";
-  const target = await createIssue({ project: PROJECT.key, spec: text, title: "Mirror rollout" });
+  const target = await createIssue({ project: PROJECT.key, title: "Mirror rollout" });
+  // A reference to a document by its own address is what a card draws the document's text for
+  // (`reference-target.ts` reads the text of an `artifact` route); the issue's `/spec` address
+  // names the issue, whose card draws its title and status.
+  await createIssueArtifact(target.key, { content: `${text}\n`, name: "notes.md" });
   const question = await createIssue({ project: PROJECT.key, title: "Question with no document" });
-  const ask = await createAsk(question.key, { question: `dispatch://${target.key}/spec` }, session);
+  const ask = await createAsk(
+    question.key,
+    { question: `dispatch://${target.key}/artifact/notes-md` },
+    session
+  );
   const sockets = countDocumentSockets(page);
   await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
   await page.goto(inboxAt(ask.id));

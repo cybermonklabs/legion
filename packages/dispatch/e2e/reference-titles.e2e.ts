@@ -319,27 +319,51 @@ for (const kind of KINDS) {
   });
 }
 
+/** How a surface marks a reference it draws as its target's name. The document editor marks it
+ *  by its decoration's class (`reference-decorations.ts`), which a worded link lacks. A past
+ *  version, which the shared renderer draws, marks it by the address its link carries
+ *  (`RefLink`), which a missing target's link loses (`unlinkMissingReference`). */
+interface NamedReferences {
+  readonly names: (address: string) => string;
+  /** The class that marks a drawn name, where the surface draws one by a class. */
+  readonly nameClass?: string;
+}
+
+const EDITOR_NAMES: NamedReferences = {
+  nameClass: "a.dispatch-reference",
+  names: () => "a.dispatch-reference",
+};
+
+const RENDERER_NAMES: NamedReferences = {
+  names: (address) => `a[data-dispatch-ref="${address}"]`,
+};
+
 /** Checks, once every target the document names has drawn (so each read has answered), that a
  *  worded link shows its author's words alone, with no status mark, and that an address whose
  *  target is missing shows as written. */
-async function expectWordsAndAddresses(scope: Locator, seeded: Seeded): Promise<void> {
+async function expectWordsAndAddresses(
+  scope: Locator,
+  seeded: Seeded,
+  { nameClass, names }: NamedReferences
+): Promise<void> {
   for (const kind of KINDS) {
+    const address = seeded.world.targets[kind].address;
     const bare = await paragraph(scope, `${kind} bare`);
-    await expectReadAs(bare.locator("a.dispatch-reference"), 1, seeded.world, kind);
+    await expectReadAs(bare.locator(names(address)), 1, seeded.world, kind);
     const worded = await paragraph(scope, `${kind} worded`);
     const words = worded.getByRole("link", {
       exact: true,
       name: `the ${kind.toLowerCase()} in my words`,
     });
     await expect(words).toBeVisible();
-    // The document editor draws a worded link as its author's words alone.
+    // A worded link is drawn as its author's words alone.
     await expect(words.locator("svg[data-status-glyph]")).toHaveCount(0);
-    await expect(worded.locator("a.dispatch-reference")).toHaveCount(0);
+    if (nameClass !== undefined) await expect(worded.locator(nameClass)).toHaveCount(0);
   }
   for (const { address, label } of seeded.missing) {
     const line = await paragraph(scope, label);
     await expect(line.getByText(address)).toBeVisible();
-    await expect(line.locator("a.dispatch-reference")).toHaveCount(0);
+    await expect(line.locator(names(address))).toHaveCount(0);
   }
 }
 
@@ -357,7 +381,7 @@ test("a link its author worded keeps its words in the document, and an address w
     const answered = missingAnswered(page, seeded);
     await openSpec(page, world.host.key, ANCHOR);
     await answered;
-    await expectWordsAndAddresses(documentEditor(page), seeded);
+    await expectWordsAndAddresses(documentEditor(page), seeded, EDITOR_NAMES);
 
     // The comment's one-line preview, on its collapsed card, and the comment itself: each missing
     // address is its words with no link (R8), beside a present target in the same comment that
@@ -407,7 +431,7 @@ test("a link its author worded keeps its words in the document, and an address w
     const pastAnswered = missingAnswered(page, seeded);
     await page.goto(`/issues/${world.host.key}/artifacts/spec?v=2`);
     await pastAnswered;
-    await expectWordsAndAddresses(page.getByTestId("version-view"), seeded);
+    await expectWordsAndAddresses(page.getByTestId("version-view"), seeded, RENDERER_NAMES);
 
     // The same preview for an address whose target is missing: it reads as written, since
     // there is no title to read it as.
