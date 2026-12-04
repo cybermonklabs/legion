@@ -118,29 +118,14 @@ func (m *Machine) untell(c *Claim, p *Delivery) bool {
 	if a := &c.Abandoned; told.Abandoned && a.Told && a.ToldBy == p.ID {
 		a.Told, a.ToldBy, moved = false, "", true
 	}
-	if e := &c.EndedWork; told.Ended && e.Told && e.ToldBy == p.ID {
-		e.Told, e.ToldBy, moved = false, "", true
+	if told.Ended && c.EndedWork.untell(p.ID) {
+		moved = true
 	}
 	if moved {
 		m.log.Info("supervise: the take that told the agent what became of its earlier work was taken back; the next accepted take tells it again",
 			"task", p.Number, "delivery", p.ID)
 	}
 	return moved
-}
-
-// untellUnstarted is recordEnd's give-back of an accepted take that awaits its turn, which the
-// let-go takes back (takeBackUnstarted, interrupted): no turn the daemon saw ran that take's text,
-// so what it told goes back to untold (untell) before the let-go records its end, and the record
-// of this let-go joins the record the take had marked told (joined). A take whose turn may have
-// run unseen (turnMayHaveRunUnseen) is untold too: it goes back as a cut turn, and its next take
-// tells again what this one told, since untold is the safe way round. A take whose turn ran keeps
-// what it told, since that turn ran the text: one whose turn started, and one whose report came
-// with its finish owed (takeAwaitsTurn, takesTurnRan). It writes nothing: the let-go's own write
-// carries the claim.
-func (m *Machine) untellUnstarted() {
-	if m.takeAwaitsTurn() {
-		m.untell(&m.claim, m.claim.Pending)
-	}
 }
 
 // takeBackUnstarted takes back the accepted take of the pending task whose turn has not started,
@@ -181,18 +166,11 @@ func (m *Machine) takeBackUnstarted(ctx context.Context, cause string) (bool, er
 	return false, nil
 }
 
-// clearTake is the take-back of the accepted take of p in memory that its two callers share, each
-// with its own write: takeBack (takeBackInMemory), for a reason that keeps the process, and
-// takeBackUnstarted, for the retirement or the suspension that lets the process go. What the take
-// recorded goes back (giveBackTake), the take goes, so the next take of the number is decided
-// afresh and its text composed again (Delivery.message), and the take-back is logged under cause
-// (takenBackLine). The take goes by the one rule of both take-backs of a take (dropTake), with no
-// turn of it cut off by this take-back itself: as a turn cut off where it awaits its turn and that
-// turn may have run unseen, and with its copy of the news of the approved design, so the
-// take-back's write ends the credit it held and the next accepted take carries that news again.
-// It answers giveBackTake's answer, whether the claim changed, and dropTake's, whether the take
-// went back as a cut turn, which takeBack alone marks for the let-go's record (dropTake). With no
-// take given it takes nothing back.
+// clearTake gives back what a take recorded (giveBackTake), clears the take (dropTake) and logs
+// why. Its caller supplies the write: takeBackInMemory keeps the process; takeBackUnstarted
+// and letGo return the take while letting the process go. A turn that may have run unseen goes
+// back cut. The write also ends the credit for the approved-design news this take carried.
+// The answers say whether the claim changed and whether the take went back cut.
 func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 	if p == nil {
 		return false, false
@@ -240,8 +218,9 @@ func (m *Machine) putTakeAndClaim(ctx context.Context) error {
 }
 
 // interruptedTake takes a numbered task back without rotating its delivery ID.
-// Unlike takeBack, a let-go changes the pending row only after the write lands.
-func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory bool) (string, error) {
+// A process end or a missed report can call it. Neither changes the pending row
+// until the write succeeds. Only a death marks its own take-back for a running verdict.
+func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory, died bool) (string, error) {
 	p := m.claim.Pending
 	if p == nil || !p.taken() {
 		return "", nil
@@ -253,10 +232,15 @@ func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory b
 	next, stored := *p, m.stored()
 	claimMoved := m.takeAwaitsTurn() && m.giveBackTake(&stored, &next)
 	cut := m.dropTake(&next, m.cutsTurn() || m.takesTurnRan(), outOfMemory)
-	keptEarlier := m.rememberFalseDeathTakeBack(&stored.EndedWork, next.ID, p)
+	if cut && p.startRecorded() && stored.EndedWork.SentAgain == p.ID {
+		stored.EndedWork.SentAgain, claimMoved = "", true
+	}
+	if died && m.rememberFalseDeathTakeBack(&stored.EndedWork, p) {
+		claimMoved = true
+	}
 	method := "PutDelivery"
 	var err error
-	if claimMoved || keptEarlier {
+	if claimMoved {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, stored, next)
 		m.recorded(ctx, err)

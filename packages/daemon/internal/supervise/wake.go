@@ -588,14 +588,17 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 }
 
 // launchWake runs the take-back and the launch after the lifecycle recheck.
+// An awaiting take left by a death is taken back by letGo with the launch write.
 func (m *Machine) launchWake(ctx context.Context, waiting *wake, paced bool) error {
 	if StartsProcess(waiting.kind) && m.claim.Locator != nil {
 		if waiting.takeBack != nil {
 			if err := waiting.takeBack(ctx); err != nil {
 				return err
 			}
-		} else if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
-			return err
+		} else if !m.claim.chargedDeath() || !m.takeAwaitsTurn() {
+			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
+				return err
+			}
 		}
 	}
 	// The park held a launch written launching with no process for as long as its wait, which

@@ -21,9 +21,12 @@ func TestTakeLifecycleWalk(t *testing.T) {
 
 func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 	for _, seed := range []uint64{
-		24,  // A start during compaction now clears the restored push row's askFirst.
-		30,  // Ending a compaction over a numbered row now clears askFirst.
-		126, // A streaming answer now starts the take's turn after a false compaction death.
+		24, // A start during compaction now clears the restored push row's askFirst.
+		29, // Only the death's take-back is undone; the retaken turn's later cut clears SentAgain.
+		30, // Ending a compaction over a numbered row now clears askFirst.
+		// An unstarted take stays with a process whose relaunch is refused. A streaming
+		// answer then starts that take's turn after a false compaction death.
+		126,
 		// The model drops a reported task even when the compaction still has to end.
 		433, 665, 723,
 	} {
@@ -34,16 +37,18 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 type takeWalkEvent string
 
 const (
-	walkReplace      takeWalkEvent = "replace restored push row"
-	walkCompactStart takeWalkEvent = "start compaction"
-	walkCompactEnd   takeWalkEvent = "end compaction"
-	walkFalseDeath   takeWalkEvent = "false death and running verdict"
-	walkRealDeath    takeWalkEvent = "real death"
-	walkTurnStart    takeWalkEvent = "turn start"
-	walkStreaming    takeWalkEvent = "streaming answer after reconnect"
-	walkTurnEnd      takeWalkEvent = "turn end"
-	walkTakeTask     takeWalkEvent = "take"
-	walkReport       takeWalkEvent = "report task turn"
+	walkReplace       takeWalkEvent = "replace restored push row"
+	walkCompactStart  takeWalkEvent = "start compaction"
+	walkCompactEnd    takeWalkEvent = "end compaction"
+	walkFalseDeath    takeWalkEvent = "false death and running verdict"
+	walkFalseDeathCut takeWalkEvent = "successful take-back and running verdict"
+	walkReportBound   takeWalkEvent = "missed report, false death and real death"
+	walkRealDeath     takeWalkEvent = "real death"
+	walkTurnStart     takeWalkEvent = "turn start"
+	walkStreaming     takeWalkEvent = "streaming answer after reconnect"
+	walkTurnEnd       takeWalkEvent = "turn end"
+	walkTakeTask      takeWalkEvent = "take"
+	walkReport        takeWalkEvent = "report task turn"
 )
 
 // The walk tracks the host's turn and which text it ran, not the daemon's state or turn flags.
@@ -52,8 +57,12 @@ const (
 // answer if the start's frame was lost. A take sent while idle can arrive behind a foreign start.
 func walkTake(t *testing.T, seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0))
+	deathOrder := rand.New(rand.NewPCG(seed, 1))
 	h := newBareTakeHarness(t)
 	h.manualTakes()
+	withWaits(&h.deps)
+	refused := &unansweredCheckLaunchStore{memStore: h.store}
+	h.deps.Store = refused
 	// The old push row is a restore fixture, not a prompt to send. Retire it before driving
 	// turns and takes, but allow it to be retired while compaction still owns the claim.
 	h.deps.DeliveryWaits = func(c Claim) error {
@@ -79,6 +88,7 @@ func walkTake(t *testing.T, seed uint64) {
 	}
 
 	var history []takeWalkEvent
+	var continuation []takeWalkEvent
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("seed %d, pushed restore %t, events: %v", seed, restoredPush, history)
@@ -164,6 +174,19 @@ func walkTake(t *testing.T, seed uint64) {
 			events = append(events, walkCompactStart)
 		}
 		e := events[rng.IntN(len(events))]
+		// Keep the original event order until a death would end the walk. An idle
+		// take whose report is due can instead be taken back by the report bound or
+		// by a death that a running verdict overturns.
+		if len(continuation) != 0 {
+			e, continuation = continuation[0], continuation[1:]
+		} else if e == walkRealDeath && !running && finish == nil && h.armed(TimerReport) {
+			switch deathOrder.IntN(3) {
+			case 0:
+				e = walkReportBound
+			case 1:
+				e = walkFalseDeathCut
+			}
+		}
 		history = append(history, e)
 		h.advance(time.Nanosecond)
 		switch e {
@@ -184,26 +207,73 @@ func walkTake(t *testing.T, seed uint64) {
 		case walkCompactEnd:
 			finish(nil)
 		case walkFalseDeath:
-			// The delivery write fails before the death can take the task back or start a new
-			// process. The running verdict is of the original process, not a second launch.
+			// The original process stays: either the take-back fails, or there is
+			// no cut to take back and the lifecycle check refuses the relaunch.
 			unavailable := brokenConnection()
-			h.store.fail("PutDelivery", unavailable)
-			h.store.fail("PutClaimAndDelivery", unavailable)
+			if running || taskRan {
+				h.store.fail("PutDelivery", unavailable)
+			}
+			refused.failing = true
 			locator, generation := h.locator(), h.generation()
-			if err := h.handle(death()); !errors.Is(err, unavailable) {
-				t.Fatalf("first death = %v, want the take-back write failure", err)
+			err := h.handle(death())
+			if running || taskRan {
+				if !errors.Is(err, unavailable) {
+					t.Fatalf("first death = %v, want the take-back write failure", err)
+				}
+			} else if err == nil {
+				t.Fatal("the lifecycle check did not refuse the relaunch")
 			}
 			wantEnd(h.claim().EndedWork, generation)
 			finish(ErrCompactProcessGone)
 			h.store.fail("PutDelivery", nil)
-			h.store.fail("PutClaimAndDelivery", nil)
+			refused.failing = false
 			h.conn.SetStreaming(running)
 			h.observe(runtime.Alive)
 			c := h.claim()
 			if c.ProcessGone || c.Locator == nil || *c.Locator != locator || c.EndedWork.Died {
 				t.Fatalf("running verdict did not give back the original process: gone=%t locator=%+v end=%+v", c.ProcessGone, c.Locator, c.EndedWork)
 			}
+			if p := c.Pending; p == nil || p.Number != number || !p.taken() {
+				t.Fatalf("running verdict left pending %+v; want the original take of %d", p, number)
+			}
 			recoveredCompaction = !running
+		case walkFalseDeathCut:
+			refused.failing = true
+			if err := h.handle(death()); err == nil {
+				t.Fatal("the lifecycle check did not refuse the relaunch")
+			}
+			id := h.pending().ID
+			if end := h.store.load(h.token).EndedWork; end.TookBack != id {
+				t.Fatalf("stored death = %+v; want a take-back of %q", end, id)
+			}
+			h.observe(runtime.Alive)
+			refused.failing = false
+			if c := h.claim(); c.EndedWork.TookBack != "" || c.EndedWork.SentAgain != id || c.Pending.Interrupted {
+				t.Fatalf("after the running verdict, end = %+v, pending = %+v; want a retake without a cut note", c.EndedWork, c.Pending)
+			}
+			accepted, taskRan, reportSequence = false, false, 0
+			// The same worker runs the retake, but its report is lost.
+			continuation = []takeWalkEvent{walkTakeTask, walkTurnStart, walkTurnEnd, walkReportBound}
+		case walkReportBound:
+			h.advance(turnStartBound)
+			h.wantTakenBackWithItsNote(number)
+			refused.failing = true
+			if err := h.handle(death()); err == nil {
+				t.Fatal("the lifecycle check did not refuse the relaunch")
+			}
+			h.observe(runtime.Alive)
+			refused.failing = false
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				if !c.Pending.Interrupted || c.EndedWork.SentAgain != "" {
+					t.Fatalf("the missed report's cut did not survive: pending = %+v, end = %+v", c.Pending, c.EndedWork)
+				}
+			}
+			generation := h.generation()
+			h.must(death())
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				wantEnd(c.EndedWork, generation)
+			}
+			return
 		case walkRealDeath:
 			generation := h.generation()
 			h.must(death())

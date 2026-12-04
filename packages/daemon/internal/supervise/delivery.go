@@ -2931,7 +2931,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
 	p := m.claim.Pending
 	if p != nil && p.Number != 0 {
-		return m.interruptedTake(ctx, why, outOfMemory)
+		return m.interruptedTake(ctx, why, outOfMemory, false)
 	}
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil

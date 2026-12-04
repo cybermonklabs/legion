@@ -256,8 +256,7 @@ func (m *Machine) takesTurnRan() bool {
 
 // takeAwaitsTurn is whether the pending take awaits its turn, as the one rule of where the take
 // stands reads it: accepted, and its turn not run (takesTurnRan). The turn start given to a take
-// (turnStarted), a newer task that waits behind a take (queue, runParkedLaunchNow) and what a
-// let-go gives back of what the take told (untellUnstarted) ask it.
+// (turnStarted) and a newer task that waits behind a take (queue, runParkedLaunchNow) ask it.
 func (m *Machine) takeAwaitsTurn() bool {
 	p := m.claim.Pending
 	return p != nil && p.taken() && !m.takesTurnRan()
@@ -447,7 +446,7 @@ func (m *Machine) reportMissed(ctx context.Context, by string) error {
 		return nil
 	}
 	m.log.Warn(reportMissedLine, "task", p.Number, "by", by, "held", m.workHeld())
-	if _, err := m.interruptedTake(ctx, "the report of the task's turn did not come by "+by, ordinaryEnd); err != nil {
+	if _, err := m.interruptedTake(ctx, "the report of the task's turn did not come by "+by, ordinaryEnd, false); err != nil {
 		return fmt.Errorf("take back the task of %s, whose report did not come: %w", m.claim.Token, err)
 	}
 	m.rewrite = valueRewrite{number: p.Number, cause: TaskValueRetake}

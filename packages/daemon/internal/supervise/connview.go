@@ -660,7 +660,7 @@ func (m *Machine) retireNeverReconnected(ctx context.Context) error {
 			m.retryReconnect()
 			return fmt.Errorf("retire %s, whose shim never reconnected: %w", m.claim.Token, err)
 		}
-		if _, err := m.interruptedTake(ctx, why, ordinaryEnd); err != nil {
+		if _, err := m.interruptedTake(ctx, why, ordinaryEnd, false); err != nil {
 			m.retryReconnect()
 			return fmt.Errorf("take the task back: %w", err)
 		}

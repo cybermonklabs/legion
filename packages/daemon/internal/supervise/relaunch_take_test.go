@@ -29,7 +29,7 @@ func heldTakeAtRelaunch(t *testing.T, task string, set ...func(*Deps)) (*takeHar
 // take's text. A relaunched worker's take of its task is answered behind the untold record of
 // launch 1 (heldAtRelaunch), which it tells; the process then reports a job of its own, and the
 // operator suspends the claim before any turn of the take starts. The suspension gives the telling
-// back and records what it ended joined with launch 1's record (untellUnstarted, joined), and the
+// back and records what it ended joined with launch 1's record (recordEnd, giveBackTake), and the
 // task waits untaken, in the store as in memory. The resumed process's take is decided afresh:
 // accepted with the joined record's sentence in front of the task — the suspension's cause,
 // launch 1's subagent and the job — and it tells that record, once: the task after it carries
@@ -203,8 +203,8 @@ func TestARelaunchSentenceIsGivenBackWhenTheSecondWaitTakesTheTakeBack(t *testin
 	h.wantEndedTold(true, taken.ID, "once that take's turn began")
 }
 
-// A let-go of a take whose turn has not started gives back what that take told (recordEnd's
-// untellUnstarted, interrupted's giveBackTake): the worker never ran the take's text. A relaunched
+// A let-go of a take whose turn has not started gives back what that take told (giveBackTake):
+// the worker never ran the take's text. A relaunched
 // claim holds a task behind the untold record of launch 1, which cut off a turn and a subagent
 // with it (heldAtRelaunch), and the take its worker makes at the ready tells that record by its
 // delivery; the process reports a job of its own. Then, before any turn of the take starts, the

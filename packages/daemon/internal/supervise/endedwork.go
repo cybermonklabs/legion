@@ -151,24 +151,18 @@ type EndedWork struct {
 	// carry the sentence too. A later death keeps it, since that death can be false as well: the
 	// record that death writes carries it (recordEnd), the judgement that types a record leaves it
 	// (retype), and a read that ends that death keeps it where the death took nothing back
-	// (reportedProcess). It ends with the process (letGo), with a turn that runs the task's prompt
-	// to its result, which writes the clear (promptResulted), and with the task (retirePending): a
-	// newer task that takes the place of one on the provider error's ladder, for one. It is stored
-	// in the claim's JSON with the rest of the record, and an earlier daemon reading the row
-	// passes over the key, so a rollback loses the sentence alone.
+	// (reportedProcess). It ends with the process (letGo) or when the task retires. For a push
+	// it ends when a turn runs the prompt to its result (promptResulted). For a take it ends
+	// when a later cut takes back a started turn. A provider error's retry keeps it on both
+	// paths. It is stored in the claim's JSON; rollback to a daemon that does not read it
+	// loses only the sentence.
 	SentAgain string `json:"sentAgain,omitempty"`
-	// TookBack is the id the take-back of a death died judged gave the task it took back
-	// (interrupted), written on that death's record where it keeps an earlier launch's (Earlier).
-	// Such a record can say the task's turn was cut off where either end cut it (joined), and the
-	// task can carry the marks of the earlier end's take-back whether that end is told or not, so
-	// neither says which end took the task back; the id does, on the daemon that judged the death
-	// and after a restart, for a verdict that finds the process running (reportedProcess). A
-	// record of a death that keeps no earlier one says it by its turn, the task's mark and the
-	// task's confirmation (TaskTurn, Delivery.Interrupted, Delivery.ConfirmedAt): a take-back that
-	// landed clears the confirmation, and one the store refused leaves the task confirmed. Such a
-	// record carries no id. It is stored in the claim's JSON with the rest of the record. An
-	// earlier daemon, which has no such key, ignores it: it never marks the record told at a
-	// running verdict, so after a rollback the death's record is told, in the false death's words.
+	// TookBack names the numbered task that the death itself took back, written with the take-back.
+	// A cut turn, interruption mark and cleared confirmation cannot tell apart the death's write
+	// and a different take-back that kept the process. A running verdict checks the id before
+	// undoing a take-back (reportedProcess). On the push path this field holds the new delivery id
+	// only when the death's record keeps an Earlier record; otherwise the verdict uses the turn,
+	// mark and confirmation. It is stored in the claim's JSON.
 	TookBack string `json:"tookBack,omitempty"`
 	// TookBackEarlierTask says the delivery named by TookBack was already marked as
 	// interrupted by Earlier, and the daemon that took it back had taken no clean result of the
@@ -262,6 +256,15 @@ type EndedWork struct {
 // Tells is whether the next prompt to this claim's agent must still carry the record: a let-go
 // recorded something and no turn has confirmed a prompt that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
+
+// untell clears a telling by this delivery and reports whether it changed the record.
+func (e *EndedWork) untell(id string) bool {
+	if !e.Told || e.ToldBy != id {
+		return false
+	}
+	e.Told, e.ToldBy = false, ""
+	return true
+}
 
 func (e EndedWork) ranWork() bool { return e.Turn || e.TaskTurn || e.Background }
 
@@ -468,10 +471,10 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // Before anything else it takes back a telling the let-go cannot vouch for, that of a confirmation
 // a turn took while the send of its prompt was in flight or a prompt of the task still waited on
 // its result (untellInFlight, where that rule is), so the record that telling had marked told is
-// untold again and the record written here joins it. The record it writes keeps the mark of a
-// task sent again to the process after a read found it running (EndedWork.SentAgain): the end it
-// records can be a false death too, after whose read that task goes again behind the same
-// sentence, and letGo, which calls this first, ends the mark with the process.
+// untold again and the record written here joins it. For an awaiting take, it joins only from
+// a local copy. The take-back's own write gives back what that take told (giveBackTake).
+// A new record carries SentAgain because the death may be false. The take-back can clear it when
+// it cuts a started take; letGo clears it with the process.
 //
 // It writes nothing itself: the record is a field of the claim, and the let-go's own write — the
 // launch's, the suspension's, the failure's, the retirement's, the death's charge, or the decision
@@ -506,7 +509,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		if m.turnUnseen && !m.takeAwaitsTurn() {
 			m.setTurnUnseen(false)
 		}
-		m.untellUnstarted()
 	} else {
 		m.untellInFlight()
 	}
@@ -562,11 +564,16 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		"cause", cause, "generation", ended.Generation, "turn", ended.Turn, "taskTurn", ended.TaskTurn,
 		"background", ended.Background, "kinds", ended.Kinds, "reported", ended.Reported,
 		"delivery", pendingID(m.claim.Pending))
-	held := m.claim.EndedWork
-	if held.Tells() {
-		ended = held.joined(ended)
+	toJoin := m.claim.EndedWork
+	if take && m.takeAwaitsTurn() && p.TakeTold.Ended {
+		// Use the earlier work if this take goes back. Keep the telling itself until
+		// the take-back writes, so a running verdict can restore it as it stood.
+		toJoin.untell(p.ID)
 	}
-	if died && held.Cause != "" && held.Generation != m.claim.Generation {
+	if toJoin.Tells() {
+		ended = toJoin.joined(ended)
+	}
+	if held := m.claim.EndedWork; died && held.Cause != "" && held.Generation != m.claim.Generation {
 		// The death can be false, and a false death erases nothing: the earlier launch's record
 		// it joins or replaces is kept whole, told or not, for the verdict that finds the process
 		// running to put back as it stood (reportedProcess), or untold where the death's take-back
@@ -605,16 +612,18 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)
 }
 
-// rememberFalseDeathTakeBack saves the numbered task's ID and earlier marks so a report that
-// finds the process running can undo interruptedTake, as it can undo takeBackInterrupted on the
-// push path. Without a clean result, an earlier record told by this task must be told again.
-// interruptedTake writes these changes with the delivery.
-func (m *Machine) rememberFalseDeathTakeBack(e *EndedWork, nextID string, p *Delivery) bool {
-	if !e.Died || e.Generation != m.claim.Generation || e.Earlier == nil {
+// rememberFalseDeathTakeBack marks the death's own write of a taken task. If the death
+// kept an earlier end, it also saves that end's task marks and gives back the telling
+// the take-back removed. A missed report does not mark a death's take-back.
+func (m *Machine) rememberFalseDeathTakeBack(e *EndedWork, p *Delivery) bool {
+	if !e.Died || e.Generation != m.claim.Generation {
 		return false
 	}
+	e.TookBack = p.ID
+	if e.Earlier == nil {
+		return true
+	}
 	ran := m.ranTask == p.ID
-	e.TookBack = nextID
 	e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
 	e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
 	if e.Earlier.Told && e.Earlier.ToldBy == p.ID && !ran {

@@ -2207,21 +2207,13 @@ type Machine struct {
 	// no delivery" for both a turn that is no task's and a turn this daemon never saw begin, and
 	// both are lines a reader can trust.
 	turnsDelivery string
-	// cutTurnOf is the id of the pending task the decision that lets the claim's process go takes
-	// back from that process (interrupted), and "" while no decision has taken one back from it.
-	// interrupted sets it to the id it gives the task. The two decisions that record the end of a
-	// process they found gone before they take its task back (died, displaced) set it first to the
-	// id the confirmed task still holds, since the take-back follows in either whatever the claim's
-	// state (recordGoneEnd), and the take-back then moves it to the new id. The take-back clears
-	// the task's confirmation, and it takes back a task whose turn ended while its prompt's result
-	// was still to come as it takes back one whose turn runs, so this, rather than the confirmation
-	// or the claim's state, is what tells the let-go that follows — in the same decision, or at the
-	// turn of a wake the replacement parked — that the task's turn was cut off (recordEnd,
-	// EndedWork.TaskTurn). letGo clears it with the process, and
-	// a verdict that finds the process running clears it with the decision or the death judgement
-	// it ends (reportedProcess): the process ran on, so the take-back that set it cut off no turn
-	// a later end of that process could record. It is memory only: a daemon restarted inside such
-	// a park records the end without it, from what the claim still holds.
+	// cutTurnOf is the id of the pending task whose turn was cut and may need to be included in
+	// the process's end record. A take-back can set it even if the process stays, and restoreTake
+	// can recover it from an interrupted row. recordGoneEnd also marks a cut before the take-back
+	// writes, so the end record can include it. The delivery is no longer confirmed once the
+	// take-back writes, so recordEnd cannot infer the cut from confirmation or the claim's state.
+	// A new take and letGo clear the mark. A running verdict clears the death's mark, but keeps
+	// a numbered task's cut if another decision took it back (reportedProcess).
 	cutTurnOf string
 	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
 	// current process carried the sentence of (sentences, Delivery.message): the session the claim
@@ -5391,15 +5383,14 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // with the deaths it charged in the same statement: a claim restored from the store is charged
 // exactly what the daemon before it charged (Claim.DeathCharged).
 //
-// What the death ended is recorded first, before the take-back changes the task it finds
-// (recordGoneEnd, recordEnd): the process is gone whatever this decision goes on to do, every fact
-// the record reads is still as the death left it, and the relaunch that lets the process go can be
-// a wake's turn away. The take-back follows whatever the claim's state, an idle claim's task whose
-// prompt's result is still to come included, so a confirmed task is marked as taken by this
-// decision before the record is read (Machine.cutTurnOf), and the record says its turn was cut
-// off. The let-go that follows — the launch, the held suspension's or the failure's — finds this
-// launch's record standing, or the end decided, and adds none (recordEnd). The record says it is
-// of a death died judged (EndedWork.Died), so a later report of the process read as from outside
+// What the death ended is recorded first (recordGoneEnd, recordEnd). A confirmed push task or
+// a cut take is taken back before the relaunch, including one whose turn ended with its result
+// still to come. An uncut take stays with the process while a relaunch waits, so a running
+// verdict can leave it in place. A held suspension is ready to let the process go now, but
+// must first write the take-back so a failed write leaves the suspension held. The launch,
+// suspension or failure that lets the process go finds this launch's record standing or the
+// end decided, and adds none (recordEnd).
+// The record identifies a death judged here (EndedWork.Died), so a later report read as from outside
 // the pod, which can come before the decision where the take-back's write is owed, comes back
 // here (judge, judgedDeath; a refused one loses the record, as judgedDeath says). A record of
 // this launch that no judgement types (unjudgedRecord) — died's record of an earlier death of the
@@ -5453,8 +5444,15 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.carried.ended = false
 	}
 	m.sessionGone(ctx)
-	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
-		return err
+	const why = "the process died in the task's turn"
+	if pendingNumber(m.claim.Pending) == 0 {
+		if err := m.interrupted(ctx, why, observation.OutOfMemory); err != nil {
+			return err
+		}
+	} else if m.held != nil || !m.takeAwaitsTurn() || m.cutsTurn() || m.turnMayHaveRunUnseen() {
+		if _, err := m.interruptedTake(ctx, why, observation.OutOfMemory, true); err != nil {
+			return err
+		}
 	}
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
@@ -5529,13 +5527,12 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // the relaunch the sweep's next report of the death would raise (died's charged branch), raised
 // without waiting for that report, under the outcome died names for the same end (endOutcome), so
 // the two raise one relaunch the same way (relaunchDeath, relaunchAfterFailure). What the death
-// ended was recorded, its task taken back and its session stopped by the daemon that judged it,
-// and its charge is written: so this charges no death, takes nothing back and stops nothing, and
-// the report that comes later decides nothing while the relaunch waits (judge, launchWaits), or is
-// fenced off once it has run (fence). Its let-go records nothing either: the replay runs only
-// over the decided end, which nothing clears before that let-go but a verdict finding the process
-// running, which drops the waiting relaunch with it (judge, dropOutlivedRelaunch), so recordEnd
-// returns over the charge, and the let-go's cause is noEnd.
+// ended was recorded and its session stopped by the daemon that judged it, and its charge is
+// written. This charges no death and stops no session. A take still awaiting its turn goes back
+// when the relaunch lets the process go. A later report decides nothing while the relaunch waits
+// (judge, launchWaits), or is fenced off once it has run (fence). The replay runs only over the
+// decided end, which a running verdict clears along with the waiting relaunch (judge,
+// dropOutlivedRelaunch). The let-go therefore uses noEnd and records nothing.
 //
 // An end from outside the pod decides its process the same way and charges nothing
 // (endedFromOutside), and the claim's record of what that end ended says so: it is of the launch
@@ -6136,6 +6133,8 @@ const (
 // in one transaction (carriesPending): written apart, a stop between the two writes would restore
 // a stopped claim whose unsent task reads as served.
 //
+// An uncut numbered take kept at a gone verdict goes back here, in that same transaction.
+//
 // What it ends outside the machine it does not do itself: it answers it, as the afterRecord its
 // caller acts on. That is the revocation at the broker of the enrollment it takes off the claim,
 // and the stop of the pod-session registration the machine keeps for the process, with the marks of
@@ -6152,6 +6151,11 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.setTurnUnseen(m.turnMayHaveRunUnseen())
 	}
 	m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.chargedDeath() && m.takeAwaitsTurn() {
+		// Give back a take left with this process in the same write that lets it go.
+		m.clearTake(m.claim.Pending, "the process is let go after its death")
+		m.carryTakeBack(true)
+	}
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -6386,10 +6390,10 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // to the process again behind the earlier end where it still tells, in that end's own words, with
 // the memory guidance of the marks the read puts back on it, and then the one sentence that says
 // the daemon read the process wrongly as ended (EndedWork.SentAgain, Delivery.message). A record
-// that keeps an earlier one tells that the take-back landed by the id it gave the task
-// (EndedWork.TookBack), and a record that keeps none by the task's turn, the task's mark and the
-// task unconfirmed: a take-back that lands clears the task's confirmation (interrupted), and one
-// the store refused leaves it. Where the false death overwrote the earlier task's marks, the read
+// of a death names the numbered task it took back by id (EndedWork.TookBack). On the push path
+// that id proves the take-back where the record keeps an earlier launch's; without one, the
+// recorded task turn, interruption mark and cleared confirmation prove it. Where the false death
+// overwrote the earlier task's marks, the read
 // restores the marks the take-back saved (EndedWork.TookBackEarlierTask and
 // TookBackEarlierOutOfMemory). The take-back saves them only where the daemon has taken no clean
 // result of the prompt it replaced since it started: a turn that ran that prompt to its result was
@@ -6447,21 +6451,13 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 		// back: the death's record carried it (recordEnd).
 		sentAgain := ended.SentAgain
 		if p := m.claim.Pending; judged && p != nil {
-			// The death's take-back marked the task it took (interrupted) and cleared its
-			// confirmation, so a record of that death alone says the take-back landed on this
-			// launch's pending task where it says the task's turn was cut off (TaskTurn), the task
-			// carries the mark and no turn has confirmed it, here and after a restart alike, where
-			// the mark of the take-back is gone with memory. The record says the task's turn was
-			// cut off before the take-back is tried (recordGoneEnd), and the mark of an earlier
-			// end's take-back stays on the task while it lives, so a take-back the store refused
-			// leaves both standing over a task still confirmed. A record that keeps an earlier
-			// launch's (Earlier) can say the task's turn was cut off where either end cut it
-			// (joined), and the task can carry the earlier end's marks whether that end is told
-			// or not, so there the id the death's take-back gave the task says it
-			// (EndedWork.TookBack).
-			taken := ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
-			if ended.Earlier != nil {
-				taken = p.ID == ended.TookBack
+			// A numbered task can already be cut and untaken before the death, or a report
+			// bound may take it back after the death's own write failed. Only the death's
+			// take-back writes TookBack. The push path uses the original inference when
+			// there is no earlier record.
+			taken := p.ID == ended.TookBack
+			if p.Number == 0 && ended.Earlier == nil {
+				taken = ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
 			}
 			if taken {
 				p.Interrupted, p.OutOfMemory, delivery = false, false, true
@@ -6486,11 +6482,17 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 				ended.Died, ended.Outlived, ended.Turn, ended.TaskTurn = false, true, false, false
 				ended.Background, ended.Kinds, ended.Reported = false, nil, false
 				ended.Told, ended.ToldBy = true, ""
+				if m.keepsTakeBookkeeping() {
+					ended.TookBack = ""
+				}
 			}
 			ended.SentAgain = sentAgain
 		}
 		if cleared {
-			m.cutTurnOf = ""
+			p := m.claim.Pending
+			if delivery || p == nil || p.Number == 0 || p.taken() || !p.Interrupted || p.ID != m.cutTurnOf {
+				m.cutTurnOf = ""
+			}
 		}
 	}
 	return cleared, delivery

@@ -411,20 +411,20 @@ func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	locator := h.locator()
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
-	unavailable := brokenConnection()
-	h.store.fail("PutDelivery", unavailable)
+	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	h.m.deps.Store = store
 	gone := RuntimeObservation{Observation: runtime.Observation{
 		Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
 	}}
-	if err := h.handle(gone); !errors.Is(err, unavailable) {
-		t.Fatalf("first death answered %v, want the take-back write failure", err)
+	if err := h.handle(gone); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
 	}
 	release()
 	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
 	}
 	h.observe(runtime.Alive)
-	h.store.fail("PutDelivery", nil)
+	store.failing = false
 	if c := h.claim(); c.ProcessGone || c.Locator == nil || *c.Locator != locator {
 		t.Fatalf("running verdict left process gone=%t, locator=%+v; want the original process running", c.ProcessGone, c.Locator)
 	}
@@ -493,16 +493,18 @@ func TestTakeSuspensionDeadlineDoesNotStopAMissingCompaction(t *testing.T) {
 	h.mustTake()
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
-	unavailable := brokenConnection()
-	h.store.fail("PutDelivery", unavailable)
-	h.store.fail("PutClaimAndDelivery", unavailable)
-	dropCompactionAtFalseDeath(h, unavailable)
+	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	h.m.deps.Store = store
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
+	}
 	release()
 	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
 	}
-	h.store.fail("PutDelivery", nil)
-	h.store.fail("PutClaimAndDelivery", nil)
+	store.failing = false
 	h.observe(runtime.Alive)
 	retireFixturePhaseTask(h)
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
@@ -743,4 +745,206 @@ func TestFinishingATakeClearsTheSentAgainMark(t *testing.T) {
 			t.Errorf("finished task still named by SentAgain: %q", got.EndedWork.SentAgain)
 		}
 	}
+}
+
+func TestTakeAwaitingItsTurnStaysUntilTheDeathRelaunchRuns(t *testing.T) {
+	for _, recover := range []bool{true, false} {
+		t.Run(map[bool]string{true: "running verdict", false: "wake lets the process go"}[recover], func(t *testing.T) {
+			h := pacedTakeHarness(t, wakeRate)
+			h.manualTakes()
+			h.reach(StateReady)
+			queued, confirmed := takenEntryOne(h)
+			original := h.pending()
+			locator := h.locator()
+
+			h.observe(runtime.Gone)
+			waiting := h.wantWaitingWake(WakeLaunch)
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				p := c.Pending
+				if p == nil || p.ID != original.ID || p.ConfirmedAt != confirmed || p.TakenText != original.TakenText ||
+					!p.awaitsStart() || c.Handshake.ConfirmedAt != confirmed {
+					t.Fatalf("while the relaunch waits, pending = %+v, handshake = %+v; want the original take and its confirmation", p, c.Handshake)
+				}
+			}
+			if !recover {
+				h.advance(waiting.At.Sub(h.clock.Now()))
+				h.wantState(StateLaunching)
+				for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+					if p := c.Pending; p == nil || p.Number != original.Number || p.taken() || p.Interrupted {
+						t.Fatalf("after relaunch, pending = %+v; want task %d back unstarted", p, original.Number)
+					}
+				}
+				h.wantHandshake("after the wake,", EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued})
+				return
+			}
+
+			h.observe(runtime.Alive)
+			if c := h.claim(); c.ProcessGone || c.Locator == nil || *c.Locator != locator || h.armed(TimerWake) {
+				t.Fatalf("running verdict left gone=%t locator=%+v wake=%t; want the original running process", c.ProcessGone, c.Locator, h.armed(TimerWake))
+			}
+			h.must(StreamTurnStart{Claim: h.token})
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.reportOf(1, original.Number)
+			h.wantFinishedTask(original.Number)
+			h.wantPrompts(1)
+		})
+	}
+}
+
+func TestTakeReportBoundCutSurvivesAFalseDeath(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		deathBeforeTimeout bool
+		earlier            bool
+	}{
+		{name: "report bound before death"},
+		{name: "report bound after refused death", deathBeforeTimeout: true},
+		{name: "report bound after refused death with earlier end", deathBeforeTimeout: true, earlier: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := boundsHarness(t)
+			if tc.earlier {
+				h.reportActivity("subagent")
+				h.observe(runtime.Gone)
+				h.relaunched()
+			}
+			number := h.takeOf("implement the plan")
+			h.must(StreamTurnStart{Claim: h.token})
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			id, locator, generation := h.pending().ID, h.locator(), h.generation()
+			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+			h.m.deps.Store = store
+			gone := RuntimeObservation{Observation: runtime.Observation{
+				Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
+			}}
+			if tc.deathBeforeTimeout {
+				unavailable := brokenConnection()
+				h.store.fail("PutDelivery", unavailable)
+				if err := h.handle(gone); !errors.Is(err, unavailable) {
+					t.Fatalf("death returned %v, want a refused take-back write", err)
+				}
+				h.store.fail("PutDelivery", nil)
+			}
+			h.advance(turnStartBound)
+			h.wantTakenBackWithItsNote(number)
+			if !tc.deathBeforeTimeout {
+				gone.Observation.At = h.clock.Now()
+				if err := h.handle(gone); err == nil {
+					t.Fatal("want the lifecycle check to refuse the relaunch")
+				}
+			}
+			if e := h.claim().EndedWork; !e.Died || e.TookBack != "" || (e.Earlier != nil) != tc.earlier {
+				t.Fatalf("record before the running verdict = %+v; want a death without its own take-back (earlier=%t)", e, tc.earlier)
+			}
+
+			h.observe(runtime.Alive)
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				if p := c.Pending; p == nil || p.ID != id || p.taken() || !p.Interrupted ||
+					c.EndedWork.SentAgain != "" || c.EndedWork.Died && c.EndedWork.Generation == generation {
+					t.Fatalf("after the running verdict, pending = %+v, end = %+v; want only the report bound's cut", p, c.EndedWork)
+				}
+			}
+			store.failing = false
+			h.observe(runtime.Gone)
+			if e := h.store.load(h.token).EndedWork; !e.Died || e.Generation != generation || !e.TaskTurn {
+				t.Fatalf("real death recorded %+v; want the report bound's cut turn for generation %d", e, generation)
+			}
+		})
+	}
+}
+
+func TestTakeSentAgainEndsAtTheRetakenTurnsCut(t *testing.T) {
+	h := boundsHarness(t)
+	number := h.takeOf("implement the plan")
+	h.must(StreamTurnStart{Claim: h.token})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	id := h.pending().ID
+	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	h.m.deps.Store = store
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
+	}
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; e.TookBack != id || e.Earlier != nil {
+			t.Errorf("death record = %+v; want its take-back of %q without an earlier record", e, id)
+		}
+	}
+	h.observe(runtime.Alive)
+	h.wantUnarmed("after the running verdict", TimerReport)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; !e.Outlived || e.TookBack != "" || e.SentAgain != id {
+			t.Errorf("running verdict left %+v; want only SentAgain for %q", e, id)
+		}
+	}
+
+	wantSays(t, h.mustTake(), sentAgainTask)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.advance(turnStartBound)
+	h.wantTakenBackWithItsNote(number)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; e.SentAgain != "" {
+			t.Errorf("cut take-back left SentAgain = %q; want no false-death note", e.SentAgain)
+		}
+	}
+	text := h.mustTake()
+	wantSays(t, text, saysTaskTurn)
+	wantSaysNot(t, text, sentAgainTask)
+}
+
+func TestTakeProviderRetryKeepsTheSentAgainNote(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := reconnectFixture(StateWorking)
+	c.EndedWork = EndedWork{At: epoch, Cause: "a false death", Generation: c.Generation,
+		Outlived: true, Told: true, SentAgain: c.Pending.ID}
+	h.restore(c)
+	h.helloOf(true, true)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.mustReport(&ProviderError{Message: "overloaded_error", Status: 529})
+	for _, got := range []Claim{h.claim(), h.store.load(h.token)} {
+		if p, e := got.Pending, got.EndedWork; p == nil || p.taken() || e.SentAgain != c.Pending.ID {
+			t.Errorf("provider retry left pending=%+v end=%+v; want the task back with its sent-again note", p, e)
+		}
+	}
+}
+
+func TestTakeKeepsItsTellingWhenAFalseDeathsWriteFails(t *testing.T) {
+	h := boundsHarness(t)
+	h.reportActivity("subagent")
+	h.observe(runtime.Gone)
+	h.relaunched()
+	number := h.takeOf("implement the plan")
+	id := h.pending().ID
+	h.wantEndedTold(true, id, "after the take")
+	if !h.pending().TakeTold.Ended {
+		t.Fatal("the take carried no earlier end")
+	}
+	earlier := h.claim().EndedWork
+	h.reconnectLater()
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); !errors.Is(err, unavailable) {
+		t.Fatalf("death returned %v; want failure to write the cut take-back", err)
+	}
+	if end := h.claim().EndedWork; !end.TaskTurn || end.Earlier == nil || !end.Earlier.Told || !h.pending().TakeTold.Ended {
+		t.Errorf("refused take-back left end = %+v, earlier = %+v, pending = %+v; want the earlier telling still owned by the take",
+			end, end.Earlier, h.pending())
+	}
+	h.store.fail("PutDelivery", nil)
+	h.observe(runtime.Alive)
+	h.wantEnded(earlier)
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.reportOf(1, number)
+	h.wantFinishedTask(number)
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+	wantSaysNot(t, h.mustTake(), saysSubagentStopped)
 }
