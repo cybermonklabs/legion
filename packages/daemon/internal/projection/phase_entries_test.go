@@ -352,3 +352,61 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 			view.EntryQueuedAt, view.EntryConfirmedAt, queued, confirmed)
 	}
 }
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a and task b is the running step
+// at implementing (task a having moved to testing), Project reads the given entry and handshake
+// off task b's agent impl-b (record.StepAgentClaim) and never off a's impl-a on the role's row.
+//
+// The fault it catches is Project reading record.WorkerClaim over rows alone (its control:
+// removing the StepAgentClaim branch in Project's workerEntry, under which LEGION-20 shows
+// impl-a's given entry 2 and handshake times instead of impl-b's 5).
+func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
+	const project = "LEGION"
+	oldQueued, oldConfirmed := projectedAt.Add(-20*time.Minute), projectedAt.Add(-19*time.Minute)
+	queued, confirmed := projectedAt.Add(-6*time.Minute), projectedAt.Add(-5*time.Minute)
+	implA, err := claim.AgentToken("legion", "LEGION-20", "impl-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implB, err := claim.AgentToken("legion", "LEGION-20", "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := projectionStore{
+		issues: []record.Issue{
+			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
+			{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+				Running: []record.RunningStep{
+					{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleTester, Phase: phase.Testing, Agent: "test-a", ClaimsByTask: true},
+					{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", ClaimsByTask: true},
+				}},
+		},
+		phases: map[string][]record.PhaseRow{
+			"LEGION-20": {
+				{Issue: "LEGION-20", Role: claim.RoleImplementer, Claim: implB, StepTask: "b", StepPlace: 1, Entry: 4},
+				{Issue: "LEGION-20", Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 5},
+			},
+		},
+	}
+	claims := []supervise.Claim{
+		{Token: implA, Issue: "LEGION-20", Role: claim.RoleImplementer, State: supervise.StateIdle, Session: "ses_a",
+			GivenEntry: 2, Handshake: supervise.EntryHandshake{Entry: 2, Generation: 1, QueuedAt: oldQueued, ConfirmedAt: oldConfirmed}},
+		{Token: implB, Issue: "LEGION-20", Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_b",
+			GivenEntry: 5, Handshake: supervise.EntryHandshake{Entry: 5, Generation: 1, QueuedAt: queued, ConfirmedAt: confirmed}},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	view := got.Issues["LEGION-20"]
+	if view.GivenEntry != 5 {
+		t.Fatalf("LEGION-20 GivenEntry = %d, want task b's agent's 5 (not task a's 2)", view.GivenEntry)
+	}
+	if !sameInstant(view.EntryQueuedAt, &queued) || !sameInstant(view.EntryConfirmedAt, &confirmed) {
+		t.Fatalf("LEGION-20 handshake = (%v, %v), want task b's agent's (%v, %v)",
+			view.EntryQueuedAt, view.EntryConfirmedAt, queued, confirmed)
+	}
+}
