@@ -1,5 +1,4 @@
 import {
-  type DispatchWriting,
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
@@ -37,24 +36,18 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
-  calloutInfoBg,
-  calloutInfoBorder,
   checkboxAccent,
   dangerHoverBorder,
-  focusBorder,
   focusRing,
   hoverToDangerText,
   pageComposer,
   pageComposerControl,
   pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
   quoteAccentBorder,
   quoteBodyText,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  borderDefault,
   borderStrong,
   calloutWarningBg,
   calloutWarningBorder,
@@ -63,14 +56,9 @@ import {
   dismissButtonText,
   linkHoverText,
   linkText,
-  pageInkText,
   pageMutedText,
-  pageQuietText,
   primaryButtonBg,
   secondaryButtonText,
-  surfaceBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
@@ -82,7 +70,6 @@ import {
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
-import { partyOfAddress } from "../refs/party-mention";
 import { mentionOptions } from "../refs/party-options";
 import { draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -106,6 +93,12 @@ import {
 } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import {
+  oneOrMany,
+  resolveOutboundDelivery,
+  resolvePlainDelivery,
+  targetNameOf,
+} from "./composer-delivery";
+import {
   type AskOptionDraft,
   type Draft,
   emptyAskOption,
@@ -116,6 +109,22 @@ import {
   seededDraft,
   submittedAskOptions,
 } from "./composer-draft";
+import {
+  composerBodyLabel,
+  composerFieldsetClass,
+  composerFootInsetActive,
+  composerFormClass,
+  composerOwnLabel,
+  composerPickerScope,
+  composerSendBusy,
+  composerTitle,
+  composerTones,
+  composerWords,
+  composerWrites,
+  isComposerDormant,
+  refusedKind as isRefusedKind,
+  type TONES,
+} from "./composer-look";
 import {
   type AnchorRefusal,
   type ComposerAnchor,
@@ -129,15 +138,15 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
 import {
-  deliveryModesOf,
-  MODE_LABELS,
-  noDeliveryReasons,
-  plainDelivery,
-  TITLES_JOINER,
-} from "./delivery";
+  resolveDeletedReply,
+  resolveOutlineReason,
+  resolveSubmitReason,
+} from "./composer-send-reason";
+import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import { MODE_LABELS, noDeliveryReasons, TITLES_JOINER } from "./delivery";
 import { DraftPills, draftSource, useDraftPills } from "./draft-pills";
+import { createHeldFieldsetProps, heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";
 import { DraftOffer, KeptDraftOffers } from "./KeptDraftOffers";
 import { type GoneReplyWords, type KeptReplyWords, keptAwayLine } from "./KeptReply";
@@ -146,8 +155,6 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   type Address,
   addressWords,
-  type DeliveryPlan,
-  deliveryPlan,
   heldSeeds,
   requestFor,
   type SaveCommentEdit,
@@ -166,16 +173,6 @@ import { useComposerSend } from "./useComposerSend";
 import { useDraftHomes } from "./useDraftHomes";
 import { mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 
-/** Where a composer says a reply to a deleted post goes instead, after
- *  `COMPOSER_WORDS.deletedReply`; the issue page's box says both in one sentence of its host's
- *  (`OutlineAnswers.deletedReply`). */
-const DELETED_REPLY_WAY = "Press Cancel reply to send it as a message that answers none.";
-
-/** Which of a notice's words fit `named`, the sessions it names: those of one, or of many. */
-function oneOrMany(named: readonly unknown[]): "many" | "one" {
-  return named.length > 1 ? "many" : "one";
-}
-
 /** Whether Send takes the draft now: nothing refuses it (`draftRefusal`, the one rule for what an
  *  empty draft is) and no save or upload it waits on is in flight. */
 export function canSubmitComposer(
@@ -184,34 +181,6 @@ export function canSubmitComposer(
   pendingUploads: number
 ): boolean {
   return refusal === undefined && !isSaving && pendingUploads === 0;
-}
-
-/**
- * Why Send refuses a draft it is not busy with, or undefined when it would take it: an empty
- * draft, and a delivery command with nothing after it - `/btw ` alone, where the box holds text
- * and Send is still dead. A save or an upload in flight names itself on the button instead. The
- * words are `refusals`, the host's or the composer's own (`COMPOSER_WORDS`).
- */
-function draftRefusal(
-  kind: ComposerKind,
-  body: string,
-  replacement: string,
-  outbound: DeliveryPlan,
-  refusals: ComposerWords["refusals"]
-): string | undefined {
-  if (kind === "suggestion") {
-    return replacement.trim() === "" ? "Type the replacement text first." : undefined;
-  }
-  if (body.trim() === "") return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
-  if (
-    kind === "comment" &&
-    outbound.delivery !== undefined &&
-    outbound.delivery !== "steer" &&
-    outbound.body.trim() === ""
-  ) {
-    return `${refusals.afterCommand.before}${DELIVERY_COMMANDS[outbound.delivery]}${refusals.afterCommand.after}`;
-  }
-  return undefined;
 }
 
 /** What the composer shows for `refusal`: the host's own words, where it has some about the mark
@@ -441,26 +410,6 @@ function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDraft[] {
         label: option.label,
       }));
 }
-
-/**
- * The colours of a reply's quote, of the body's box with its label, and of
- * the composer's muted lines (`foot`: the line under Send, the paste line, the status lines,
- * Cancel reply's ×), by the palette the host hands (`MentionComposerProps.palette`), as
- * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
- * today's pages draws, and on the new issue page the quote is the page's (`ReplyQuote`'s
- * `palette`), the box the page's field, which keeps `main`'s focus rule, its label the muted
- * grey, and the muted lines the quiet grey, as the ask body's answer box draws them (`AskBody`'s
- * `ON_PAGE`). Send is the page's inside `NoTooltips` whatever the host hands
- * (`RefusableButton`'s `PAGE_LOOKS`).
- */
-const TONES = {
-  main: { field: undefined, foot: textMutedOnSurfaceMuted, label: undefined },
-  page: {
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-    foot: pageQuietText,
-    label: `block text-sm font-medium ${pageMutedText}`,
-  },
-} as const;
 
 /** The key of a draft kept for another address than the composer shows, as its line or its offer
  *  is drawn: its whole address - the words a margin compose was at, the reply it answers and the
@@ -808,32 +757,6 @@ interface MentionComposerProps {
   readonly onKindChange?: (kind: ComposerKind) => string | undefined;
 }
 
-/** The keys that only move the focus or the caret, which a send's hold on the composer lets
- *  through: the reader can still move about the draft, and leave the composer by keyboard. */
-const MOVING_KEYS: Readonly<Record<string, true>> = {
-  ArrowDown: true,
-  ArrowLeft: true,
-  ArrowRight: true,
-  ArrowUp: true,
-  End: true,
-  Home: true,
-  PageDown: true,
-  PageUp: true,
-  Tab: true,
-};
-
-/** Whether a key the send's hold stops (`stopHeldComposerKey`) is one the hold keeps from the
- *  browser too, as one the composer acts on or one that would type: Enter, with a modifier or
- *  none; Escape; Ctrl/Cmd+K; and, held with no Ctrl or Cmd, a character, Backspace or Delete.
- *  Every other Ctrl/Cmd chord and every function key stay the browser's, so find, copy, select
- *  all, reload, print and zoom still work while the send is out. */
-function heldFromBrowser(event: KeyboardEvent): boolean {
-  const { key } = event;
-  if (key === "Enter" || key === "Escape") return true;
-  if (event.ctrlKey || event.metaKey) return key.toLowerCase() === "k";
-  return key.length === 1 || key === "Backspace" || key === "Delete";
-}
-
 export function MentionComposer({
   agentNames = "live",
   agents: suppliedAgents,
@@ -970,10 +893,7 @@ export function MentionComposer({
    *  what the composer's own words (`COMPOSER_WORDS`) and the parts it draws would, and what
    *  Dispatch's refusal would. */
   const answers = outline?.answers;
-  /** Why Send refuses, and what a send to the mentioned sessions would do: the box's own
-   *  `answers` where its host gives them, the composer's own words everywhere else. */
-  const refusalWords = answers?.refusals ?? COMPOSER_WORDS.refusals;
-  const deliveryWords = answers?.delivery ?? COMPOSER_WORDS.delivery;
+  const { refusalWords, deliveryWords } = composerWords(answers);
   /** The whole draft, gone - the body, a suggestion's replacement and an ask's options - on a
    *  successful send and on Discard alike, in every host, leaving what a fresh
    *  mount shows: a host whose `onClose` only moves focus (`AgentsPage`'s rows) keeps the composer
@@ -1105,9 +1025,7 @@ export function MentionComposer({
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
   const { refusal, sending } = outgoing;
-  // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
-  // its own.
-  const refusedKind = closed && kind !== "comment";
+  const refusedKind = isRefusedKind(closed, kind);
   /** How many times the reader has ended the reply here (Cancel reply, or Escape): a move of the
    *  address with the composer's own control, which the draft goes with (`ownMoves`). */
   const [cancels, setCancels] = useState(0);
@@ -1222,8 +1140,7 @@ export function MentionComposer({
   // beside the field: nothing of this composer is on screen. A margin compose its closed issue
   // refuses stays while it offers a draft (`useMarginSheet`), and shows that draft until the
   // reader drops it.
-  const dormant =
-    (refusedKind || finishing) && !sending && refusal === undefined && offered === undefined;
+  const dormant = isComposerDormant(refusedKind, finishing, sending, refusal, offered);
   useEffect(() => {
     const form = formRef.current;
     if (form === null || dormant) return;
@@ -1265,7 +1182,7 @@ export function MentionComposer({
   // page.
   useFootInset(
     frame === undefined ? formRef : frameRef,
-    !dormant && (docked || frame !== undefined),
+    composerFootInsetActive(dormant, docked, frame !== undefined),
     "page"
   );
   // The margin sends a refused margin compose again itself, once it has written the mark it is
@@ -1366,19 +1283,7 @@ export function MentionComposer({
    *  parties, whose advertised modes the notices below are drawn from, and whether it names a
    *  party at all, which is what decides that a typed `/btw` is a command. */
   const parties = useMemo(() => draftParties(body), [body]);
-  const effectiveTargets: readonly string[] =
-    owner.kind === "session"
-      ? [`session:${owner.sessionId}`]
-      : replyTo?.parentKind === "message" && replyTo.thread !== undefined
-        ? [replyTo.thread.target]
-        : parties.targets;
-  const targetOptions = effectiveTargets.flatMap((target) => {
-    const option = options.find((candidate) => candidate.target === target);
-    return option === undefined ? [] : [option];
-  });
-  // What a message with no command goes in: Send, or the mode every addressed session takes
-  // when one of them refuses Send - an Aside to a session that advertises Aside alone.
-  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
+  const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, parties, options);
   // The mode a send this composer holds - out, or refused - went in, where pressing Send or Retry
   // now would send that very request again: the live view picks a mode outright, and the message
   // goes in it, body and all, whichever surface shows it. Every warning below is about what
@@ -1389,62 +1294,45 @@ export function MentionComposer({
     held?.pickedDelivery !== undefined && unedited(held, composedRequest())
       ? held.pickedDelivery
       : undefined;
-  // Whether this draft goes in that plain mode: a reply to a thread keeps the thread's mode, and
-  // a picked mode is neither.
-  const sendsPlain =
-    heldPicked === undefined &&
-    (owner.kind === "session"
-      ? replyTo?.thread?.delivery === undefined
-      : replyTo?.parentKind !== "message" && parties.named);
-  const inheritedDelivery =
-    heldPicked ??
-    (owner.kind === "session"
-      ? (replyTo?.thread?.delivery ?? plainMode)
-      : replyTo?.parentKind === "message"
-        ? replyTo.thread?.delivery
-        : parties.named
-          ? plainMode
-          : undefined);
-  // A picked mode sends the body as written: no `/btw` or `/aside` at its start is a command.
-  const outbound =
-    heldPicked === undefined
-      ? deliveryPlan(body, inheritedDelivery)
-      : { body, delivery: heldPicked };
-  // A closed issue refuses a suggestion or an ask: the composer is only still here for a send of
-  // its own that is out, or its refusal, and Send says why it cannot go. A post its author deleted
-  // takes no reply (`409 POST_DELETED`), and no host offers a Reply on one, so a composer answers
-  // one only where the delete came while it was open: Send says so, and Cancel reply takes the
-  // draft, and a refusal it holds, to the composer's own address, where it goes as a message that
-  // answers none. An edit waiting beside a newer body is the reader's to take back or drop before
-  // anything is saved, and so is a draft a margin compose kept for other words, before anything
-  // is sent. The issue page's line says both why Send refuses and where it sends the draft
-  // instead in one sentence of its host's `answers`, where its host gives them.
-  const deletedReply =
-    replyTo === null || postDeletion(replyParent) === null
-      ? undefined
-      : answers !== undefined
-        ? answers.deletedReply[replyTo.parentKind]
-        : COMPOSER_WORDS.deletedReply[replyTo.parentKind] +
-          (standing ? "" : ` ${DELETED_REPLY_WAY}`);
+  const {
+    outbound,
+    outboundMode,
+    unsupportedOptions,
+    unsupported,
+    deaf,
+    plainNotice,
+    alternatives,
+  } = resolveOutboundDelivery({
+    body,
+    heldPicked,
+    owner,
+    parties,
+    plainMode,
+    replyTo,
+    targetOptions,
+  });
+  const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   // Where a refusal held for another address than the one shown was written for (`elsewhere`),
   // in the box's own sentence where its host gives one: the held send is that refusal.
   const elsewhereReason =
     elsewhere === undefined || answers === undefined || outgoing.held === undefined
       ? elsewhere
       : outlineElsewhere(outgoing.held.request, listingOf, answers.elsewhere);
-  const submitReason = refusedKind
-    ? "This issue is closed. Reopen it to send."
-    : (deletedReply ??
-      elsewhereReason ??
-      (changed === undefined ? undefined : refusalWords.editChanged) ??
-      (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
-      draftRefusal(kind, body, replacement, outbound, refusalWords));
+  const submitReason = resolveSubmitReason({
+    refusedKind,
+    deletedReply,
+    elsewhereReason,
+    changed,
+    offered,
+    kind,
+    body,
+    replacement,
+    outbound,
+    refusalWords,
+  });
   const footId = useId();
   const canSubmit = canSubmitComposer(submitReason, sending, upload.pending);
-  // What the issue page's line says under it of why Send refuses, before any press, in the order
-  // Send says it: a reply to a post deleted since, or a refusal written for an address the line
-  // has moved from.
-  const outlineReason = outlined ? (deletedReply ?? elsewhereReason) : undefined;
+  const outlineReason = resolveOutlineReason(outlined, deletedReply, elsewhereReason);
   // Every other reason Send refuses on the issue page's line is drawn only once the reader acts:
   // a press of Send, or Enter on a draft that cannot go, puts it on the line's own reason line
   // (`pressedReasonId`), which Send names, empty until then. The press is kept with the address
@@ -1521,86 +1409,16 @@ export function MentionComposer({
     onClose();
   };
   discardNow.current = discard;
-  const ownLabel =
-    edit !== undefined
-      ? "Edit comment"
-      : inline
-        ? "Reply"
-        : kind === "ask"
-          ? "Question"
-          : kind === "suggestion"
-            ? "Reason"
-            : "Comment";
-  // The issue page's line writes a comment, a question or an edit, each named in its host's words
-  // where it gives them (`OutlineLook.names`).
-  const hostField = outline?.names?.field;
-  const bodyLabel =
-    hostField === undefined
-      ? ownLabel
-      : edit !== undefined
-        ? hostField.edit
-        : kind === "ask"
-          ? hostField.ask
-          : hostField.comment;
-  const title = edit !== undefined ? "Save" : kind === "ask" ? "Ask" : "Send";
-  /** What this composer writes now, which decides which row of the writing list the field reads:
-   *  the kinds the margin switches between, an edit's save, a direct message to one session, a
-   *  reply inside a message thread, and a comment for everything else. */
-  const writes: DispatchWriting =
-    edit !== undefined
-      ? "comment-edit"
-      : kind === "ask"
-        ? "ask"
-        : kind === "suggestion"
-          ? "suggestion"
-          : owner.kind === "session"
-            ? "agent-message"
-            : replyTo?.parentKind === "message"
-              ? "message-reply"
-              : "comment";
-  /** The issue the picker offers the people and the stopped roles of; a document of its own
-   *  project has none, and the picker offers everyone who has signed in there. */
-  const pickerIssue = owner.kind === "issue" ? owner.issueKey : undefined;
-  const pickerProject = owner.kind === "artifact" ? owner.project : undefined;
-  const outboundMode = outbound.delivery;
-  const unsupportedOptions =
-    outboundMode === undefined
-      ? []
-      : targetOptions.filter((option) => !option.capabilities.includes(outboundMode));
-  const unsupported = unsupportedOptions.length > 0;
-  // Sessions whose lists hold no delivery mode take no message in any mode: a session whose plugin
-  // cannot reach its conversation says so by advertising none, and one listing only capabilities
-  // that are no mode (`deliveryModesOf`) takes none either.
-  const deaf =
-    unsupported &&
-    unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
-  // The plain mode, named whenever it is not Send, so the reader knows what their words become.
-  const plainNotice =
-    sendsPlain && plainMode !== "steer" && outboundMode === plainMode && outbound.body === body
-      ? // A session that advertises no mode gets its own warning, not this line.
-        targetOptions.filter(
-          (option) =>
-            deliveryModesOf(option.capabilities).length > 0 &&
-            !option.capabilities.includes("steer")
-        )
-      : [];
-  // The prefixed modes a person could send in instead: only one every target refusing this mode
-  // advertises, so the warning never suggests a mode those sessions refuse too (an aside-only
-  // session is offered /aside, never /btw).
-  const alternatives = (["btw", "aside"] as const).filter(
-    (mode) =>
-      unsupported &&
-      mode !== outboundMode &&
-      unsupportedOptions.every((option) => option.capabilities.includes(mode))
+  const editing = edit !== undefined;
+  const ownLabel = composerOwnLabel(editing, inline, kind);
+  const bodyLabel = composerBodyLabel(ownLabel, editing, kind, outline?.names?.field);
+  const title = composerTitle(editing, kind);
+  const writes = composerWrites(editing, kind, owner, replyTo);
+  const { pickerIssue, pickerProject } = composerPickerScope(owner);
+  const { tones, textMutedOnSurfaceMuted, mutedTone, quietTone, failedTone } = composerTones(
+    palette,
+    outlined
   );
-
-  const tones = TONES[palette];
-  // The theme's muted token, shadowed in this function by the palette's, so `main`'s lines that
-  // name it stay as they are (spec R26): on `main`'s palette it is the token itself (`TONES.main`
-  // reads the import, at module scope), and on the new page's every muted line of the composer -
-  // the line under Send, the paste line, the status lines, Cancel reply's × - is the page's quiet
-  // grey. Nothing in this function names it above this line.
-  const textMutedOnSurfaceMuted = tones.foot;
   // The parts both looks draw alike, each where its look puts it: the prompt that asks before a
   // draft is thrown away, the drafts kept beside the field, what a send to the mentioned sessions
   // would do, and the upload and the send's own state.
@@ -1682,14 +1500,6 @@ export function MentionComposer({
             }
           />
         ));
-  // The colours the send's own lines are drawn in: the page's on the issue page's box, whose
-  // whole look is the page's own, and the dashboard's on every other surface.
-  // Here `textMutedOnSurfaceMuted` is the palette's (its shadow above, `TONES[palette].foot`), so
-  // on `palette` `page` (Dashboard's thread item on the new page) `quietTone` is the page's quiet
-  // grey.
-  const mutedTone = outlined ? pageMutedText : textMutedOnSurface;
-  const quietTone = outlined ? pageMutedText : textMutedOnSurfaceMuted;
-  const failedTone = outlined ? pageFailedText : dangerText;
   // The sessions a notice names, by their titles.
   const titlesOf = (named: readonly { readonly title: string }[]) =>
     named.map((option) => option.title).join(TITLES_JOINER);
@@ -1884,39 +1694,8 @@ export function MentionComposer({
       )}
     </>
   );
-  // Send's busy word: the page's own in the issue page's look (`OutlineLook`), the composer's
-  // everywhere else.
-  const sendBusy = sending
-    ? (outline?.sending ?? "Sending…")
-    : upload.pending > 0
-      ? (outline?.uploading ?? "Uploading file…")
-      : undefined;
-  // What both looks hand their held fieldset alike: the hold on every control of the draft while
-  // a send is out. The fieldset is held, never disabled: `aria-disabled` on it, each text field in
-  // it read-only (`heldField`) and each press refused by its capture (`stopHeldComposerInput`,
-  // `stopHeldComposerKey`). The browser takes the focus off a control that turns disabled, so a
-  // disabled fieldset would drop the reader who sent from the box or from Send onto the page.
-  const heldFieldset = {
-    "aria-disabled": sending || undefined,
-    onChangeCapture: stopHeldComposerInput,
-    onClickCapture: stopHeldComposerInput,
-    onDropCapture: stopHeldComposerInput,
-    onInputCapture: stopHeldComposerInput,
-    onKeyDownCapture: stopHeldComposerKey,
-    onPasteCapture: stopHeldComposerInput,
-  };
-  // The issue page's line reads each party its write is delivered to by its name, where its host
-  // names the list (`OutlineNames.targets`): a role by its own name, and a session by its name as
-  // the page draws it (`sessionShown`) - the title the picker's options hold it under
-  // (`sessionTitle`), and for one the registry does not list now, the page's word for an agent
-  // nothing names - never by its short address, which names nobody.
-  const targetName = (target: string): string => {
-    const party = partyOfAddress(target);
-    if (party?.kind === "role") return party.role;
-    if (party?.kind !== "agent-session") return target;
-    const option = options.find((candidate) => candidate.target === target);
-    return text.sessionShown(party.session, option?.sessionTitle);
-  };
+  const sendBusy = composerSendBusy(sending, upload.pending, outline);
+  const heldFieldset = createHeldFieldsetProps(sending, stopHeldComposerInput, stopHeldComposerKey);
   // The issue page's line at the foot of its outline (`OutlineLook`): the entry its target names
   // and the control that ends the target above it, then the line itself - the field, the kinds it
   // writes and Send, in the order Tab reaches them - then whatever answers the reader's act. A
@@ -1965,7 +1744,10 @@ export function MentionComposer({
           targets={
             outline.names === undefined
               ? undefined
-              : { label: outline.names.targets, nameOf: targetName }
+              : {
+                  label: outline.names.targets,
+                  nameOf: (target) => targetNameOf(target, options, text.sessionShown),
+                }
           }
           writing={dispatchWritingBox(box, writes)}
         />
@@ -2021,16 +1803,7 @@ export function MentionComposer({
     </fieldset>
   ) : null;
   const composerControls = outlined ? null : (
-    <fieldset
-      className={
-        compact
-          ? "min-w-0 space-y-2 border-0 p-0"
-          : docked
-            ? "min-w-0 border-0 p-0"
-            : "min-w-0 space-y-3 border-0 p-0"
-      }
-      {...heldFieldset}
-    >
+    <fieldset className={composerFieldsetClass(compact, docked)} {...heldFieldset}>
       {/* The title repeats the submit button two rows below it, so the row exists only where it
           also carries Close - an anchored composer floating over a quote, where naming what is
           being written is worth a line. */}
@@ -2305,17 +2078,10 @@ export function MentionComposer({
         <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
       </div>
     );
-  // The form's own look on every surface but the issue page's: a compact box, the docked one at
-  // the screen's foot below `sm`, or the callout every other host draws.
-  const composerFormClass = compact
-    ? "space-y-2"
-    : docked
-      ? `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t px-4 py-2 sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`
-      : `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
   const form = (
     <form
       aria-label={outline?.names?.form ?? "Comment composer"}
-      className={outlined ? pageComposer.box : composerFormClass}
+      className={outlined ? pageComposer.box : composerFormClass(compact, docked, pickerOpen)}
       data-issue-composer={outlined ? "" : undefined}
       onSubmit={submit}
       ref={formRef}
