@@ -123,7 +123,11 @@ from the role bucket stream's leader (`store.Registry.RoleClaimFromLeader`) rath
 direct get, so a read starting after Envoy answered a claim names that claim's holder and epoch.
 It carries `holder_epoch` (`listenerwire.RoleHolder.HolderEpoch`,
 `listenerwire.RoleRefusal.HolderEpoch`) on the 200 and on a lapsed holder's 404 alike, and leaves
-the key out for an unclaimed role and for a claim that carries no epoch. It also carries
+the key out for an unclaimed role and for a claim that carries no epoch. The same answers carry
+`claimed_at` (`listenerwire.RoleHolder.ClaimedAt`, `listenerwire.RoleRefusal.ClaimedAt`), the
+moment of the grant that wrote the claim in milliseconds since `1970-01-01T00:00:00Z`, which no
+renewal changes, and leave it out for an unclaimed role and for a claim whose record holds no
+grant time (a bare session id an earlier build stored). It also carries
 `handed_back` where the holder's claim carries the hand-back mark, on the 200 and on a lapsed
 holder's 404 alike, and leaves the key out where it carries none. Both clients read a marked
 claim as a role they do not hold (`roleHeldBy` in `@legion/envoy-client/transport`), and the mark

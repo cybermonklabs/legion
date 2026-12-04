@@ -3498,11 +3498,12 @@ describe("an envelope that carries the role field", () => {
 /**
  * A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's
  * holder on the holder's own agent subject, and on each role answer that names a holder
- * (`GET /v1/roles/<role>`, `POST /v1/roles/set`). These rows read each such envelope and answer
- * with the field and without it: the released envelope schema and the role answers drop it and
- * read every other field as before, and the inbound frame schemas keep it on the envelope they
- * hand on. So a released plugin reads a frame or an answer that carries the epoch as it read one
- * that did not.
+ * (`GET /v1/roles/<role>`, `POST /v1/roles/set`); `GET /v1/roles/<role>` also writes
+ * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. These rows read each
+ * such envelope and answer with the fields and without them: the released envelope schema and the
+ * role answers drop them and read every other field as before, and the inbound frame schemas keep
+ * `holder_epoch` on the envelope they hand on. So a released plugin reads a frame or an answer
+ * that carries them as it read one that did not.
  */
 describe("an envelope or a role answer that carries the holder epoch", () => {
   const SESSION = "ses_target";
@@ -3559,7 +3560,7 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
     expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
   });
 
-  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch reads as the 200 without it", async () => {
+  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {
     const answer = {
       role: "controller",
       holder: "ses_live",
@@ -3575,7 +3576,9 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       return client.getRole("controller");
     };
 
-    expect(await read({ ...answer, holder_epoch: EPOCH })).toEqual(await read(answer));
+    expect(
+      await read({ ...answer, holder_epoch: EPOCH, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
+    ).toEqual(await read(answer));
   });
 
   test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch read as without it", async () => {

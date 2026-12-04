@@ -2980,6 +2980,12 @@ func roleHeldElsewhere(role string) map[string]any {
 // takeover reads it, and not with a direct get, which a copy one write behind the leader can
 // answer: so a read that starts after Envoy answered a claim names that claim's holder and epoch.
 //
+// Both answers carry claimed_at beside holder_epoch, the moment of the grant that wrote that claim
+// (store.RoleClaim.ClaimedAt) in milliseconds since 1970-01-01T00:00:00Z, the form of last_seen:
+// no renewal changes it, so a reader of two answers tells a grant from a renewal. The key is left
+// out where no holder is named, and for a claim whose record holds no grant time (a bare session
+// id an earlier build stored).
+//
 // Both answers carry client_instance_id too, the process the claim names as its holder
 // (store.RoleClaim.ClientInstanceID): on the 200 beside the live holder, and on the 404 beside a
 // lapsed holder. It is how a client sees that a role is held under its own session id by another
@@ -3050,6 +3056,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, listenerwire.RoleHolder{
 			Capabilities:     append([]string{}, result.Entry.Capabilities...),
 			ClaimRevision:    result.ClaimRevision,
+			ClaimedAt:        result.HolderClaimedAt,
 			ClientInstanceID: result.HolderClientInstanceID,
 			Dir:              result.Entry.Dir,
 			HandedBack:       result.HolderHandedBack,

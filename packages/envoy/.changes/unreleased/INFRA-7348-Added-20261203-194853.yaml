@@ -18,7 +18,9 @@ body: |-
   optional `holder_epochs` map and answer `role_refusals` with the reason `superseded` for a
   renewal, release, hand-back mark or deregistration that states an older epoch than the claim's,
   writing nothing for that role; a request that states none gets the checks it got before. A grant
-  whose wait for the clock outlasts its budget is answered 503 with `Retry-After: 1`.
+  whose wait for the clock outlasts its budget is answered 503 with `Retry-After: 1`. The role
+  read's 200 and lapsed-holder 404 also carry the claim's `claimed_at`, the moment in milliseconds
+  of the grant that wrote it, which no renewal changes, and leave it out for an unclaimed role.
 time: 2026-12-03T19:48:53Z
 custom:
     Issue: INFRA-7348

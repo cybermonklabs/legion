@@ -134,8 +134,8 @@ func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resol
 }
 
 // roleHolderRefusal is the body of the 404 of a role whose claim has no live holder
-// (listenerwire.RoleRefusal), naming the holder, its state and its claim's holder epoch where a
-// claim names one.
+// (listenerwire.RoleRefusal), naming the holder, its state, its claim's holder epoch and the
+// moment of the grant that wrote that claim where a claim names one.
 func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRefusal {
 	response := listenerwire.RoleRefusal{
 		Reason:        result.State,
@@ -147,6 +147,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	case roles.Lapsed:
 		response.Holder = result.Holder
 		response.HolderEpoch = result.HolderEpoch
+		response.ClaimedAt = result.HolderClaimedAt
 		response.HolderState = result.HolderState
 		response.ClientInstanceID = result.HolderClientInstanceID
 		response.HandedBack = result.HolderHandedBack

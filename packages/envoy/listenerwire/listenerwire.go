@@ -782,6 +782,12 @@ type RoleHolder struct {
 	// scheduler hands back as POST /v1/roles/set's if_claim_revision, so its claim is refused if
 	// the role moved in between.
 	ClaimRevision uint64 `json:"claim_revision"`
+	// ClaimedAt is the moment of the grant that wrote the claim (store.RoleClaim.ClaimedAt), in
+	// milliseconds since 1970-01-01T00:00:00Z, the form of LastSeen: no renewal changes it, so a
+	// reader of two answers tells a grant from a renewal. It is left out for a claim whose record
+	// holds no grant time: a bare session id an earlier build stored, which a renewal rewrote with
+	// claimed_at 0, and which gets one at its next grant.
+	ClaimedAt int64 `json:"claimed_at,omitempty"`
 	// ClientInstanceID is the process the claim names as its holder (store.RoleClaim
 	// ClientInstanceID): it is how a client sees that a role is held under its own session id by
 	// another process. A claim that names no process - one an earlier build wrote, or one whose
@@ -852,6 +858,12 @@ type RoleRefusal struct {
 	// reading this 404 can claim the role with if_claim_revision and have that claim refused
 	// if the role moved in between.
 	ClaimRevision uint64 `json:"claim_revision"`
+	// ClaimedAt is the moment of the grant that wrote the claim the lapsed holder still holds
+	// (store.RoleClaim.ClaimedAt), in milliseconds since 1970-01-01T00:00:00Z, as the 200 reports
+	// it beside the live holder: no renewal changes it, so a reader of two answers tells a grant
+	// from a renewal. Absent for a role no claim stands for, and for a claim whose record holds no
+	// grant time (a bare session id an earlier build stored).
+	ClaimedAt int64 `json:"claimed_at,omitempty"`
 	// LastSeen is the lapsed holder's last registration in unix milliseconds, absent when the
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
