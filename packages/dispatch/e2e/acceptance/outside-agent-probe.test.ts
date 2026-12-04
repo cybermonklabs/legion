@@ -1,7 +1,16 @@
 import { expect, test } from "bun:test";
 import type { TradedToken } from "@legion/envoy-client/broker-credential";
 import { rowGuard } from "./bounds";
-import { call } from "./outside-agent-probe";
+import {
+  ask,
+  call,
+  type GithubEventAnswer,
+  type GithubEventSteps,
+  githubEvent,
+  type Relay,
+  type RelayFrame,
+  receive,
+} from "./outside-agent-probe";
 
 const accepted = "fixture-accepted-token";
 const unauthenticated = { code: "UNAUTHENTICATED" };
@@ -135,4 +144,162 @@ test(
       ]);
     }),
   rowGuard()
+);
+
+const githubTopic = "notifications.github.fixture.>";
+const githubSubject = "notifications.github.fixture.push";
+const wanted = "fixture message";
+const ownSubject = "notifications.envoy.deliver.fixture";
+const subscriptionAnswer: RelayFrame = { op: "err", sid: 2, code: "subject_not_granted" };
+const matchingEvent: RelayFrame = { op: "msg", subject: githubSubject };
+
+// The real loops reach a deadline in the same test process, without changing the CLI's bounds.
+const waitMs = 200;
+// A matching frame is available after the bound, so an old loop that drains past it fails the row.
+const lateMs = 2 * waitMs;
+// Allow scheduling between close and reopen, but not a fixed pause like the old one-second wait.
+const reopenSlackMs = 75;
+
+function fakeRelay(frames: AsyncGenerator<RelayFrame>, close?: () => void) {
+  const closed = Promise.withResolvers<Awaited<Relay["closed"]>>();
+  const settleClose = () => closed.resolve({ code: 1000, at: Date.now() });
+  const relay: Relay = {
+    socket: { send() {}, close: close ?? settleClose },
+    frames,
+    closed: closed.promise,
+  };
+  return { relay, settleClose };
+}
+
+async function* framesOf(...frames: RelayFrame[]): AsyncGenerator<RelayFrame> {
+  yield* frames;
+}
+
+async function* noiseThen(late: RelayFrame, first?: RelayFrame): AsyncGenerator<RelayFrame> {
+  const lateAt = Date.now() + lateMs;
+  if (first !== undefined) yield first;
+  // Every read gets another queued frame; in particular, a zero-ms timer cannot stop the stream.
+  const unrelated: RelayFrame = { op: "err", code: "unrelated" };
+  while (Date.now() < lateAt) yield unrelated;
+  yield late;
+}
+
+const githubSteps = {
+  follow: () => Promise.resolve({ status: 200, body: null }),
+  trade: () => Promise.resolve(),
+  ownSubject: () => ownSubject,
+} satisfies Omit<GithubEventSteps, "open">;
+
+test(
+  "ask ends at its named bound when frames come that never answer it",
+  async () => {
+    const { relay } = fakeRelay(noiseThen(subscriptionAnswer));
+    const startedAt = Date.now();
+    await expect(ask(relay, ownSubject, waitMs)).rejects.toThrow(
+      "the relay socket gave no answer to a sub of agentstream.outside-e2e.frames"
+    );
+    expect(Date.now()).toBeGreaterThanOrEqual(startedAt + waitMs);
+  },
+  rowGuard("short")
+);
+
+test(
+  "github-event opens another socket once the last one has closed, inside its wait",
+  async () => {
+    const calls: string[] = [];
+    const answers: GithubEventAnswer[] = [];
+    let closedAt: number | undefined;
+    const closeRequested = Promise.withResolvers<void>();
+    const first = fakeRelay(framesOf(subscriptionAnswer), closeRequested.resolve);
+    const second = fakeRelay(framesOf(subscriptionAnswer, matchingEvent));
+    let opens = 0;
+    const finished = githubEvent(
+      githubTopic,
+      waitMs,
+      {
+        ...githubSteps,
+        follow: () => {
+          calls.push("follow");
+          return githubSteps.follow();
+        },
+        trade: () => {
+          calls.push("trade");
+          return githubSteps.trade();
+        },
+        open: () => {
+          calls.push("open");
+          opens += 1;
+          if (opens === 1) return Promise.resolve(first.relay);
+          if (closedAt === undefined)
+            throw new Error("the second socket opened before the first closed");
+          expect(performance.now() - closedAt).toBeLessThan(reopenSlackMs);
+          return Promise.resolve(second.relay);
+        },
+      },
+      (answer) => answers.push(answer)
+    );
+    // The row controls when close settles, independently of the frame stream ending.
+    const closing = await Promise.race([
+      closeRequested.promise.then(() => true),
+      finished.then(() => false),
+    ]);
+    expect(closing).toBe(true);
+    const callsBeforeClose = [...calls];
+    first.settleClose();
+    closedAt = performance.now();
+    calls.push("closed");
+    await finished;
+    expect(callsBeforeClose).toEqual(["follow", "open"]);
+    expect(calls).toEqual(["follow", "open", "closed", "trade", "follow", "open"]);
+    expect(answers).toEqual([
+      { status: 200, code: null, detail: null, event: githubSubject, sockets: 2 },
+    ]);
+  },
+  rowGuard("short")
+);
+
+test(
+  "github-event ends at its deadline with no event while unrelated frames keep coming through it",
+  async () => {
+    const { relay } = fakeRelay(noiseThen(matchingEvent, subscriptionAnswer));
+    const answers: GithubEventAnswer[] = [];
+    const startedAt = Date.now();
+    await githubEvent(
+      githubTopic,
+      waitMs,
+      { ...githubSteps, open: () => Promise.resolve(relay) },
+      (answer) => answers.push(answer)
+    );
+    expect(answers).toEqual([{ status: 200, code: null, detail: null, event: null, sockets: 1 }]);
+    expect(Date.now()).toBeGreaterThanOrEqual(startedAt + waitMs);
+  },
+  rowGuard("short")
+);
+
+test(
+  "receive ends at its deadline with nothing received while unrelated frames keep coming through it",
+  async () => {
+    const message: RelayFrame = {
+      op: "msg",
+      data: Buffer.from(
+        JSON.stringify({
+          event_id: "fixture",
+          source: "agent",
+          source_event_id: "fixture",
+          source_session: "sender",
+          topic: "notifications.envoy.deliver.fixture",
+          dedupe_key: "fixture",
+          issued_at: Date.now(),
+          payload_summary: wanted,
+          trace_id: "fixture",
+        })
+      ).toString("base64"),
+    };
+    const { relay } = fakeRelay(noiseThen(message));
+    const startedAt = Date.now();
+    const answer = await receive(relay, wanted, waitMs);
+    expect(answer).toEqual({ read: null, from: null, at: expect.any(Number) });
+    expect(answer.at).toBeGreaterThanOrEqual(startedAt + waitMs);
+  },
+  rowGuard("short")
 );
