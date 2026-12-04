@@ -416,7 +416,7 @@ func TestBoundMode(t *testing.T) {
 			if err := json.Unmarshal(rawJSON, &keyMap); err != nil {
 				t.Fatalf("unmarshal bound JSON map: %v", err)
 			}
-			wantKeys := []string{"cold_target", "cpu", "replicas", "repo", "total_cpu", "warm_setup", "warm_target"}
+			wantKeys := []string{"cold_target", "cpu", "origin", "replicas", "repo", "total_cpu", "warm_setup", "warm_target"}
 			gotKeys := slices.Sorted(maps.Keys(keyMap))
 			if !slices.Equal(gotKeys, wantKeys) {
 				t.Fatalf("bound JSON keys = %v, want %v", gotKeys, wantKeys)
@@ -432,6 +432,9 @@ func TestBoundMode(t *testing.T) {
 			if got.CPU != tc.wantCPU || got.Replicas != tc.wantRep || got.TotalCPU != tc.wantCPU*tc.wantRep {
 				t.Errorf("sizing = (cpu=%d, replicas=%d, total=%d), want (%d, %d, %d)",
 					got.CPU, got.Replicas, got.TotalCPU, tc.wantCPU, tc.wantRep, tc.wantCPU*tc.wantRep)
+			}
+			if got.Origin != "file" {
+				t.Errorf("origin = %q, want %q for --git", got.Origin, "file")
 			}
 
 			// Warm setup checks.
@@ -468,6 +471,31 @@ func TestBoundMode(t *testing.T) {
 			checkTarget("cold_target", got.ColdTarget.boundTargetStats)
 			if got.ColdTarget.PassesNeeded < 1 {
 				t.Errorf("cold_target.passes_needed = %d, want >= 1", got.ColdTarget.PassesNeeded)
+			}
+
+			// The default --maintain-at places one pass inside the warm target base, and the
+			// fixture is far below the worker's own maintenance schedule, so no other pass runs.
+			if n := len(got.WarmTarget.Maintenance); n != 1 {
+				t.Fatalf("warm_target.maintenance holds %d passes, want 1: %+v", n, got.WarmTarget.Maintenance)
+			}
+			pass := got.WarmTarget.Maintenance[0]
+			if pass.Failed || pass.HeldSeconds < 0 || pass.HeldSeconds > pass.TotalSeconds {
+				t.Errorf("warm_target pass = %+v, want a pass that held the questions off no longer than it ran", pass)
+			}
+			if got.WarmTarget.MaintenanceHeldSecondsMax != pass.HeldSeconds {
+				t.Errorf("warm_target.maintenance_held_seconds_max = %v, want the one pass's %v", got.WarmTarget.MaintenanceHeldSecondsMax, pass.HeldSeconds)
+			}
+			if n := len(got.WarmSetup.Maintenance); n != 0 {
+				t.Errorf("warm_setup.maintenance holds %d passes, want 0", n)
+			}
+			if n := len(got.ColdTarget.Maintenance); n != 0 {
+				t.Errorf("cold_target.maintenance holds %d passes, want 0: no pass is placed in the cold workers", n)
+			}
+			if c := got.WarmTarget.Git["merge-tree"]; c.Calls <= 0 || c.Seconds <= 0 {
+				t.Errorf("warm_target.git[merge-tree] = %+v, want the phase's merge-tree calls", c)
+			}
+			if c := got.WarmTarget.Git["repack"]; c.Calls != 1 {
+				t.Errorf("warm_target.git[repack] = %+v, want the placed pass's one repack", c)
 			}
 		})
 	}
@@ -512,6 +540,53 @@ func TestBoundMode(t *testing.T) {
 		}
 		if got.WarmTarget.Answered != wantTotal || got.ColdTarget.Answered != wantTotal {
 			t.Errorf("answered = (warm=%d, cold=%d), want (%d, %d)", got.WarmTarget.Answered, got.ColdTarget.Answered, wantTotal, wantTotal)
+		}
+		if n := len(got.WarmTarget.Maintenance); n != 0 {
+			t.Errorf("warm_target.maintenance holds %d passes, want 0: a single base has no warm setup to make the repository first", n)
+		}
+	})
+
+	t.Run("maintain_at_0_places_no_pass", func(t *testing.T) {
+		t.Parallel()
+		outPath := filepath.Join(t.TempDir(), "no-maintenance.json")
+		var stdout, stderr bytes.Buffer
+		log := slog.New(logging.NewCloudHandler(&stderr))
+
+		err := run(t.Context(), []string{
+			"bound",
+			"--repo", fx.repo,
+			"--git", fx.bareGit,
+			"--questions", questionsPath,
+			"--cpu", "1",
+			"--replicas", "1",
+			"--maintain-at", "0",
+			"--out", outPath,
+		}, log, &stdout)
+		if err != nil {
+			t.Fatalf("bound --maintain-at 0 failed: %v\nstderr=%s", err, stderr.String())
+		}
+		rawJSON, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read no-maintenance bound JSON: %v", err)
+		}
+		assertNoSensitiveLeaks(t, "no-maintenance bound JSON", string(rawJSON))
+		assertNoSensitiveLeaks(t, "no-maintenance bound stdout", stdout.String())
+		assertNoSensitiveLeaks(t, "no-maintenance bound stderr", stderr.String())
+
+		var got boundOutput
+		if err := json.Unmarshal(rawJSON, &got); err != nil {
+			t.Fatalf("unmarshal no-maintenance boundOutput: %v", err)
+		}
+		// The fixture is far below the worker's own maintenance schedule, so only a placed
+		// pass could run.
+		if n := len(got.WarmTarget.Maintenance); n != 0 {
+			t.Errorf("warm_target.maintenance holds %d passes, want 0 with --maintain-at 0", n)
+		}
+		if got.WarmTarget.MaintenanceHeldSecondsMax != 0 {
+			t.Errorf("warm_target.maintenance_held_seconds_max = %v, want 0 with no pass", got.WarmTarget.MaintenanceHeldSecondsMax)
+		}
+		if got.WarmTarget.Answered != wantTotal || got.WarmTarget.Errors != 0 {
+			t.Errorf("warm_target counts = %+v, want answered=%d errors=0", got.WarmTarget, wantTotal)
 		}
 	})
 
@@ -592,12 +667,20 @@ func TestCLIErrors(t *testing.T) {
 			Questions: []conflicts.Question{{Head: sha, Protected: sha}},
 		}},
 	})
+	emptyWarmPath := writeQuestionsPlain(t, neededSet{
+		Repo: "o/r",
+		Bases: []neededBase{
+			{Base: strings.Repeat("b", 40)},
+			{Base: sha, Questions: []conflicts.Question{{Head: sha, Protected: sha}}},
+		},
+	})
 	outPath := filepath.Join(t.TempDir(), "out.json")
 
 	cases := []struct {
 		name    string
 		args    []string
 		wantSub string
+		notSub  string
 	}{
 		{
 			name:    "no subcommand",
@@ -655,9 +738,55 @@ func TestCLIErrors(t *testing.T) {
 			wantSub: "--parallel must be >= 0",
 		},
 		{
-			name:    "bound missing git",
+			name:    "bound missing git and origin",
 			args:    []string{"bound", "--questions", questionsPath, "--out", outPath},
-			wantSub: "--git is required",
+			wantSub: "--git or --origin is required",
+		},
+		{
+			name:    "bound git and origin",
+			args:    []string{"bound", "--git", dummyGit, "--origin", "https://github.com", "--questions", questionsPath, "--out", outPath},
+			wantSub: "not both",
+		},
+		{
+			name:    "bound http origin",
+			args:    []string{"bound", "--origin", "http://github.com", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--origin must be an https:// URL",
+		},
+		{
+			name:    "bound origin with path",
+			args:    []string{"bound", "--origin", "https://github.com/o", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--origin must be an https:// URL",
+		},
+		{
+			name:    "bound origin with user info",
+			args:    []string{"bound", "--origin", "https://someone@github.com", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--origin must be an https:// URL",
+			notSub:  "someone",
+		},
+		{
+			name:    "bound origin with query",
+			args:    []string{"bound", "--origin", "https://github.com?x=1", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--origin must be an https:// URL",
+		},
+		{
+			name:    "bound origin without host",
+			args:    []string{"bound", "--origin", "https://", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--origin must be an https:// URL",
+		},
+		{
+			name:    "bound maintain-at above 1",
+			args:    []string{"bound", "--git", dummyGit, "--questions", questionsPath, "--maintain-at", "1.5", "--out", outPath},
+			wantSub: "--maintain-at must be between 0 and 1",
+		},
+		{
+			name:    "bound maintain-at below 0",
+			args:    []string{"bound", "--git", dummyGit, "--questions", questionsPath, "--maintain-at", "-0.1", "--out", outPath},
+			wantSub: "--maintain-at must be between 0 and 1",
+		},
+		{
+			name:    "bound empty warm base",
+			args:    []string{"bound", "--git", dummyGit, "--questions", emptyWarmPath, "--out", outPath},
+			wantSub: "the warm base (the questions file's first base) holds no question",
 		},
 		{
 			name:    "bound missing questions",
@@ -697,6 +826,9 @@ func TestCLIErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+			if tc.notSub != "" && strings.Contains(err.Error(), tc.notSub) {
+				t.Fatalf("error = %q echoes %q", err.Error(), tc.notSub)
 			}
 			assertNoSensitiveLeaks(t, "error message", err.Error())
 		})

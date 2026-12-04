@@ -1,9 +1,7 @@
 package conflicts
 
 import (
-	"maps"
 	"net/http"
-	"slices"
 	"sync"
 	"testing"
 )
@@ -25,17 +23,6 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	old := keepFetchedRefs
 	keepFetchedRefs = n
 	t.Cleanup(func() { keepFetchedRefs = old })
-}
-
-// WaitMaintenance waits for every maintenance pass that runs in a repository of h to end.
-func WaitMaintenance(h http.Handler) {
-	wh := h.(*handler)
-	wh.reposMu.Lock()
-	repos := slices.Collect(maps.Values(wh.repos))
-	wh.reposMu.Unlock()
-	for _, r := range repos {
-		r.maintenance.Wait()
-	}
 }
 
 // PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,

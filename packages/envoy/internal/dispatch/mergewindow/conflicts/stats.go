@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -60,6 +61,24 @@ func MaintainAfter(h http.Handler, repo string, units int64) error {
 	}
 	r.maintainAt.Store(r.work.Load() + units)
 	return nil
+}
+
+// WaitMaintenance waits for every maintenance pass that runs in a repository of h, a handler
+// NewHandler or NewUnchangedHandler made, to end, and returns at once for a handler of another
+// kind. It waits for the passes that have started, so its caller calls it while h answers no
+// request: a replay calls it once a base's questions are answered, so Stats then lists every pass
+// the base started.
+func WaitMaintenance(h http.Handler) {
+	wh, ok := h.(*handler)
+	if !ok {
+		return
+	}
+	wh.reposMu.Lock()
+	repos := slices.Collect(maps.Values(wh.repos))
+	wh.reposMu.Unlock()
+	for _, r := range repos {
+		r.maintenance.Wait()
+	}
 }
 
 // heldRepository answers the repository repo of h, a handler NewHandler or NewUnchangedHandler

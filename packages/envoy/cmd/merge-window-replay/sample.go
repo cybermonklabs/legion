@@ -97,6 +97,9 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	}
 
 	baseEntry := needed.Bases[len(needed.Bases)-1]
+	if len(baseEntry.Questions) == 0 {
+		return errors.New("sample: the target base (the questions file's last base) holds no question")
+	}
 
 	origin, err := setupReadOnlyOrigin(ctx, *gitPath, needed.Repo)
 	if err != nil {

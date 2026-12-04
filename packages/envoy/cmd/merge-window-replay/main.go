@@ -6,7 +6,9 @@
 //	sample  Compare the changed and unchanged conflict workers on a seeded sample
 //	        of questions from the last base in a question set.
 //	bound   Measure warm and cold wall-clock throughput for a given per-worker
-//	        CPU and replica count over a question set.
+//	        CPU and replica count over a question set, fetching from a local
+//	        clone (--git) or a real origin (--origin), with one maintenance pass
+//	        of each worker placed inside the warm target base (--maintain-at).
 package main
 
 import (
