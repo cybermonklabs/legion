@@ -904,6 +904,8 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   },
   name: KIND,
   opened: begin,
+  outdates: (carrier, earlier) =>
+    sameField(carrier.detail, earlier.detail) && carrier.pressedAt >= earlier.pressedAt,
   reset: () => {
     answers = new WeakMap();
   },

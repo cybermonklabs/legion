@@ -118,12 +118,11 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
  * ends without landing puts back the newest live write of the field, or else the value Dispatch
  * last answered for it and reads the issue again (`issue-field-writes.ts`).
  *
- * The picker claims a refusal if it is still drawn for that issue and field (`inline`).
- * While the picker holds it, Pending changes does not show it. A new pick of the field or
- * the landing of a newer write settles the report; the picker's Retry makes the pick again
- * in its place. If the picker leaves, it hands the refusal to Pending changes. A refusal
- * received after the picker leaves, or taken up on reload, goes straight to Pending changes,
- * as does a refusal of the shell's Retry.
+ * The picker claims Dispatch's refusal if it is still drawn for that issue and field (`inline`),
+ * and hands it to Pending changes if it leaves. A stopped pick is never claimed: Pending changes
+ * shows it beside the picker's own note, which ends if the reader retries or discards it there.
+ * A new pick ends the picker's report without discarding an earlier stopped pick. A newer pick
+ * that Dispatch saves removes earlier stopped picks of that field from storage.
  *
  * When the refusal arrives, the picker offers Retry only if no newer write of the field is
  * live (`newerWriteOf`): the screen shows the newer write and Retry would go after it.
@@ -186,12 +185,19 @@ export function useIssueFieldWrite<F extends IssueField>(
       picker.current = undefined;
       const previous = reported.current;
       reported.current = undefined;
-      if (previous !== undefined) writes.unclaim(previous.write.id);
+      if (previous !== undefined && !(previous.refusal instanceof SendStoppedError)) {
+        writes.unclaim(previous.write.id);
+      }
     };
   }, [field, issueKey, writes]);
   /** Joins `pick` to its line under `key`, takes out the picks of its field it replaces, and
    *  reports what becomes of it, and of `hold`, which draws it. */
-  const join = (pick: IssueFieldPick, key: string, hold: Held<Value>): void => {
+  const join = (
+    pick: IssueFieldPick,
+    key: string,
+    hold: Held<Value>,
+    replaces: number | undefined
+  ): void => {
     /** Ends `hold`, unless a newer pick here holds the picker. */
     const release = () => setHeld((current) => (current === hold ? undefined : current));
     const request = pickRequest(pick);
@@ -205,6 +211,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       kind: issueFieldWrite,
       label: pickLabel(pick),
       presentation: "indicator",
+      replaces,
       request,
       target: `issue:${pick.issueKey}`,
     });
@@ -225,19 +232,21 @@ export function useIssueFieldWrite<F extends IssueField>(
       () => {
         setOut((count) => count - 1);
         release();
-        const claimed = writes.rows().find((row) => row.id === joined.id);
-        if (claimed?.status !== "refused" || !claimed.claimed) return;
+        const row = writes.rows().find((row) => row.id === joined.id);
+        if (row?.status !== "refused") return;
+        const stopped = row.refusal instanceof SendStoppedError;
+        if (!stopped && !row.claimed) return;
         const current = picker.current;
-        // The store may have claimed it just before the picker left, before this promise ran.
         if (current === undefined || !sameField(current, pick)) {
-          writes.unclaim(joined.id);
+          // Dispatch's refusal may have been claimed just before the picker left.
+          if (!stopped) writes.unclaim(joined.id);
           return;
         }
         // Where a newer live write of the field is left in the line, the screen shows it, and the
         // refusal is reported with no Retry to join behind it.
         report({
           method: request.method,
-          refusal: claimed.refusal,
+          refusal: row.refusal,
           retryable: !newerWriteOf(client, joined),
           value: hold.value,
           write: joined,
@@ -248,13 +257,14 @@ export function useIssueFieldWrite<F extends IssueField>(
   /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again. */
   const make = (pick: IssueFieldPick, value: Value): void => {
     const again = reported.current;
-    const key =
+    const replaced =
       again !== undefined &&
       retriesUnderItsKey(again.refusal) &&
       sameField(again.write.detail, pick) &&
       Object.is(again.write.detail.value, pick.value)
-        ? again.write.key
-        : newSendKey();
+        ? again.write
+        : undefined;
+    const key = replaced?.key ?? newSendKey();
     const hold: Held<Value> = { issueKey: pick.issueKey, value };
     // A board move of the field still waiting its turn is newer than this pick (`waitingMoveOf`):
     // the picker draws `host`, which draws the move's lane, as the caches do.
@@ -265,16 +275,15 @@ export function useIssueFieldWrite<F extends IssueField>(
     // reload included - so the picker renders the press as pending before the pick shows: a
     // surface that keeps its control while its write is live (the Inbox's Assign to me, whose row
     // the pick moves out of the Unassigned filter) has said so by then.
-    queueMicrotask(() => join(pick, key, hold));
+    queueMicrotask(() => join(pick, key, hold, replaced?.id));
   };
   const submit = (value: Value): void => {
     // `value` is the value of `field`, which the type checker cannot pair across the union of
     // fields: the one pick the two make together.
     make({ field, issueKey, value } as IssueFieldPick, value);
   };
-  // Note the field's writes while the store holds them, since their outcomes can arrive after
-  // the store lets them go. A new pick ends the report when it joins; a Retry of an existing
-  // write ends it only if it lands and is newer because it rejoined at the back.
+  // Follow the refused row and the newer picks of the same field, whose outcomes can arrive
+  // after the store lets them go.
   useEffect(() => {
     const of = { field, issueKey };
     const standing = new Set<number>();
@@ -287,6 +296,13 @@ export function useIssueFieldWrite<F extends IssueField>(
         standing.clear();
       }
       if (current === undefined || !sameField(of, current.write.detail)) return;
+      if (
+        current.refusal instanceof SendStoppedError &&
+        !writes.rows().some((row) => row.id === current.write.id && row.status === "refused")
+      ) {
+        report(undefined);
+        return;
+      }
       const ofIt = fieldWritesOf(client, of);
       if (
         !starting &&

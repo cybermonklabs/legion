@@ -69,6 +69,8 @@ export interface AskPress {
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the storage-refused note names the write as. */
+  readonly what?: string | ((variables: TVariables) => string);
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
@@ -93,9 +95,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  * column reads the hold at the commit the removal below makes, and a hold arriving later would
  * reach it once the card about to show a refusal had been unmounted with the question.
  *
- * The write is inline (`useKeyedWrite`): the surface that wrote shows the refusal itself, over
- * what the reader wrote, so the shell's indicator carries the write only while it is out. The
- * hold lasts the same `pending || failed` liveness the snooze reports its own write by
+ * The write is inline (`useKeyedWrite`): the surface shows Dispatch's refusal over what the
+ * reader wrote. Pending changes also shows a stopped write.
+ * The hold lasts the same `pending || failed` liveness the snooze reports its own write by
  * (`SnoozeControl`), let go when the server decides the answer, when the form is reset, and when
  * the card goes. A write that takes the row out holds the Inbox's reads until Dispatch has taken
  * it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
@@ -110,6 +112,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   onSettled,
   onSuccess,
   removesRow,
+  what,
   write,
 }: OutstandingAnswerWriteOptions<TData, TVariables>): KeyedWriteResult<
   TData,
@@ -125,6 +128,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     inline: true,
     label,
     method,
+    what,
     write,
     onMutate: async (press) => {
       if (removesRow !== undefined && !removesRow(press)) return undefined;

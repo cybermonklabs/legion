@@ -3,17 +3,21 @@ import { File as PlatformFile } from "node:buffer";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
   type KeptTab,
   keptTab,
+  keptWrites,
   keyMinted,
   type MemoryFiles,
   memoryFiles,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { renderOnQueue } from "../../__tests__/query-provider";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import {
   ApiError,
   api,
@@ -23,6 +27,9 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { useAskSnoozeMany } from "../inbox/useAskSnooze";
+import { useIssueAssignee } from "../issue/useIssueAssignee";
+import { press as pressOffer } from "../search/offer";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -33,8 +40,9 @@ import {
   SendStoppedError,
   WriteDiscardedError,
 } from "./keyed-write";
+import { useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite, WriteStorage } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { defineWriteKind, plainWrite, type Write, Writes, writesOf } from "./write-store";
 
 /** A page's query client, signed in: the store stamps every write with this login at its press
  *  and resumes only this login's, as the app's does. */
@@ -3284,6 +3292,91 @@ test("a stopped write stays kept in the page and leaving asks", async () => {
     expect(unload.asks()).toBe(true);
     expect(row(writes)).toMatchObject({ claimed: false, key, status: "refused" });
     expect(inline).not.toHaveBeenCalled();
+  });
+});
+
+test("a stopped write stays kept for every inline caller and shows in Pending changes from the stop on", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds?.sent?.(request);
+      return Promise.reject(dropped(request.path));
+    });
+    const callers = [
+      "useKeyedWrite with inline true",
+      "useKeyedWrite with an inline function",
+      "useIssueFieldWrite",
+      "useAskSnoozeMany",
+      "search offer",
+    ] as const;
+    for (const caller of callers) {
+      const { client, hook } = renderOnQueue(() => {
+        const keyed = useKeyedWrite({
+          inline: caller === "useKeyedWrite with inline true" ? true : () => true,
+          label: () => "Update status",
+          request: () => patch,
+          target: () => "issue:CORE-1",
+        });
+        const assignee = useIssueAssignee("CORE-1", null);
+        const snooze = useAskSnoozeMany();
+        return { assignee, keyed, snooze };
+      });
+      const writes = writesOf(client);
+      try {
+        act(() => {
+          const { assignee, keyed, snooze } = hook.result.current;
+          switch (caller) {
+            case "useKeyedWrite with inline true":
+            case "useKeyedWrite with an inline function":
+              keyed.mutate();
+              break;
+            case "useIssueFieldWrite":
+              assignee.submit("alice");
+              break;
+            case "useAskSnoozeMany":
+              void snooze.submit(["ask-1"], "2026-12-05T09:00:00Z");
+              break;
+            case "search offer":
+              void pressOffer(writes, "Search offer", "PATCH", (bounds) =>
+                api.send(patch, bounds)
+              ).catch(() => {});
+              break;
+          }
+        });
+        await stopTheLateWrite(client);
+        const [stopped] = writes.rows();
+        expect(writes.rows(), caller).toEqual([
+          expect.objectContaining({
+            claimed: false,
+            presentation: "indicator",
+            refusal: expect.any(SendStoppedError),
+            status: "refused",
+          }),
+        ]);
+        const key = stopped?.key ?? "";
+        const storageKey = `dispatch.write:${key}`;
+        expect(keptWrites(), caller).toEqual([storageKey]);
+        expect(JSON.parse(sessionStorage.getItem(storageKey) ?? "null"), caller).toMatchObject({
+          state: { refusal: { kind: "stopped" }, status: "refused" },
+        });
+        const before = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(before);
+        expect(before.defaultPrevented, caller).toBe(true);
+
+        const attempts = send.mock.calls.length;
+        await act(async () => writes.retry(stopped?.id ?? 0));
+        expect(send.mock.calls[attempts]?.[1]?.key, caller).toBe(key);
+        await stopTheLateWrite(client);
+        const [retried] = writes.rows();
+        expect(retried?.status, caller).toBe("refused");
+        act(() => expect(writes.discard(retried?.id ?? 0), caller).toBe(true));
+        expect(keptWrites(), caller).toEqual([]);
+        const after = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(after);
+        expect(after.defaultPrevented, caller).toBe(false);
+      } finally {
+        hook.unmount();
+      }
+    }
   });
 });
 

@@ -38,9 +38,10 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
+import { keyExpired, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 /** Why a closed issue's Artifacts tab, or its document's repair, takes no upload: Dispatch refuses
@@ -327,6 +328,7 @@ export function useDraftUpload<Draft = void>(
   insert: (text: string, draft: Draft) => void
 ): DraftUpload<Draft> {
   const queryClient = useQueryClient();
+  const writes = useWrites();
   const [pending, setPending] = useState(0);
   const retryGuard = useSubmitGuard();
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
@@ -401,21 +403,33 @@ export function useDraftUpload<Draft = void>(
         return;
       }
       retryGuard.guard(() => {
-        // The refusal on screen is the newest press's, which is not always the press the reader
-        // stopped last, so the press made again is the one that sent this very file, reached by
-        // the handle the hook gives for it; a refusal Dispatch decided has no stopped press of
-        // its own to make again.
-        const stopped = retriesUnderItsKey(upload.error ?? undefined)
-          ? upload.stopped((variables) => variables.file === last.file)
-          : undefined;
+        const isStopped = endedStopped(upload);
+        const stopped = isStopped ? upload.stopped((variables) => variables === last) : undefined;
+        const { draft, file, owner } = last;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft);
+          if (isStopped) retryGuard.release();
+          else void send([file], owner, draft);
           return;
         }
-        // The very same press, base and all: nothing is read for it, so the write counts as
-        // pending from here, as `send` counts one of its own.
+        // A key may have expired since the stop. A new key needs the document's current base.
+        const row = writes
+          .rows()
+          .find((row) => row.status === "refused" && row.refusal === upload.error);
+        const sameKey =
+          retriesUnderItsKey(upload.error ?? undefined) &&
+          !(row?.sent === true && keyExpired(row.key, Date.now()));
         setPending((count) => count + 1);
-        upload.again(stopped);
+        if (sameKey) {
+          upload.again(stopped);
+          return;
+        }
+        void captureUploadBase(owner, file).then((base) => {
+          if (!upload.replace(stopped, { base, draft, file, owner })) {
+            // Pending changes may have retried or discarded the row while the base was read.
+            setPending((count) => count - 1);
+            retryGuard.release();
+          }
+        });
       });
     },
   };

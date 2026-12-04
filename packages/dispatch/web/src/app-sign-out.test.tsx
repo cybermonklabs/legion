@@ -106,7 +106,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(writesOf(app.queryClient).rows()).toHaveLength(3);
-    expect(keptWrites()).toHaveLength(3);
+    expect(keptWrites()).toHaveLength(2);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
     const alert = await screen.findByRole("alert");
@@ -166,6 +166,59 @@ test("a sign-out the reader stopped does not say the person is still signed in",
   } finally {
     realClock();
     app.teardown();
+  }
+});
+
+test("a stopped sign-out is not sent again by the next load, which shows what whoami answers", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  let signedIn = true;
+  let signOuts = 0;
+  const options = {
+    logout: async () => {
+      signOuts += 1;
+      throw new NetworkError("/auth/logout", new TypeError("Failed to fetch"));
+    },
+    whoAmI: async () => {
+      if (!signedIn) throw new ApiError(401, { error: "unauthorized" });
+      return { event_head: "0", kind: "user" as const, login: "alice" };
+    },
+  };
+  let app = renderApp(options);
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const writes = writesOf(app.queryClient);
+    const [late] = writes.rows();
+    expect(late).toMatchObject({ label: "Sign out", status: "late" });
+    expect(signOuts).toBeGreaterThan(0);
+    expect(keptWrites()).toEqual([]);
+    act(() => expect(writes.stop(late?.id ?? 0)).toBe(true));
+    await tick(60_000);
+    expect(screen.getByRole("alert")).toHaveTextContent("Dispatch has not confirmed");
+    expect(writes.rows()).toEqual([]);
+    expect(keptWrites()).toEqual([]);
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+    const stoppedAt = signOuts;
+
+    endAsAReload(app.teardown);
+    app = renderApp(options);
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
+    expect(signOuts).toBe(stoppedAt);
+
+    endAsAReload(app.teardown);
+    signedIn = false;
+    app = renderApp(options);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(screen.queryByText(wholeText("Signed in as alice"))).not.toBeInTheDocument();
+    expect(signOuts).toBe(stoppedAt);
+  } finally {
+    app.teardown();
+    realClock();
   }
 });
 

@@ -24,6 +24,7 @@ import {
 } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -39,7 +40,12 @@ import type {
   UpdateIssueInput,
 } from "../../api/types";
 import { useBoardMoves } from "../project/board-moves";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  MAX_BACKOFF_MS,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
@@ -948,6 +954,100 @@ async function pickAndReload(picks: readonly string[], pressedAgo: number) {
   writesOf(after).resume("alice");
   return after;
 }
+
+test("a newer landed pick of the same field carries an earlier stopped pick out of storage: after a reload it is neither offered nor sent, and leaving stops asking for it", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const newer = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation((_key, input) =>
+    input.priority === 0 ? Promise.reject(unavailable()) : newer.promise
+  );
+  const client = signedIn();
+  const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
+  const writes = writesOf(client);
+  try {
+    const select = prioritySelects()[0] as HTMLSelectElement;
+    await user.selectOptions(select, "0");
+    await stopTheLateWrite(client);
+    const [stopped] = writes.rows();
+    expect(stopped).toMatchObject({
+      claimed: false,
+      status: "refused",
+    });
+    expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+    expect(keptWrites().map(([slot]) => slot)).toEqual([`dispatch.write:${stopped?.key}`]);
+    const before = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(true);
+
+    await user.selectOptions(select, "2");
+    await tick(0);
+    expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
+    await act(async () => newer.resolve({ ...issue, priority: 2 }));
+    await tick(0);
+    expect(keptWrites()).toEqual([]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const after = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+    const attempts = patchIssue.mock.calls.length;
+
+    view.unmount();
+    resetWriteStorage();
+    const reloaded = writesOf(signedInHolding());
+    act(() => reloaded.resume("alice"));
+    await tick(0);
+    expect(reloaded.rows()).toEqual([]);
+    expect(reloaded.unreadable()).toEqual([]);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("a newer pick of the same field replaces an unsent older pick: after a reload the older pick is neither offered nor sent, and leaving does not ask for it", async () => {
+  const first = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockReturnValueOnce(first.promise)
+    .mockImplementation(stores);
+  const client = signedIn();
+  const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
+  const user = userEvent.setup();
+  const writes = writesOf(client);
+  try {
+    const select = prioritySelects()[0] as HTMLSelectElement;
+    await user.selectOptions(select, "0");
+    await user.selectOptions(select, "3");
+    const older = writes.rows().find((row) => row.label === "CORE-1 set to P3");
+    expect(older).toMatchObject({ sent: false, status: "queued" });
+    const oldSlot = `dispatch.write:${older?.key}`;
+    expect(window.sessionStorage.getItem(oldSlot)).not.toBeNull();
+
+    await user.selectOptions(select, "2");
+    expect(writes.rows()).not.toContain(older);
+    expect(window.sessionStorage.getItem(oldSlot)).toBeNull();
+    expect(bodies(patchIssue)).toEqual([{ priority: 0 }]);
+    await act(async () => first.resolve({ ...issue, priority: 0 }));
+    expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 2 }]);
+    expect(writes.rows()).toEqual([]);
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+
+    view.unmount();
+    resetWriteStorage();
+    const reloaded = writesOf(signedInHolding());
+    act(() => reloaded.resume("alice"));
+    expect(reloaded.rows()).toEqual([]);
+    expect(reloaded.unreadable()).toEqual([]);
+    expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 2 }]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
 
 test("picks kept across a reload are sent again within five minutes, in the order they were made, and show from the first answer after it", async () => {
   const resent = Promise.withResolvers<void>();
@@ -4458,9 +4558,13 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(select().value).toBe("2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // The picker holds the stopped pick while P2 is out.
+    // Pending changes holds the stopped pick while the picker reports it and P2 is out.
     expect(writesOf(client).rows()).toEqual([
-      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      expect.objectContaining({
+        claimed: false,
+        key: patchIssue.mock.calls[0]?.[2].key,
+        status: "refused",
+      }),
       expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
     ]);
     expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
@@ -4471,7 +4575,13 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
       await newer.promise;
     });
     await jump(1_000);
+    const [previous] = writesOf(client).rows();
+    expect(previous).toMatchObject({ label: "CORE-1 set to P0", status: "refused" });
+    expect(keptWrites()).toEqual([]);
+    const attempts = patchIssue.mock.calls.length;
+    act(() => writesOf(client).retry(previous?.id ?? 0));
     expect(line()).toEqual([]);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts);
     // Dispatch holds P2, picked after the stopped pick: the report has nothing left to say.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
