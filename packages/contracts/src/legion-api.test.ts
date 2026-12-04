@@ -196,6 +196,8 @@ const schemas: Record<string, z.ZodType> = {
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
   "state.json": LegionStateResponse,
+  // The daemon's task seed projects the tasks of a five-task issue and a one-task issue.
+  "state-tasks.json": LegionStateResponse,
   // The four states below are that composition's too, each over a seed of its own and with the
   // route's marks taken off what it served: a project at Stage 3, an operator's spawn on an issue the
   // workflow keeps no record of, the populated record ten seconds into a pause, which carries
@@ -217,6 +219,16 @@ const schemas: Record<string, z.ZodType> = {
   // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
   // state holds under `issues.<key>`: the issue schema the state response already carries.
   "issue-record.json": LegionIssueRecordResponse,
+  "issue-task-record.json": LegionIssueRecordResponse,
+  "task-dirs.json": z.object({
+    cases: z.array(z.object({
+      name: z.string(),
+      workspace: z.string(),
+      branch: z.string(),
+      dir: z.string().optional(),
+      refused: z.boolean().optional(),
+    })),
+  }),
   // The typed health body (`api.Health`, `GET /healthz`): that the daemon is serving, and the
   // project it serves, which the controller's boot check reads.
   "health.json": LegionHealthResponse,
@@ -539,6 +551,13 @@ test("every Go-written fixture parses to a value equal to the file", () => {
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   }
+});
+
+test("the state fixture preserves each served task", () => {
+  const state = fixture("state-tasks.json");
+  expect(droppedFromState(state)).toBeUndefined();
+  const issue = LegionStateResponse.parse(state).issues["LEGION-208"];
+  expect(issue?.tasks?.map((task) => task.id)).toEqual(["a", "b", "c", "d", "e"]);
 });
 
 // The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
@@ -2281,7 +2300,9 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
   // body: the operator routes are the only surface that serves it.
   expect(Object.keys(parsedWorking?.pendingTask ?? {}).sort()).toEqual(["phase", "queuedAt"]);
-  expect(JSON.stringify(parsed)).not.toContain('"task"');
+  // A served task's waitsFor.task is a plan task ID, not the text of a claim's pending task.
+  expect(JSON.stringify(parsed, (key, value: unknown) => (key === "tasks" ? undefined : value)))
+    .not.toContain('"task"');
 
   // A cause outside the seven words, a linger that is no instant and an empty key in the chain
   // are each refused rather than read.
@@ -3821,6 +3842,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
         startWaitsForPod: _startWaitsForPod,
+        tasks: _tasks,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

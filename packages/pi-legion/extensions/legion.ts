@@ -1409,15 +1409,16 @@ export default function legionExtension(pi: PiApi): void {
         // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
         // the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: (phase, role) =>
+        env: process.env,
+        handoffReport: (phase, role, step) =>
           paneHandoffReport(
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
             currentSessionID(),
             PI_LEGION_USER_AGENT
-          )(phase, role),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+          )(phase, role, step),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: async () => {
           const config = activeDispatchSettings(

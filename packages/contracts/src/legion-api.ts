@@ -514,6 +514,37 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
+/** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
+const legionTaskView = z.object({
+  id: nonEmptyString.optional(),
+  state: nonEmptyString.optional(),
+  needs: z.array(nonEmptyString).optional(),
+  kind: nonEmptyString.optional(),
+  phase: nonEmptyString.optional(),
+  branch: nonEmptyString.optional(),
+  position: z.number().int().positive().optional(),
+  role: nonEmptyString.optional(),
+  agent: nonEmptyString.optional(),
+  holdReason: nonEmptyString.optional(),
+  stoppedReason: nonEmptyString.optional(),
+  wait: nonEmptyString.optional(),
+  waitsFor: z.object({
+    agent: nonEmptyString.optional(),
+    task: nonEmptyString.optional(),
+    position: z.number().int().positive().optional(),
+  }).optional(),
+  pullRequest: legionPullRequestView
+    .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
+    .optional(),
+  mergeWait: legionMergeWaitView
+    .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
+    .optional(),
+  counts: z.object({
+    pass: z.number().int().nonnegative().optional(),
+    rounds: z.number().int().nonnegative().optional(),
+  }).optional(),
+});
+
 /** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
  * Dispatch that sends no digest verdict the gate is open exactly when it equals `currentVersion`;
  * with one that does, the gate can stand open with `approvedVersion` below `currentVersion`, where
@@ -1252,6 +1283,8 @@ const legionIssue = z.object({
    * that entry is served every issue without it (the daemon's `withoutStartWaitsForPod`), which is
    * why a reader takes it as optional. */
   startWaitsForPod: z.array(nonEmptyString).optional(),
+  /** Current plan tasks in task ID order; absent before the tasks entry or without a plan. */
+  tasks: z.array(legionTaskView).optional(),
 });
 
 /** `api.DaemonInfo` — the running daemon: its project, its store's schema, its boot history, and
@@ -3318,6 +3351,12 @@ export const LegionTaskStopRequest = z.strictObject({
  * makes one of them required for the state makes it required on the record route too. */
 const ISSUE_RECORD_READS = [
   "phase",
+  "tasks",
+  "tasks[].agent",
+  "tasks[].state",
+  "tasks[].wait",
+  "tasks[].branch",
+  "tasks[].phase",
   "status",
   "holdReason",
   "architect",

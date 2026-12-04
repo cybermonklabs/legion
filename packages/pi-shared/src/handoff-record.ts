@@ -1,7 +1,13 @@
 import { execFile } from "node:child_process";
+import { posix as path } from "node:path";
 import { promisify } from "node:util";
-import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import type { LegionPhase } from "@legion/contracts/legion-api";
+import {
+  DISPATCH_KEY_PATTERN,
+  type LegionRole,
+  type LegionStepRole,
+  parseRoleToken,
+} from "@legion/contracts";
+import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -105,6 +111,8 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
+  /** The task's phase, working copy and bookmark when invoked by the Legion tool. */
+  readonly step?: StepCopy;
   /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
@@ -185,10 +193,11 @@ export function paneHandoffReport(
   cwd: string,
   session: string,
   userAgent: string
-): (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport> {
-  return (phase, role) =>
+): (phase: LegionPhase, role: LegionStepRole, step?: StepCopy) => Promise<HandoffReport> {
+  return (phase, role, step) =>
     findHandoffReport({
       phase,
+      ...(step === undefined ? {} : { step }),
       role,
       env,
       latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
@@ -218,6 +227,74 @@ function issueBranch(env: NodeJS.ProcessEnv, purpose: string): { issue: string; 
     );
   }
   return { issue, bookmark: `legion/${issue}` };
+}
+
+export interface StepCopy {
+  readonly workspace: string;
+  readonly bookmark: string;
+  readonly phase: LegionPhase;
+}
+
+const FOR_STEP = "the working copy of this session's step cannot be found";
+
+/** Find the task of the delivered claim, not an undelivered step waiting for the same agent. */
+export function stepCopy(
+  env: NodeJS.ProcessEnv,
+  record: Pick<LegionIssue, "phase" | "tasks">,
+  token: string
+): StepCopy {
+  const own = issueBranch(env, FOR_STEP);
+  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+  const workspace = env["LEGION_WORKSPACE"] ?? "";
+  const project = token.split("-", 2)[1] ?? "";
+  const claim = parseRoleToken(project, token);
+  const task = claim && "issue" in claim && claim.issue === own.issue
+    ? record.tasks?.find(
+        (task) => task.agent === claim.role &&
+          (task.state === "held" || (task.state === "running" && task.wait === undefined))
+      )
+    : undefined;
+  if (task === undefined) return { workspace, bookmark: own.bookmark, phase: record.phase };
+  if (workspace === "") throw new Error(`LEGION_WORKSPACE is not set, so ${FOR_STEP}`);
+  const phase = task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
+  if (phase === undefined) {
+    throw new Error(`the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`);
+  }
+  const bookmark = task.branch ?? own.bookmark;
+  return { workspace: taskDir(workspace, own.bookmark, bookmark), bookmark, phase };
+}
+
+/** The inverse of workspace.Location, followed by the daemon's task branch naming rule. */
+function taskDir(workspace: string, own: string, bookmark: string): string {
+  const repositoryDir = path.dirname(workspace);
+  const ownerDir = path.dirname(repositoryDir);
+  const owner = path.basename(ownerDir);
+  const repository = path.basename(repositoryDir);
+  const name = own.slice("legion/".length).toLowerCase();
+  const stateDir = path.dirname(path.dirname(ownerDir));
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(owner) ||
+    !/^[A-Za-z0-9._-]{1,100}$/.test(repository) ||
+    repository === "." ||
+    repository === ".." ||
+    repository.endsWith(".git") ||
+    path.join(stateDir, "workspaces", owner, repository, name) !== workspace
+  ) {
+    throw new Error(`LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`);
+  }
+  if (bookmark === own) return workspace;
+  const prefix = `${own}.`;
+  const part = bookmark.slice(prefix.length);
+  const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
+  if (!bookmark.startsWith(prefix) || match === null || ["lock", "removing", "join"].includes(match[1] ?? "")) {
+    throw new Error(`the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own}`);
+  }
+  return `${workspace}.${part}`;
+}
+
+function stepWorkspace(env: NodeJS.ProcessEnv, step: StepCopy | undefined, purpose: string): string {
+  if (step?.workspace) return step.workspace;
+  return requiredVariable(env, "LEGION_WORKSPACE", purpose);
 }
 
 /** The revset of `<bookmark>@origin`: the branch head as the remote has it, which the
@@ -255,13 +332,14 @@ function recordHead(body: string): string | undefined {
  * all — a planner step that runs before the branch's first push has none, which is no error. */
 export async function findPushedBranchHead(input: {
   readonly env: NodeJS.ProcessEnv;
+  readonly step?: StepCopy;
   readonly jj?: JjRunner;
 }): Promise<string> {
   const { env } = input;
   const jj = input.jj ?? pathJj;
   const purpose = "ready_for_update cannot find the branch head to report";
-  const workspace = requiredVariable(env, "LEGION_WORKSPACE", purpose);
-  const { bookmark } = issueBranch(env, purpose);
+  const workspace = stepWorkspace(env, input.step, purpose);
+  const bookmark = input.step?.bookmark ?? issueBranch(env, purpose).bookmark;
   return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
 }
 
@@ -301,9 +379,9 @@ function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   }
 }
 
-/** The report of a completion that names no record: the commit the workspace stands on, `@-`. */
-async function standingReport(env: NodeJS.ProcessEnv, jj: JjRunner): Promise<HandoffReport> {
-  return { commit: await jj(STANDING, requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF)) };
+/** The commit a completion reports when it names no record. */
+async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<HandoffReport> {
+  return { commit: await jj(STANDING, stepWorkspace(input.env, input.step, FOR_HANDOFF)) };
 }
 
 /** What a completion by `role` reports while the issue stands at `phase`: the report of the phase
@@ -311,12 +389,14 @@ async function standingReport(env: NodeJS.ProcessEnv, jj: JjRunner): Promise<Han
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env } = input;
   const jj = input.jj ?? pathJj;
-  const of = completedPhase(role, input.phase);
+  const at = input.step?.phase ?? input.phase;
+  const of = completedPhase(role, at);
   const handoff = FILE_BACKED[of];
-  if (handoff === undefined || handoff.role !== role) return standingReport(env, jj);
-  // Whether the role works the issue's phase; a phase it left is the module doc's left-phase rule.
-  const works = of === input.phase;
-  const { issue, bookmark } = issueBranch(env, FOR_HANDOFF);
+  if (handoff === undefined || handoff.role !== role) return standingReport(input, jj);
+  const works = of === at;
+  const own = issueBranch(env, FOR_HANDOFF);
+  const { issue } = own;
+  const bookmark = input.step?.bookmark ?? own.bookmark;
   let record: LatestHandoffRecord;
   try {
     record = await input.latestHandoff(issue, handoff.word);
@@ -327,7 +407,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       error.code === "HANDOFF_NOT_FOUND"
     ) {
       // A left phase with no record sends `@-` alone (the module doc's left-phase rule).
-      if (!works) return standingReport(env, jj);
+      if (!works) return standingReport(input, jj);
       throw new Error(
         `${issue} has no ${handoff.word} handoff in Dispatch: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
       );
@@ -348,19 +428,20 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (role !== "implementer" || !works) {
     if (head !== undefined) return { commit: head, ...report };
     if (role !== "implementer") return report;
-    return standingReport(env, jj);
+    return standingReport(input, jj);
   }
 
   // In implementing, the implementer's round is the commit its workspace stands on, `@-`:
   // `legion/<issue>@origin` must carry that commit, at the branch's tip or behind it, and the
   // record must name it. A record that names no readable head is refused before the workspace is
   // read, since the record is what has to change.
+  const copyArg = bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
-      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
     );
   }
-  const workspace = requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF);
+  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
   // The branch's tip at origin when `@-` is on it, and nothing when it is not. A round that forgot
   // its push and wrote its record against the branch's tip at origin is refused here, and told of
@@ -372,7 +453,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   );
   if (tip === "") {
     throw new Error(
-      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj bookmark set ${bookmark} -r @- && jj git push --bookmark ${bookmark}\`; the handoff's \`head\` must name that pushed commit, and the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head}, so when that is another commit, write the handoff again with \`head\` set to ${stands} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`); then complete again`
+      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the handoff's \`head\` must name that pushed commit, and the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names ${head}, so when that is another commit, write the handoff again with \`head\` set to ${stands} (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`); then complete again`
     );
   }
   // `@-` is pushed, so the record must name it: any other head, on the branch or not, is not the

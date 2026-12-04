@@ -1,9 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { lstat, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
-import { LEGION_PHASES, type LegionPhase } from "@legion/contracts/legion-api";
+import { forgetHeldSecrets } from "@legion/contracts/held-secrets";
+import {
+  LEGION_PHASES,
+  type LegionPhase,
+  LegionIssueRecordResponse,
+} from "@legion/contracts/legion-api";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
@@ -23,6 +28,7 @@ import {
   type LatestHandoff,
   paneLatestHandoff,
   pathJj,
+  stepCopy,
 } from "./handoff-record";
 
 const ISSUE = "LEGION-208";
@@ -78,6 +84,57 @@ test("the implementer's round reports the newest implement record and the pushed
     ["log", "-r", "@-", "--no-graph", "-T", "commit_id"],
     ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"],
   ]);
+});
+
+test("the step's working copy agrees with the daemon fixture", async () => {
+  const { cases } = (await Bun.file(
+    new URL("../../contracts/fixtures/daemon-api/task-dirs.json", import.meta.url)
+  ).json()) as {
+    cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
+  };
+  for (const row of cases) {
+    const copy = () => stepCopy(
+      { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
+      {
+        phase: "implementing",
+        tasks: [{
+          agent: "worker", state: "running", phase: "implementing",
+          ...(row.branch === "" ? {} : { branch: row.branch }),
+        }],
+      },
+      "legion-widgets-widgets-42-worker"
+    );
+    if (row.refused) {
+      expect(copy, row.name).toThrow();
+    } else {
+      if (row.dir === undefined) throw new Error(`${row.name} has no expected directory`);
+      expect(copy().workspace, row.name).toBe(row.dir);
+    }
+  }
+});
+
+test("a resumed agent reads its delivered step and skips another task that waits for it", () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  const record = {
+    phase: "implementing" as const,
+    tasks: [
+      { agent: "k", state: "running", wait: "agent", phase: "implementing", branch: "legion/LEGION-208.c" },
+      { agent: "k", state: "running", phase: "reviewing", branch: "legion/LEGION-208.d" },
+    ],
+  };
+  const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
+  const resumedToken = "legion-legion-legion-208-k";
+  expect(stepCopy(pane, record, resumedToken)).toEqual({
+    workspace: `${workspace}.d`, bookmark: "legion/LEGION-208.d", phase: "reviewing",
+  });
+  // An older plugin is served no tasks; this is also the fallback for a daemon with no plan rows.
+  expect(stepCopy(pane, { phase: record.phase }, resumedToken)).toEqual({
+    workspace, bookmark: "legion/LEGION-208", phase: "implementing",
+  });
+  expect(stepCopy(pane, {
+    phase: "implementing",
+    tasks: [{ agent: "k", state: "running", phase: "implementing", branch: "legion/LEGION-208" }],
+  }, resumedToken)).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
@@ -807,6 +864,7 @@ afterEach(async () => {
   for (const directory of scratch.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 afterEach(forgetBrokerClients);
+afterEach(forgetHeldSecrets);
 
 test("the pane's Dispatch reads the phase's newest record as the session's config names it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
@@ -1008,6 +1066,74 @@ function jj(cwd: string, env: Record<string, string>, ...args: string[]): Promis
 function git(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
   return run("git", cwd, env, args);
 }
+
+test.skipIf(withoutJj)(
+  "the implementer of a second task completes on its own branch",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-task-"));
+    scratch.push(root);
+    const childEnv = isolatedHome(root);
+    const workspaces = path.join(root, "workspaces", "acme", "widgets");
+    await mkdir(workspaces, { recursive: true });
+    const origin = path.join(root, "origin.git");
+    const clone = path.join(root, "clone");
+    const workspace = path.join(workspaces, "legion-208");
+    const taskWorkspace = `${workspace}.b`;
+    const own = `legion/${ISSUE}`;
+    const branch = `${own}.b`;
+    await git(root, childEnv, "init", "--bare", "--quiet", origin);
+    await jj(root, childEnv, "git", "init", clone);
+    await jj(clone, childEnv, "git", "remote", "add", "origin", origin);
+    await jj(clone, childEnv, "workspace", "add", workspace);
+    await jj(clone, childEnv, "workspace", "add", taskWorkspace);
+
+    async function publish(copy: string, bookmark: string, text: string) {
+      await writeFile(path.join(copy, "change.txt"), text);
+      await jj(copy, childEnv, "describe", "-m", text);
+      await jj(copy, childEnv, "new");
+      const head = await jj(copy, childEnv, "log", "-r", "@-", "--no-graph", "-T", "commit_id");
+      await jj(copy, childEnv, "bookmark", "set", bookmark, "-r", "@-");
+      await jj(copy, childEnv, "git", "push", "--bookmark", bookmark);
+      return head;
+    }
+
+    const issueHead = await publish(workspace, own, "first task");
+    const taskHead = await publish(taskWorkspace, branch, "second task");
+    expect(taskHead).not.toBe(issueHead);
+    const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
+    const record = LegionIssueRecordResponse.parse({
+      ...await Bun.file(new URL("../../contracts/fixtures/daemon-api/issue-task-record.json", import.meta.url)).json(),
+      phase: "implementing",
+      tasks: [
+        { state: "running", phase: "implementing", branch: own, agent: "implementer" },
+        { state: "running", phase: "implementing", branch, agent: "implementer-2" },
+      ],
+    });
+    const step = stepCopy(pane, record, "legion-legion-legion-208-implementer-2");
+    const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(taskHead) });
+    const pushed = await findPushedBranchHead({ env: pane, step });
+    const [report] = await Promise.allSettled([
+      findHandoffReport({ phase: record.phase, role: "implementer", env: pane, step, latestHandoff }),
+    ]);
+    expect({ pushed, report }).toEqual({
+      pushed: taskHead,
+      report: {
+        status: "fulfilled",
+        value: { commit: taskHead, handoffId: RECORD.id, handoffVersion: RECORD.version },
+      },
+    });
+
+    // A pre-tasks reader ignores the new key and reports from the issue's own copy.
+    const legacy = LegionIssueRecordResponse.omit({ tasks: true }).parse(record);
+    expect(legacy).not.toHaveProperty("tasks");
+    const earlier = recordingDispatch({ ...RECORD, body: body(issueHead) });
+    await expect(findHandoffReport({
+      phase: legacy.phase, role: "implementer", env: pane, latestHandoff: earlier.latestHandoff,
+    })).resolves.toEqual({ commit: issueHead, handoffId: RECORD.id, handoffVersion: RECORD.version });
+    await expect(findPushedBranchHead({ env: pane })).resolves.toBe(issueHead);
+  },
+  60_000
+);
 
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a record naming another commit, and names @- once it is pushed and recorded",
