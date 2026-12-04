@@ -752,15 +752,15 @@ export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
- *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
- *  and below `md`, `min-h-6` lifts it to 24 px. Below 1280 px, where a pointer of the device
- *  is coarse, the 44 px floor in `styles.css` outranks those classes until the header's own rule
- *  lowers that floor. 24 px is the least
- *  a touch target may be (WCAG 2.5.8), and ruling 3 gives the header's controls that size at
- *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
- *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
- *  R13, rulings 3 and 8 of its build-rulings-md). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+ *  the phone's `☰`. `min-h-[24px]` and `min-w-[24px]` hold it to at least 24 by 24 CSS px at every
+ *  width and at a 12 px default font, while from `md` up its `leading-5` line, `md:py-px` and
+ *  border already reach 24 px at a 16 px default font. Below 1280 px, where a pointer of the
+ *  device is coarse, the 44 px floor in `styles.css` outranks those classes until the header's own
+ *  rule lowers that floor. 24 px is the least a touch target may be (WCAG 2.5.8), and ruling 3
+ *  gives the header's controls that size at 390 px because the header there is held to eight lines
+ *  and 250 px, nine and 280 px while an approval request waits on the reader, which leaves no room
+ *  for more (dispatch://INFRA-1196 R13, rulings 3 and 8 of its build-rulings-md). */
+export const pageHeaderControl = `inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
