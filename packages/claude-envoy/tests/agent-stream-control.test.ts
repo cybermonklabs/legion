@@ -246,11 +246,13 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
     now: () => clock,
     transcript: { configDir, sessionId: SESSION },
   })
-  const summary = "The sample job finished."
+  const summary = "The sample job finished.\r\n  It kept both lines."
   const text = [
     "<task-notification>",
+    "<task-id>private-task-id</task-id>",
     "<output-file>private-fixture-path</output-file>",
     `<summary>${summary}</summary>`,
+    "<status>completed</status>",
     "</task-notification>",
   ].join("\n")
   const task = {
@@ -387,7 +389,10 @@ test("Claude renders native context and one compaction summary in live and repla
     wrongParent: "unrelated-summary-words",
     wrongSession: "other-session-context-words",
   }
-  const summary = "Before compaction the sample job finished.\nThe next step is to report it."
+  const summary =
+    "Before compaction the sample job finished.\n" +
+    "A line of retained context.\n".repeat(1_000) +
+    "The next step is to report it."
   const compactSummary = (content: string, parentUuid = "compact") => ({
     isCompactSummary: true,
     isVisibleInTranscriptOnly: true,

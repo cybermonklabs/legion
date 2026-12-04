@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
+import { AGENT_STREAM_LIMITS } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type {
   AgentStreamEvent,
@@ -43,14 +43,12 @@ function fields(value: unknown): Record<string, unknown> | undefined {
 /** The outer journal row keeps the words Claude rendered separately from attachment metadata. */
 function renderedText(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined
-  const { partChars } = AGENT_STREAM_LIMITS
   let content = ""
   for (const block of value as readonly unknown[]) {
     const text = fields(block)?.["content"]
     if (typeof text !== "string" || text === "") continue
     if (content !== "") content += "\n"
-    content += capAgentStreamText(text, partChars - content.length)
-    if (content.length >= partChars) break
+    content += text
   }
   return content === "" ? undefined : content
 }
@@ -75,13 +73,11 @@ function readEvent(
       typeof message["content"] === "string"
     ) {
       // The other fields in this wrapper are task bookkeeping, including a local output path.
-      const summary = /^<summary>([^\r\n]*)<\/summary>\r?$/m.exec(message["content"])?.[1]
+      const summary = /^<summary>([\s\S]*?)<\/summary>\r?$/m.exec(message["content"])?.[1]
       return {
         ...base,
         origin: "Claude Code task notification",
-        ...(summary !== undefined && {
-          content: capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
-        }),
+        ...(summary !== undefined && { content: summary }),
       }
     }
     return undefined
@@ -110,9 +106,7 @@ function readEvent(
   return {
     ...base,
     origin,
-    ...(typeof text === "string" && {
-      content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars),
-    }),
+    ...(typeof text === "string" && { content: text }),
   }
 }
 
@@ -155,9 +149,7 @@ export function followClaudeTranscriptEvents(
     if (compaction === undefined) return
     const { event, position } = compaction
     compaction = undefined
-    const content =
-      text === undefined ? undefined : capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars)
-    emit({ event: content === undefined ? event : { ...event, content }, position })
+    emit({ event: text === undefined ? event : { ...event, content: text }, position })
   }
   void discover(configDir, sessionId, abort.signal)
     .then((path) => {

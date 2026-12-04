@@ -564,6 +564,28 @@ test("Claude plugin notes and notices show their words, and a claimed Dispatch u
   ).toEqual(kept)
 })
 
+test("a long Claude plugin notice keeps all its words live and in replay", () => {
+  const live = harness()
+  const text = "The plugin wrote:\n" + "a line of context\n".repeat(5_000) + "the final words."
+  live.feed(
+    appendRow(
+      "notice",
+      [{ text, type: "text" }, { type: "image" }, { text: "after the image", type: "text" }],
+      { origin: { kind: "plugin", name: "sample" }, uuid: "long-notice" },
+    ),
+  )
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "e:long-notice",
+      parts: [
+        { text: "Claude Code plugin sample:", type: "text" },
+        { text: `${text}\n[image]\nafter the image`, type: "text" },
+      ],
+    }),
+  ])
+  expect(live.replay().frames).toEqual(live.published)
+})
+
 // The order of the live stack, which the test above cannot show: the row's event and the result
 // of the call that wrote the row cross — the mod holds an event behind a post already in flight
 // while a result goes out on a fetch of its own (`../hooks/mod.ts`, `flush`) — so the server can

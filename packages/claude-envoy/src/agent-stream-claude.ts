@@ -11,12 +11,7 @@
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
-import {
-  AGENT_STREAM_LIMITS,
-  type AgentStreamCommand,
-  capAgentStreamText,
-  isTypableCommandName,
-} from "@legion/contracts"
+import { type AgentStreamCommand, isTypableCommandName } from "@legion/contracts"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import {
   type AgentStreamEvent,
@@ -261,15 +256,13 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
 
 /** Read only typed text and image placeholders. Tool records are not event words. */
 function eventText(blocks: readonly ModContentBlock[]): string {
-  const { partChars } = AGENT_STREAM_LIMITS
   let content = ""
   for (const block of blocks) {
     const text =
       block.type === "text" ? block["text"] : block.type === "image" ? "[image]" : undefined
     if (typeof text !== "string" || text === "") continue
     if (content !== "") content += "\n"
-    content += capAgentStreamText(text, partChars - content.length)
-    if (content.length >= partChars) break
+    content += text
   }
   return content
 }

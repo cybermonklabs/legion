@@ -553,6 +553,82 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
   } as const satisfies AgentStreamFrame;
 }
 
+test("runtime events and Pi cards name their senders and keep their full folded words after replay", async () => {
+  const at = Date.parse("2026-09-27T21:16:15.120Z");
+  const eventFrame = (seq: number, id: string, ...parts: string[]) => {
+    const frame = userFrame(seq, at + seq - 1, "");
+    return {
+      ...frame,
+      message: {
+        ...frame.message,
+        id,
+        parts: parts.map((text) => ({ text, type: "text" as const })),
+      },
+    } satisfies AgentStreamFrame;
+  };
+  const shortSource = "Oh My Pi plug-in R&D <native>:";
+  const shortBody = "  Notice: **literal**\n<img src=x onerror=alert(1)>";
+  const short = eventFrame(1, "e:omp:short", shortSource, shortBody);
+  const longSource = "Claude Code background result:";
+  const longBody = `Opening words.\n${"  line with café and 🚀\r\n".repeat(4_000)}Final words.  `;
+  const long = eventFrame(2, "e:claude:long", longSource, longBody);
+  const cardSource = "Envoy message from ExpertPathReport:";
+  const cardBody = "envoy:\n  from: ExpertPathReport\n  message: <script>ignored()</script>";
+  const piCard = eventFrame(3, `c${at + 2}:notice`, `${cardSource}\n\n\`\`\`\n${cardBody}\n\`\`\``);
+  const live = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  live.frame(short);
+  live.frame(long);
+  live.frame(piCard);
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByRole("heading", { name: cardSource });
+  const rows = () => thread.getAllByTestId("agent-message-event");
+  const ids = [short.message.id, long.message.id, piCard.message.id];
+  const [shortRow, longRow, cardRow] = rows();
+  if (shortRow === undefined || longRow === undefined || cardRow === undefined) {
+    throw new Error("the live stream did not draw all three event rows");
+  }
+  const sourceOf = (row: HTMLElement) => within(row).getByRole("heading").textContent;
+  const bodyOf = (row: HTMLElement) => within(row).getByTestId("agent-event-body");
+  expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
+  expect(sourceOf(shortRow)).toBe(shortSource);
+  expect(bodyOf(shortRow).textContent).toBe(shortBody);
+  expect(shortRow.querySelector("img, strong")).toBeNull();
+  expect(within(shortRow).queryByRole("button")).toBeNull();
+  expect(sourceOf(longRow)).toBe(longSource);
+  expect(sourceOf(cardRow)).toBe(cardSource);
+  expect(bodyOf(cardRow).textContent).toBe(cardBody);
+  expect(cardRow.querySelector("script")).toBeNull();
+  expect(thread.queryByTestId("agent-message-user")).toBeNull();
+
+  const toggle = within(longRow).getByRole("button", { name: "Show full event" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAttribute("aria-controls", bodyOf(longRow).id);
+  expect(bodyOf(longRow).textContent).toContain("Opening words.");
+  expect(bodyOf(longRow).textContent).not.toContain("Final words.");
+  await userEvent.setup().click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(bodyOf(longRow).textContent).toBe(longBody);
+
+  // A turn present only in the new replay proves the runtime applied the rebuilt transcript.
+  const human = userFrame(4, at + 3, "A human prompt.");
+  answer(sockets.latest(), [short, long, piCard, human]);
+  expect((await thread.findByTestId("agent-message-user")).textContent).toBe("A human prompt.");
+  expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
+  expect(rows()[1]).toBe(longRow);
+  expect(within(longRow).getByRole("button", { name: "Hide full event" })).toBe(toggle);
+  expect(bodyOf(longRow).textContent).toBe(longBody);
+  expect(sourceOf(shortRow)).toBe(shortSource);
+  expect(bodyOf(shortRow).textContent).toBe(shortBody);
+  expect(sourceOf(cardRow)).toBe(cardSource);
+  expect(bodyOf(cardRow).textContent).toBe(cardBody);
+});
+
 test("the live thread keeps journal order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const first = userFrame(1, at, "Context first");

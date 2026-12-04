@@ -8,8 +8,13 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 
 `src/agent-stream.ts` keeps a bounded conversation ring in the session process. Runtime adapters
 can give it a settled event with a stable source ID, a source label, and optional public content.
-The ring sends the label as the first text part, caps the event body, and substitutes placeholders
-for images and other non-text parts.
+The ring sends the label as the first text part and substitutes placeholders for non-text parts.
+The 512 KiB limit counts the UTF-8 bytes of the serialized frame and its replay array.
+When replay requires a clearing frame, the publisher counts its bytes too.
+The same limit applies to Envoy cards. Only byte overflow adds the `… truncated` marker.
+Replay still reserves space for its header frames and sends the newest rows that fit.
+If a new event exceeds the replay space left after its header, replay keeps the words that fit instead of dropping the whole event.
+The 16,000-character cap still applies to ordinary prose and reasoning.
 It does not serialize host details or change the protocol version.
 For a journal with out-of-order timestamps, the ring orders committed rows by journal position without changing their display times.
 An adapter that reads a journal separately can supply a position or correct an existing snapshot under the same ID.

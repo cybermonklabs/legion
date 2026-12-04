@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamCommand,
   type AgentStreamFrame,
@@ -461,12 +462,9 @@ function fenced(text: string): string {
 }
 
 /**
- * What the live view shows of a card's text (`readInboundCard`): who sent it, then the words they
- * wrote, which the view renders as it renders any message a person or an agent wrote, then each
- * note the card adds about them (`note`, `body_note`), as the terminal's card shows them. A card
- * with no such words - a Dispatch event, a structured message, an empty one, one of the plugin's
- * own notices - is shown whole and verbatim instead, as the terminal shows it: the view renders
- * Markdown, which reads the card's indented TOON as code blocks and joins its lines.
+ * What the live view shows of a card's text (`readInboundCard`): who sent it, the words they
+ * wrote, and the card's notes about them. A card without those words is fenced whole for older
+ * viewers that render everything as Markdown.
  */
 function cardText(text: string): string {
   const card = readInboundCard(text);
@@ -480,43 +478,34 @@ function cardText(text: string): string {
   return [head, words, ...notes].join("\n\n");
 }
 
-/** A card's parts: its text (`cardText`), then a placeholder for each picture it carries. */
-function cardParts(content: unknown): AgentStreamPart[] {
-  const { partChars } = AGENT_STREAM_LIMITS;
-  const blocks: unknown[] =
-    typeof content === "string"
-      ? [{ text: content, type: "text" }]
-      : Array.isArray(content)
-        ? content
-        : [];
-  const parts: AgentStreamPart[] = [];
+/** A card's text (`cardText`), then one placeholder for each picture it carries. */
+function* cardTexts(content: unknown): Iterable<string> {
+  if (typeof content === "string") {
+    yield cardText(content);
+    return;
+  }
+  if (!Array.isArray(content)) return;
   let read = false;
-  for (const raw of blocks) {
+  for (const raw of content) {
     if (typeof raw !== "object" || raw === null) continue;
     const part = raw as HostPart;
     if (part.type === "text" && typeof part.text === "string") {
       // The card is its first text block: the extension sends a card's text, then its pictures.
-      const text = read ? part.text : cardText(part.text);
+      yield read ? part.text : cardText(part.text);
       read = true;
-      parts.push({ text: capAgentStreamText(text, partChars), type: "text" });
     } else if (typeof part.type === "string") {
-      parts.push({ text: blockPlaceholder(part.type), type: "text" });
+      yield blockPlaceholder(part.type);
     }
   }
-  return parts;
 }
 
 /** Unlike ordinary messages, an event may carry neither reasoning nor tool calls. */
-function eventParts(host: HostMessage): AgentStreamPart[] {
-  const { partChars } = AGENT_STREAM_LIMITS;
-  const parts: AgentStreamPart[] = [
-    { text: capAgentStreamText(`${host.origin}:`, partChars), type: "text" },
-  ];
+function* eventTexts(host: HostMessage): Iterable<string> {
+  yield `${host.origin}:`;
   const { content } = host;
-  if (typeof content === "string" && content !== "") {
-    parts.push({ text: capAgentStreamText(content, partChars), type: "text" });
+  if (typeof content === "string") {
+    if (content !== "") yield content;
   } else if (Array.isArray(content)) {
-    let remaining = partChars;
     for (const raw of content) {
       if (typeof raw !== "object" || raw === null) continue;
       const part = raw as HostPart;
@@ -524,19 +513,80 @@ function eventParts(host: HostMessage): AgentStreamPart[] {
         part.type === "text" && typeof part.text === "string"
           ? part.text
           : blockPlaceholder(part.type === "image" ? "image" : "unknown");
-      if (text === "") continue;
-      parts.push({ text: capAgentStreamText(text, remaining), type: "text" });
-      remaining -= text.length;
-      if (remaining <= 0) break;
+      if (text !== "") yield text;
     }
   }
-  return parts;
+}
+
+const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
+const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2; // Exclude the quotes.
+
+type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
+
+function jsonCharacterBytes(code: number): number {
+  if (code > 0xffff) return 4;
+  if (code >= 0xd800 && code <= 0xdfff) return 6; // A lone surrogate is escaped.
+  if (code >= 0x800) return 3;
+  if (code >= 0x80) return 2;
+  if (code === 0x22 || code === 0x5c) return 2; // Quote or backslash.
+  if (code >= 0x20) return 1;
+  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+}
+
+/** The JSON string contents that fit, in UTF-8 bytes, without cutting a surrogate pair. */
+function jsonTextPrefix(text: string, room: number): { end: number; bytes: number } {
+  let end = 0;
+  let bytes = 0;
+  while (end < text.length) {
+    const code = text.codePointAt(end) ?? 0;
+    const cost = jsonCharacterBytes(code);
+    if (bytes + cost > room) break;
+    bytes += cost;
+    end += code > 0xffff ? 2 : 1;
+  }
+  return { end, bytes };
+}
+
+/** Spend only bytes actually used, so an exact fit needs no truncation marker. On overflow,
+ *  retreat into the preceding part if the marker cannot fit in the part being added. */
+function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: number): boolean {
+  for (const text of texts) {
+    const overhead = TEXT_PART_BYTES + (parts.length === 0 ? 0 : 1);
+    const { end, bytes } = jsonTextPrefix(text, room - overhead);
+    if (room >= overhead && end === text.length) {
+      parts.push({ text, type: "text" });
+      room -= overhead + bytes;
+      continue;
+    }
+    let clipped = text;
+    let available = room - overhead - TRUNCATION_BYTES;
+    while (available < 0) {
+      const previous = parts.pop();
+      // If even the marker cannot fit, the ID is too large to publish unchanged.
+      if (previous === undefined) return false;
+      room += jsonBytes(previous) + (parts.length === 0 ? 0 : 1);
+      clipped = previous.text;
+      available = room - TEXT_PART_BYTES - (parts.length === 0 ? 0 : 1) - TRUNCATION_BYTES;
+    }
+    const prefix = jsonTextPrefix(clipped, available);
+    parts.push({
+      text: clipped.slice(0, prefix.end) + AGENT_STREAM_TRUNCATION_SUFFIX,
+      type: "text",
+    });
+    return true;
+  }
+  return true;
 }
 
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). */
-function frameFor(entry: RingEntry, conversationSeq?: number): AgentStreamFrame {
+function frameFor(
+  entry: RingEntry,
+  cleared?: ConversationCleared,
+  replayFrameBytes?: number
+): AgentStreamFrame | undefined {
+  const conversationSeq = cleared?.seq;
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -558,22 +608,35 @@ function frameFor(entry: RingEntry, conversationSeq?: number): AgentStreamFrame 
   }
   if (message.role === "custom" || message.role === "event") {
     // Neither a card nor a runtime event is a person's turn matched to a Dispatch message.
-    return {
+    if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
+    const parts: EventTextPart[] = [];
+    const frame = {
       kind: "message",
       message: {
         at: message.timestamp,
         id: entry.key.slice(2),
         order: entry.order,
         ...(entry.sortAt !== entry.at && { sortAt: entry.sortAt }),
-        parts:
-          message.role === "event" ? eventParts(message.host) : cardParts(message.host.content),
+        parts,
         role: "user",
         streaming: false,
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       v: AGENT_STREAM_PROTOCOL,
-    };
+    } as const satisfies AgentStreamFrame;
+    // Live events can use a replay's entire row budget. Replay also reserves its current header,
+    // so a large newest row is clipped to the physical space left rather than lost altogether.
+    const budget =
+      replayFrameBytes ??
+      AGENT_STREAM_LIMITS.historyBytes -
+        REPLAY_ARRAY_BYTES -
+        (cleared === undefined ? 0 : jsonBytes(cleared) + 1);
+    const room = budget - jsonBytes(frame);
+    if (room < 0) return undefined;
+    const texts =
+      message.role === "event" ? eventTexts(message.host) : cardTexts(message.host.content);
+    return fillEventParts(parts, texts, room) ? frame : undefined;
   }
   return {
     kind: "message",
@@ -948,7 +1011,8 @@ export class AgentStreamPublisher {
       published !== undefined && now - published < AGENT_STREAM_LIMITS.snapshotIntervalMs;
     if (entry.streaming && tooSoon) return true;
     this.#publishedAt.set(entry.key, now);
-    this.#deps.publish(subject, JSON.stringify(frameFor(entry, this.#cleared?.seq)));
+    const frame = frameFor(entry, this.#cleared);
+    if (frame !== undefined) this.#deps.publish(subject, JSON.stringify(frame));
     return true;
   }
 
@@ -965,7 +1029,8 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (this.watched) {
       this.#publishedAt.set(key, this.#deps.now());
-      this.#deps.publish(subject, JSON.stringify(frameFor(entry, this.#cleared?.seq)));
+      const frame = frameFor(entry, this.#cleared);
+      if (frame !== undefined) this.#deps.publish(subject, JSON.stringify(frame));
     }
   }
 
@@ -1196,11 +1261,13 @@ export class AgentStreamPublisher {
       REPLAY_ARRAY_BYTES +
       clear +
       tail.reduce((bytes, frame, index) => bytes + jsonBytes(frame) + (index === 0 ? 0 : 1), 0);
+    const replayFrameBytes = AGENT_STREAM_LIMITS.historyBytes - used - (tail.length > 0 ? 1 : 0);
     const kept: AgentStreamFrame[] = [];
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
-      const frame = frameFor(entry, this.#cleared?.seq);
+      const frame = frameFor(entry, this.#cleared, replayFrameBytes);
+      if (frame === undefined) continue;
       const separated = kept.length > 0 || tail.length > 0;
       const cost = jsonBytes(frame) + (separated ? 1 : 0);
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) break;

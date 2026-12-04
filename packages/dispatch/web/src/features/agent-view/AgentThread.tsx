@@ -187,7 +187,115 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
   );
 }
 
+const PI_CARD_ID = /^c-?\d+(?:\.\d+)?(?:e[+-]?\d+)?:/;
+const PI_CARD_HEADING = /^Envoy message(?: from [\s\S]*?)?:\n\n/;
+const EVENT_PREVIEW_CHARS = 480;
+const EVENT_PREVIEW_LINES = 6;
+
+/** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
+function fencedCardWords(text: string): string | undefined {
+  if (!text.startsWith("```")) return undefined;
+  const end = text.indexOf("\n");
+  if (end === -1) return undefined;
+  const fence = text.slice(0, end);
+  const close = `\n${fence}`;
+  if (!/^`{3,}$/.test(fence) || text.length < end + 1 + close.length || !text.endsWith(close)) {
+    return undefined;
+  }
+  return text.slice(end + 1, -close.length);
+}
+
+function eventPreviewEnd(body: string): number {
+  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
+  let lines = 1;
+  for (let offset = 0; offset < end; offset += 1) {
+    if (body[offset] !== "\n") continue;
+    lines += 1;
+    if (lines > EVENT_PREVIEW_LINES) return offset;
+  }
+  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+}
+
+function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): ReactNode {
+  const content = useAuiState((state) => state.message.content);
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const { body, code, previewEnd, source } = useMemo(() => {
+    const firstPart = content[0];
+    const first = firstPart?.type === "text" ? firstPart.text : "";
+    const words: string[] = [];
+    let source = first || "Conversation event:";
+    let code = false;
+    if (piCard) {
+      const heading = PI_CARD_HEADING.exec(first)?.[0];
+      source = heading?.slice(0, -2) ?? "Envoy message:";
+      const text = heading === undefined ? first : first.slice(heading.length);
+      const fenced = fencedCardWords(text);
+      code = fenced !== undefined;
+      if (text !== "") words.push(fenced ?? text);
+    }
+    for (let index = 1; index < content.length; index += 1) {
+      const part = content[index];
+      if (part?.type === "text") words.push(part.text);
+    }
+    const body = words.length > 1 ? words.join("\n") : (words[0] ?? "");
+    return { body, code, previewEnd: eventPreviewEnd(body), source };
+  }, [content, piCard]);
+  const foldable = previewEnd < body.length;
+  const Body = code ? "pre" : "div";
+  return (
+    <div
+      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+      data-message-id={turn}
+      data-testid="agent-message-event"
+    >
+      <h2
+        className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+        data-testid="agent-event-source"
+      >
+        {source}
+      </h2>
+      {body === "" ? null : (
+        <Body
+          className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
+          data-testid="agent-event-body"
+          id={bodyId}
+        >
+          {foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
+        </Body>
+      )}
+      {foldable ? (
+        <button
+          aria-controls={bodyId}
+          aria-expanded={expanded}
+          className={`mt-1 flex min-h-8 items-center gap-1 text-xs font-semibold ${textSecondaryOnCanvas}`}
+          data-testid="agent-event-toggle"
+          onClick={() => setExpanded((open) => !open)}
+          type="button"
+        >
+          {expanded ? "Hide full event" : "Show full event"}
+          <span className={disclosureButtonText}>
+            <ChevronIcon expanded={expanded} />
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Runtime events and Pi cards have a v1 user role for compatibility, not for styling. A
+ *  Dispatch turn already has its own canonical key, so its author and corrections stay intact. */
 function UserMessage(): ReactNode {
+  const turn = useTurnKey();
+  const piCard = PI_CARD_ID.test(turn);
+  return turn.startsWith("e:") || piCard ? (
+    <EventMessage piCard={piCard} turn={turn} />
+  ) : (
+    <PersonMessage turn={turn} />
+  );
+}
+
+function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
   // never styled as the viewer's own. Both are text a person or an agent wrote (a broadcast, a
@@ -202,7 +310,6 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
-  const turn = useTurnKey();
   if (actor !== undefined) {
     return (
       <div
