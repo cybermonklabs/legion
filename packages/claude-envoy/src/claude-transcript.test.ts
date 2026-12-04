@@ -155,6 +155,78 @@ test("native response blocks group by message ID, tool results attach, and only 
   })
 })
 
+// Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
+// result's parent is its own call row; the next response hangs off the result written last. So
+// the first call's result is on no parent chain from the newest row (real rows 27 to 31 of a
+// --serve run's transcript: calls 213e6f0c and 999f5033, results d89fe28e and e054e79b). A turn
+// read back from the transcript must show both results, as the live view showed them.
+test("a batch of parallel tool calls comes back with every call and every result", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const result = (uuid: string, parentUuid: string, toolUseId: string, output: string) =>
+    native(uuid, parentUuid, {
+      message: {
+        content: [{ content: output, tool_use_id: toolUseId, type: "tool_result" }],
+        role: "user",
+      },
+      sourceToolAssistantUUID: parentUuid,
+      type: "user",
+    })
+  const rows = [
+    user("u1", null, "read both files"),
+    assistant("call-a", "u1", "msg_1", 0, {
+      id: "toolu_A",
+      input: { file_path: "a.txt" },
+      name: "Read",
+      type: "tool_use",
+    }),
+    assistant("call-b", "call-a", "msg_1", 1, {
+      id: "toolu_B",
+      input: { file_path: "b.txt" },
+      name: "Read",
+      type: "tool_use",
+    }),
+    result("result-a", "call-a", "toolu_A", "contents of a"),
+    result("result-b", "call-b", "toolu_B", "contents of b"),
+    assistant("a2", "result-b", "msg_2", 0, text("both read")),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  const frames = publisher.replay(SESSION).frames
+  const calls = frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? frame.message.parts.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : []))
+      : [],
+  )
+  const results = frames.flatMap((frame) =>
+    frame.kind === "tool-result" ? [[frame.result.toolCallId, frame.result.output]] : [],
+  )
+  expect(calls).toEqual(["toolu_A", "toolu_B"])
+  expect(results).toEqual([
+    ["toolu_A", "contents of a"],
+    ["toolu_B", "contents of b"],
+  ])
+})
+
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
