@@ -759,9 +759,16 @@ type brokerProcess struct {
 // port only one of them could hold. It comes before options.Env, so a row may name another.
 const metricsListenEnv = "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0"
 
-// startBroker starts the broker binary with productionEnv, metricsListenEnv and options.Env,
-// waits for its "broker listening" line unless options.NoWaitForListening says not to, and stops
-// it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
+// drainEnv is the drain every broker startBroker starts takes: none, so the broker exits once its
+// shutdown returns, since no row but a drain row leaves a request in flight when it ends, and the
+// default drain of five seconds would be waited out at every broker's stop. It comes before
+// options.Env, so a row that tests the drain names its own (os/exec keeps the last value of a
+// variable): the edge's thirty seconds, and the multiprocess fleet's and solo broker's.
+const drainEnv = "BROKER_DRAIN_SECONDS=0"
+
+// startBroker starts the broker binary with productionEnv, metricsListenEnv, drainEnv and
+// options.Env, waits for its "broker listening" line unless options.NoWaitForListening says not
+// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -769,14 +776,14 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		binary = buildBroker(t)
 	}
 	cmd := exec.Command(binary)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv), options.Env...)
+	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
-	// asks the broker to stop and waits its whole stop budget out before cmdtest's cleanup kills
-	// the child. The signal's own error is dropped because a process that has already exited is
-	// nothing for a teardown to fail on. The wait is a plain select rather than the shared wait
-	// because a broker that will not stop is this teardown's to kill, never this row's to fail:
-	// a row about the stop itself asks AwaitExit for it.
+	// asks the broker to stop and waits for it to exit, for at most its whole stop budget, before
+	// cmdtest's cleanup kills the child. The signal's own error is dropped because a process that
+	// has already exited is nothing for a teardown to fail on. The wait is a plain select rather
+	// than the shared wait because a broker that will not stop is this teardown's to kill, never
+	// this row's to fail: a row about the stop itself asks AwaitExit for it.
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -824,6 +831,26 @@ func (p *brokerProcess) AwaitRecord(t *testing.T, message string, fields map[str
 		return log, len(found) != 0
 	})
 	return found[0]
+}
+
+// awaitLogCaughtUp waits until broker's log holds every line it wrote while answering what this
+// test has sent it so far, so that a count of a line read next counts all of them. A line is in
+// the log only once the process's stderr has been copied into it, which can come after the answer
+// it was written for has reached the test. So this sends broker one call it refuses, a request
+// with no proof, and waits for that refusal's own line, which the broker writes after every line
+// of the calls answered before it, under the answer id the refusal's body names.
+func awaitLogCaughtUp(t *testing.T, broker *brokerProcess) {
+	t.Helper()
+	pods := podBroker{t: t, base: "http://" + broker.Addr}
+	status, body := pods.post("/v1/requests", nil, map[string]any{})
+	var refused struct {
+		AnswerID string `json:"answer_id"`
+	}
+	pods.decode(body, &refused)
+	if status != http.StatusUnauthorized || refused.AnswerID == "" {
+		t.Fatalf("a request with no proof to %s = %d %s, want 401 naming its answer_id", pods.base, status, strings.TrimSpace(string(body)))
+	}
+	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": refused.AnswerID})
 }
 
 // MetricsAddr answers the address the broker's "broker metrics listening" line names, waiting for
