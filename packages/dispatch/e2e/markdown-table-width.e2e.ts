@@ -9,7 +9,12 @@ import {
   getIssue,
 } from "./api";
 import { documentEditor } from "./editor";
-import { POST_TABLE, type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
+import {
+  POST_TABLE,
+  SPEC_TABLE_PLACE,
+  type TablePlaceGroup,
+  visitTablePlaces,
+} from "./markdown-table-places";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment } from "./reference-surfaces";
@@ -72,15 +77,20 @@ const wideTable = markdownTable(
 const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
 // Three broad-glyph cells drive overflow alongside the 60-word cell. For a backlink,
 // 12 glyphs apiece leave room for the citation within the server's 240-character excerpt.
+// The third column is aligned; the citation in the fourth does not affect its width.
 function placeTable(citation?: string): string {
   const wideCell = "W".repeat(citation === undefined ? 32 : 12);
-  return markdownTable(PLACE_HEADERS, [
-    [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", "d"],
-    ["a", "b", "c", citation ?? "d"],
-  ]);
+  return markdownTable(
+    PLACE_HEADERS,
+    [
+      [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", "d"],
+      ["a", "b", "c", citation ?? "d"],
+    ],
+    { 2: "---:" }
+  );
 }
 
 async function seedSpecAndComment() {
@@ -545,32 +555,65 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
   expect(engineTables(stored)).toEqual([[headings, expected, secondRow]]);
 });
 
-async function expectPlaceTable(place: string, table: Locator): Promise<void> {
+async function readPlaceTable(place: string, table: Locator): Promise<Record<string, string>> {
   await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
-  const width = await table.evaluate(async (element, capEm) => {
+  const probe = { capEm: CAP_EM, place };
+  const { columns, look, width } = await table.evaluate(async (element, { capEm, place }) => {
     await document.fonts.ready;
+    const cells = [
+      ["header cell", "th:first-child"],
+      ["body cell", "td:nth-child(2)"],
+      ["right-aligned cell", "td:nth-child(3)"],
+    ] as const;
+    const look: Record<string, string> = {};
+    for (const [label, selector] of cells) {
+      const cell = element.querySelector(selector);
+      const paragraph = cell?.querySelector(":scope > p");
+      if (cell == null || paragraph == null) {
+        throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+      }
+      const style = getComputedStyle(cell);
+      const paragraphStyle = getComputedStyle(paragraph);
+      for (const side of ["top", "right", "bottom", "left"]) {
+        look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
+        look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
+        look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
+        const margin = `margin-${side}`;
+        look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+      }
+      if (label === "header cell") {
+        look[`${label} font-weight`] = style.fontWeight;
+        look[`${label} background-color`] = style.backgroundColor;
+      }
+      if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
+    }
     const header = element.querySelector("th:nth-child(2)");
     const long = element.querySelector("td:nth-child(2) > p");
-    if (header === null || long === null) throw new Error("table has no long column");
+    if (header === null || long === null) throw new Error(`${place}: no long column`);
     const style = getComputedStyle(header);
     const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
     return {
-      actual: header.getBoundingClientRect().width,
-      client: element.clientWidth,
-      expected:
-        cap +
-        Number.parseFloat(style.paddingLeft) +
-        Number.parseFloat(style.paddingRight) +
-        Number.parseFloat(style.borderLeftWidth) +
-        Number.parseFloat(style.borderRightWidth),
-      overflow: getComputedStyle(element).overflowX,
-      scroll: element.scrollWidth,
-      words: long.textContent?.trim().split(/\s+/u).length,
+      columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
+      look,
+      width: {
+        actual: header.getBoundingClientRect().width,
+        client: element.clientWidth,
+        expected:
+          cap +
+          Number.parseFloat(style.paddingLeft) +
+          Number.parseFloat(style.paddingRight) +
+          Number.parseFloat(style.borderLeftWidth) +
+          Number.parseFloat(style.borderRightWidth),
+        overflow: getComputedStyle(element).overflowX,
+        scroll: element.scrollWidth,
+        words: long.textContent?.trim().split(/\s+/u).length,
+      },
     };
-  }, CAP_EM);
+  }, probe);
+  expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(width.words, `${place}: a 60-word cell`).toBe(60);
   expectPixels(width.actual, width.expected, `${place}: capped column`);
   expect(width.overflow, `${place}: the table itself allows sideways scrolling`).toBe("auto");
@@ -578,31 +621,46 @@ async function expectPlaceTable(place: string, table: Locator): Promise<void> {
     width.scroll,
     `${place}: table content exceeds its ${width.client}px frame`
   ).toBeGreaterThan(width.client);
-  await assertPageFits(table.page());
+  await test.step(`${place}: page does not scroll sideways`, () => assertPageFits(table.page()));
+  expect(look["right-aligned cell text-align"], `${place}: right-aligned cell text-align`).toBe(
+    "right"
+  );
+  return look;
 }
 
 const placeGroups: Record<TablePlaceGroup, string> = {
-  agents: "Agents rows and broadcast replies",
-  conversation: "Activity, Conversation, and the new issue page's rendered turns",
-  documents: "decision, review, margin, and backlink posts",
+  agents: "Agents rows, live turns, and broadcasts",
+  conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
+  documents: "decision, review, margin, backlink, and component prose",
   editors: "the five editor mounts",
   inbox: "Inbox and Answers posts",
 };
 
 test.describe("the capped Markdown table scrolls inside its frame in each place that draws it", () => {
   for (const [group, title] of Object.entries(placeGroups)) {
-    // SLOW(>=2s): seeds real records and visits the browser routes in one group.
+    // SLOW(>=2s): opens the spec, then writes fixtures and visits the group's browser routes.
     // @webkit @firefox: each engine must keep the capped column inside each host's page.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+      let specLook: Record<string, string> | undefined;
       await visitTablePlaces(
         browser,
         page,
         testInfo.project.name,
         group as TablePlaceGroup,
         placeTable,
-        expectPlaceTable
+        async (place, table) => {
+          const look = await readPlaceTable(place, table);
+          if (place === SPEC_TABLE_PLACE) {
+            specLook = look;
+            return;
+          }
+          if (specLook === undefined) throw new Error(`${place}: spec table was not read first`);
+          for (const [property, value] of Object.entries(specLook)) {
+            expect(look[property], `${place}: ${property}`).toBe(value);
+          }
+        }
       );
     });
   }

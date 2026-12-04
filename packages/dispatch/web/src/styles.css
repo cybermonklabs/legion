@@ -1428,11 +1428,12 @@ html:has([data-issue-page])
   color: inherit;
 }
 
+/* Cell paragraphs keep their own margins, including the margin used for alignment. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre) {
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-block: 1.1428571em;
 }
 

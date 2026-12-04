@@ -7,6 +7,7 @@ import {
   createAsk,
   createBroadcast,
   createComment,
+  createHandoff,
   createIssue,
   createIssueArtifact,
   createMessage,
@@ -15,26 +16,36 @@ import {
   createProjectDocument,
   editArtifact,
   editAsk,
+  getIssue,
+  publishAgentStreamFrame,
+  putArchitectureSource,
   replyToMessageDelivery,
   requestApproval,
   resolveAsk,
   reviewArtifact,
+  syncArchitectureSource,
   withOpenedAsk,
 } from "./api";
 import { connectedDot, documentEditor, openSpec, setSheet } from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { daemonOf, historyItem } from "./issue-page-m";
+import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { frontLiveView } from "./live-views";
 import {
+  COMPONENT_ID,
+  COMPONENT_REPO,
+  COMPONENT_TITLE,
   conversationTurn,
   openMarginThread,
   referenceSession,
   SESSION_ID,
   SESSION_TITLE,
 } from "./reference-surfaces";
+import { MESSAGE_REFUSED, refusePosts } from "./sends";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -44,24 +55,33 @@ const STATEMENT = "table-layout";
 const TABLE_NOTE = "table-note";
 const DECISION = "Store the release checks";
 const QUESTION = "Which checks should run first?";
+const FOOTER_ASK = "release-check-order";
+const HANDOFF_SUMMARY = '[data-handoff-field="summary"]';
 const AGENT = asSession(referenceSession);
 // At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
 // table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
+export const SPEC_TABLE_PLACE = "spec on its own page";
 
 type OpenPlace = () => Promise<Locator>;
+type AlternatePostHost = { name: string; open: OpenPlace };
 
 type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
 export type TablePlaceGroup = "editors" | PostPlaceGroup;
 
 interface PostPlace {
+  alternate?: AlternatePostHost;
   group: PostPlaceGroup;
   open: OpenPlace;
 }
 
 function postPlaces(group: PostPlaceGroup) {
-  return (open: OpenPlace): PostPlace => ({ group, open });
+  return (open: OpenPlace, alternate?: AlternatePostHost): PostPlace => ({
+    alternate,
+    group,
+    open,
+  });
 }
 
 const agents = postPlaces("agents");
@@ -69,21 +89,27 @@ const turns = postPlaces("conversation");
 const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
 
-/** Every other rendered record in the registry shows inline text, not block tables. Keep the
- * reason beside each ID: an unclassified registry addition must fail the browser row. */
+/** These rendered surfaces do not paint block tables. Keep the reason by its registry ID. */
 const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "answers-chosen-options": "Inline MarkdownBody in option pills",
-  "answers-reply": "PostPreview",
-  "answers-subject": "MarkdownPreview",
+  "answers-reply": "PostPreview draws a clamped excerpt of the reply, not its blocks",
+  "answers-subject": "MarkdownPreview draws a clamped excerpt of the question",
   "ask-option-text": "Inline MarkdownBody for both label and description",
-  "body-reference-cards": "Only a body of references alone is the registered surface",
+  "body-reference-cards":
+    "UnfurlRead draws cards for a body of references alone, not the body itself",
+  "broadcast-send-row": "BroadcastSends uses a one-line MarkdownPreview for draft and sent text",
+  "broadcasts-list-body": "BroadcastsPage uses a one-line MarkdownPreview inside the row's link",
   "dispatch-reference-card": "MarkdownPreview under the card's title",
   "earlier-chosen-option": "Inline MarkdownBody in completion and activity",
   "event-line": "MarkdownPreview or inline MarkdownBody in SentenceParts",
-  "inbox-ask-row": "MarkdownPreview",
+  "inbox-ask-row": "MarkdownPreview draws a clamped question in the list row",
   "inbox-thread-title": "MarkdownPreview inside the row's owner link",
+  "issue-components-reason": "IssueComponentsLine draws the reason with inline MarkdownBody",
+  "margin-suggestion-diff":
+    "ThreadCard uses inline MarkdownBody under the diff host, which paints plain text",
   "margin-thread-preview": "PostPreview of a closed thread",
-  "my-reply-subject": "MarkdownPreview",
+  "my-reply-subject": "MarkdownPreview draws a clamped thread subject in the header",
+  "not-architectural-reason": "AttachmentLists draws the reason with inline MarkdownBody",
   "person-node-title": "A first line drawn by MarkdownPreview",
   "reference-hover-card": "MarkdownPreview inside the card's link",
   "reference-hover-card-ask": "MarkdownPreview of the question",
@@ -97,6 +123,7 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
 /** Seed one small issue and use the same locators and actions as the reading drivers. The
  * outline gets its own signed-in context so its page preference cannot change the legacy
  * Conversation, Decisions, and margin routes used by the other surfaces.
+ * Open the live spec first as the reference for the look of each table.
  * With a citation, `tableMarkdown` makes a narrower table to fit the server's item excerpt. */
 export async function visitTablePlaces(
   browser: Browser,
@@ -173,6 +200,27 @@ export async function visitTablePlaces(
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       return row;
     };
+    // The fake session answers Dispatch's replay request with one finished assistant turn.
+    const openLiveTurn = async (parts: readonly { text: string; type: "reasoning" | "text" }[]) => {
+      await publishAgentStreamFrame(
+        SESSION_ID,
+        {
+          frames: [
+            {
+              kind: "message",
+              message: { at: 1_000, id: "a1000", parts, role: "assistant", streaming: false },
+              seq: 1,
+              v: 1,
+            },
+          ],
+          session_id: SESSION_ID,
+          v: 1,
+        },
+        "replay"
+      );
+      await page.goto(`/agents/${SESSION_ID}/live`);
+      return frontLiveView(page);
+    };
     // Pin is visible on hover in a Conversation turn. On the phone the Pinned tab lives
     // in the review sheet, not beside the page.
     const openPinned = async (target: Locator) => {
@@ -187,11 +235,11 @@ export async function visitTablePlaces(
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
     };
+    await test.step(SPEC_TABLE_PLACE, async () => {
+      await openSpec(page, key, ANCHOR);
+      await visit(SPEC_TABLE_PLACE, documentEditor(page).locator("table"));
+    });
     const editors: Record<string, OpenPlace> = {
-      "spec on its own page": async () => {
-        await openSpec(page, key, ANCHOR);
-        return documentEditor(page).locator("table");
-      },
       "older spec version": async () => {
         await editArtifact(
           spec.id,
@@ -259,6 +307,10 @@ export async function visitTablePlaces(
         AGENT
       );
     }
+    if (group === "conversation") {
+      // The legacy Conversation and new History read the same stored handoff field.
+      await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
+    }
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
       "activity-event-body": turns(async () => {
         await createComment(key, { body: markdown }, AGENT);
@@ -269,6 +321,37 @@ export async function visitTablePlaces(
           .filter({ hasText: "commented on" });
         await expect(event).toHaveCount(1);
         return openPinned(event);
+      }),
+      "agent-turn-text": agents(async () => {
+        const view = await openLiveTurn([{ text: markdown, type: "text" }]);
+        return view.getByTestId("agent-message-assistant");
+      }),
+      "agent-turn-reasoning": agents(async () => {
+        const view = await openLiveTurn([
+          { text: markdown, type: "reasoning" },
+          { text: "The release checks are ready.", type: "text" },
+        ]);
+        return view.getByTestId("agent-reasoning");
+      }),
+      "agent-held-send": agents(async () => {
+        const lead = "Ready for the next check.";
+        const view = await openLiveTurn([{ text: lead, type: "text" }]);
+        await expect(view.getByTestId("agent-message-assistant")).toContainText(lead);
+        const refuse = await refusePosts(
+          page,
+          `**/api/v1/agents/${SESSION_ID}/messages`,
+          MESSAGE_REFUSED
+        );
+        const held = view.getByTestId("agent-send-held");
+        try {
+          await view.getByTestId("agent-composer").locator("textarea").fill(markdown);
+          await view.getByRole("button", { name: "Send" }).click();
+          await expect(held.getByRole("status")).toHaveText("Sending…");
+        } finally {
+          refuse();
+        }
+        await expect(held.getByTestId("agent-send-error")).toBeVisible();
+        return held;
       }),
       "agents-row-message": agents(async () => {
         const message = await targetedMessage(markdown, "aside");
@@ -357,12 +440,49 @@ export async function visitTablePlaces(
         await card.getByText("Show 1 previous version").click();
         return card.locator("details");
       }),
-      "ask-thread-reply": inbox(async () => {
-        const asked = await ask();
-        await createComment(key, { ask_id: asked.id, body: markdown }, AGENT);
-        const card = await openAsk(asked.id);
-        return card.getByTestId(`thread-${asked.id}`).locator("li[data-reply]");
-      }),
+      "ask-thread-reply": inbox(
+        async () => {
+          const asked = await ask();
+          await createComment(key, { ask_id: asked.id, body: markdown }, AGENT);
+          const card = await openAsk(asked.id);
+          return card.getByTestId(`thread-${asked.id}`).locator("li[data-reply]");
+        },
+        {
+          name: "document footer",
+          open: async () => {
+            await editArtifact(
+              spec.id,
+              {
+                ops: [
+                  {
+                    after: "end",
+                    markdown: `:::ask{#${FOOTER_ASK} urgency="low" multiple="false" state="open"}\n${QUESTION}\n\n- Smoke checks\n- Full checks\n:::\n`,
+                    op: "insert",
+                  },
+                ],
+              },
+              AGENT
+            );
+            let askId = "";
+            await expect
+              .poll(
+                async () => {
+                  const issue = await getIssue(key);
+                  askId = issue.open_asks?.find((ask) => ask.block_id === FOOTER_ASK)?.id ?? "";
+                  return askId;
+                },
+                { message: "ask-thread-reply (document footer): decision ask is indexed" }
+              )
+              .not.toBe("");
+            await createComment(key, { ask_id: askId, body: markdown }, AGENT);
+            await openSpec(page, key, ANCHOR);
+            return documentEditor(page)
+              .locator(`[data-dispatch-ask-block="${FOOTER_ASK}"] [data-dispatch-ask-footer]`)
+              .getByTestId(`thread-${askId}`)
+              .locator("li[data-reply]");
+          },
+        }
+      ),
       "broadcast-recipient-reply": agents(async () => {
         const sent = await createBroadcast({
           body: "Report on the checks.",
@@ -380,6 +500,43 @@ export async function visitTablePlaces(
         return page
           .getByRole("region", { name: "Broadcast" })
           .getByRole("article", { name: SESSION_TITLE });
+      }),
+      "broadcast-sent-body": agents(async () => {
+        const sent = await createBroadcast({
+          body: markdown,
+          delivery: "steer",
+          session_ids: [SESSION_ID],
+        });
+        expect(sent.excluded, "broadcast-sent-body: no recipient was excluded").toEqual([]);
+        await page.goto(`/agents/broadcasts/${sent.id}`);
+        return page.getByRole("region", { name: "Broadcast" }).locator("header");
+      }),
+      "component-prose": documents(async () => {
+        await seedFakeGithub({
+          [COMPONENT_REPO]: {
+            contents: "read",
+            files: { [`${COMPONENT_ID}.md`]: `---\ntitle: ${COMPONENT_TITLE}\n---\n${markdown}\n` },
+            installation_id: 101,
+          },
+        });
+        await putArchitectureSource(PROJECT, { branch: "main", repo: COMPONENT_REPO });
+        const source = await syncArchitectureSource(PROJECT, COMPONENT_REPO);
+        expect(source.last_error, "component-prose: the architecture source synced").toBeNull();
+        await page.goto(`/projects/${PROJECT}/architecture?component=${COMPONENT_ID}`);
+        const details = page.getByTestId("component-details");
+        await expect(
+          details.getByRole("heading", { level: 2, name: COMPONENT_TITLE })
+        ).toBeVisible();
+        return details;
+      }),
+      "conversation-handoff-body": turns(async () => {
+        await page.goto(conversation);
+        const card = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator(":scope > li[data-turn]")
+          .filter({ has: page.getByText("implement handoff, version 1", { exact: true }) });
+        await card.getByRole("button", { name: "Show fields" }).click();
+        return card.locator(HANDOFF_SUMMARY);
       }),
       "conversation-message": turns(async () => {
         const message = await createMessage(key, { body: markdown }, AGENT);
@@ -413,6 +570,11 @@ export async function visitTablePlaces(
         const card = page.locator("[data-decision]").filter({ hasText: DECISION });
         await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
         return card;
+      }),
+      "issue-page-history-handoff-body": turns(async () => {
+        const outlinePage = await getOutlinePage();
+        await outlinePage.goto(`/issues/${key}/activity`);
+        return historyPanel(outlinePage).locator(HANDOFF_SUMMARY);
       }),
       "issue-page-history-turn": turns(async () => {
         const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
@@ -490,30 +652,41 @@ export async function visitTablePlaces(
         return record;
       }),
     };
-    for (const { record, rendered, surface } of DISPATCH_READING_SURFACES) {
-      if (!record || !rendered) continue;
-      const route = routes[surface];
-      if (route?.group === group) {
-        await test.step(surface, async () => {
-          const viewport = page.viewportSize();
-          try {
-            await visit(surface, (await route.open()).locator(POST_TABLE));
-          } finally {
-            const current = page.viewportSize();
-            if (
-              viewport !== null &&
-              current !== null &&
-              (current.width !== viewport.width || current.height !== viewport.height)
-            ) {
-              await page.setViewportSize(viewport);
-            }
+    const visitPost = (place: string, open: OpenPlace) =>
+      test.step(place, async () => {
+        const viewport = page.viewportSize();
+        try {
+          await visit(place, (await open()).locator(POST_TABLE));
+        } finally {
+          const current = page.viewportSize();
+          if (
+            viewport !== null &&
+            current !== null &&
+            (current.width !== viewport.width || current.height !== viewport.height)
+          ) {
+            await page.setViewportSize(viewport);
           }
-        });
-      } else if (route === undefined) {
-        expect(
-          noBlockTable[surface],
-          `${surface}: missing a block table route or a reason`
-        ).toBeDefined();
+        }
+      });
+    const visited = new Set<DispatchReadingSurface>();
+    for (const { rendered, surface } of DISPATCH_READING_SURFACES) {
+      const route = routes[surface];
+      if (!rendered || route?.group !== group) continue;
+      await visitPost(surface, route.open);
+      if (route.alternate !== undefined) {
+        await visitPost(`${surface} (${route.alternate.name})`, route.alternate.open);
+      }
+      visited.add(surface);
+    }
+    // Count completed visits against the registry, not against the visit loop's selection.
+    // A route assigned to a different row is checked there; a missing classification is not.
+    for (const { rendered, surface } of DISPATCH_READING_SURFACES) {
+      if (!rendered) continue;
+      const route = routes[surface];
+      if (route === undefined) {
+        expect(noBlockTable[surface], `${surface}: no block table route or reason`).toBeDefined();
+      } else if (route.group === group) {
+        expect(visited.has(surface), `${surface}: block table route was not visited`).toBe(true);
       }
     }
   } finally {
