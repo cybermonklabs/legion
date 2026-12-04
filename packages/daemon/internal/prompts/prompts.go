@@ -239,9 +239,24 @@ func (c *Composer) parts(shared, daemonParts []string) Parts {
 // ends with (worker-common.md, Legion's own words, the SEPARATE-POD line among them). The runtime
 // appends addressing and deployment instructions after these paths, as it does to Compose's.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return Parts{RolePromptPaths: []string{
-		filepath.Join(c.sharedDir, "mechanics", "headless.md"),
-		promptFile,
-		filepath.Join(c.goDir, "worker-common.md"),
-	}}
+	return c.composeStep(promptFile, "")
+}
+
+// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its daemon parts.
+// The role is one of the four steps that `role_prompt_files` allows.
+func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
+	return c.composeStep(promptFile, string(role)+".md")
+}
+
+func (c *Composer) composeStep(promptFile, rolePart string) Parts {
+	count := 3
+	if rolePart != "" {
+		count++
+	}
+	paths := make([]string, 0, count)
+	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
+	if rolePart != "" {
+		paths = append(paths, c.Part(rolePart))
+	}
+	return Parts{RolePromptPaths: append(paths, c.Part("worker-common.md"))}
 }

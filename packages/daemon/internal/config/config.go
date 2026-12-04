@@ -9,16 +9,11 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
-// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
-// against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
-// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
-// then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths. It checks that
+// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
+// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
+// too, including the prompt files of hooks and of roles the deployment defines. The daemon
+// reads instructions and role prompt files again at each launch, so an edit needs no restart.
 package config
 
 import (
@@ -317,6 +312,9 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
+	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
+	// Paths are resolved against legion.yaml. Nil while the file names none.
+	RolePromptFiles map[claim.Role]RolePromptFile
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
 	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
@@ -543,6 +541,7 @@ type fileConfig struct {
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
+	RolePromptFiles          map[claim.Role]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
@@ -1652,6 +1651,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
+	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err

@@ -12,10 +12,9 @@ import (
 
 // instructionsCopies is the daemon's copy, under its state directory, of each instructions file
 // its configuration names: the deployment's own (`instructions`) and each declared arm's, the
-// `memory` block's among them, and of the prompt file of each role of `roles`. A launch's prompt
-// ends with the instructions' copies (runtime.ComposePrompt), and a launch of a role of `roles`
-// holds its prompt's copy among its role parts (prompts.Composer.ComposeStep), never the
-// operator's files, which a pod cannot read.
+// `memory` block's among them, and every configured role prompt file. A launch's prompt ends
+// with the instructions' copies (runtime.ComposePrompt) and holds its prompt's copy among its
+// role parts, never the operator's files, which a pod cannot read.
 //
 // Boot writes each copy from the file it read with its other refusals (writeInstructionsCopies),
 // and every launch reads each file again first (refresh), so an edit of one reaches the next
@@ -35,7 +34,7 @@ type instructionsCopies struct {
 
 // instructionsCopy is one operator's file and the daemon's copy of it.
 type instructionsCopy struct {
-	// source is the operator's file, as the configuration names it.
+	// source identifies the operator's file in logs.
 	source string
 	// read is source read with boot's refusal of it, and write the copy replaced whole, so a
 	// launch composing its prompt beside a refresh reads the old copy or the new one, never half
@@ -107,16 +106,15 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 		}
 	}
 	for _, prompt := range reads.rolePrompts {
-		role := prompt.role
 		if err := keep(instructionsCopy{
-			source:   role.PromptFile,
+			source:   prompt.source,
 			contents: []byte(prompt.words),
 			read: func() ([]byte, error) {
-				words, err := config.ReadRolePrompt(role)
+				words, err := prompt.read()
 				return []byte(words), err
 			},
 			write: func(contents []byte) error {
-				return config.WriteRolePrompt(contents, cfg.StateDir, role.Name)
+				return config.WriteRolePrompt(contents, cfg.StateDir, prompt.name)
 			},
 		}); err != nil {
 			return nil, "", err

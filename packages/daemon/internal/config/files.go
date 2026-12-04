@@ -355,7 +355,7 @@ func ReadRolePrompt(role Role) (string, error) {
 // readPromptFile is the words of the prompt file at path, which key names, refused naming key and
 // path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
 // no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
-// the path. It is the one reader of a prompt file: ReadHookPrompt's and ReadRolePrompt's.
+// the path. It is the one reader of hook and role prompt files.
 func readPromptFile(key, path string, unshaped bool) (string, error) {
 	contents, err := os.ReadFile(path)
 	switch {
@@ -417,23 +417,20 @@ func variantCopyNamed(experiment string, variant Variant) string {
 	return variantNamed(experiment, variant.Name)
 }
 
-// rolePromptsDir is the directory under the state directory holding the daemon's copy of the
-// prompt file of each role of `roles`, one `<name>.md` per role (RolePromptCopy).
+// rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
 const rolePromptsDir = "role-prompts"
 
-// RolePromptCopy is the daemon's copy under stateDir of the prompt file of the role of `roles`
-// named name: the one path WriteRolePrompt writes and a launch of the role reads
-// (internal/daemon's specs.rolePromptPaths), never the operator's file. A role's name holds no
-// `/`, so no two roles share a copy.
+// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the
+// deployment defines. The two cannot collide: `roles` reserves every built-in name, and role
+// names cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
 func RolePromptCopy(stateDir string, name claim.Role) string {
 	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
 }
 
-// WriteRolePrompt writes the copy of words, the prompt of the role of `roles` named name as
-// ReadRolePrompt answered it, at RolePromptCopy: a blank line, the words and a newline. A launch
-// joins the copy byte for byte to the end of mechanics/headless.md (runtime.ComposePrompt), whose
-// last line ends with a newline, so the blank line puts the role's words in a paragraph of their
-// own. Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
+// WriteRolePrompt writes the words read from a role's prompt file at RolePromptCopy, with a
+// blank line before them and a newline after. The blank line starts a new paragraph after
+// mechanics/headless.md when a launch joins the parts byte for byte (runtime.ComposePrompt).
+// Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
 // launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
 // its prompt while it is written reads the old copy or the new one, never half of one. A failure
 // names the role and the os error's cause alone (osCause), as writeFailure's does: an os
