@@ -200,6 +200,10 @@ type sweepHiddenRows struct {
 	// handoff sweepTargetSession recorded on TGT-1; and nearCopy the near-copy gate's answer to a
 	// create in TGT.
 	spec, block, notesSlug, guideSlug, fileSlug, handoff, nearCopy string
+	// listedNearCopy is the near-copy gate's answer to rlsOwner's create of LIST-8 under TGT-3, a
+	// row of LIST's that every reader reads and that names TGT-3 its parent, the parent that
+	// create named (masked to parent: null on read by leaveOutHiddenNearCopyParents).
+	listedNearCopy string
 	// guideCite is rlsOwner's remark on LIST-3, which every reader reads, citing TGT's project
 	// document (dispatch://TGT/artifact/<guideSlug>), and fileCite her remark on LIST-3 citing the
 	// conversation's file (dispatch://agent/<sweepTargetSession>/artifact/<fileSlug>): rows that
@@ -887,6 +891,10 @@ type keptIssueState struct {
 //     stored payload names a TGT child (left out of each page by servedEventsCondition and of each
 //     live frame by maskHiddenIssueEvents because the child issue is gone/unseen, keeping LIST-5's
 //     and LIST-6's last_seq and last_event_at fixed).
+//   - events on LIST-8: its issue.created event, whose stored payload names TGT-3, the parent its
+//     create named, masked to parent: null on read by maskHiddenIssueEvents as LIST-4's and
+//     LIST-7's are. The near-copy gate's answer to that create stays too, a row of LIST's, with the
+//     TGT parent it named set to null as a kept issue's is.
 //   - events on LIST-3: the events of rlsOwner's two deleted remarks (guideCite, fileCite) whose
 //     stored references_changed names TGT's project document and sweepTargetSession's file, each
 //     by its id and its address (that node left out on read by maskChangedReferences, since no
@@ -1033,6 +1041,12 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 	exec("kept issues.parent_key naming TGT",
 		`update issues set parent_key = null where project_key <> $1 and parent_key = any($2)`,
 		sweepTarget, tgtIssues)
+	// A kept near-copy record whose parent_key names a TGT issue holds the same link, the parent
+	// its create named: the record stays, as the issue its create filed stays, so its parent is set
+	// to null before the generic delete below, which takes every row whose parent_key names one.
+	exec("kept near_copy_checks.parent_key naming TGT",
+		`update near_copy_checks set parent_key = null where project_key <> $1 and parent_key = any($2)`,
+		sweepTarget, tgtIssues)
 	// Clear self-referential FKs among deleted rows so deletes need no recursive ordering.
 	exec("deleted comments self-refs",
 		`update comments set reply_to = null, answers = null where id::text = any($1)`, tgtComments)
@@ -1106,6 +1120,7 @@ func stripSweepHidden(t *testing.T, database *store.Store) {
 		case "events":
 			// Delete TGT's project/issue/artifact events and no-owner events of TGT's hidden
 			// sessions/messages. Keep LIST-4..LIST-7's own events (decision 3e75ff43).
+			// LIST-8's own events, which name TGT-3 its parent, stay with them.
 			exec(table, `
 				delete from events
 				where project_key = $1
@@ -1687,6 +1702,13 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	} {
 		s.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+patch.key, patch.body, http.StatusOK)
 	}
+	// LIST-8, filed under TGT-3 by a create that names it, so the near-copy gate's answer to that
+	// create is a row of LIST's whose parent is a TGT issue (listedNearCopy).
+	filedUnder := rows.issues[2]
+	filed := createdIssue(t, "file LIST's issue under "+filedUnder, s.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": sweepListed, "title": "The " + sweepListedWord + " issue filed under a hidden parent", "force": true, "parent": filedUnder,
+	})).Key
+	rows.listedNearCopy = s.text(t, `select id::text from near_copy_checks where issue_key = $1 and parent_key = $2`, filed, filedUnder)
 
 	project := "/api/v1/projects/" + sweepTarget
 	uploadDocument(t, s.handler, project, sweepWord+"-guide.md", "# Guide\n\nThe "+word("guide")+" guide.\n")

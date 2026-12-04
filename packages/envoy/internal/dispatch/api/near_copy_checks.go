@@ -258,9 +258,25 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 	)
 }
 
+// leaveOutHiddenNearCopyParents answers the parent of each of checks that names an issue the
+// request's viewer may not read as null, reading which in one statement through q
+// (leaveOutHiddenParents), as every read of an issue answers its parent (issue_parent_sight.go). A
+// row is its create's project's, and the parent that create named may be an issue of another
+// project, which a reader of the row may not read; the row's issue and its candidates are issues
+// of the row's own project.
+func leaveOutHiddenNearCopyParents(ctx context.Context, q queryer, checks []model.NearCopyCheck) error {
+	parents := make([]**string, len(checks))
+	for index := range checks {
+		parents[index] = &checks[index].Parent
+	}
+	return leaveOutHiddenParents(ctx, q, parents...)
+}
+
 // getNearCopyChecks answers GET /api/v1/near-copy-checks: model.NearCopyChecksPage, the rows of
 // ?project= recorded within [from, to), oldest first, at most ?limit= of them, after the row
-// ?after= names. It reads one more row than the page holds to know whether another page follows.
+// ?after= names, each parent its reader may not read answered as null
+// (leaveOutHiddenNearCopyParents). It reads one more row than the page holds to know whether
+// another page follows.
 func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	page := model.NearCopyChecksPage{
@@ -335,6 +351,10 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
+	if err := leaveOutHiddenNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, page)
 }
 
@@ -363,11 +383,18 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // readNearCopyCheck reads the one row of the uuid id with its spec, the row both versions' read of
-// one near-copy check answers, or pgx.ErrNoRows where no row has that id.
+// one near-copy check answers, its parent answered as null where the request's viewer may not read
+// it, as a page answers it (leaveOutHiddenNearCopyParents), or pgx.ErrNoRows where no row has that
+// id.
 func readNearCopyCheck(ctx context.Context, q queryer, id string) (model.NearCopyCheck, error) {
 	var check model.NearCopyCheck
-	err := scanNearCopyCheck(q.QueryRow(ctx, `
+	if err := scanNearCopyCheck(q.QueryRow(ctx, `
 		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
-	`, id), &check)
-	return check, err
+	`, id), &check); err != nil {
+		return check, err
+	}
+	if err := leaveOutHiddenParents(ctx, q, &check.Parent); err != nil {
+		return check, err
+	}
+	return check, nil
 }

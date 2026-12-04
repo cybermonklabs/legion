@@ -546,6 +546,8 @@ select count(*)
 // /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
 // place of /api/v1's after and next_after, since this read is none of the logs of
 // dispatch://INFRA-4071/spec R5.
+// Each parent its reader may not read is answered as null, as /api/v1 answers it
+// (leaveOutHiddenNearCopyParents).
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the project check, which reads the pool too: a server with no store is answered
 	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
@@ -579,6 +581,10 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		return check, err
 	})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutHiddenNearCopyParents(r.Context(), pool, checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

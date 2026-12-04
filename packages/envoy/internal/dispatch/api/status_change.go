@@ -1031,14 +1031,28 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 // (answerDrainedRepeat's Expect: 100-continue and drain-error answers) names the running request's
 // point whatever the repeat's body; elsewhere a point is passed only once the digest matched.
 // recovery is nil where the layer read none, where the row is another request's (KEY_REUSED), and
-// where it is past its window.
+// where it is past its window. The entries answer each parent the request's viewer may not read as
+// null, as the call's own answer does (statusChangeAnswer.leaveOutHiddenParents), since the point
+// holds each as its step's write read it. The read of which of them it may read runs on a copy of
+// the request's context that its cancel does not end, bounded by keyedBookkeeping as the layer's
+// reads of the key are, since the drain-error answer follows a failed read of the connection,
+// which ends the request's own context.
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
+	var changed []statusChangeEntry
 	if recovery != nil {
+		var point statusChangeRecovery
 		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
 			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
 			return
 		}
+		answer := statusChangeAnswer{Changed: point.Changed}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+		defer cancel()
+		if maskErr := answer.leaveOutHiddenParents(ctx, s.deps.Store.Pool); maskErr != nil {
+			s.writeStatusChangeRefusal(w, r, maskErr, nil)
+			return
+		}
+		changed = answer.Changed
 	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
+	s.writeStatusChangeRefusal(w, r, err, changed)
 }

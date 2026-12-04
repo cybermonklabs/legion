@@ -226,8 +226,9 @@ func comparableHeaders(header http.Header) http.Header {
 
 // hiddenRowNamedQuery is one additional GET request exercising a named family of R3 (priorities
 // with counts and fault lists, Inbox counts, search totals and order, backlink counts, project and
-// issue lists with totals, order and a page past the first at page size 2). Each query is checked
-// for full equality across all five readers and for the named field's difference for alice.
+// issue lists with totals, order and a page past the first at page size 2, and the near-copy
+// records of LIST, one of which names a TGT parent). Each query is checked for full equality
+// across all five readers and for the named field's difference for alice.
 type hiddenRowNamedQuery struct {
 	name   string
 	target string
@@ -240,6 +241,9 @@ func hiddenRowNamedQueries(w *sweepWorld) []hiddenRowNamedQuery {
 	listedRef := url.QueryEscape("dispatch://" + listed)
 	commonQ := url.QueryEscape(rlsCommonWord)
 	priorityID := w.visible.priority
+	// The near-copy record of LIST-8's create under TGT-3 is a row of LIST's, which sweep-stripped
+	// keeps with its parent set to null, so its id is sweep-full's seed's.
+	nearCopy := sweepSeeded.hidden.listedNearCopy
 
 	return []hiddenRowNamedQuery{
 		{
@@ -517,7 +521,60 @@ func hiddenRowNamedQueries(w *sweepWorld) []hiddenRowNamedQuery {
 				return diffIssuePage("page 2", v.Total, f.Total, issueSummaryKeys(v.Items), issueSummaryKeys(f.Items))
 			},
 		},
+		{
+			name:   "near-copy checks v1 (a LIST record's TGT parent)",
+			target: "/api/v1/near-copy-checks?project=" + sweepListed,
+			diff: func(t *testing.T, visible, full *httptest.ResponseRecorder) string {
+				return diffNearCopyParent(nearCopy,
+					decodeBody[model.NearCopyChecksPage](t, visible).Checks, decodeBody[model.NearCopyChecksPage](t, full).Checks)
+			},
+		},
+		{
+			name:   "near-copy checks v2 (a LIST record's TGT parent)",
+			target: "/api/v2/projects/" + sweepListed + "/near-copy-checks",
+			diff: func(t *testing.T, visible, full *httptest.ResponseRecorder) string {
+				return diffNearCopyParent(nearCopy,
+					decodeBody[page[model.NearCopyCheck]](t, visible).Items, decodeBody[page[model.NearCopyCheck]](t, full).Items)
+			},
+		},
+		{
+			name:   "near-copy check v1 (a LIST record's TGT parent)",
+			target: "/api/v1/near-copy-checks/" + nearCopy,
+			diff: func(t *testing.T, visible, full *httptest.ResponseRecorder) string {
+				return diffNearCopyParent(nearCopy,
+					[]model.NearCopyCheck{decodeBody[model.NearCopyCheck](t, visible)}, []model.NearCopyCheck{decodeBody[model.NearCopyCheck](t, full)})
+			},
+		},
+		{
+			name:   "near-copy check v2 (a LIST record's TGT parent)",
+			target: "/api/v2/near-copy-checks/" + nearCopy,
+			diff: func(t *testing.T, visible, full *httptest.ResponseRecorder) string {
+				return diffNearCopyParent(nearCopy,
+					[]model.NearCopyCheck{decodeBody[model.NearCopyCheck](t, visible)}, []model.NearCopyCheck{decodeBody[model.NearCopyCheck](t, full)})
+			},
+		},
 	}
+}
+
+// diffNearCopyParent answers "" when the near-copy record id names no parent in visible and one in
+// full, as alice reads it: the TGT issue its create named, which sweep-stripped sets to null. Else
+// it says what it read.
+func diffNearCopyParent(id string, visible, full []model.NearCopyCheck) string {
+	parentOf := func(checks []model.NearCopyCheck) (parent string, found bool) {
+		for _, check := range checks {
+			if check.ID == id {
+				return deref(check.Parent), true
+			}
+		}
+		return "", false
+	}
+	v, inVisible := parentOf(visible)
+	f, inFull := parentOf(full)
+	if !inVisible || !inFull || v != "" || f == "" {
+		return fmt.Sprintf("near-copy record %s: in visible %v with parent %q, in full %v with parent %q; want it in both, "+
+			"with no parent in visible and its TGT parent in full", id, inVisible, v, inFull, f)
+	}
+	return ""
 }
 
 func priorityIssueKeys(issues []model.PriorityIssue) []string {

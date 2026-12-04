@@ -22,8 +22,12 @@ import (
 // readIssueListing), whose ?parent= filter naming a hidden issue matches no issue, the
 // architecture tree (loadTreeIssues), and the answers of the writes that answer an issue as it
 // stands - the PATCH of both versions, the claim and its release, the status change and its dry
-// run, and the create that finds the GitHub issue it names already held. A create answers a parent
-// its caller named, which validateIssueParent read under the same viewer, so it asks nothing.
+// run, and the create that finds the GitHub issue it names already held. So do the answers a
+// status change's request key gives from its recovery point, which holds each issue as its step's
+// write read it (replayStatusChange, refuseStatusChangeKey), and the near-copy gate's records of
+// both versions, each of which keeps the parent its create named (leaveOutHiddenNearCopyParents).
+// A create answers a parent its caller named, which validateIssueParent read under the same
+// viewer, so it asks nothing.
 // With no viewer or a viewer that sees every project (model.Viewer.SeesEveryProject) nothing is
 // read and every parent is answered as stored. The stored row never changes: a write keeps a
 // hidden parent where it does not name parent, as it keeps every field it does not name, and

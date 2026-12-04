@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -19,10 +23,13 @@ type parentSightWorld struct {
 	// hiddenParent is an rlsHush issue that states priority 1; root an rlsOpen issue that states
 	// priority 2; hiddenMiddle an rlsHush issue under root.
 	hiddenParent, root, hiddenMiddle string
-	// child is an rlsList issue under hiddenParent, attached to the component "platform" of
+	// child is an rlsList issue filed under hiddenParent, attached to the component "platform" of
 	// rlsList's architecture; leaf an rlsOpen issue under hiddenMiddle; blocked an rlsOpen issue
 	// blocked by hiddenParent and by root.
 	child, leaf, blocked string
+	// nearCopy is the near-copy gate's record of child's create, which names hiddenParent, the
+	// parent that create named: the one record of rlsList.
+	nearCopy string
 }
 
 // newParentSightWorld builds the world on a database of its own.
@@ -45,24 +52,27 @@ func newParentSightWorld(t *testing.T) *parentSightWorld {
 			t.Fatalf("seed the component model: %v", err)
 		}
 	}
-	file := func(project, title string, links map[string]any) string {
+	// file files an issue of project as rlsOwner, with create's members beside its own in the
+	// create's body, and then writes links on it.
+	file := func(project, title string, create, links map[string]any) string {
 		t.Helper()
-		key := createdIssue(t, "file "+title, w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": title, "force": true,
-		})).Key
+		body := map[string]any{"project": project, "title": title, "force": true}
+		maps.Copy(body, create)
+		key := createdIssue(t, "file "+title, w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", body)).Key
 		if links != nil {
 			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+key, links, http.StatusOK)
 		}
 		return key
 	}
-	w.hiddenParent = file(rlsHush, "The hidden parent", map[string]any{"priority": 1})
-	w.root = file(rlsOpen, "The visible root", map[string]any{"priority": 2})
-	w.hiddenMiddle = file(rlsHush, "The hidden middle", map[string]any{"parent": w.root})
-	w.child = file(rlsList, "The child of the hidden parent", map[string]any{
-		"parent": w.hiddenParent, "components": map[string]any{"mode": "explicit", "ids": []string{"platform"}},
+	w.hiddenParent = file(rlsHush, "The hidden parent", nil, map[string]any{"priority": 1})
+	w.root = file(rlsOpen, "The visible root", nil, map[string]any{"priority": 2})
+	w.hiddenMiddle = file(rlsHush, "The hidden middle", nil, map[string]any{"parent": w.root})
+	w.child = file(rlsList, "The child of the hidden parent", map[string]any{"parent": w.hiddenParent}, map[string]any{
+		"components": map[string]any{"mode": "explicit", "ids": []string{"platform"}},
 	})
-	w.leaf = file(rlsOpen, "The child of the hidden middle", map[string]any{"parent": w.hiddenMiddle})
-	w.blocked = file(rlsOpen, "The issue the hidden parent blocks", map[string]any{"blocked_by": []string{w.hiddenParent, w.root}})
+	w.leaf = file(rlsOpen, "The child of the hidden middle", nil, map[string]any{"parent": w.hiddenMiddle})
+	w.blocked = file(rlsOpen, "The issue the hidden parent blocks", nil, map[string]any{"blocked_by": []string{w.hiddenParent, w.root}})
+	w.nearCopy = w.text(t, `select id::text from near_copy_checks where issue_key = $1 and parent_key = $2`, w.child, w.hiddenParent)
 	makeRLSPrivate(t, database, w.deps.Events, rlsHush)
 	return w
 }
@@ -70,10 +80,54 @@ func newParentSightWorld(t *testing.T) *parentSightWorld {
 // answer is what login's request answers, decoded, failing t unless its status is 200.
 func (w *parentSightWorld) answer(t *testing.T, login, method, target string, body any) any {
 	t.Helper()
-	response := w.asOK(t, login, method, target, body, http.StatusOK)
+	return sightAnswer(t, method+" "+target+" as "+login, w.as(t, login, method, target, body), http.StatusOK)
+}
+
+// keyedRequest is login's request of target under the Idempotency-Key key.
+func (w *parentSightWorld) keyedRequest(t *testing.T, login, method, target, key string, body any) *http.Request {
+	t.Helper()
+	request := withPerson(brokerRequest(t, method, target, body, "", ""), login)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	return request
+}
+
+// keyedAnswer is what login's status change answers under the Idempotency-Key key, decoded,
+// failing t unless its status is 200. With inFlight set it is what the same request answers when
+// it is sent again under key while the first runs, once the first's first step has committed
+// (statusChangeAfterStep), decoded, failing t unless the first answers 200 and the repeat 409.
+func (w *parentSightWorld) keyedAnswer(t *testing.T, login, method, target, key string, body any, inFlight bool) any {
+	t.Helper()
+	what := fmt.Sprintf("%s %s as %s under %s", method, target, login, key)
+	first := w.keyedRequest(t, login, method, target, key, body)
+	if !inFlight {
+		return sightAnswer(t, what, w.serve(t, first), http.StatusOK)
+	}
+	// The repeat is built here, on the test's goroutine, and sent on the first's.
+	repeat, repeated, sent := w.keyedRequest(t, login, method, target, key, body), httptest.NewRecorder(), false
+	w.served.statusChangeAfterStep = func(context.Context, int) {
+		if !sent {
+			sent = true
+			w.handler.ServeHTTP(repeated, repeat)
+		}
+	}
+	defer func() { w.served.statusChangeAfterStep = nil }()
+	sightAnswer(t, what, w.serve(t, first), http.StatusOK)
+	if !sent {
+		t.Fatalf("%s: no step of the call committed, so nothing was sent again while it ran", what)
+	}
+	return sightAnswer(t, what+", sent again while it ran", repeated, http.StatusConflict)
+}
+
+// sightAnswer is response's body decoded, failing t unless its status is want; what names the
+// request.
+func sightAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, want int) any {
+	t.Helper()
+	if response.Code != want {
+		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), want)
+	}
 	var decoded any
 	if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
-		t.Fatalf("%s %s as %s: decode %s: %v", method, target, login, response.Body.String(), err)
+		t.Fatalf("%s: decode %s: %v", what, response.Body.String(), err)
 	}
 	return decoded
 }
@@ -131,8 +185,10 @@ func jsonKeys(keys ...string) []any {
 // hidden issue or from an issue above it; and a listing filtered by the hidden parent lists and
 // counts nothing. One row per field and route family; rlsOwner, who reads the hidden project, is
 // answered each field as stored. The parent rows are held by the answers' own mask
-// (issue_parent_sight.go); the blocker and priority rows by row security, which the reads run
-// under, and are rows here so a change that read either around it is caught.
+// (issue_parent_sight.go): an issue's own, the near-copy gate's record of a create filed under the
+// hidden parent, and a keyed status change's, answered from its recovery point to a repeat under
+// its key; the blocker and priority rows by row security, which the reads run under, and are rows
+// here so a change that read either around it is caught.
 func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	w := newParentSightWorld(t)
@@ -143,6 +199,14 @@ func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 		return func(answer any) any { return sightField(answer, path...) }
 	}
 	hp, child := w.hiddenParent, w.child
+	// record is the issue and the parent of the near-copy record at path, so a read that finds no
+	// record reads no issue either.
+	record := func(path ...string) func(any) any {
+		return func(answer any) any {
+			at := sightField(answer, path...)
+			return []any{sightField(at, "issue"), sightField(at, "parent")}
+		}
+	}
 	rows := []struct {
 		name           string
 		method, target string
@@ -162,6 +226,14 @@ func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 		{"GET /api/v2/issues?parent=: the count", http.MethodGet, "/api/v2/issues?parent=" + hp, nil, field("total"), 0.0, 1.0},
 		{"GET /api/v1/projects/{key}/architecture: parent", http.MethodGet, "/api/v1/projects/" + rlsList + "/architecture", nil,
 			parent("components", "0", "issues", "key="+child), nil, hp},
+		{"GET /api/v1/near-copy-checks: parent", http.MethodGet, "/api/v1/near-copy-checks?project=" + rlsList, nil,
+			record("checks", "0"), []any{child, nil}, []any{child, hp}},
+		{"GET /api/v1/near-copy-checks/{id}: parent", http.MethodGet, "/api/v1/near-copy-checks/" + w.nearCopy, nil,
+			record(), []any{child, nil}, []any{child, hp}},
+		{"GET /api/v2/projects/{key}/near-copy-checks: parent", http.MethodGet, "/api/v2/projects/" + rlsList + "/near-copy-checks", nil,
+			record("items", "0"), []any{child, nil}, []any{child, hp}},
+		{"GET /api/v2/near-copy-checks/{id}: parent", http.MethodGet, "/api/v2/near-copy-checks/" + w.nearCopy, nil,
+			record(), []any{child, nil}, []any{child, hp}},
 		{"PATCH /api/v1/issues/{key}: parent", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"title": "Retitled through v1"}, parent(), nil, hp},
 		{"PATCH /api/v2/issues/{key}: parent", http.MethodPatch, "/api/v2/issues/" + child, map[string]any{"title": "Retitled through v2"}, parent(), nil, hp},
 		{"POST /api/v1/issues/{key}/claim: parent", http.MethodPost, "/api/v1/issues/" + child + "/claim", map[string]any{}, parent(), nil, hp},
@@ -185,6 +257,48 @@ func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 		{"GET /api/v1/issues: resolved_priority, from above the hidden middle", http.MethodGet, "/api/v1/issues?project=" + rlsOpen, nil,
 			field("key="+w.leaf, "resolved_priority"), nil, 2.0},
 	}
+	// The keyed status changes, which run after the rows above for each reader: a call under a key;
+	// its repeat under the same key, which the keyed layer answers from the call's recovery point
+	// (replayStatusChange); and a repeat sent while a call runs, once its one step has committed,
+	// which the keyed layer refuses 409 KEY_IN_FLIGHT with the point's entries
+	// (refuseStatusChangeKey). Each call writes, from todo to backlog through /api/v1 and back
+	// through the status-change form of /api/v2, so its key holds a point, and each read names the
+	// entry's key, so a repeat that the handler ran again, which would change nothing, reads no
+	// entry. rlsOwner's keys are hers alone.
+	v1, v2 := "/api/v1/issues/"+child+"/status-change", "/api/v2/issues/"+child
+	toBacklog, toTodo := map[string]any{"status": "backlog"}, map[string]any{"status": "todo", "include_children": true}
+	// answered is each parent a status change's answer names, beside its one entry's key: the
+	// issue's, the entry's and the entry's issue's.
+	answered := func(answer any) any {
+		return []any{sightField(answer, "issue", "parent"), sightField(answer, "changed", "0", "key"),
+			sightField(answer, "changed", "0", "parent"), sightField(answer, "changed", "0", "issue", "parent")}
+	}
+	// refused is each parent a refusal's changed names, beside its one entry's key.
+	refused := func(answer any) any {
+		return []any{sightField(answer, "changed", "0", "key"), sightField(answer, "changed", "0", "parent"),
+			sightField(answer, "changed", "0", "issue", "parent")}
+	}
+	keyed := []struct {
+		name                string
+		method, target, key string
+		body                any
+		inFlight            bool
+		read                func(any) any
+		member, owner       any
+	}{
+		{"POST /api/v1/issues/{key}/status-change under a key", http.MethodPost, v1, "sight-v1", toBacklog, false,
+			answered, []any{nil, child, nil, nil}, []any{hp, child, hp, hp}},
+		{"POST /api/v1/issues/{key}/status-change, its repeat under the same key", http.MethodPost, v1, "sight-v1", toBacklog, false,
+			answered, []any{nil, child, nil, nil}, []any{hp, child, hp, hp}},
+		{"PATCH /api/v2/issues/{key}, the status-change form under a key", http.MethodPatch, v2, "sight-v2", toTodo, false,
+			answered, []any{nil, child, nil, nil}, []any{hp, child, hp, hp}},
+		{"PATCH /api/v2/issues/{key}, the status-change form's repeat under the same key", http.MethodPatch, v2, "sight-v2", toTodo, false,
+			answered, []any{nil, child, nil, nil}, []any{hp, child, hp, hp}},
+		{"POST /api/v1/issues/{key}/status-change, a repeat while the call runs", http.MethodPost, v1, "sight-v1-running", toBacklog, true,
+			refused, []any{child, nil, nil}, []any{child, hp, hp}},
+		{"PATCH /api/v2/issues/{key}, the status-change form's repeat while the call runs", http.MethodPatch, v2, "sight-v2-running", toTodo, true,
+			refused, []any{child, nil, nil}, []any{child, hp, hp}},
+	}
 	// Each reader runs every row in turn, rlsMember first, so a claim is released before the
 	// other reader claims.
 	for _, reader := range []string{rlsMember, rlsOwner} {
@@ -194,6 +308,15 @@ func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 				want = row.owner
 			}
 			if got := row.read(w.answer(t, reader, row.method, row.target, row.body)); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, read by %s: got %#v, want %#v", row.name, reader, got, want)
+			}
+		}
+		for _, row := range keyed {
+			want := row.member
+			if reader == rlsOwner {
+				want = row.owner
+			}
+			if got := row.read(w.keyedAnswer(t, reader, row.method, row.target, row.key, row.body, row.inFlight)); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s, read by %s: got %#v, want %#v", row.name, reader, got, want)
 			}
 		}

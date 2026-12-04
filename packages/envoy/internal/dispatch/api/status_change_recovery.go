@@ -219,14 +219,25 @@ func queueStatusChangeStep(
 // replayStatusChange answers a repeat of a keyed status change from its recovery point: a call
 // whose point carries the mark, or one that answered a success beside its point. It answers the
 // 200 of the call with what the point stores, the entries as their steps answered them and the
-// answer's issue the mark was written with, and reads nothing. No step and no fence runs again, so
-// a later write of an issue the call changed, its close's ask sweep among them, changes no answer
-// of a call that finished. A point with no answer's issue is a fault of the server's own, since
-// every finished point this build writes holds one, and is answered 500.
+// answer's issue the mark was written with, and each parent in them that the request's viewer
+// may not read answered as null, as the call's own answer answers it
+// (statusChangeAnswer.leaveOutHiddenParents), since the point holds each issue as its step's write
+// read it, its parent as stored. Beside that one read it reads nothing. No step and no fence
+// runs again, so a later write of an issue the call changed, its close's ask sweep among them,
+// changes no answer of a call that finished. A point with no answer's issue is a fault of the
+// server's own, since every finished point this build writes holds one, and is answered 500.
 func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, point statusChangeRecovery, _ []byte) {
-	if point.Issue == nil {
-		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
+	answer := statusChangeAnswer{Changed: point.Changed}
+	if point.Issue != nil {
+		answer.Issue = *point.Issue
+	}
+	if err := answer.leaveOutHiddenParents(r.Context(), s.deps.Store.Pool); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, nil)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})
+	if point.Issue == nil {
+		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), answer.Changed)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
