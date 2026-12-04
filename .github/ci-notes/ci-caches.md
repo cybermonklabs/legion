@@ -5,6 +5,8 @@ The derivations and the history behind `.github/workflows/ci-caches.yaml` and
 jobs restore. A `# why:` line of either file that names this file names the section here that
 holds the derivation or the record its text rests on; its other `# why:` lines name sections of
 `.github/ci-notes/ci.md`.
+It also holds the section on codeql.yaml's gomod-superseded job, which deletes the module-cache
+entries that workflow's own save superseded, as the fills' superseded jobs do.
 A derivation or a history of ci-caches.yaml comes here, and the workflow keeps a line or two beside
 the value or the step it is about, with a `# why:` line that names the section. Its longer comment
 blocks moved here when it neared the 64,000 bytes .github/scripts/check-workflow-files.sh holds each
@@ -639,10 +641,11 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
-superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
-ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
-.github/scripts). A cache key is text any build that saves on this ref chose, so the
+those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
+job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
+size moves its bodies to .github/scripts).
+A cache key is text any build that saves on this ref chose, so the
 script never splits or prints one raw: the list stays JSON, jq selects the numeric ids to delete,
 and each id is checked to be a number before `gh cache delete` gets it. One leg per family and
 architecture, each keeping the key that fill's leg saved, under the output name the fill gives it;
@@ -701,6 +704,25 @@ own, so the token that may delete caches is in no job that builds code; cache-su
 it reads the keys. One leg per architecture of the fill, each keeping the key that architecture's
 leg saved, under the output names the envoy-infra job gives it; a leg whose architecture filled
 nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
+
+## What codeql-gomod-superseded deletes
+
+codeql.yaml's analyze job saves the Go module cache, ~/go/pkg/mod, on a push to main only, under a
+key that carries the Go version and a 64-hex hash of every go.work, go.mod and go.sum. A module-file
+change on main gives a new key, and the entry under the old key is then read by no run: a pull
+request's CodeQL run checks out a merge ref, which holds main's module files, so it exact-hits the
+newest entry, or, when the pull request changes them, restores the newest entry by prefix. Left
+alone, the old entry would hold its space until GitHub drops it after seven days unread, and over
+the repository's cache limit GitHub evicts the least recently used entries, which can be another
+family's live one.
+
+codeql.yaml's gomod-superseded job keeps the key the save used and deletes this ref's other
+codeql-gomod entries of the same runner and Go, with `cache-superseded.sh hash codeql-gomod`. None
+is deleted unless the new key is among this ref's entries, so a save that did not land leaves the
+old entries in place. A job of its own, so the token that may delete caches is in no job that
+analyses code. It runs only after a save that succeeded, and also when the analysis after the save
+fails, since the save comes first; a pull request, a draft and the schedule save nothing, and so
+delete nothing.
 
 ## The two Dispatch builds
 
