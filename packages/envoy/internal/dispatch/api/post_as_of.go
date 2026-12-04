@@ -148,7 +148,7 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 	return undatedBlocks, nil
 }
 
-// queueCommentsAtTheCut queues the absence reads needed by these comments.
+// queueCommentsAtTheCut queues each absence read, even when no comment needs it.
 // The caller applies the result after the side tables have filled deliveries and reply blocks.
 func queueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, trees bool) func() map[string]bool {
 	cut, atCut := asof.CutFrom(ctx)
@@ -157,15 +157,9 @@ func queueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.C
 	}
 	emptied, anchored, unpinned := commentCutIDs(comments)
 	var bodies, anchors, blocks map[string]bool
-	if len(anchored) != 0 {
-		queueIDsAtTheCut(b, asof.CommentAnchorsOrphanedNotGivenStatement, anchored, cut, &anchors)
-	}
-	if len(unpinned) != 0 {
-		queueIDsAtTheCut(b, asof.CommentAnchorBlocksNotGivenStatement, unpinned, cut, &blocks)
-	}
-	if len(emptied) != 0 {
-		queueIDsAtTheCut(b, asof.CommentBodiesNotGivenStatement, emptied, cut, &bodies)
-	}
+	queueIDsAtTheCut(b, asof.CommentAnchorsOrphanedNotGivenStatement, anchored, cut, &anchors)
+	queueIDsAtTheCut(b, asof.CommentAnchorBlocksNotGivenStatement, unpinned, cut, &blocks)
+	queueIDsAtTheCut(b, asof.CommentBodiesNotGivenStatement, emptied, cut, &bodies)
 	return func() map[string]bool {
 		applyCommentsAtTheCut(ctx, cut, comments, at, trees, bodies, anchors, blocks)
 		return blocks
@@ -293,7 +287,7 @@ func anchorAtTheCut(ctx context.Context, anchor *model.Anchor, place string, blo
 
 // anchorNamesNoBlock reports whether anchor is an anchor whose block id is missing, null or empty:
 // at a cut, an anchor whose block id the backfill of anchor blocks may have written with no event
-// (asof.CommentAnchorBlocksNotGivenStatement). Only for such an anchor is that statement sent.
+// (asof.CommentAnchorBlocksNotGivenStatement).
 func anchorNamesNoBlock(anchor *model.Anchor) bool {
 	return anchor != nil && (anchor.BlockID == nil || *anchor.BlockID == "")
 }

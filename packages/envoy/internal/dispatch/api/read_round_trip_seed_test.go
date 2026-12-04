@@ -47,8 +47,9 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 	if block == "" {
 		t.Fatal("the comment thread root has no indexed block")
 	}
+	var askReplies, commentReplies [3]string
 	for i := range n {
-		sessionComment(t, handler, heavyComments, map[string]any{"body": body("ask reply", i), "ask_id": ask.ID})
+		askReply := sessionComment(t, handler, heavyComments, map[string]any{"body": body("ask reply", i), "ask_id": ask.ID})
 		edited := sessionRequest(t, handler, http.MethodPatch, askPath, map[string]any{
 			"question": body("wording", i), "actor": sessionActor(),
 		})
@@ -57,9 +58,14 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 		createThreadComment(t, handler, heavy, map[string]any{
 			"body": body("backlink", i) + " dispatch://" + heavy + "/ask/" + ask.ID,
 		}, "bob")
-		createThreadComment(t, handler, heavy, map[string]any{
-			"body": body("comment reply", i), "reply_to": comment.ID, "reply_to_block": "b1",
-		}, "bob")
+		reply := map[string]any{"body": body("comment reply", i), "reply_to": comment.ID}
+		if n > 1 {
+			reply["reply_to_block"] = "b1"
+		}
+		commentReply := createThreadComment(t, handler, heavy, reply, "bob")
+		if i < len(askReplies) {
+			askReplies[i], commentReplies[i] = askReply.ID, commentReply.ID
+		}
 
 		listed := createAnswerListAsk(t, handler, issue, body("issue ask", i))
 		for side := range 2 {
@@ -73,11 +79,27 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 			"body": body("artifact reply", i), "ask_id": decodeBody[model.Ask](t, created).ID,
 		})
 	}
+	if n >= len(askReplies) {
+		anchor := createThreadComment(t, handler, heavy, map[string]any{
+			"body": body("anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture."},
+		}, "bob").Anchor
+		if anchor == nil || anchorNamesNoBlock(anchor) {
+			t.Fatalf("anchor fixture has no block: %+v", anchor)
+		}
+		seedRoundTripOmissionReplies(t, database, askReplies, anchor)
+		seedRoundTripOmissionReplies(t, database, commentReplies, anchor)
+	}
 	// Use the existing bulk thread fixtures for the personal pages, which never serve a cut.
 	// Both use the same age progression, so the mixed-kind page includes both even at n=1,000.
 	personalThreads := &dismissedScaleShape{database: database, issue: heavy}
-	dismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n-1, 2)
-	dismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
+	agentCount := 0
+	if n == 1 {
+		dismissedScaleCommentPairs(t, personalThreads, prefix+" personal", 1, 2)
+	} else {
+		dismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n-1, 2)
+		dismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
+		agentCount = n
+	}
 	var previous *string
 	for i := range n {
 		// The large read has 1,000 reply bodies, 1,000 previous wordings and 100 answer
@@ -93,18 +115,21 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 		}
 		previous = new(timestampValue(answer.At))
 	}
-	personal := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+heavy+"/asks", map[string]any{"question": body("personal ask", 0)}, "alice")
-	requireRoundTripSeedResponse(t, personal, http.StatusCreated, "open Alice's ask")
-	personalID := decodeBody[model.Ask](t, personal).ID
-	sessionComment(t, handler, heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
-	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+personalID+"/answer", map[string]any{"text": body("personal answer", 0)}, "bob")
-	requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer Alice's ask")
+	if n > 1 {
+		personal := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+heavy+"/asks", map[string]any{"question": body("personal ask", 0)}, "alice")
+		requireRoundTripSeedResponse(t, personal, http.StatusCreated, "open Alice's ask")
+		personalID := decodeBody[model.Ask](t, personal).ID
+		sessionComment(t, handler, heavyComments, map[string]any{"body": body("personal clarification", 0), "ask_id": personalID})
+		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+personalID+"/answer", map[string]any{"text": body("personal answer", 0)}, "bob")
+		requireRoundTripSeedResponse(t, answered, http.StatusOK, "answer Alice's ask")
+	}
 
 	c.oneKind = seedRoundTripBlockKinds(t, handler, heavy, body("one kind", 0), false)
 	c.bothKinds = seedRoundTripBlockKinds(t, handler, heavy, body("both kinds", 0), true)
 
 	read := roundTripSeedRead[askRead](t, handler, askPath)
 	requireSeedCount(t, "long-ask replies", len(read.Replies), n)
+	requireRoundTripOmissionReplies(t, "ask", read.Replies, n)
 	requireSeedCount(t, "long-ask edits", len(read.Edits), n)
 	requireSeedCount(t, "long-ask answers", len(read.Answers), n)
 	if read.Ask.ReferencedByCount == nil {
@@ -140,7 +165,8 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 	requireSeedCount(t, "unlinked document asks", len(document), n)
 	comments := roundTripSeedRead[commentRead](t, handler, "/api/v1/comments/"+comment.ID)
 	requireSeedCount(t, "comment thread replies", len(comments.Replies), n)
-	if comments.Replies[0].ReplyBlock == nil {
+	requireRoundTripOmissionReplies(t, "comment", comments.Replies, n)
+	if n > 1 && comments.Replies[0].ReplyBlock == nil {
 		t.Fatal("comment reply answered no block")
 	}
 	inbox := roundTripSeedRead[[]inboxAsk](t, handler, "/api/v1/inbox?project=RINB")
@@ -158,8 +184,55 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 		}
 	}
 	requireSeedCount(t, "personal reply threads", kinds["reply"], n)
-	requireSeedCount(t, "personal agent threads", kinds["agent"], n)
+	requireSeedCount(t, "personal agent threads", kinds["agent"], agentCount)
 	return c
+}
+
+// Replies cannot carry anchors on create. Seed the stored row and its event to exercise
+// a pinned anchor, an anchor without a block, and an empty body on a comment that's not deleted.
+func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor *model.Anchor) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `
+		with replies as (
+			update comments
+			set anchor = case id when $1 then $4::jsonb when $2 then $4::jsonb - 'block_id' else anchor end,
+			    body = case id when $3 then '' else body end
+			where id in ($1, $2, $3)
+			returning id, anchor, body
+		)
+		update events e
+		set payload = e.payload || jsonb_build_object('anchor', r.anchor, 'body', r.body)
+		from replies r
+		where e.type = 'comment.created' and e.payload->>'id' = r.id::text
+	`, ids[0], ids[1], ids[2], anchor)
+	if err != nil {
+		t.Fatalf("seed comment omission inputs: %v", err)
+	}
+	requireSeedCount(t, "comment omission input events", int(tag.RowsAffected()), len(ids))
+}
+
+func requireRoundTripOmissionReplies(t *testing.T, thread string, replies []shapedComment, n int) {
+	t.Helper()
+	var pinned, unpinned, emptied int
+	for _, reply := range replies {
+		if reply.Anchor != nil && !reply.Anchor.Orphaned {
+			if anchorNamesNoBlock(reply.Anchor) {
+				unpinned++
+			} else {
+				pinned++
+			}
+		}
+		if reply.Body == "" && reply.DeletedAt == nil {
+			emptied++
+		}
+	}
+	want := 0
+	if n > 1 {
+		want = 1
+	}
+	requireSeedCount(t, thread+" replies with pinned anchors", pinned, want)
+	requireSeedCount(t, thread+" replies with unpinned anchors", unpinned, want)
+	requireSeedCount(t, thread+" replies with empty bodies", emptied, want)
 }
 
 func requireRoundTripSeedResponse(t *testing.T, response *httptest.ResponseRecorder, status int, doing string) {
@@ -206,7 +279,7 @@ func seedRoundTripBlockKinds(t *testing.T, handler http.Handler, issue, question
 }
 
 func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, corpus threadCorpus, cut asof.Cut, n int,
-	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string][4]int) {
+	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	atCut := !cut.Time().IsZero()
 	when := "present"
@@ -226,7 +299,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 				row := ask
 				row.query = "" // Both forms read the same route, against different stored replies.
 				target := targetAt("/api/v1/asks/" + fixture.id)
-				var first [4]int
+				var first readCounts
 				for i := range 2 {
 					response, trips := rig.request(t, target, false)
 					measurement := measureRead(t, names, descriptions, trips)
@@ -308,7 +381,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 }
 
 func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener http.Handler, n int, table *strings.Builder,
-	names map[string]string, descriptions map[string]bool, counts map[string][4]int) {
+	names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	const session = `{"session_id":"s1","title":"round-trip listener","state":"live","capabilities":["steer","btw","aside"]}`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

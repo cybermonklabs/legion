@@ -758,16 +758,13 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
 	var second pgx.Batch
-	if ids, answerRows := myReplyAnswerTargets(rows, answered); len(ids) != 0 {
-		second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
-			return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
-		})
-	}
+	ids, answerRows := myReplyAnswerTargets(rows, answered)
+	second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
+		return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
+	})
 	applySessionNames := queueAgentSessionNames(&second, rows)
-	if second.Len() != 0 {
-		if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
-			return model.MyRepliesResponse{}, err
-		}
+	if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
+		return model.MyRepliesResponse{}, err
 	}
 	applySessionNames()
 	if err := tx.Commit(ctx); err != nil {
@@ -930,9 +927,9 @@ var myReplyAnswersQuery = `select a.id::text, a.state, a.answer, ` + askNodeAnsw
 // myReplyAnswerTargets selects the page rows whose newest write is the ask's answer.
 func myReplyAnswerTargets(page []model.MyReplyRow, answered map[string]struct{}) ([]string, map[string]*model.MyReplyRow) {
 	if len(answered) == 0 {
-		return nil, nil
+		return []string{}, nil
 	}
-	var ids []string
+	ids := []string{}
 	var rowOf map[string]*model.MyReplyRow
 	for i := range page {
 		row := &page[i]

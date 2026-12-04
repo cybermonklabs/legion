@@ -19,7 +19,9 @@ The v1 route always adds the reply chain, rewordings, answers, followers and rou
 When there are replies, the next stage reads their mentions, deliveries and blocks in bulk, with a reply-block statement for each of `ask` and `comment`, even when no reply names that kind.
 When needed, the stored route roster is the last read in that stage, so its failure can leave the replies intact and the route unknown.
 Any listener call for the roster runs after the batch releases its connection (`readAskThreadSides`). `roster_wait_ms` counts the stored roster scan and any listener wait, not the other reads in the batch.
-At a cut, the read leaves out live-only details such as the backlink count and part IDs. It queues the ask omission reads and queues each comment omission read only when at least one comment needs it (`queueAsksAtTheCut`, `queueCommentsAtTheCut`).
+At a cut, the read leaves out live-only details such as the backlink count and part IDs.
+It queues the ask omission reads through `queueAsksAtTheCut`.
+For a batch that reads comment side tables, `queueCommentsAtTheCut` queues each comment omission statement, passing an empty ID list when no comment needs it so the stage's statement count stays fixed.
 
 An issue's or document's ask list reads the rows first, then batches details for their ids and, when requested, the threads (`readAskListDetails`).
 The v1 document list reads only the document row before the ask rows. The v1 activity page selects IDs first, then queues the ask rows and their details together (`queueDocumentAskOwner`, `readAskThreadPage`).
@@ -31,7 +33,9 @@ The v2 Inbox is `GET /api/v2/asks?state=open&include=thread`, with or without `w
 In one read-only, repeatable-read transaction, `listAsksV2` batches the snapshot time, one aggregate of the filtered total and the two waiting-on counts, and one SQL page by `limit` and `offset`.
 The `include=thread` page defaults to 20 and allows at most 20 asks.
 After commit, `completeAsksV2` reads details, threads, rewordings, answers and followers only for those asks, followed by their reply side tables and roster when needed.
-`GET /api/v1/me/replies` and `GET /api/v2/me/threads` share `readMyReplies`. In one read-only, repeatable-read transaction it batches snapshot time, the selected kinds' rows and any applicable counts. After merging and slicing the page, it batches ask answers and agent session titles only for rows that need them. It skips the second batch when neither statement is needed.
+`GET /api/v1/me/replies` and `GET /api/v2/me/threads` share `readMyReplies`.
+In one read-only, repeatable-read transaction it batches snapshot time, the selected kinds' rows and any applicable counts.
+After merging and slicing the page, it always sends a second batch containing the ask answers and agent session titles statements, passing an empty ID list when no row needs a statement so the stage's statement count stays fixed.
 
 The first batch of `readCommentThread` reads the requested comment and its replies. With `include=blocks` it also reads indexed block rows, the comment node and block embedding states. The root row decides whether the comment exists.
 `commentThreadRepliesQuery` decides from the requested row which chain to read: a comment with neither `reply_to` nor `ask_id` gets its whole thread through `reply_to`.

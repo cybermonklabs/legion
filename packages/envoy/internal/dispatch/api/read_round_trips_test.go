@@ -88,6 +88,7 @@ var (
 	readDocumentStage      = readStage{"artifactByIDStatement"}
 	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	commentAbsenceStage    = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
@@ -105,7 +106,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, myRepliesRoute, "", true, myRepliesStages(false, false)},
 	{http.MethodGet, myRepliesRoute, "limit=50", true, myRepliesStages(true, false)},
 	{http.MethodGet, myRepliesRoute, "kind=reply,agent&limit=50", true, myRepliesStages(true, true)},
-	{http.MethodGet, myRepliesRoute, "kind=reply,agent&limit=50&offset=10000", false, []readStage{{beginSnapshot}, {clockRead, "myRepliesCountQuery", "myRepliesPageQuery", "myAgentPageQuery"}, {commitRead}}},
+	{http.MethodGet, myRepliesRoute, "kind=reply,agent&limit=50&offset=10000", false, myRepliesStages(true, true)},
 	{http.MethodGet, myThreadsRoute, "", true, myRepliesStages(true, false)},
 	{http.MethodGet, myThreadsRoute, "kind=reply,agent", true, myRepliesStages(true, true)},
 	{http.MethodGet, openAsksRoute, "project=RINB", true, []readStage{{"openAsksStatement"}}},
@@ -126,12 +127,10 @@ func myRepliesStages(count, agent bool) []readStage {
 		page = append(page, "myRepliesCountQuery")
 	}
 	page = append(page, "myRepliesPageQuery")
-	details := readStage{"myReplyAnswersQuery"}
 	if agent {
 		page = append(page, "myAgentPageQuery")
-		details = append(details, "resolveSessionTitlesQuery")
 	}
-	return []readStage{{beginSnapshot}, page, details, {commitRead}}
+	return []readStage{{beginSnapshot}, page, {"myReplyAnswersQuery", "resolveSessionTitlesQuery"}, {commitRead}}
 }
 
 func v2InboxStages(filter string) []readStage {
@@ -390,10 +389,20 @@ type readMeasurement struct {
 	stages                                  []readStage
 	stageConnections                        []int
 	executing, preparing, describing, other int
+	statements                              int
 }
 
-func (m readMeasurement) counts() [4]int {
-	return [4]int{m.executing, m.preparing, m.describing, m.other}
+type readCounts struct {
+	exchanges  [4]int
+	statements int
+}
+
+func (c readCounts) roundTrips() int {
+	return c.exchanges[0] + c.exchanges[1] + c.exchanges[2] + c.exchanges[3]
+}
+
+func (m readMeasurement) counts() readCounts {
+	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, trips []storetest.RoundTrip) readMeasurement {
@@ -410,6 +419,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 	}
 	for _, trip := range trips {
 		x := readExchange{connection: trip.Connection, kind: string(trip.Kind), closes: trip.Closes}
+		result.statements += len(trip.Statements)
 		var stage readStage
 		for _, statement := range trip.Statements {
 			label := name(statement.SQL)
@@ -512,6 +522,9 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 			}
 			stages[i] = append(stages[i], statement)
 		}
+		if slices.Contains(stage, "commentMentionsQuery") {
+			stages[i] = append(stages[i], commentAbsenceStage...)
+		}
 	}
 	askAbsences := readStage{"asof.AsksWordingUnknownStatement", "asof.AskAnchorBlocksNotGivenStatement"}
 	switch r.pattern {
@@ -524,7 +537,6 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 		}
 		stages[details] = append(stages[details], askAbsences...)
 	}
-	// This corpus has no undated anchors or bodies, so there are no comment absence reads.
 	return http.StatusOK, "", stages
 }
 
@@ -574,7 +586,7 @@ func roundTripTable(t *testing.T, atCut bool) *strings.Builder {
 	if atCut {
 		when = "cut"
 	}
-	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | exchanges |\n| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | --- |\n"
+	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges |\n| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n"
 	t.Cleanup(func() {
 		path := os.Getenv("ROUND_TRIP_REPORT")
 		if path == "" {
@@ -611,8 +623,8 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 	for i, exchange := range m.exchanges {
 		wire[i] = exchange.String()
 	}
-	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %s |\n", label, when, n, read,
-		statusText, m.executing, m.preparing, m.describing, m.other, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
+	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %d | %s |\n", label, when, n, read,
+		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
 }
 
 func TestTheAskReadsInboxAndThreadsSendEachStageInOneRoundTrip(t *testing.T) {
@@ -632,7 +644,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 	if atCut {
 		when = "cut"
 	}
-	counts := map[string][4]int{}
+	counts := map[string]readCounts{}
 	for _, n := range []int{1, 1000} {
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
 			database := storetest.Open(t)
@@ -663,7 +675,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 }
 
 func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
-	when string, names map[string]string, descriptions map[string]bool, counts map[string][4]int) {
+	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.stages, http.StatusOK, ""
 	if when == "cut" {
@@ -688,7 +700,8 @@ func runRoundTripRow(t *testing.T, rig readWireRig, table *strings.Builder, row 
 				requireReadStages(t, m, stages)
 			}
 			if lap == 1 {
-				compareRoundTripSizes(t, counts, row.label()+fmt.Sprint(lane), n, m)
+				compareRoundTripSizes(t, counts, fmt.Sprintf("%s (connection %d)", row.label(), lane+1), n, m)
+				requireDetailReadIDs(t, row, n, when, trips, names)
 				if m.preparing != 0 || m.describing != 0 {
 					t.Errorf("warm read still prepared or described SQL: %v", m.exchanges)
 				}
@@ -721,12 +734,56 @@ func reportReadResponse(t *testing.T, table *strings.Builder, label string, n in
 	return gotCode
 }
 
-func compareRoundTripSizes(t *testing.T, counts map[string][4]int, label string, n int, m readMeasurement) {
+func compareRoundTripSizes(t *testing.T, counts map[string]readCounts, label string, n int, m readMeasurement) {
 	t.Helper()
 	if n == 1 {
 		counts[label] = m.counts()
 	} else if small, ok := counts[label]; !ok || small != m.counts() {
-		t.Errorf("n=%d counts = %v, want n=1 counts %v (recorded %t); exchanges: %v", n, m.counts(), small, ok, m.exchanges)
+		got := m.counts()
+		t.Errorf("%s: n=%d sent %d round trips and %d statements, want n=1: %d round trips and %d statements (recorded %t); exchanges: %v",
+			label, n, got.roundTrips(), got.statements, small.roundTrips(), small.statements, ok, m.exchanges)
+	}
+}
+
+// Check that the compared reads exercised both empty and populated ID lists, not just
+// the same statements over two fixture sizes.
+func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string, trips []storetest.RoundTrip, names map[string]string) {
+	t.Helper()
+	wantIDs := map[string]bool{}
+	switch {
+	case when == "cut" && (route.pattern == singleAskRoute || route.pattern == v1CommentRoute):
+		for _, statement := range commentAbsenceStage {
+			wantIDs[statement] = n > 1
+		}
+	case when == "present" && (route.pattern == myRepliesRoute || route.pattern == myThreadsRoute) &&
+		strings.Contains(route.query, "kind=reply,agent") && !strings.Contains(route.query, "offset="):
+		wantIDs["myReplyAnswersQuery"] = n > 1
+		wantIDs["resolveSessionTitlesQuery"] = n > 1
+	default:
+		return
+	}
+	for _, trip := range trips {
+		for _, statement := range trip.Statements {
+			name := names[statement.SQL]
+			want, check := wantIDs[name]
+			if !check {
+				continue
+			}
+			ids, decoded := statement.Strings(0)
+			hasIDs := len(ids) != 0
+			if !decoded && name == "resolveSessionTitlesQuery" {
+				// The unnamed statement sends this text array without a type OID or a SQL cast.
+				value, nonnull := statement.Text(0)
+				decoded = nonnull && strings.HasPrefix(value, "{")
+				hasIDs = value != "{}"
+			}
+			if !decoded || hasIDs != want {
+				t.Errorf("%s bound IDs: nonempty=%t, decoded=%t, want nonempty=%t", name, hasIDs, decoded, want)
+			}
+			if !want && statement.Rows != 0 {
+				t.Errorf("%s returned %d rows for an empty ID list", name, statement.Rows)
+			}
+		}
 	}
 }
 

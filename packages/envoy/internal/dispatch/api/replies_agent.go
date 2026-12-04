@@ -372,15 +372,12 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRo
 // queueAgentSessionNames names each Agent row after the page has been cut. A
 // session that never stamped a title is named by its id.
 func queueAgentSessionNames(b *pgx.Batch, rows []model.MyReplyRow) func() {
-	var sessions []string
+	sessions := []string{}
 	for i := range rows {
 		row := &rows[i]
 		if row.Session != nil {
 			sessions = append(sessions, row.Session.ID)
 		}
-	}
-	if len(sessions) == 0 {
-		return func() {}
 	}
 	var titles map[string]string
 	delivery.QueueSessionTitles(b, sessions, &titles)
