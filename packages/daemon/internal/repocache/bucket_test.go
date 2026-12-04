@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/api/googleapi"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -947,4 +949,13 @@ func randomContent(t *testing.T, n int) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+// statusOf is the HTTP status of the Google API error err holds, or 0 where it holds none.
+func statusOf(err error) int {
+	var apiErr *googleapi.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.Code
+	}
+	return 0
 }
