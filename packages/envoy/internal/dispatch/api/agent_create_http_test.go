@@ -10,6 +10,7 @@ import (
 )
 
 func TestAgentCreatesUnassignedIssueAndNamedAskOverHTTP(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createAssigneeProject(t, handler)
 	seedPeople(t, database, "bob@example.com")

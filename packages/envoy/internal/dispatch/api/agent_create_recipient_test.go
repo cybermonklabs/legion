@@ -10,6 +10,7 @@ import (
 )
 
 func TestAgentCreatesAskForNamedPerson(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedPeople(t, database, "bob@example.com")
 	issue := createInteractionIssue(t, handler, "NAMED", "Named recipient", "A spec")
@@ -56,6 +57,7 @@ func TestAgentCreatesAskForNamedPerson(t *testing.T) {
 }
 
 func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "UNKNOWN", "Unknown recipient", "A spec")
 	response := agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -74,6 +76,7 @@ func TestAgentCreateAskRejectsUnknownPersonWithoutWriting(t *testing.T) {
 }
 
 func TestAgentCreatesUnassignedIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createAssigneeProject(t, handler)
 	response := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -113,6 +116,7 @@ func TestAgentCreatesUnassignedIssue(t *testing.T) {
 }
 
 func TestUnassignedAndExplicitAssigneeAreRejected(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createAssigneeProject(t, handler)
 	response := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -128,6 +132,7 @@ func TestUnassignedAndExplicitAssigneeAreRejected(t *testing.T) {
 }
 
 func TestAgentCanReadPeopleDirectoryButNotUsers(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/people", nil, "agent-token")
 	if response.Code != http.StatusOK {

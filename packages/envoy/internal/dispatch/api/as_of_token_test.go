@@ -396,6 +396,7 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 }
 
 func TestPeopleDirectoryRefusesATimeCutToken(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))

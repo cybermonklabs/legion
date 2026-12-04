@@ -11,6 +11,7 @@ import (
 )
 
 func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	rig := newDomainSignInRig(t)
 	options := rig.options

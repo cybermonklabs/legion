@@ -409,6 +409,7 @@ func (r *signInRig) signIn(t *testing.T, claims map[string]any) *httptest.Respon
 }
 
 func TestSignInRecordsProviderName(t *testing.T) {
+	t.Parallel()
 	rig := newDomainSignInRig(t)
 	claims := googleClaims("subject-1")
 	claims["name"] = "Sam Example"
