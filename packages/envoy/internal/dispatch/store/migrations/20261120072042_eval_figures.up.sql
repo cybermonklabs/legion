@@ -122,7 +122,19 @@
 --               answers through while its mark owes its first paint (evals.figuresThrough): a read
 --               of a first paint of that end day reads the stored figures, with the staged rows
 --               painted and staged_rebuild name laid over them, and a read of a window ending past
---               it folds the day rows, as before the walk that moved the figures on. A write that
+--               it folds the day rows. On UTC day N the live view's window ends on N+1, whose
+--               ranges the walk of day N-1 wrote (evals.FigureLead); the walk of day N moves
+--               eval_figures_built.through on from N+1 to N+2 and folds the new end day of every
+--               cut, and a cut whose mark owes its first paint holds N+1, so every live read of it
+--               reads the stored figures from before that walk and folds no day row until the
+--               first paint of N+2 is folded. Only a window ending on N+2 folds the day rows, and
+--               no live view reads one until the next UTC midnight. That is the one case left: a
+--               mark whose first paint stays owed until that midnight meets the live window ending
+--               on N+2, whose read folds the day rows and logs a WARN line
+--               (evals.ReadStoredFiguresIn). It needs a mark owed for about a day, from the walk
+--               just after midnight N to midnight N+1, since every pass of the refresher folds the
+--               owed first paints before any other batch: a refresher that runs no pass, or whose
+--               passes fail or yield before their first-paint batches, for that long. A write that
 --               marks a cut no mark holds sets it to the end day the project's figures are built
 --               through (eval_figures_built), where the cut's first paint stood whole
 --               (evals.markStaleCuts, store's markRenamedCuts), null where they are built nowhere,
@@ -131,6 +143,11 @@
 --               ready_through, in its own commit (evals.recordFirstPaint, recordStagedPaint). The
 --               figures walk, which folds the new last end day of every cut, the marked ones among
 --               them, and moves eval_figures_built.through on, writes no mark.
+--   marked_at   when the write that made the mark ran (now() of its transaction, the column's
+--               default); a write that marks the cut again leaves it (store.StaleCutMerge). The
+--               time since then is how long the mark has stood, the longest its first paint can
+--               have been owed, which the WARN line of a read past held_through names
+--               (evals.ReadStoredFiguresIn).
 --   next_day    the newest end day the refold of this generation has not folded, null while it is
 --               to begin at the last end day the project's figures are folded through; every end
 --               day after it stands folded again from the rows the move left.
@@ -264,6 +281,7 @@ create table eval_figure_cuts_stale (
     generation bigint not null check (generation > 0),
     ready_through date,
     held_through date,
+    marked_at timestamptz not null default now(),
     next_day date,
     evals text[],
     painted bigint,

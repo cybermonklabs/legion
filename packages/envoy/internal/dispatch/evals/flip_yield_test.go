@@ -300,13 +300,14 @@ var flipTables = []string{
 // flippedTables is what a flip's first transaction leaves of the day rows, the members, the
 // serving records, the walks, the figures' marker and the marks, and stagedTables what the batches
 // after it leave of the stored figures; flipDrop is the columns of them that a flip over another
-// database holds otherwise: the moments rows were written, the stamps folded from them, the time
-// of a last value an unowned-p0 row takes from its write (WriteUnownedP0Day), and the rebuild a
-// mark's staged figures are of (stagedMarksHeld counts those).
+// database holds otherwise: the moments rows were written and marks made (marked_at), the stamps
+// folded from them, the time of a last value an unowned-p0 row takes from its write
+// (WriteUnownedP0Day), and the rebuild a mark's staged figures are of (stagedMarksHeld counts
+// those).
 var (
 	flippedTables = []string{"eval_days", "eval_day_members", "eval_days_serving", "eval_days_walks", "eval_figures_built", "eval_figure_cuts_stale"}
 	stagedTables  = []string{"eval_range_figures", "eval_day_figures"}
-	flipDrop      = []string{"updated_at", "oldest_updated_at", "rows_stamp", "last_at", "last_recorded_at", "staged_rebuild"}
+	flipDrop      = []string{"updated_at", "marked_at", "oldest_updated_at", "rows_stamp", "last_at", "last_recorded_at", "staged_rebuild"}
 )
 
 // tablesText is every row of each of tables, of its columns but drop, as JSON a line each, in the

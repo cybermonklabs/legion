@@ -3,6 +3,7 @@ package evals
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -91,29 +92,35 @@ type StoredFigures struct {
 // cut a stale mark names, where the read is no first paint of the cut (an older window and compare
 // range), until the refold, newest end day first, has come down past them.
 //
-// No first paint folds day rows. A default move and a settings rewrite fold the first paint of
-// each cut they mark in the transaction that publishes them, stage it and point the cut's mark at
-// the staging (painted, precommit.go): the staged rows of the same keys lie over the stored rows
-// (commitStaging) until the refresher writes them into the stored figures (mergeStagedPaints). A
-// batched flip's first transaction marks every cut whose figures its rebuild staged, naming the
-// rebuild (staged_rebuild): of a cut whose mark lays them (flipLaid), the rebuild's staged rows lie
-// over the stored rows where the batch that applies them would write them now (flipStaging), under
-// the commit's staging. So from that transaction's commit a first paint of the cut reads the
-// figures the flip moves to, though its batches have yet to write them. Every other mark leaves a
-// first paint of its cut on the stored figures as they stand, the state before the write that
-// marked it, until the refresher's first-paint batch of the mark commits (FoldFirstPaint), which
-// logs a change of the cut so its open views read it again (delivery.EvalDaysWrittenByFirstPaint):
-// a large readings write's mark that names another eval too, a register write's that moves a fold
-// key, and the mark of the walked figures a person's write left unfolded (markWalked). A cut whose
-// mark owes its first paint answers through the end day the mark holds it was last whole through
-// (held_through), whatever walk of a new UTC day moved the figures' through on since: that walk
-// folds the new last end day of every cut, a marked one among them, beside the rows of the cut's
-// first paint from before it, so a read of a window ending on the new end day folds the day rows,
-// as it did before the walk, and a first paint of the end day before reads the stored figures with
-// the stagings its mark lays over them, until the first-paint batch of the new end day commits. A
-// read in one snapshot (BeginSnapshot), as the eval list reads, sees the day rows, marks, staged
-// rows and figures from the same state. On the pool each statement reads the rows that stand when
-// it runs.
+// No first paint folds day rows, but in the one case left, below. A default move and a settings
+// rewrite fold the first paint of each cut they mark in the transaction that publishes them, stage
+// it and point the cut's mark at the staging (painted, precommit.go): the staged rows of the same
+// keys lie over the stored rows (commitStaging) until the refresher writes them into the stored
+// figures (mergeStagedPaints). A batched flip's first transaction marks every cut whose figures its
+// rebuild staged, naming the rebuild (staged_rebuild): of a cut whose mark lays them (flipLaid),
+// the rebuild's staged rows lie over the stored rows where the batch that applies them would write
+// them now (flipStaging), under the commit's staging. So from that transaction's commit a first
+// paint of the cut reads the figures the flip moves to, though its batches have yet to write them.
+// Every other mark leaves a first paint of its cut on the stored figures as they stand, the state
+// before the write that marked it, until the refresher's first-paint batch of the mark commits
+// (FoldFirstPaint), which logs a change of the cut so its open views read it again
+// (delivery.EvalDaysWrittenByFirstPaint): a large readings write's mark that names another eval
+// too, a register write's that moves a fold key, and the mark of the walked figures a person's
+// write left unfolded (markWalked). A cut whose mark owes its first paint answers through the end
+// day the mark holds it was last whole through (held_through, builtCut.answers), whatever walk of a
+// new UTC day moved the figures' through on since: that walk folds the new last end day of every
+// cut, a marked one among them, beside the rows of the cut's first paint from before it. On UTC day
+// N the live view's window ends on N+1, whose ranges the walk of day N-1 wrote (FigureLead); the
+// walk of day N moves the figures on to N+2, and the cut answers N+1, so every live read of it
+// reads the stored figures from before that walk, with the stagings its mark lays over them, and
+// folds no day row, until the first-paint batch of the new end day commits. Only a window ending
+// on N+2 folds the day rows, and no live view reads one until the next UTC midnight. That is the
+// one case left: a first paint of the built end day that reads past the end day its cut answers
+// through, which a mark owed until that midnight meets, folds the day rows, and the read logs it
+// at WARN (logPastHeld), once for each such cut it reads. An older window or compare range, whose
+// day rows the evals a mark names fold by design, logs nothing. A read in one snapshot
+// (BeginSnapshot), as the eval list reads, sees the day rows, marks, staged rows and figures from
+// the same state. On the pool each statement reads the rows that stand when it runs.
 func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) (StoredFigures, error) {
 	repo := ""
 	if len(repos) == 1 {
@@ -127,10 +134,26 @@ func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []str
 		painted: map[string]bool{}}
 	var served []Entry
 	var servedProjects, evalIDs, headlined []string
+	var checked map[string]bool
 	for _, entry := range entries {
 		definition := entry.Definition
 		cut, held := built[definition.ProjectKey]
-		if !held || cut.answers.Before(window.To) || compare != nil && cut.answers.Before(compare.To) || !cut.serves(definition.EvalID, window, compare) {
+		if !held {
+			continue
+		}
+		if cut.answers.Before(window.To) || compare != nil && cut.answers.Before(compare.To) {
+			if !checked[definition.ProjectKey] {
+				if checked == nil {
+					checked = map[string]bool{}
+				}
+				checked[definition.ProjectKey] = true
+				if cut.firstPaintPastHeld(window, compare) {
+					logPastHeld(definition.ProjectKey, repo, cut)
+				}
+			}
+			continue
+		}
+		if !cut.serves(definition.EvalID, window, compare) {
 			continue
 		}
 		read.served[definition.EvalID] = true
@@ -217,6 +240,28 @@ func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []str
 	flip.overDays(&read)
 	staged.overDays(&read)
 	return read, nil
+}
+
+// pastHeldMessage is the WARN line of a first paint that read past the end day its cut answers
+// through (logPastHeld).
+const pastHeldMessage = "dispatch: a first paint of a stale cut read past the end day its mark holds, and falls back to the day rows"
+
+// logPastHeld logs at WARN that a read of project's cut of repo ("" for its own rows), a first
+// paint of the end day its figures are built through, reads past the end day the cut answers
+// through (builtCut.firstPaintPastHeld), so its caller folds the day rows of every eval of the cut
+// it reads: the one case left of a first paint that folds day rows, a mark whose first paint stays
+// owed until the UTC midnight after the walk that moved the figures on (builtCut.answers). It names
+// the end day the mark holds the cut whole through (held_through; empty where it holds none), the
+// end day the figures are built through (through), when the write that made the mark ran
+// (marked_at, the mark's column) and the milliseconds since then (owed_ms), the longest the first
+// paint can have been owed.
+func logPastHeld(project, repo string, cut builtCut) {
+	held := ""
+	if !cut.answers.IsZero() {
+		held = cut.answers.Format(time.DateOnly)
+	}
+	slog.Warn(pastHeldMessage, "project", project, "repo", repo, "held_through", held, "through", cut.through.Format(time.DateOnly),
+		"marked_at", cut.marked.UTC().Format(time.RFC3339), "owed_ms", time.Since(cut.marked).Milliseconds())
 }
 
 // stagedPaints is what a read of the stored figures reads of one layer of staged rows that lie

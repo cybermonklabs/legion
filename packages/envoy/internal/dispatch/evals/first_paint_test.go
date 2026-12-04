@@ -574,23 +574,22 @@ func TestAWriteAfterTheFirstPaintKeepsItsStoredFiguresTheFoldOfTheRows(t *testin
 	t.Logf("the write rewrote %d stored rows of the evals PIER's mark names in its stale cut of %s", written, quayRepo)
 }
 
-// TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs (it was
-// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout, whose reads of the new
-// end day before its first paint read the stored figures): over movePierToQuay's move, whose page
-// folded in its commit the first paint of today's last end day of every cut it marked, a new UTC day
-// comes and the figures walk folds the new last end day of every cut (walkFigures, alone of the
-// pass), the marked ones among them. Each pass of the new day under an owed wake folds the new
-// day's first paint of the next cut in the byte order of their keys, before any batch of a refold,
-// and stops (the marks' ready_through and held_through). A read of a window ending on the new end
-// day, with a compare range one window back, no stored row of the old first paint, states every
-// eval each mark names from the day rows before that cut's pass, as before the walk, since a cut
-// whose mark owes its first paint answers the end day it was last whole through
-// (builtCut.answers), and from the stored figures after it, each the fold of its day rows. Red
-// where a mark whose first paint was folded on an earlier day owes none: no pass of the new day
-// folds its first paint, and its mark stays folded through the old day; and red where a read of an
-// owed cut answers through the walk's new end day: before its pass the read states the evals its
-// mark names from the stored figures.
-func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
+// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout (choice C; it was
+// TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs, whose reads ended on the walk's new end day,
+// which no live view reads on the new UTC day, and folded the day rows before the new day's first
+// paint): over movePierToQuay's move, whose page folded in its commit the first paint of today's
+// last end day of every cut it marked, a new UTC day comes and the figures walk folds the new last
+// end day of every cut (walkFigures, alone of the pass), the marked ones among them. Each pass of
+// the new day under an owed wake folds the new day's first paint of the next cut in the byte order
+// of their keys, before any batch of a refold, and stops (the marks' ready_through and
+// held_through). The live view's reads of each preset on the new day (liveViewReads), whose window
+// ends on the end day the figures stood built through before the walk, state every eval each mark
+// names from the stored figures on the new day before the walk, after it, and after each of those
+// passes, each the fold of its day rows, and fold no day rows: a cut whose mark owes the new end
+// day's first paint answers the end day it was last whole through (builtCut.answers), the live
+// view's. Red where a mark whose first paint was folded on an earlier day owes none: no pass of the
+// new day folds its first paint, and its mark stays folded through the old day.
+func TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	ctx := t.Context()
@@ -598,6 +597,9 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
 	through := refresherToday.AddDate(0, 0, FigureLead)
 	r.now = r.now.AddDate(0, 0, 1)
 	next := through.AddDate(0, 0, 1)
+	reads := liveViewReads(through)
+	stored := func(staleCut) bool { return true }
+	r.expectReads(t, "on the new day, before its figures walk", marked, reads, stored)
 	pass := r.registry.newRefresh(r.build, r.now, r.batch)
 	if err := pass.load(ctx, r.seeds); err != nil {
 		t.Fatalf("load the refresher's pass of the new day: %v", err)
@@ -606,13 +608,8 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
 		t.Fatalf("walk the figures of the new day: %v", err)
 	}
 	r.expectBuilt(t, "the figures walk of the new day", refresherToday.AddDate(0, 0, 1))
-	var reads []paintRead
-	for _, n := range []int{7, 28} {
-		compare := rangeOf(n, next.AddDate(0, 0, -n))
-		reads = append(reads, paintRead{name: fmt.Sprintf("the live %d days just after the new midnight", n), window: rangeOf(n, next), compare: &compare})
-	}
 	cuts := slices.SortedFunc(maps.Keys(marked), compareStaleCuts)
-	r.expectReads(t, "before the new day's first paints", marked, reads, func(staleCut) bool { return false })
+	r.expectReads(t, "before the new day's first paints", marked, reads, stored)
 	for folded := range cuts {
 		r.owedPass(t, &gapBatch{})
 		marks := r.staleMarks(t)
@@ -626,9 +623,7 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
 					mark, want.Format(time.DateOnly))
 			}
 		}
-		r.expectReads(t, fmt.Sprintf("after pass %d of the new day", folded+1), marked, reads, func(cut staleCut) bool {
-			return slices.Index(cuts, cut) <= folded
-		})
+		r.expectReads(t, fmt.Sprintf("after pass %d of the new day", folded+1), marked, reads, stored)
 	}
 }
 

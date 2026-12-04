@@ -733,12 +733,13 @@ func lockRenamedDefaults(renames []repoRename) string {
 // It marks them by StaleCutMerge, the conflict clause evals.markStaleCuts marks the cuts a move of
 // a default moves by: a cut no mark holds at generation 1, naming those evals, held at the end day
 // its project's figures are built through (held_through, null where they are built nowhere), where
-// its first paint stood whole, and one a mark holds at its next generation, its first paint owed
-// and its refold to begin again from the cut's last end day (ready_through and next_day null),
-// naming the evals of both marks, or every eval where the standing mark names every one (null),
-// its held_through left as the standing mark holds it. It takes the cuts in the byte order of their
-// keys, the order every writer of the marks takes them in. The boot folds the first paint of each
-// mark after this pass and before it serves (evals.FoldFirstPaintsAtBoot).
+// its first paint stood whole, and made at the pass's now() (marked_at), and one a mark holds at
+// its next generation, its first paint owed and its refold to begin again from the cut's last end
+// day (ready_through and next_day null), naming the evals of both marks, or every eval where the
+// standing mark names every one (null), its held_through and marked_at left as the standing mark
+// holds them. It takes the cuts in the byte order of their keys, the order every writer of the
+// marks takes them in. The boot folds the first paint of each mark after this pass and before it
+// serves (evals.FoldFirstPaintsAtBoot).
 //
 // Every other stored figure of an old name's cut folds day rows whose repository (eval_days.repo)
 // is the old name, a project's own or an owner key's, a column the pass does not write (the

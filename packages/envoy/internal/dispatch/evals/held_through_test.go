@@ -2,6 +2,7 @@ package evals
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -17,15 +19,36 @@ import (
 // new UTC day, which folds the new last end day of every cut, the marked ones among them, and moves
 // its project's figures' through on (walkFigures) before the batch that folds that first paint
 // (FoldFirstPaint): the cut answers the end day its mark holds it was last whole through
-// (held_through, builtCut.answers), one state, until that batch commits.
+// (held_through, builtCut.answers), one state, until that batch commits. That end day is the one
+// the live view's window ends on the UTC day of the walk, so every live read of the cut reads the
+// stored figures from before the walk; only a window ending on the walk's new end day, which no
+// live view reads until the next UTC midnight, folds the day rows, and a first paint that does
+// logs a line at WARN (logPastHeld).
+
+// liveViewReads is the live view's read of each preset of the Evals tab (7, 14, 28 and 84 days) on
+// the UTC day before end, from its days before a moment of that day to the moment: L+1 days ending
+// on end (api's evalDaysOf), against the range of its days before that, L+1 days whose last is the
+// window's first (first_paint_test.go's "the live view's first paint"). On the UTC day of a walk
+// that moves the figures on from through, the live view reads liveViewReads(through).
+func liveViewReads(end time.Time) []paintRead {
+	var reads []paintRead
+	for _, preset := range []int{7, 14, 28, 84} {
+		compare := rangeOf(preset+1, end.AddDate(0, 0, -preset))
+		reads = append(reads, paintRead{name: fmt.Sprintf("the live view's %d days to %s against %s", preset, end.Format(time.DateOnly), daysText(compare)),
+			window: rangeOf(preset+1, end), compare: &compare})
+	}
+	return reads
+}
 
 // acrossWalkReads is the reads of a cut across a walk that moves its figures' through on from
 // through to the day after it, next: each in the first paint of next (firstPaintOf), the end days
 // next, through and the day before it, so a cut whose first paint of next is folded reads every one
 // from the stored figures. The windows ending on through and on the day before it (end days of the
 // first paint of through too) are the reads a cut answering through still serves; those ending on
-// next are the ones the walk's new end day adds, which it does not. Each end day has a window of 84
-// days against the 84 before, 28 days alone, and 7 days against the 7 before.
+// next are the ones the walk's new end day adds, which it does not, and which no live view reads
+// until the next UTC midnight. Each end day has a window of 84 days against the 84 before, 28 days
+// alone, and 7 days against the 7 before; through, where the live view's window ends on the UTC day
+// of the walk, has the live view's reads too (liveViewReads).
 func acrossWalkReads(through time.Time) []paintRead {
 	var reads []paintRead
 	for back := range FigureLead + 1 {
@@ -36,7 +59,7 @@ func acrossWalkReads(through time.Time) []paintRead {
 			paintRead{name: "28 days to " + end.Format(time.DateOnly), window: rangeOf(28, end)},
 			paintRead{name: "7 days to " + end.Format(time.DateOnly) + " against " + daysText(c7), window: rangeOf(7, end), compare: &c7})
 	}
-	return reads
+	return append(reads, liveViewReads(through)...)
 }
 
 // endsBy reports whether read ends on or before through: its window, and its compare range, which
@@ -251,31 +274,43 @@ func failAll(t *testing.T, failures []string, what string) {
 	}
 }
 
-// TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch: over the
-// settled delivery and Legion histories, a pass of the next UTC day writes the new day's rows in its
-// walks, and a person's write that waits holds its fold of the walked figures back (as
-// TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits has it), so
+// walkedOwed is the check TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch
+// and TestTheLiveViewReadsEachOwedCutFromItsStoredFiguresInOneStateAcrossANewDaysWalk make across
+// the next pass, over newWalkedFiguresRig's history (newWalkedOwed): the rig, its registry with no
+// tracer (plain), the day after the end day the figures stand built through, which the next pass's
+// figures walk moves them on to (next), how many cuts the stored figures hold, the stored cuts
+// markWalked marked owing their first paints (marked) and their reads across the pass (p), the
+// failures found and the answers compared so far, how many answers of evals the marks name the
+// walks moved, and how many first-paint batches of the next pass were held open.
+type walkedOwed struct {
+	r        *refresherRig
+	plain    *Store
+	next     time.Time
+	stored   int
+	marked   []staleCut
+	p        *paintsAcross
+	failures []string
+	compared int
+	moved    int
+	batches  int
+}
+
+// newWalkedOwed reads, over newWalkedFiguresRig's history, every stored cut by readsOf's reads of
+// the end day the figures stand built through, in one snapshot, and then makes a pass of the next
+// UTC day, which writes the new day's rows in its walks, while a person's write that waits holds
+// its fold of the walked figures back (as
+// TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits has it): so
 // markWalked marks stale each cut whose stored figures the walks' rows moved, each mark owing its
-// first paint and held at the end day the figures stand built through (held_through), and the pass,
-// yielded, leaves them built through it. The next whole pass runs its figures walk first
-// (walkFigures), which folds the new last end day of every cut, the marked ones among them, and
-// moves the figures' through on, and then its refold, each of whose first-paint batches
-// (FoldFirstPaint) is held open at its commit (commitHold, at its log of the first_paint change),
-// where a read of every marked stored cut begins (readWhileHeld). Each read of a marked cut
-// (acrossWalkReads), each in one snapshot as the eval list reads, states one state, bit for bit,
-// right after the yielded pass, across the walk and while its own batch is open: the end day its
-// mark holds. A window and a compare range within the first paint of that end day are read from the
-// stored figures, each eval the mark names as the fold of the day rows before the walks' rows and
-// every other eval as the fold of the rows that stand; a window ending on the walk's new end day is
-// read from the day rows, the fold of the rows that stand, as before the walk, which built no figure
-// of that end day. Each read begun while a batch is open returns before it commits. Once a cut's
-// batch has committed, and after the pass, every read of it states the fold of the rows that stand
-// from the stored figures. It logs the cuts and answers it compared, and fails where either is none.
-// Red where a read of an owed cut answers through the walk's new end day: a read of a window ending
-// on it reads the stored figures, the walk's fold of that end day beside per-day rows and compare
-// ranges from before the walks, two states in one answer.
-func TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch(t *testing.T) {
-	t.Parallel()
+// first paint and held at the end day the figures stand built through (held_through), and the
+// pass, yielded, leaves them built through it. It reads every marked stored cut again right after
+// that pass and checks the read against what each read of it must state until its first-paint
+// batch commits (paintsAcross.owed): a window and a compare range within the first paint of that
+// end day from the stored figures, each eval the mark names bit for bit as the fold of the day rows
+// before the walks' rows (DayWindowIn, in the read before the pass) and every other eval as the
+// fold of the rows that stand; a window ending past it from the day rows, the fold of the rows that
+// stand.
+func newWalkedOwed(t *testing.T, readsOf func(through time.Time) []paintRead) *walkedOwed {
+	t.Helper()
 	r := newWalkedFiguresRig(t)
 	plain := r.registry
 	projects, err := plain.Projects(t.Context())
@@ -290,8 +325,7 @@ func TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPain
 				project, day.Format(time.DateOnly), projects[0], through.Format(time.DateOnly))
 		}
 	}
-	next := through.AddDate(0, 0, 1)
-	cuts, reads := r.storedCuts(t), acrossWalkReads(through)
+	cuts, reads := r.storedCuts(t), readsOf(through)
 	entries := r.entriesOf(t, cuts)
 	before := snapshotPaints(t, "before the walks", plain, cuts, reads, entries)
 
@@ -328,65 +362,175 @@ func TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPain
 	}
 	const yielded = "right after the yielded pass, its fold of the walked figures held back"
 	stand := snapshotPaints(t, yielded, plain, marked, reads, entries)
-	p := &paintsAcross{plain: plain, cuts: marked, reads: reads, entries: entries, done: map[staleCut]bool{},
-		owed: wantsOf(marked, reads, entries, func(cut staleCut, read paintRead, key, id string) answerWant {
-			switch {
-			case !endsBy(read, through):
-				return answerWant{}
-			case named(cut, id):
-				return answerWant{stated: before.stated[key], fromFigures: true}
-			}
-			return answerWant{fromFigures: true}
-		})}
-	moved := 0
-	for key, want := range p.owed {
-		if want.stated != "" && want.stated != stand.folded[key] {
-			moved++
-		}
-	}
-	failures, compared := stateFailures(yielded, stand, p.owed)
-	if moved == 0 {
-		failures = append(failures, "the walks moved no answer of an eval a mark names, so the state before them is told from the fold of the rows that stand nowhere")
-	}
-
-	var holding staleCut
-	hold := &commitHold{arm: func(data pgx.TraceQueryStartData) bool {
-		if !firstPaintLogged(data) {
-			return false
-		}
-		holding.project, _ = data.Args[2].(string)
-		holding.repo, _ = data.Args[3].(string)
-		return true
-	}}
-	batches := 0
-	hold.held = func(pid uint32) {
-		if batches++; batches == 1 {
-			for project, day := range r.figuresFolded(t) {
-				if !day.Equal(next) {
-					t.Errorf("at the first first-paint batch of the next pass %s's figures stand built through %s, and the check needs its figures walk to have moved them on to %s",
-						project, day.Format(time.DateOnly), next.Format(time.DateOnly))
+	w := &walkedOwed{r: r, plain: plain, next: through.AddDate(0, 0, 1), stored: len(cuts), marked: marked,
+		p: &paintsAcross{plain: plain, cuts: marked, reads: reads, entries: entries, done: map[staleCut]bool{},
+			owed: wantsOf(marked, reads, entries, func(cut staleCut, read paintRead, key, id string) answerWant {
+				switch {
+				case !endsBy(read, through):
+					return answerWant{}
+				case named(cut, id):
+					return answerWant{stated: before.folded[key], fromFigures: true}
 				}
+				return answerWant{fromFigures: true}
+			})}}
+	for key, want := range w.p.owed {
+		if want.stated != "" && want.stated != stand.folded[key] {
+			w.moved++
+		}
+	}
+	w.failures, w.compared = stateFailures(yielded, stand, w.p.owed)
+	if w.moved == 0 {
+		w.failures = append(w.failures, "the walks moved no answer of an eval a mark names, so the state before them is told from the fold of the rows that stand nowhere")
+	}
+	return w
+}
+
+// armsFirstPaint is an arm of commitHold: it matches a first-paint batch's log of its first_paint
+// change (firstPaintLogged), its last statement before its commit, and records the batch's cut in
+// cut.
+func armsFirstPaint(data pgx.TraceQueryStartData, cut *staleCut) bool {
+	if !firstPaintLogged(data) {
+		return false
+	}
+	cut.project, _ = data.Args[2].(string)
+	cut.repo, _ = data.Args[3].(string)
+	return true
+}
+
+// passHeld makes the next pass, its figures walk of the next UTC day and then the first-paint
+// batches of the marks (figuresPass, then refoldStaleCuts), on a pool that holds open at its commit
+// each transaction hold's arm matches (commitHold).
+func (w *walkedOwed) passHeld(t *testing.T, hold *commitHold) {
+	t.Helper()
+	w.r.registry = w.r.tracedStore(t, hold)
+	w.r.passOf(t, refresherPage, &gapBatch{})
+	w.r.registry = w.plain
+}
+
+// firstPaintHeld begins a read of every marked cut while the first-paint batch of cut is held open
+// at its commit on backend pid (paintsAcross.hold), the cut done once it commits; at the pass's
+// first batch it checks that the pass's figures walk has moved every project's figures on to next.
+func (w *walkedOwed) firstPaintHeld(t *testing.T, cut staleCut, pid uint32) {
+	t.Helper()
+	if w.batches++; w.batches == 1 {
+		for project, day := range w.r.figuresFolded(t) {
+			if !day.Equal(w.next) {
+				t.Errorf("at the first first-paint batch of the next pass %s's figures stand built through %s, and the check needs its figures walk to have moved them on to %s",
+					project, day.Format(time.DateOnly), w.next.Format(time.DateOnly))
 			}
 		}
-		p.hold(t, fmt.Sprintf("while first-paint batch %d, of %s's cut %q, is open", batches, holding.project, holding.repo), pid)
-		p.done[holding] = true
 	}
-	r.registry = r.tracedStore(t, hold)
-	r.passOf(t, refresherPage, &gapBatch{})
-	r.registry = plain
-	for _, cut := range marked {
-		if !p.done[cut] {
-			failures = append(failures, fmt.Sprintf("no first-paint batch of the next pass folded %s's cut %q", cut.project, cut.repo))
+	w.p.hold(t, fmt.Sprintf("while first-paint batch %d, of %s's cut %q, is open", w.batches, cut.project, cut.repo), pid)
+	w.p.done[cut] = true
+}
+
+// finish takes the answers of the reads begun while a transaction of the next pass was held open
+// (paintsAcross.heldFailures) and reads every marked cut once more after the pass, and fails the
+// test where a marked cut's first-paint batch did not run, where a read held another state than the
+// one it must (what names them), or where it compared no cut or no answer (compared says what it
+// compared); then a pass more must leave every project's stored figures the fold of their rows.
+func (w *walkedOwed) finish(t *testing.T, what, compared string) {
+	t.Helper()
+	for _, cut := range w.marked {
+		if !w.p.done[cut] {
+			w.failures = append(w.failures, fmt.Sprintf("no first-paint batch of the next pass folded %s's cut %q", cut.project, cut.repo))
 		}
 	}
-	found, n := p.heldFailures(t)
-	failures, compared = append(failures, found...), compared+n
-	found, n = p.check(t, "after the next pass")
-	failures, compared = append(failures, found...), compared+n
-	failNoneCompared(t, len(marked), compared, fmt.Sprintf("%d stored cuts markWalked marked, of %d, %d first-paint batches held, %d reads of each; %d answers of evals the marks name the walks moved",
-		len(marked), len(cuts), batches, len(reads), moved))
-	failAll(t, failures, "of the cuts markWalked marked, across the next pass's walk,")
-	r.expectRefoldedAfter(t, "the first-paint batches")
+	found, n := w.p.heldFailures(t)
+	w.failures, w.compared = append(w.failures, found...), w.compared+n
+	found, n = w.p.check(t, "after the next pass")
+	w.failures, w.compared = append(w.failures, found...), w.compared+n
+	failNoneCompared(t, len(w.marked), w.compared, compared)
+	failAll(t, w.failures, what)
+	w.r.expectRefoldedAfter(t, "the first-paint batches")
+}
+
+// TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch: over the
+// settled delivery and Legion histories, the cuts markWalked marks, each read by acrossWalkReads
+// (newWalkedOwed), meet the next whole pass, which runs its figures walk first (walkFigures), which
+// folds the new last end day of every cut, the marked ones among them, and moves the figures'
+// through on, and then its refold, each of whose first-paint batches (FoldFirstPaint) is held open
+// at its commit (commitHold, at its log of the first_paint change), where a read of every marked
+// stored cut begins (readWhileHeld). Each read of a marked cut, each in one snapshot as the eval
+// list reads, states one state, bit for bit, right after the yielded pass, across the walk and
+// while its own batch is open: the end day its mark holds, through, the one the live view's window
+// ends on that UTC day. A window and a compare range within the first paint of that end day, the
+// live view's reads among them, are read from the stored figures, each eval the mark names as the
+// fold of the day rows before the walks' rows (DayWindowIn) and every other eval as the fold of the
+// rows that stand; a window ending on the walk's new end day, which no live view reads until the
+// next UTC midnight, is read from the day rows, the fold of the rows that stand. Each read begun
+// while a batch is open returns before it commits. Once a cut's batch has committed, and after the
+// pass, every read of it states the fold of the rows that stand from the stored figures. It logs the
+// cuts and answers it compared, and fails where either is none. Red where a read of an owed cut
+// answers through the walk's new end day: a read of a window ending on it reads the stored figures,
+// the walk's fold of that end day beside per-day rows and compare ranges from before the walks, two
+// states in one answer.
+func TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch(t *testing.T) {
+	t.Parallel()
+	w := newWalkedOwed(t, acrossWalkReads)
+	var holding staleCut
+	hold := &commitHold{arm: func(data pgx.TraceQueryStartData) bool { return armsFirstPaint(data, &holding) }}
+	hold.held = func(pid uint32) { w.firstPaintHeld(t, holding, pid) }
+	w.passHeld(t, hold)
+	w.finish(t, "of the cuts markWalked marked, across the next pass's walk,",
+		fmt.Sprintf("%d stored cuts markWalked marked, of %d, %d first-paint batches held, %d reads of each; %d answers of evals the marks name the walks moved",
+			len(w.marked), w.stored, w.batches, len(w.p.reads), w.moved))
+}
+
+// TestTheLiveViewReadsEachOwedCutFromItsStoredFiguresInOneStateAcrossANewDaysWalk: over the settled
+// delivery and Legion histories, the cuts markWalked marks (newWalkedOwed), each owing its first
+// paint and held at the end day the figures stand built through, are read by the live view of the
+// UTC day of the next pass's figures walk (liveViewReads of that end day, whose windows end on it),
+// each read in one snapshot as the eval list reads: before the pass whose fold of the walked
+// figures a person's write held back, right after it, while the figures walk of each project's new
+// end day is held open at its commit (commitHold, at its record of the figures built,
+// markFiguresBuilt), the figures of the projects walked before it moved on, while each first-paint
+// batch of the marks is held open at its commit, and after the pass. Every read of an owed cut
+// across the walk is served from the stored figures and folds no day row, and states one state,
+// the one from before the walk: each eval the mark names bit for bit as the fold of the day rows
+// before the walks' rows (DayWindowIn, in the read before the pass), every other eval as the fold
+// of the rows that stand. Once a cut's batch has committed, every read of it states the fold of the
+// rows that stand from the stored figures. Each read begun while a transaction is open returns
+// before it commits. It logs the cuts, walks held and answers it compared, and fails where any is
+// none. Red where an owed cut's read takes no held_through (an owed cut answers no end day): the
+// live view's reads of it fold the day rows, so held_through is what serves them from the stored
+// figures. A read that answers the built through instead leaves it green: the walk writes no row a
+// window ending on the old end day reads, and the first paint of the new end day holds the live
+// view's windows, so that read differs only on windows ending on the new end day, which
+// TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPaintBatch reads.
+func TestTheLiveViewReadsEachOwedCutFromItsStoredFiguresInOneStateAcrossANewDaysWalk(t *testing.T) {
+	t.Parallel()
+	w := newWalkedOwed(t, liveViewReads)
+	var holding staleCut
+	walking := ""
+	hold := &commitHold{arm: func(data pgx.TraceQueryStartData) bool {
+		if strings.Contains(data.SQL, "insert into eval_figures_built") && len(data.Args) > 0 {
+			walking, _ = data.Args[0].(string)
+			return true
+		}
+		if armsFirstPaint(data, &holding) {
+			walking = ""
+			return true
+		}
+		return false
+	}}
+	walks := 0
+	hold.held = func(pid uint32) {
+		if walking == "" {
+			w.firstPaintHeld(t, holding, pid)
+			return
+		}
+		walks++
+		w.p.hold(t, fmt.Sprintf("while the figures walk of %s's new end day is open at its commit", walking), pid)
+		walking = ""
+	}
+	w.passHeld(t, hold)
+	if walks == 0 {
+		w.failures = append(w.failures, "the next pass's figures walk committed no project's new end day, and the check needs to read across it")
+	}
+	w.finish(t, "of the cuts markWalked marked, read by the live view across the next pass's walk,",
+		fmt.Sprintf("%d stored cuts markWalked marked, of %d, %d project walks and %d first-paint batches held, %d live reads of each; %d answers of evals the marks name the walks moved",
+			len(w.marked), w.stored, walks, w.batches, len(w.p.reads), w.moved))
 }
 
 // TestAStagedCutAcrossAWalkBeforeItsMergeAnswersItsStagingsDayUntilItsFirstPaintBatch: over EVAL's
@@ -400,12 +544,13 @@ func TestAnOwedCutAcrossANewDaysWalkAnswersTheDayItWasLastWholeUntilItsFirstPain
 // state, bit for bit as the fold of the day rows that stand under the register write's definition,
 // right after the register write's commit, across the walk, after the merge and while the
 // first-paint batch of the walk's new end day of each cut is held open at its commit (commitHold): a
-// window and a compare range within the first paint of the staging's end day are read from the
-// stored figures, with the staged rows laid over them until the merge; a window ending on the walk's
-// new end day is read from the day rows, as before the walk. Each read begun while a batch is open
-// returns before it commits. Once a cut's batch has committed, every read of it states the fold of
-// the rows that stand from the stored figures. It logs the cuts and answers it compared, and fails
-// where either is none. Red where a read of a cut whose mark points at a staging answers through the
+// window and a compare range within the first paint of the staging's end day, the live view's reads
+// of the walk's UTC day among them, are read from the stored figures, with the staged rows laid over
+// them until the merge; a window ending on the walk's new end day, which no live view reads until
+// the next UTC midnight, is read from the day rows. Each read begun while a batch is open returns
+// before it commits. Once a cut's batch has committed, every read of it states the fold of the rows
+// that stand from the stored figures. It logs the cuts and answers it compared, and fails where
+// either is none. Red where a read of a cut whose mark points at a staging answers through the
 // walk's new end day: a read of a window ending on it reads the walk's fold of that end day beside a
 // compare range the staging does not hold, which the stored figures answer by the definition before
 // the register write, two states in one answer.
@@ -471,15 +616,15 @@ func TestAStagedCutAcrossAWalkBeforeItsMergeAnswersItsStagingsDayUntilItsFirstPa
 // states one state, bit for bit as the fold of the day rows that stand by the release's definitions,
 // once T0 committed, across the walk and while the first-paint batch of the walk's new end day of
 // each cut (FoldFirstPaint: the apply of its staged figures, applyStagedPaint) is held open at its
-// commit (commitHold): a window and a compare range within the first paint of the staging's end day
-// are read from the stored figures, the flip's staged figures laid over them (flipStaging); a window
-// ending on the walk's new end day is read from the day rows, as before the walk. Each read begun
+// commit (commitHold): a window and a compare range within the first paint of the staging's end day,
+// the live view's reads of the walk's UTC day among them, are read from the stored figures, the
+// flip's staged figures laid over them (flipStaging); a window ending on the walk's new end day,
+// which no live view reads until the next UTC midnight, is read from the day rows. Each read begun
 // while a batch is open returns before it commits. Once a cut's batch has committed, every read of it
 // states the fold of the rows that stand from the stored figures. It logs the cuts and answers it
 // compared, and fails where either is none. Red where a read of a cut in the flip's span answers
 // through the walk's new end day: a read of a window ending on it reads the stored figures, the
-// walk's fold of that end day beside the flip's staged figures, which no figure built through it
-// answered before the walk.
+// walk's fold of that end day beside the flip's staged figures, two states in one answer.
 func TestACutInTheFlipsSpanAcrossAWalkBeforeItsBatchAnswersItsStagingsDayUntilItsFirstPaintBatch(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -538,4 +683,117 @@ func TestACutInTheFlipsSpanAcrossAWalkBeforeItsBatchAnswersItsStagingsDayUntilIt
 		len(marked), len(marks), len(reads), moved))
 	failAll(t, failures, "of the cuts in the flip's span, across a walk before their batches,")
 	r.expectRefoldedAfter(t, "the first-paint batches")
+}
+
+// TestAFirstPaintPastItsCutsHeldThroughFoldsTheDayRowsAndLogsOneWarning: over the settled delivery
+// and Legion histories (newWalkedFiguresRig), a mark of the first project's own cut naming every
+// eval, its first paint owed and held at the end day the figures stand built through
+// (held_through), as markStaleCuts makes one, made 26 hours before (marked_at), stands across the
+// walk of the UTC day (walkFigures), which moves the figures on a day, and on to the next UTC
+// midnight: the one case left, a mark owed until the midnight after the walk (builtCut.answers).
+// The live view's reads of the walk's UTC day (liveViewReads of the end day the mark holds) state
+// every eval from the stored figures; a window and a compare range of the past, which no first
+// paint holds, and a window ending on the walk's new end day against a compare range no first
+// paint names, each fold the day rows by design; none of those logs a line. The live view's read
+// of 84 days on the UTC day after the walk's, whose window ends on the walk's new end day, a first
+// paint of it, folds the day rows of every eval, each the fold of its day rows, and logs one line at
+// WARN (logPastHeld), which names the project, its own cut (repo ""), held_through, the end day the
+// figures stand built through, marked_at as the mark holds it and owed_ms, 26 hours or more. Red
+// where the read logs no line, where a read that is no first paint logs one too, and where the read
+// logs one for each eval of the cut.
+func TestAFirstPaintPastItsCutsHeldThroughFoldsTheDayRowsAndLogsOneWarning(t *testing.T) {
+	// Not parallel: it reads the default logger's records.
+	r := newWalkedFiguresRig(t)
+	projects, err := r.registry.Projects(t.Context())
+	if err != nil || len(projects) == 0 {
+		t.Fatalf("read the projects: %v (%v)", err, projects)
+	}
+	project := projects[0]
+	through := r.figuresFolded(t)[project]
+	next := through.AddDate(0, 0, 1)
+	r.exec(t, "mark the project's own cut stale for every eval, its first paint owed and held at the end day its figures stand built through, made 26 hours ago", `
+		insert into eval_figure_cuts_stale (project_key, repo, generation, evals, held_through, marked_at)
+		select project_key, '', 1, null, through, now() - interval '26 hours' from eval_figures_built where project_key = $1`, project)
+	var marked time.Time
+	if err := r.database.Pool.QueryRow(t.Context(), `select marked_at from eval_figure_cuts_stale where project_key = $1 and repo = ''`, project).Scan(&marked); err != nil {
+		t.Fatalf("read the mark of %s's own cut: %v", project, err)
+	}
+	r.walkFiguresTo(t, next)
+
+	live := liveViewReads(through)
+	pastCompare, newCompare := rangeOf(7, through.AddDate(0, 0, -47)), rangeOf(28, next.AddDate(0, 0, -40))
+	past := paintRead{name: "7 days to 40 days before the end day the mark holds against the 7 before", window: rangeOf(7, through.AddDate(0, 0, -40)), compare: &pastCompare}
+	newEnd := paintRead{name: "28 days to the walk's new end day against 28 days to 40 days before it", window: rangeOf(28, next), compare: &newCompare}
+	nextDay := liveViewReads(next)[3]
+	var ranges []Range
+	for _, read := range append(slices.Clone(live), past, newEnd, nextDay) {
+		ranges = append(ranges, read.window)
+		if read.compare != nil {
+			ranges = append(ranges, *read.compare)
+		}
+	}
+	state := r.readListState(t, project, nil, ranges...)
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	warnings := func() []slog.Record {
+		var lines []slog.Record
+		for _, record := range recorder.Records() {
+			if record.Message == pastHeldMessage {
+				lines = append(lines, record)
+			}
+		}
+		return lines
+	}
+	expect := func(read paintRead, fromStored bool) int {
+		t.Helper()
+		stated, folded, fromFigures := state.values(t, read.window, read.compare)
+		for _, id := range slices.Sorted(maps.Keys(folded)) {
+			if fromFigures[id] != fromStored {
+				t.Errorf("the read of %s's own cut over %s states %s from the stored figures %t, want %t", project, read.name, id, fromFigures[id], fromStored)
+			}
+			if stated[id] != folded[id] {
+				t.Errorf("the read of %s's own cut over %s states %s's values in %d bytes that differ from the fold of its day rows' %d at byte %d",
+					project, read.name, id, len(stated[id]), len(folded[id]), firstDiffering(stated[id], folded[id]))
+			}
+		}
+		return len(folded)
+	}
+	for _, read := range live {
+		expect(read, true)
+	}
+	expect(past, false)
+	expect(newEnd, false)
+	if lines := warnings(); len(lines) != 0 {
+		t.Errorf("the live view's reads of the walk's day, a read of the past and one against a compare range no first paint names logged %d lines %q, want none",
+			len(lines), pastHeldMessage)
+	}
+	evals := expect(nextDay, false)
+	if evals < 2 {
+		t.Fatalf("the read of %s's own cut over %s states %d evals, and the check needs two or more", project, nextDay.name, evals)
+	}
+	lines := warnings()
+	if len(lines) != 1 {
+		t.Fatalf("the live view's read of the day after the walk's, %s, of %d evals, logged %d lines %q, want one", nextDay.name, evals, len(lines), pastHeldMessage)
+	}
+	line := lines[0]
+	fields := map[string]slog.Value{}
+	line.Attrs(func(attr slog.Attr) bool {
+		fields[attr.Key] = attr.Value
+		return true
+	})
+	if line.Level != slog.LevelWarn {
+		t.Errorf("the line %q is at %s, want WARN", pastHeldMessage, line.Level)
+	}
+	for key, want := range map[string]string{"project": project, "repo": "", "held_through": through.Format(time.DateOnly), "through": next.Format(time.DateOnly),
+		"marked_at": marked.UTC().Format(time.RFC3339)} {
+		if got, held := fields[key]; !held || got.Kind() != slog.KindString || got.String() != want {
+			t.Errorf("the line %q names %s %v (held %t), want %q", pastHeldMessage, key, got, held, want)
+		}
+	}
+	owed, held := fields["owed_ms"]
+	if !held || owed.Kind() != slog.KindInt64 || owed.Int64() < (26*time.Hour).Milliseconds() || owed.Int64() >= (27*time.Hour).Milliseconds() {
+		t.Errorf("the line %q names owed_ms %v (held %t), want the milliseconds since marked_at, 26 hours or more and less than 27", pastHeldMessage, owed, held)
+	}
+	t.Logf("%s's own cut held through %s, its figures built through %s: the read of %s, %d evals, logged one line with %d fields",
+		project, through.Format(time.DateOnly), next.Format(time.DateOnly), nextDay.name, evals, len(fields))
 }

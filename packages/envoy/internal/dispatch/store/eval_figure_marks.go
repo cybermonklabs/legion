@@ -23,14 +23,14 @@ const DefaultDayRow = `d.repo = '` + DefaultRepo + `' and d.listed`
 
 // StaleCutMerge is the conflict clause of an insert of marks into eval_figure_cuts_stale whose
 // rows mark each cut at generation 1, naming its evals (null for every eval), its first paint and
-// its refold to begin (ready_through and next_day null), and held at the end day its project's
-// figures are built through (held_through), where the cut's first paint stood whole. A cut a mark
-// holds already, whose refold may have begun, it marks at that mark's next generation, its first
-// paint owed again and its refold to begin again from the cut's last end day (ready_through and
-// next_day null), naming the evals of both marks in byte order, or every eval (null) where either
-// mark names every one, and leaves the standing mark's held_through, the end day the cut was last
-// whole through, which only a fold of its first paint moves (evals.markStaleCuts,
-// markRenamedCuts).
+// its refold to begin (ready_through and next_day null), held at the end day its project's figures
+// are built through (held_through), where the cut's first paint stood whole, and made at the
+// insert's now() (marked_at's default). A cut a mark holds already, whose refold may have begun, it
+// marks at that mark's next generation, its first paint owed again and its refold to begin again
+// from the cut's last end day (ready_through and next_day null), naming the evals of both marks in
+// byte order, or every eval (null) where either mark names every one, and leaves the standing
+// mark's held_through, the end day the cut was last whole through, which only a fold of its first
+// paint moves, and its marked_at, when the mark was made (evals.markStaleCuts, markRenamedCuts).
 const StaleCutMerge = `on conflict (project_key, repo) do update set generation = eval_figure_cuts_stale.generation + 1, ready_through = null, next_day = null,
 	evals = case when eval_figure_cuts_stale.evals is not null and excluded.evals is not null then array(
 		select id from unnest(eval_figure_cuts_stale.evals || excluded.evals) as id group by id order by id collate "C") end`
