@@ -416,3 +416,200 @@ func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *t
 		t.Fatalf("the listing after the purged request's DoneVerifying is %+v, want it without the request", got)
 	}
 }
+
+// VerifyRequests lists every request the bucket holds while another client writes one of them
+// again, as the listener does when a request goes unanswered: a watch that stops at its first
+// empty entry can leave such a request out of a pass, whose head then waits for the next one.
+// Here the test writes the request again with the bytes the bucket holds for it, and keeps listing
+// until the watch has observed two rewrites past the starting revision so concurrent writes and
+// deliveries run while the listings do.
+func TestVerifyRequestsListsARequestWrittenAgainDuringTheRead(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pulls := []fakePull{head(21), head(22)}
+	for i, pull := range pulls {
+		run := runAt(pull, int64(100+i), "ci-ok", "completed", "success", "2026-11-22T00:05:00Z")
+		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d", i))
+	}
+	var asked contracts.CIVerifyRequest
+	for _, pull := range pulls {
+		asked = h.waitForRequestOf(pull.sha, 0)
+	}
+	requestKey := verifyRequestKey(asked.Head)
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open a writer: %v", err)
+	}
+
+	h.whileWrittenAgain(requestKey, func() {
+		// Read the revision after whileWrittenAgain recorded its starting count: observing two
+		// later revisions in VerifyRequests guarantees the first write after that count returned
+		// and was counted before the second began, while listings were still running.
+		stored, err := h.ci.Get(requestKey)
+		if err != nil {
+			t.Fatalf("read %s before listing: %v", requestKey, err)
+		}
+		lastRev := stored.Revision()
+		calls, rewrites := 0, 0
+		listOnce := func() {
+			call := calls
+			calls++
+			requests, err := writer.VerifyRequests(h.ctx)
+			if err != nil {
+				t.Fatalf("call %d of VerifyRequests: %v", call, err)
+			}
+			for _, pull := range pulls {
+				index := slices.IndexFunc(requests, func(listed contracts.CIVerifyRequest) bool { return listed.Head.SHA == pull.sha })
+				if index < 0 {
+					t.Fatalf("call %d of VerifyRequests left out the request of head %s of pull request %d, which the bucket holds: it listed %+v", call, pull.sha, pull.number, requests)
+				}
+				if pull.sha == asked.Head.SHA && requests[index].Revision > lastRev {
+					lastRev = requests[index].Revision
+					rewrites++
+				}
+			}
+		}
+		testwait.Until(t, "a rewrite of "+requestKey+" reaching VerifyRequests", func() (int, bool) {
+			listOnce()
+			return rewrites, rewrites >= 1
+		})
+		for range 100 {
+			listOnce()
+		}
+		if rewrites < 2 {
+			testwait.Until(t, "a second rewrite of "+requestKey+" reaching VerifyRequests", func() (int, bool) {
+				listOnce()
+				return rewrites, rewrites >= 2
+			})
+		}
+	})
+}
+
+// VerifyRequests reads no answered request from the stream's leader. An answered request leaves a
+// delete marker in the bucket until the bucket's TTL (DoneVerifying deletes it), and the watch
+// delivers each marker with no leader read per key, so a pass costs no stream message get per
+// request answered in the bucket's last seven days. A leader read is a stream message get of the
+// CI bucket's stream, which the connection the reconciler's writer reads through (openWriter)
+// receives too, since NATS hands a connection the messages it publishes; the requests are counted
+// once a sentinel published on that connection after VerifyRequests answered has come back, as one
+// connection's messages reach it in the order the server took them, so none is still on its way. A
+// VerifyRequests that reads each listed key from the leader reads all 200.
+func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	const answered, live = 200, 3
+	// request is the key, the value and the head of the verify request of the i-th head of a
+	// repository no other request names, the value as the listener writes it (cistore's
+	// verifyRequest).
+	request := func(i int) (string, []byte, contracts.CIHead) {
+		head := contracts.CIHead{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(i + 1), SHA: fmt.Sprintf("%040x", i+1)}
+		value, err := json.Marshal(map[string]any{"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA, "generation": 1})
+		if err != nil {
+			t.Fatalf("encode the verify request of %+v: %v", head, err)
+		}
+		return verifyRequestKey(head), value, head
+	}
+	// The answered requests are written with no round trip each, through the harness's JetStream
+	// context: each request's value published on its key's subject, then a message with no body
+	// carrying KV-Operation: DEL on the same subject. These store exactly the messages h.ci.Put and
+	// h.ci.Delete store (nats.go v1.55.0 kv.go:700-721, 814-855), so each marker is the delete
+	// marker DoneVerifying's Delete leaves, whose LastRevision adds only the
+	// Nats-Expected-Last-Subject-Sequence fence to its publish. The server takes one connection's
+	// publishes in the order they were sent, so each key's marker is stored after its put.
+	js := h.bus.JS()
+	subject := func(key string) string { return "$KV." + bus.CIStateBucket + "." + key }
+	answeredKeys := make(map[string]bool, answered)
+	futures := make([]nats.PubAckFuture, 0, 2*answered)
+	for i := range answered {
+		key, value, _ := request(i)
+		put, err := js.PublishAsync(subject(key), value)
+		if err != nil {
+			t.Fatalf("publish the verify request %s: %v", key, err)
+		}
+		marker := nats.NewMsg(subject(key))
+		marker.Header.Set("KV-Operation", "DEL")
+		answer, err := js.PublishMsgAsync(marker)
+		if err != nil {
+			t.Fatalf("publish the answer of the verify request %s: %v", key, err)
+		}
+		futures = append(futures, put, answer)
+		answeredKeys[key] = true
+	}
+	testwait.Receive(t, "the stream's acknowledgements of the answered requests' messages", js.PublishAsyncComplete())
+	for _, future := range futures {
+		select {
+		case err := <-future.Err():
+			t.Fatalf("the stream refused the message on %s (%v): %v", future.Msg().Subject, future.Msg().Header, err)
+		default:
+		}
+	}
+	var want []string
+	for i := range live {
+		key, value, head := request(answered + i)
+		if _, err := h.ci.Put(key, value); err != nil {
+			t.Fatalf("write the verify request %s: %v", key, err)
+		}
+		want = append(want, fmt.Sprintf("%+v", head))
+	}
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open a writer: %v", err)
+	}
+	// Both subscriptions are made on the connection the writer reads through, so the server takes
+	// them ahead of every request VerifyRequests sends on it.
+	conn := h.bus.Conn
+	leaderReads, err := conn.SubscribeSync("$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("subscribe to the stream message gets of the CI bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = leaderReads.Unsubscribe() })
+	sentinels := make(chan *nats.Msg, 1)
+	sentinel, err := conn.ChanSubscribe(nats.NewInbox(), sentinels)
+	if err != nil {
+		t.Fatalf("subscribe to the sentinel: %v", err)
+	}
+	t.Cleanup(func() { _ = sentinel.Unsubscribe() })
+
+	requests, err := writer.VerifyRequests(h.ctx)
+	if err != nil {
+		t.Fatalf("VerifyRequests: %v", err)
+	}
+	if err := conn.Publish(sentinel.Subject, nil); err != nil {
+		t.Fatalf("publish the sentinel: %v", err)
+	}
+	testwait.Receive(t, "the sentinel published once VerifyRequests answered", sentinels)
+	pending, _, err := leaderReads.Pending()
+	if err != nil {
+		t.Fatalf("count the stream message gets: %v", err)
+	}
+	var read []string
+	for range pending {
+		// Each is held already (Pending), so the read takes it at once.
+		request, err := leaderReads.NextMsg(0)
+		if err != nil {
+			t.Fatalf("read a stream message get the subscription holds: %v", err)
+		}
+		var body struct {
+			LastBySubj string `json:"last_by_subj"`
+		}
+		if err := json.Unmarshal(request.Data, &body); err != nil {
+			t.Fatalf("decode the stream message get %s: %v", request.Data, err)
+		}
+		if key := strings.TrimPrefix(body.LastBySubj, "$KV."+bus.CIStateBucket+"."); answeredKeys[key] {
+			read = append(read, key)
+		}
+	}
+	if len(read) != 0 {
+		t.Errorf("VerifyRequests read %d of the %d answered requests from the stream's leader, among them %v; want none, since its watch delivers each one's marker",
+			len(read), answered, read[:min(len(read), 3)])
+	}
+	var listed []string
+	for _, request := range requests {
+		listed = append(listed, fmt.Sprintf("%+v", request.Head))
+	}
+	slices.Sort(listed)
+	slices.Sort(want)
+	if !slices.Equal(listed, want) {
+		t.Fatalf("VerifyRequests listed %v, want the %d live requests %v alone", listed, live, want)
+	}
+}
