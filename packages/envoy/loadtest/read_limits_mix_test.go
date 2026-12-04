@@ -16,7 +16,7 @@ import (
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
-	// The GET rows of dispatch://INFRA-7159/artifact/mix-2026-11-30-json@v1, with
+	// The GET rows of the baseline day's mix (2026-11-30), with
 	// the census's three absent rows. Count trees from caller_kind=user, not from
 	// whether the route needs a person credential in order to answer.
 	inventory := map[string]struct {

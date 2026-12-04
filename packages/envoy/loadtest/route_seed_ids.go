@@ -46,21 +46,23 @@ type routeSeedPlaceholder struct {
 	escape bool
 }
 
-// Drawn placeholders come first, for the per-request cache in render.
-const drawnRouteSeedIDs = 4
+// The per-request cache uses the same indices as the placeholder table.
+const drawnRouteSeedIDs = len(routeSeedPlaceholders)
 
-var routeSeedPlaceholders = func() []routeSeedPlaceholder {
-	fields := []routeSeedPlaceholder{
-		{name: "ask_id", values: func(ids *routeSeedIDs) []string { return ids.AskIDs }},
-		{name: "comment_id", values: func(ids *routeSeedIDs) []string { return ids.CommentIDs }},
-		{name: "doc_id", values: func(ids *routeSeedIDs) []string { return ids.DocIDs }},
-		{name: "ref_target", values: func(ids *routeSeedIDs) []string { return ids.RefTargets }, escape: true},
-		{name: "largest_ask_id", value: func(ids *routeSeedIDs) string { return ids.LargestAskID }},
-		{name: "largest_comment_id", value: func(ids *routeSeedIDs) string { return ids.LargestCommentID }},
-		{name: "largest_asks_key", value: func(ids *routeSeedIDs) string { return ids.LargestAsksKey }},
-	}
+var baseRouteSeedPlaceholders = [...]routeSeedPlaceholder{
+	{name: "ask_id", values: func(ids *routeSeedIDs) []string { return ids.AskIDs }},
+	{name: "comment_id", values: func(ids *routeSeedIDs) []string { return ids.CommentIDs }},
+	{name: "doc_id", values: func(ids *routeSeedIDs) []string { return ids.DocIDs }},
+	{name: "ref_target", values: func(ids *routeSeedIDs) []string { return ids.RefTargets }, escape: true},
+	{name: "largest_ask_id", value: func(ids *routeSeedIDs) string { return ids.LargestAskID }},
+	{name: "largest_comment_id", value: func(ids *routeSeedIDs) string { return ids.LargestCommentID }},
+	{name: "largest_asks_key", value: func(ids *routeSeedIDs) string { return ids.LargestAsksKey }},
+}
+
+var routeSeedPlaceholders = func() (fields [len(baseRouteSeedPlaceholders) + largestReferenceCount]routeSeedPlaceholder) {
+	n := copy(fields[:], baseRouteSeedPlaceholders[:])
 	for i := range largestReferenceCount {
-		fields = append(fields, routeSeedPlaceholder{
+		fields[n+i] = routeSeedPlaceholder{
 			name: "largest_ref_" + strconv.Itoa(i+1), escape: true,
 			value: func(ids *routeSeedIDs) string {
 				if i >= len(ids.LargestRefTargets) {
@@ -68,9 +70,9 @@ var routeSeedPlaceholders = func() []routeSeedPlaceholder {
 				}
 				return ids.LargestRefTargets[i]
 			},
-		})
+		}
 	}
-	return fields
+	return
 }()
 
 var routeSeedPlaceholderIndex = func() map[string]int {
