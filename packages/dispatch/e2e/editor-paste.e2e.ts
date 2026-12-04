@@ -38,12 +38,18 @@ async function openWithCellsSelected(browser: Browser, from: string, to: string)
   return { alice, issue, page };
 }
 
-/** The cells the editor draws, row by row, as the page shows them. */
+/** The cells the editor draws, row by row, as the page shows them: a header cell's words from its
+ *  text slot, beside which the table's frame draws its controls. */
 function drawnRows(page: Page) {
   return documentEditor(page)
     .locator("tr")
     .evaluateAll((rows) =>
-      rows.map((row) => Array.from(row.querySelectorAll("th, td"), (cell) => cell.textContent))
+      rows.map((row) =>
+        Array.from(
+          row.querySelectorAll("th, td"),
+          (cell) => (cell.querySelector("[data-markdown-table-header-text]") ?? cell).textContent
+        )
+      )
     );
 }
 

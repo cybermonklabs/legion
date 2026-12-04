@@ -1925,7 +1925,8 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
 // scroll, so a box held to its width cuts none of it. A note is the block that holds a table - a
 // statement holds paragraphs alone (`pmdoc/schema/blocks.json`) - and this one cites a document
 // too, which the editor draws by its whole name, as wide as the reference that widened the box at
-// f5d49c35, while the table already scrolled inside itself.
+// f5d49c35, while the table already scrolled inside itself. A table scrolls inside its frame's
+// box, which the frame draws around it, so that box is the one read and scrolled here.
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
 // it, a load waited on until the focus lands, then End and Enter, waited on until the editor draws
 // the cited document's name, a scroll of the editor's box waited on until it stops with the
@@ -1969,12 +1970,14 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     ).toBeVisible();
     const table = box.locator("table");
     await expect(table, "the row's editor draws no table in the note").toHaveCount(1);
+    const scroller = table.locator("xpath=ancestor::*[@data-markdown-table-scroll][1]");
+    await expect(scroller, "the note's table is drawn in no frame's box").toHaveCount(1);
     await nextFrames(page);
-    /** The box's and the table's widths, and whether the table's last column is inside what the
-     *  table shows. */
+    /** The editor's box's and the table frame's box's widths, and whether the table's last column
+     *  is inside what the frame's box shows. */
     const widths = () =>
       box.evaluate((element) => {
-        const drawn = element.querySelector("table");
+        const drawn = element.querySelector("[data-markdown-table-scroll]");
         const shown = drawn?.getBoundingClientRect();
         const last = drawn?.querySelector("tr")?.lastElementChild?.getBoundingClientRect();
         return {
@@ -1988,7 +1991,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
             last !== undefined &&
             last.left >= shown.left - 0.5 &&
             last.right <= shown.right + 0.5,
-          table: { client: drawn?.clientWidth ?? 0, scroll: drawn?.scrollWidth ?? 0 },
+          scroller: { client: drawn?.clientWidth ?? 0, scroll: drawn?.scrollWidth ?? 0 },
         };
       });
     const before = await widths();
@@ -1997,9 +2000,9 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
       "the editor's box of a note that holds a table scrolls sideways at 390x664"
     ).toBeLessThanOrEqual(before.box.client);
     expect(
-      before.table.scroll,
-      "the table is no wider than what it shows, so it does not scroll inside itself"
-    ).toBeGreaterThan(before.table.client);
+      before.scroller.scroll,
+      "the table is no wider than its frame's box, so the box does not scroll it sideways"
+    ).toBeGreaterThan(before.scroller.client);
     expect(before.lastShown, "the table shows its last column before it is scrolled").toBe(false);
     // A reader's sideways scroll over the table, as a trackpad makes it, with the table in the
     // middle of the editor's box: the box to write in stands over the screen's last lines, and a
@@ -2008,9 +2011,9 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     // placement of the node's block at the box's top (`refocusWhenSettled`) runs again as the
     // editor's drawing moves it, until the reader moves the page.
     const held = await box.boundingBox();
-    const placed = await table.boundingBox();
+    const placed = await scroller.boundingBox();
     expect(held, "the row's editor has no box on the page").not.toBeNull();
-    expect(placed, "the table has no box on the page").not.toBeNull();
+    expect(placed, "the table's frame's box has no box on the page").not.toBeNull();
     const boxMiddle = {
       x: (held?.x ?? 0) + (held?.width ?? 0) / 2,
       y: (held?.y ?? 0) + (held?.height ?? 0) / 2,
@@ -2024,14 +2027,18 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     ).toBe(true);
     await page.mouse.move(boxMiddle.x, boxMiddle.y);
     await page.mouse.wheel(0, (placed?.y ?? 0) + (placed?.height ?? 0) / 2 - boxMiddle.y);
-    /** The middle of the table where the page draws it, and whether the table is what the page
-     *  draws there. */
+    /** The middle of the table's frame's box where the page draws it, and whether that box is what
+     *  the page draws there. */
     const tableMiddle = () =>
-      table.evaluate((drawn) => {
+      scroller.evaluate((drawn) => {
         const at = drawn.getBoundingClientRect();
         const x = at.left + at.width / 2;
         const y = at.top + at.height / 2;
-        return { onTop: document.elementFromPoint(x, y)?.closest("table") === drawn, x, y };
+        return {
+          onTop: document.elementFromPoint(x, y)?.closest("[data-markdown-table-scroll]") === drawn,
+          x,
+          y,
+        };
       });
     // The box scrolls smoothly, so the table's middle is read until two reads find it in the
     // same place, with the table drawn there.
@@ -2049,7 +2056,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
       .toBe(true);
     const point = await tableMiddle();
     await page.mouse.move(point.x, point.y);
-    await page.mouse.wheel(before.table.scroll, 0);
+    await page.mouse.wheel(before.scroller.scroll, 0);
     await expect
       .poll(async () => (await widths()).lastShown, {
         message: "a sideways scroll over the table does not reach its last column",
@@ -3694,9 +3701,11 @@ test("Tab from the focused row stops on its code block and its table, then leave
       })
       .toBe(seeded.wide);
     const row = nodeRow(page, seeded.wide).first();
+    // A table scrolls inside its frame's box, which the frame draws around it, so the box is the
+    // block read for the table.
     for (const [block, what] of [
       ["pre", "code block"],
-      ["table", "table"],
+      ["[data-markdown-table-scroll]", "table"],
     ] as const) {
       await expect
         .poll(

@@ -738,7 +738,8 @@ const parallelProjects = [
  * `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
  * `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
  * engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
- * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+ * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`), and as does
+ * `markdown-table-speed.e2e.ts`, whose row times the first draw of twenty framed tables.
  *
  * These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
  * their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it

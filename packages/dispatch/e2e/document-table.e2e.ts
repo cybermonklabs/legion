@@ -3,8 +3,8 @@
  *  to what it holds, so a cap on the reference that the cell cannot resolve would size the column
  *  to the whole name and scroll the table sideways. The issue is drawn as its status mark and its
  *  key, with its title in its accessible name alone, so its cell holds the mark and the key and
- *  no title. The layout rows let a table scroll inside its own box, so this row holds the table
- *  itself (dispatch://INFRA-5200). */
+ *  no title. The layout rows let a table scroll inside its own frame's box, so this row holds
+ *  that box, the one that scrolls, to the table (dispatch://INFRA-5200). */
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { pinFontFaces } from "./layout-check";
 import { expectIssueReference } from "./reference-surfaces";
@@ -53,9 +53,16 @@ test("a document table whose cell names an issue with a long title is no wider t
       table.locator(`a.dispatch-reference[data-dispatch-href="dispatch://${named.key}"]`),
       named
     );
-    const measured = await table.evaluate((element) => ({
+    // The frame's box is the one that scrolls a table sideways, and it stands in the document
+    // column, as wide as it.
+    const scrollBox = table.locator("xpath=ancestor::*[@data-markdown-table-scroll][1]");
+    await expect(scrollBox).toHaveCount(1);
+    const measured = await scrollBox.evaluate((element) => ({
       clientWidth: element.clientWidth,
-      column: Math.round(element.parentElement?.getBoundingClientRect().width ?? 0),
+      column: Math.round(
+        element.closest("[data-markdown-table-frame]")?.parentElement?.getBoundingClientRect()
+          .width ?? 0
+      ),
       scrollWidth: element.scrollWidth,
     }));
     console.log(`TABLE ${JSON.stringify(measured)}`);

@@ -296,15 +296,16 @@ export const clockProjectNames: readonly string[] = [
   "webkit-alone",
 ];
 
-/** The three specs those projects run, each by the part of its file name that is its own:
- *  `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and `nested-directive.e2e.ts`. A
- *  wall-clock file is spelled once here and read twice - by the pattern below, which is how the
- *  projects select their files, and by `clockFileOnCommandLine`, which is how a command that
- *  names one of those files with no project is refused - so a fourth such file is one edit of
- *  this list. */
+/** The four specs those projects run, each by the part of its file name that is its own:
+ *  `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `markdown-table-speed.e2e.ts` and
+ *  `nested-directive.e2e.ts`. A wall-clock file is spelled once here and read twice - by the
+ *  pattern below, which is how the projects select their files, and by `clockFileOnCommandLine`,
+ *  which is how a command that names one of those files with no project is refused - so a fifth
+ *  such file is one edit of this list. */
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-timing",
   "heavy-bodies",
+  "markdown-table-speed",
   "nested-directive",
 ];
 

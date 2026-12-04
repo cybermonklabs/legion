@@ -6,9 +6,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { getArtifact, getArtifactText } from "./api";
+import { TABLE_SCROLL_LABEL } from "../web/src/components/table-scroll-label";
+import {
+  createIssue,
+  editArtifact,
+  editComment,
+  getArtifact,
+  getArtifactText,
+  getArtifactVersion,
+} from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { connectedDot, documentEditor, openFromSidebar, openSpec, placeCaret } from "./editor";
 import { control } from "./filters";
+import { nextFrames } from "./frames";
+import { blockNode, focusRow, openIssue as openOutline, READER, rowWords } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
 import { visitTablePlaces } from "./markdown-table-places";
 import {
   CAP_EM,
@@ -938,4 +950,1189 @@ test("search and filter values and counts @phone", async ({ page }) => {
 
   const commentTable = await openCommentTable(page, issue.key, comment.id);
   await expectSearchAndFilter(page, commentTable, "comment");
+});
+
+/** The seeded table's columns the rows below read: Tag (one short word), Reference and Code (25
+ *  values, `delta-1` to `delta-25`, then `delta-1` to `delta-5`). */
+const TAG = 2;
+const REFERENCE = 7;
+const CODE = 9;
+
+/** The values of the Mixed column in the order a sort from A to Z gives them (k-sort). */
+const MIXED_ASCENDING = ["9", "10", "apple", "Banana", "item-998", "item-1075", ""] as const;
+
+/** `rows`, body rows of the seeded table by their place in the document, in the order a sort of
+ *  the Mixed column from A to Z draws them: ties keep the order of the document. */
+function rowsByMixed(rows: readonly number[]): number[] {
+  const rank = (row: number) =>
+    MIXED_ASCENDING.indexOf(seededMixedOf(row) as (typeof MIXED_ASCENDING)[number]);
+  return [...rows].sort((one, other) => rank(one) - rank(other));
+}
+
+/** Every body row of the seeded table, by its place in the document. */
+const ALL_ROWS = Array.from({ length: SEEDED_ROW_COUNT }, (_, row) => row);
+
+/** The body rows whose Team is Alpha, the value the rows below filter by. */
+const ALPHA_ROWS = ALL_ROWS.filter((row) => seededTeamOf(row) === "Alpha");
+
+/** A text before the table, so an edit outside it has somewhere to go. */
+const BEFORE_TABLE = "Words before the table.";
+
+/** A link before the table, the stop the Tab key starts from in a post and an earlier version. */
+const BEFORE_LINK = "[Before table](https://example.com)";
+
+/** What a pasted table lands after, in a spec of its own. */
+const PASTE_HERE = "Pasted tables land here.";
+
+/** The words of the frame, none of which a copy or a stored text may hold: its count, its Columns
+ *  menu, Search and filter, a sort control's name, the sort's chip and a sort mark. */
+const FRAME_WORDS: readonly RegExp[] = [
+  /\b\d+ (?:of \d+ )?rows?\b/u,
+  /\bColumns\b/u,
+  /Search and filter/u,
+  /Sort by/u,
+  /Sorted by/u,
+  /[▲▼↕]/u,
+];
+
+function expectNoFrameWords(text: string, what: string): void {
+  for (const word of FRAME_WORDS) {
+    expect(text, `${what} holds a word of the frame (${word})`).not.toMatch(word);
+  }
+}
+
+/** The Code values a text holds, in the order it holds them. */
+function codesOf(text: string): string[] {
+  return [...text.matchAll(/delta-\d+/gu)].map(([code]) => code);
+}
+
+/** Body cell `column` of body row `row`, as the document holds it: the content body's row, shown
+ *  or hidden. */
+function bodyCell(table: Locator, row: number, column: number): Locator {
+  return table
+    .locator("tbody[data-markdown-table-content] > tr")
+    .nth(row + 1)
+    .locator(":scope > td")
+    .nth(column);
+}
+
+/** The text slot of header `column`. */
+function headerText(table: Locator, column: number): Locator {
+  return table.locator("th").nth(column).locator("[data-markdown-table-header-text]");
+}
+
+/**
+ * Each row of `table`, one string per row: the header row and every body row the document holds
+ * (`"document"`, the content body, in the order of the document, shown or not), or the body rows
+ * that show (`"shown"`, the copied rows while an editor's frame is active), in their order. A cell
+ * reads as its words, a header's from its text slot, with each reference it cites read once as
+ * its address: the editor draws a reference as its address's own text, as a link that shows its
+ * name, or as both, by where the selection stands and whether the name has come. A
+ * collaborator's caret and its name are not the cell's.
+ */
+function rowTexts(table: Locator, which: "document" | "shown"): Promise<string[]> {
+  return table.evaluate((element, which) => {
+    const content = [
+      ...element.querySelectorAll<HTMLTableRowElement>("tbody[data-markdown-table-content] > tr"),
+    ];
+    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
+    const rows =
+      which === "document"
+        ? content
+        : projected !== null && !projected.hidden
+          ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
+          : content
+              .slice(1)
+              .filter((row) => !row.hidden && getComputedStyle(row).display !== "none");
+    return rows.map((row) =>
+      [...row.cells]
+        .map((cell) => {
+          const slot = cell.querySelector("[data-markdown-table-header-text]") ?? cell;
+          const clone = slot.cloneNode(true) as HTMLElement;
+          const links = [...clone.querySelectorAll("a[data-dispatch-href], a[data-dispatch-ref]")];
+          const addresses = links.map(
+            (link) =>
+              link.getAttribute("data-dispatch-href") ??
+              link.getAttribute("data-dispatch-ref") ??
+              ""
+          );
+          for (const link of links) link.remove();
+          for (const chrome of clone.querySelectorAll('[contenteditable="false"]')) chrome.remove();
+          const words = clone.textContent ?? "";
+          for (const [address] of words.matchAll(/dispatch:\/\/\S+/gu)) addresses.push(address);
+          return [words.replace(/dispatch:\/\/\S+/gu, " "), ...new Set(addresses)]
+            .join(" ")
+            .replace(/\s+/gu, " ")
+            .trim();
+        })
+        .join(" | ")
+    );
+  }, which);
+}
+
+/** The cell the page's selection stands in: whether it is a header cell, its row among the body
+ *  rows the document holds (the header row is -1) and its column; null outside `table`. */
+function caretCell(
+  table: Locator
+): Promise<{ readonly column: number; readonly header: boolean; readonly row: number } | null> {
+  return table.evaluate((element) => {
+    const node = document.getSelection()?.anchorNode ?? null;
+    const cell = (node instanceof Element ? node : node?.parentElement)?.closest("td, th");
+    const row = cell?.closest("tr");
+    if (
+      !(cell instanceof HTMLTableCellElement) ||
+      !(row instanceof HTMLTableRowElement) ||
+      !element.contains(row) ||
+      row.parentElement?.matches("tbody[data-markdown-table-content]") !== true
+    ) {
+      return null;
+    }
+    return {
+      column: cell.cellIndex,
+      header: cell.localName === "th",
+      row: row.sectionRowIndex - 1,
+    };
+  });
+}
+
+/** The first table of a stored Markdown text whose header names Recommendation: its header cells
+ *  and its body rows, each a list of its cells' text. */
+function storedTable(markdown: string): { header: string[]; rows: string[][] } {
+  const lines = markdown.split("\n");
+  const cells = (line: string) =>
+    line
+      .trim()
+      .replace(/^\|/u, "")
+      .replace(/\|$/u, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  const start = lines.findIndex(
+    (line) => line.trimStart().startsWith("|") && line.includes("Recommendation")
+  );
+  const rows: string[][] = [];
+  for (const line of start < 0 ? [] : lines.slice(start + 2)) {
+    if (!line.trimStart().startsWith("|")) break;
+    rows.push(cells(line));
+  }
+  return { header: start < 0 ? [] : cells(lines[start] ?? ""), rows };
+}
+
+/** The stored text of an artifact's first seeded table. */
+async function storedTableOf(artifactId: string): Promise<{ header: string[]; rows: string[][] }> {
+  return storedTable((await getArtifactText(artifactId)).markdown);
+}
+
+/** What the system clipboard holds: its `text/plain`, its `text/html`, the words of that HTML and
+ *  the header cells of its first table. */
+function readClipboard(
+  page: Page
+): Promise<{ header: string[]; html: string; htmlText: string; text: string }> {
+  return page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    if (item === undefined) throw new Error("The clipboard holds nothing.");
+    const html = item.types.includes("text/html")
+      ? await (await item.getType("text/html")).text()
+      : "";
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const header = [...(parsed.querySelector("tr")?.cells ?? [])].map((cell) =>
+      (cell.textContent ?? "").trim()
+    );
+    return {
+      header,
+      html,
+      htmlText: parsed.body.textContent ?? "",
+      text: await (await item.getType("text/plain")).text(),
+    };
+  });
+}
+
+/**
+ * Selects `table` as a drag does, from its first header's first word to the last word of its last
+ * row that shows, copies it with the platform's shortcut and reads the system clipboard. In an
+ * editor the editor holds the focus, as after a drag in it, and reads the selection at once; over
+ * a post the focus is let go, as a drag takes it off a field the page focused.
+ */
+async function copyTable(page: Page, table: Locator, place: "editor" | "post") {
+  if (place === "editor") await documentEditor(page).focus();
+  await table.evaluate((element, letGo) => {
+    if (letGo && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const words = (root: Element | null | undefined): Text[] => {
+      if (root === null || root === undefined) return [];
+      const found: Text[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node instanceof Text && node.data.trim() !== "") found.push(node);
+      }
+      return found;
+    };
+    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
+    const rows =
+      projected !== null && !projected.hidden
+        ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
+        : [
+            ...element.querySelectorAll<HTMLTableRowElement>(
+              "tbody[data-markdown-table-content] > tr"
+            ),
+          ].filter((row) => !row.hidden && getComputedStyle(row).display !== "none");
+    const first = words(element.querySelector("th [data-markdown-table-header-text]"))[0];
+    const last = words(rows.at(-1)).at(-1);
+    const selection = document.getSelection();
+    if (first === undefined || last === undefined || selection === null) {
+      throw new Error("The table holds no words to select.");
+    }
+    selection.setBaseAndExtent(first, 0, last, last.data.length);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, place === "post");
+  await page.keyboard.press("ControlOrMeta+C");
+  return readClipboard(page);
+}
+
+/** Opens Team's filter in `frame` and keeps the rows whose Team is `value`. */
+async function filterTeam(page: Page, frame: Locator, value: string, count: number) {
+  const teamFilter = frame.getByRole("button", { name: /^Filter Team\b/ });
+  await teamFilter.scrollIntoViewIfNeeded();
+  await teamFilter.click();
+  const listbox = page.getByRole("listbox", { name: "Team options" });
+  await listbox.getByRole("option", { name: `${value}, ${count} rows` }).click();
+  await page.keyboard.press("Escape");
+  await expect(listbox, "the Team filter stays open").toHaveCount(0);
+}
+
+// SLOW(>=2s): two readers of one spec over its Yjs room, a filled history, eleven refused inputs,
+// a 10 s watch of the stored text and versions, a peer's edit under a filter, and three edits that
+// are stored.
+test("takes no edits but accepts peer changes", async ({ browser, context, page }, testInfo) => {
+  test.setTimeout(150_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const artifactId = issue.primary_artifact_id;
+  const bob = await asUser(browser, "bob", { viewport: DESKTOP });
+  try {
+    const bobPage = await bob.newPage();
+    const bobTable = (await openSpecTables(bobPage, issue.key)).first();
+    await expect(connectedDot(bobPage)).toHaveText("connected");
+    const table = (await openSpecTables(page, issue.key)).first();
+    await expect(connectedDot(page)).toHaveText("connected");
+    const frame = frameOf(table);
+    const bar = frame.locator("[data-markdown-table-bar]");
+
+    // A filled history: two groups typed into row 3's Tag cell and the second taken back, so the
+    // undo key and the redo key each have a change of the table to make.
+    await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+    await page.keyboard.type(" first");
+    // ProseMirror's history starts a new undo group only after 500 ms without an edit
+    // (`newGroupDelay`), so the second word is an undo step of its own.
+    await page.waitForTimeout(700);
+    await page.keyboard.type(" second");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(bodyCell(table, 3, TAG), "Mod-z took back the second word").toHaveText(
+      "yes first"
+    );
+    // The stored text and its last version hold the history's text before the table is sorted.
+    await expect
+      .poll(
+        async () => {
+          const versions = (await getArtifact(artifactId)).versions ?? [];
+          const latest = versions.at(-1);
+          return latest === undefined
+            ? undefined
+            : storedTable((await getArtifactVersion(artifactId, latest.number)).markdown).rows[3]?.[
+                TAG
+              ];
+        },
+        { message: "the history's text was never settled into a version" }
+      )
+      .toBe("yes first");
+    await expect
+      .poll(async () => (await storedTableOf(artifactId)).rows[3]?.[TAG])
+      .toBe("yes first");
+    const before = await snapshotDocument(
+      artifactId,
+      issue.key,
+      testInfo.project.name === "chromium"
+    );
+
+    // The caret in a body cell, then a sort: the press takes the focus to the sort control, and
+    // the editor takes it back with its caret where it was.
+    await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+    await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+    const sortChip = frame.getByRole("button", { name: /^Sorted by Mixed, A to Z/ });
+    await expect(sortChip, "the sort draws no chip that clears it").toBeVisible();
+    await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+    const documentRows = await rowTexts(table, "document");
+    const shownRows = await rowTexts(table, "shown");
+    expect(documentRows, "the document's rows, header row first").toHaveLength(
+      SEEDED_ROW_COUNT + 1
+    );
+    expect(shownRows, "the sorted rows").toHaveLength(SEEDED_ROW_COUNT);
+    expect(await visibleColumnValues(table, CODE), "the rows sorted by Mixed").toEqual(
+      rowsByMixed(ALL_ROWS).map(seededCodeOf)
+    );
+    /** The editor's blocks, each a table or its words: an input refused in the table must not
+     *  land beside it either. */
+    const blocks = () =>
+      documentEditor(page).evaluate((root) =>
+        [...root.children].map((child) =>
+          child.matches("[data-markdown-table-frame]") ? "a table" : (child.textContent ?? "")
+        )
+      );
+    const blocksBefore = await blocks();
+    expect(blocksBefore, "the words before the table, then the two tables").toEqual([
+      BEFORE_TABLE,
+      "a table",
+      "a table",
+    ]);
+    const caretInCell = async (step: string) => {
+      await expect
+        .poll(() => caretCell(table), { message: `${step}: the caret is not in its body cell` })
+        .toEqual({ column: TAG, header: false, row: 3 });
+    };
+    /** The caret put in the body cell again, as `placeCaret` puts it: Chromium moves a caret out
+     *  of the hidden row to a cell that shows once a key reaches it, so each key starts there. */
+    const caretBack = async (step: string) => {
+      await placeCaret(page, "after", "yes", bodyCell(table, 3, TAG));
+      await caretInCell(step);
+    };
+    const unchanged = async (step: string, clears: Locator = sortChip) => {
+      await nextFrames(page);
+      expect(await rowTexts(table, "document"), `${step}: the document's rows`).toEqual(
+        documentRows
+      );
+      expect(await rowTexts(table, "shown"), `${step}: the rows that show`).toEqual(shownRows);
+      expect(await blocks(), `${step}: the document's blocks`).toEqual(blocksBefore);
+      await expect(clears, `${step}: the control that clears the sort`).toBeVisible();
+    };
+
+    // The editor takes the focus back, with its caret where it was before the sort.
+    await documentEditor(page).focus();
+    await caretInCell("letters");
+    await page.keyboard.type("letters");
+    await unchanged("typed letters");
+    for (const key of [
+      "Backspace",
+      "Delete",
+      "Enter",
+      "ControlOrMeta+z",
+      "ControlOrMeta+Shift+z",
+    ]) {
+      await caretBack(key);
+      await page.keyboard.press(key);
+      await unchanged(key);
+    }
+
+    await page.evaluate(() => navigator.clipboard.writeText("pasted words"));
+    await caretBack("paste");
+    await page.keyboard.press("ControlOrMeta+V");
+    await unchanged("a paste");
+
+    // The table selected, from the words before it into the next table's header, and Delete.
+    await documentEditor(page).focus();
+    await page.evaluate(
+      ({ before, next }) => {
+        const words = (root: Element | null): Text | undefined => {
+          if (root === null) return undefined;
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if (node instanceof Text && node.data.trim() !== "") return node;
+          }
+          return undefined;
+        };
+        const editor = document.querySelector('[aria-label="Document editor"]');
+        const start = [...(editor?.querySelectorAll("p") ?? [])].find(
+          (paragraph) => paragraph.textContent === before
+        );
+        const tables = editor?.querySelectorAll("table") ?? [];
+        const from = words(start ?? null);
+        const to = words(tables[1]?.querySelector("th [data-markdown-table-header-text]") ?? null);
+        const selection = document.getSelection();
+        if (from === undefined || to === undefined || selection === null) {
+          throw new Error(`no text "${before}" before the table, or no ${next} header after it`);
+        }
+        selection.setBaseAndExtent(from, 0, to, 1);
+        document.dispatchEvent(new Event("selectionchange"));
+      },
+      { before: BEFORE_TABLE, next: "short table's" }
+    );
+    await page.keyboard.press("Delete");
+    await unchanged("the table selected and Delete");
+
+    const copiedCell = table
+      .locator("tbody[data-markdown-table-projected] > tr")
+      .first()
+      .locator(":scope > td")
+      .nth(TAG);
+    await copiedCell.click();
+    await page.keyboard.type("copied");
+    await page.keyboard.press("Backspace");
+    await unchanged("typed into a copied cell");
+
+    await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+    const searchBox = frame.getByRole("searchbox", { name: "Search this table" });
+    const clear = frame.getByRole("button", { exact: true, name: "Clear" });
+    await expect(searchBox, "Search and filter puts the focus in its search box").toBeFocused();
+    // Every row's Recommendation reads "Ready", so the search keeps every row.
+    await page.keyboard.type("ready");
+    await expect(bar).toContainText("30 of 30 rows");
+    await unchanged("typed into the search box", clear);
+    for (const _letter of "ready") await page.keyboard.press("Backspace");
+    await expect(searchBox, "Backspace in the search box").toHaveValue("");
+    await unchanged("Backspace in the search box", clear);
+
+    // k-read-only reads the stored text and the versions 10 s after the last refused input, so a
+    // change sent late, or a version the server settles late, has had the time to land.
+    await page.waitForTimeout(10_000);
+    const after = await snapshotDocument(
+      artifactId,
+      issue.key,
+      testInfo.project.name === "chromium"
+    );
+    expect(after.markdown, "stored Markdown unchanged by the refused inputs").toBe(before.markdown);
+    expect(after.versions, "versions unchanged by the refused inputs").toEqual(before.versions);
+    if (before.cliStdout !== undefined) {
+      expect(after.cliStdout, "dispatch doc-read unchanged by the refused inputs").toBe(
+        before.cliStdout
+      );
+    }
+
+    // An edit outside the frozen table is stored.
+    await placeCaret(page, "after", BEFORE_TABLE);
+    await page.keyboard.type(" Outside words.");
+    await expect
+      .poll(async () => (await getArtifactText(artifactId)).markdown, {
+        message: "an edit outside the frozen table was not stored",
+      })
+      .toContain(`${BEFORE_TABLE} Outside words.`);
+    expect(await rowTexts(table, "document"), "the edit outside left the table").toEqual(
+      documentRows
+    );
+    await expect(clear, "the table is still frozen").toBeVisible();
+
+    // A filter on, and the second person changes a cell of a row it keeps: the first person sees
+    // the new text within 5 s, in the filtered and sorted rows.
+    await filterTeam(page, frame, "Alpha", ALPHA_ROWS.length);
+    await expect(bar).toContainText(`${ALPHA_ROWS.length} of 30 rows`);
+    const alphaCodes = rowsByMixed(ALPHA_ROWS).map(seededCodeOf);
+    expect(await visibleColumnValues(table, CODE), "the Alpha rows sorted by Mixed").toEqual(
+      alphaCodes
+    );
+    const firstRowAt = alphaCodes.indexOf(seededCodeOf(0));
+    expect(firstRowAt, "the filter keeps the document's first row").toBeGreaterThanOrEqual(0);
+    await placeCaret(bobPage, "after", "yes", bodyCell(bobTable, 0, TAG));
+    await bobPage.keyboard.type(" peer");
+    await expect
+      .poll(async () => (await visibleColumnValues(table, TAG))[firstRowAt], {
+        message: "the peer's edit did not show in the filtered, sorted rows within 5 s",
+        timeout: 5_000,
+      })
+      .toBe("yes peer");
+    expect(await visibleColumnValues(table, CODE), "the rows keep their filter and sort").toEqual(
+      alphaCodes
+    );
+
+    // Clear, then typing into the same cell stores the text in that row of the document.
+    await clear.click();
+    await expect(bar).toContainText("30 of 30 rows");
+    await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+    await placeCaret(page, "after", "yes peer", bodyCell(table, 0, TAG));
+    await page.keyboard.type(" cleared");
+    await expect
+      .poll(async () => (await storedTableOf(artifactId)).rows[0]?.[TAG], {
+        message: "typing after Clear was not stored in the document's first row",
+      })
+      .toBe("yes peer cleared");
+
+    // On its own, the same after Close.
+    await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+    await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+    await frame.getByRole("button", { exact: true, name: "Close" }).click();
+    await expect(control(frame, CONTROL.controlRow), "Close shuts the row").toHaveCount(0);
+    await expect(frame).toHaveAttribute("data-markdown-table-active", "false");
+    await placeCaret(page, "after", "yes", bodyCell(table, 1, TAG));
+    await page.keyboard.type(" closed");
+    await expect
+      .poll(async () => (await storedTableOf(artifactId)).rows[1]?.[TAG], {
+        message: "typing after Close was not stored in the document's second row",
+      })
+      .toBe("yes closed");
+  } finally {
+    await bob.close();
+  }
+});
+
+/** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
+ *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
+ *  row 28's worded reference and row 18's empty Mixed cell. */
+const COPIED_ROWS = [7, 9, 17, 18, 19, 27, 28];
+
+// SLOW(>=2s): a comment sorted and filtered, three copies through the system clipboard and two
+// pastes into specs whose stored text is read back.
+test("copy visible rows in their drawn order", async ({ context, page }) => {
+  test.setTimeout(120_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize(DESKTOP);
+  const { comment, issue } = await seedTableSpecAndComment();
+  const fromComment = await createIssue({
+    project: "CORE",
+    spec: `${PASTE_HERE}\n`,
+    title: "Pasted from a comment",
+  });
+  const fromSpec = await createIssue({
+    project: "CORE",
+    spec: `${PASTE_HERE}\n`,
+    title: "Pasted from a spec",
+  });
+  const header = [...SEEDED_HEADERS];
+
+  // A comment holds the seeded table, sorted by Mixed and filtered to 7 rows.
+  const commentTable = await openCommentTable(page, issue.key, comment.id);
+  const commentFrame = frameOf(commentTable);
+  await commentFrame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await commentFrame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await commentFrame.getByRole("searchbox", { name: "Search this table" }).fill("middle");
+  await filterTeam(page, commentFrame, "Gamma", 8);
+  await expect(commentFrame.locator("[data-markdown-table-bar]")).toContainText("7 of 30 rows");
+  const sevenCodes = rowsByMixed(COPIED_ROWS).map(seededCodeOf);
+  expect(await visibleColumnValues(commentTable, CODE), "the 7 rows, sorted by Mixed").toEqual(
+    sevenCodes
+  );
+
+  const fromPost = await copyTable(page, commentTable, "post");
+  expect(codesOf(fromPost.text), "text/plain holds the 7 rows in their drawn order").toEqual(
+    sevenCodes
+  );
+  expect(fromPost.text.split("\n")[0], "text/plain starts with the header").toContain(
+    "Recommendation"
+  );
+  expect(fromPost.header, "text/html's first row is the header").toEqual(header);
+  expect(codesOf(fromPost.htmlText), "text/html holds the 7 rows in their drawn order").toEqual(
+    sevenCodes
+  );
+  expectNoFrameWords(fromPost.text, "the comment's text/plain");
+  expectNoFrameWords(fromPost.htmlText, "the comment's text/html");
+
+  // Pasted into a spec: its stored Markdown holds the header and the 7 rows in the sorted order.
+  await openSpec(page, fromComment.key, PASTE_HERE);
+  await placeCaret(page, "after", PASTE_HERE);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect
+    .poll(
+      async () =>
+        (await storedTableOf(fromComment.primary_artifact_id)).rows.map((row) => row[CODE]),
+      {
+        message: "the pasted table's rows are not the 7 rows in their drawn order",
+      }
+    )
+    .toEqual(sevenCodes);
+  const pasted = (await getArtifactText(fromComment.primary_artifact_id)).markdown;
+  expect(storedTable(pasted).header, "the pasted table's header").toEqual(header);
+  expectNoFrameWords(pasted, "the spec the comment's table was pasted into");
+
+  // A sorted editor table copies its sorted rows.
+  const specTable = (await openSpecTables(page, issue.key)).first();
+  const specFrame = frameOf(specTable);
+  await specFrame.getByRole("button", { name: "Sort by Mixed" }).click();
+  const sortChip = specFrame.getByRole("button", { name: /^Sorted by Mixed, A to Z/ });
+  await expect(sortChip).toBeVisible();
+  const sortedCodes = rowsByMixed(ALL_ROWS).map(seededCodeOf);
+  expect(await visibleColumnValues(specTable, CODE), "the spec's rows sorted by Mixed").toEqual(
+    sortedCodes
+  );
+  const fromSorted = await copyTable(page, specTable, "editor");
+  expect(codesOf(fromSorted.text), "the sorted spec table's text/plain").toEqual(sortedCodes);
+  expect(codesOf(fromSorted.htmlText), "the sorted spec table's text/html").toEqual(sortedCodes);
+  expect(fromSorted.header, "the sorted spec table's text/html header").toEqual(header);
+  expectNoFrameWords(fromSorted.text, "the sorted spec table's text/plain");
+  expectNoFrameWords(fromSorted.htmlText, "the sorted spec table's text/html");
+
+  // A spec table with nothing on copies every row in the order of the document.
+  await sortChip.click();
+  await expect(sortChip).toHaveCount(0);
+  await expect(specFrame).toHaveAttribute("data-markdown-table-active", "false");
+  const documentCodes = ALL_ROWS.map(seededCodeOf);
+  const fromPlain = await copyTable(page, specTable, "editor");
+  expect(codesOf(fromPlain.text), "the untouched spec table's text/plain").toEqual(documentCodes);
+  expect(codesOf(fromPlain.htmlText), "the untouched spec table's text/html").toEqual(
+    documentCodes
+  );
+  await openSpec(page, fromSpec.key, PASTE_HERE);
+  await placeCaret(page, "after", PASTE_HERE);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+V");
+  await expect
+    .poll(
+      async () => (await storedTableOf(fromSpec.primary_artifact_id)).rows.map((row) => row[CODE]),
+      {
+        message: "the pasted untouched table's rows are not in the order of the document",
+      }
+    )
+    .toEqual(documentCodes);
+  const pastedPlain = (await getArtifactText(fromSpec.primary_artifact_id)).markdown;
+  expect(storedTable(pastedPlain).header, "the pasted untouched table's header").toEqual(header);
+  expectNoFrameWords(pastedPlain, "the spec the untouched table was pasted into");
+});
+
+// SLOW(>=2s): edits of a cell and a header stored, a row emptied and deleted, a copy through the
+// system clipboard, and two presses on a reference that each open its issue.
+test("an inactive table does today what it did before @phone", async ({ context, page }) => {
+  test.setTimeout(120_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  const { issue, refs } = await seedTableSpecAndComment();
+  const artifactId = issue.primary_artifact_id;
+  const refKeys: readonly [string, string, string] = [refs[0].key, refs[1].key, refs[2].key];
+  let table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(frameOf(table)).toHaveAttribute("data-markdown-table-active", "false");
+
+  // Typed into a body cell and into a header cell, the new words are stored, and no word of a
+  // control is.
+  await placeCaret(page, "after", "Ready", bodyCell(table, 0, 0));
+  await page.keyboard.type(" kept");
+  await placeCaret(page, "after", "Stage", headerText(table, 1));
+  await page.keyboard.type(" now");
+  await expect
+    .poll(
+      async () => {
+        const stored = await storedTableOf(artifactId);
+        return { cell: stored.rows[0]?.[0], header: stored.header[1] };
+      },
+      { message: "the typed words were not stored in the cell and the header" }
+    )
+    .toEqual({ cell: "Ready kept", header: "Stage now" });
+  expectNoFrameWords((await getArtifactText(artifactId)).markdown, "the stored text");
+  expect((await storedTableOf(artifactId)).rows, "every row is stored").toHaveLength(
+    SEEDED_ROW_COUNT
+  );
+
+  // A row emptied, its twelve cells selected from its first and cleared, and Backspace deletes it.
+  const emptied = 4;
+  await placeCaret(page, "after", "Ready", bodyCell(table, emptied, 0));
+  for (let column = 1; column < SEEDED_HEADERS.length; column += 1) {
+    await page.keyboard.press("Shift+ArrowRight");
+  }
+  await expect(table.locator(".selectedCell"), "the row's cells are not selected").toHaveCount(
+    SEEDED_HEADERS.length
+  );
+  await page.keyboard.press("Delete");
+  await expect
+    .poll(async () => (await rowTexts(table, "document"))[emptied + 1], {
+      message: "the row was not emptied",
+    })
+    .toBe(Array.from({ length: SEEDED_HEADERS.length }, () => "").join(" | "));
+  await page.keyboard.press("Backspace");
+  const remaining = ALL_ROWS.filter((row) => row !== emptied).map(seededCodeOf);
+  await expect
+    .poll(async () => (await storedTableOf(artifactId)).rows.map((row) => row[CODE]), {
+      message: "Backspace did not delete the empty row from the stored text",
+    })
+    .toEqual(remaining);
+
+  // The whole table selected and copied: the clipboard holds the cells in the order of the
+  // document.
+  await expect
+    .poll(() => visibleColumnValues(table, CODE), { message: "the editor's rows" })
+    .toEqual(remaining);
+  const copied = await copyTable(page, table, "editor");
+  expect(codesOf(copied.text), "text/plain in the order of the document").toEqual(remaining);
+  expect(codesOf(copied.htmlText), "text/html in the order of the document").toEqual(remaining);
+  expectNoFrameWords(copied.text, "the copy's text/plain");
+
+  // A press on a reference in a cell opens its target, with no sort on. The caret goes to the
+  // short table first: inside a selection the editor draws a reference as its address's text.
+  await placeCaret(
+    page,
+    "after",
+    "c",
+    documentEditor(page).locator("table").nth(1).locator("td").last()
+  );
+  const firstKey = seededReferenceKeyOf(0, refKeys);
+  const reference = bodyCell(table, 0, REFERENCE).locator(
+    `a[data-dispatch-href="dispatch://${firstKey}"]`
+  );
+  await expect(reference, "the first row's reference is not drawn").toHaveCount(1);
+  await reference.click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${firstKey}(?:[/?#]|$)`, "u"));
+
+  // And with a sort on, in the copied row the sort draws first.
+  table = (await openSpecTables(page, issue.key)).first();
+  await frameOf(table).getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frameOf(table)).toHaveAttribute("data-markdown-table-active", "true");
+  const sortedFirst = rowsByMixed(ALL_ROWS.filter((row) => row !== emptied))[0] ?? 0;
+  const sortedKey = seededReferenceKeyOf(sortedFirst, refKeys);
+  expect(
+    (await visibleReferenceKeys(table, REFERENCE))[0],
+    "the first copied row's reference"
+  ).toBe(sortedKey);
+  const copiedReference = table
+    .locator("tbody[data-markdown-table-projected] > tr")
+    .first()
+    .locator(":scope > td")
+    .nth(REFERENCE)
+    .locator("a")
+    .first();
+  await expect(copiedReference, "the copied row draws no reference").toHaveCount(1);
+  await copiedReference.click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${sortedKey}(?:[/?#]|$)`, "u"));
+});
+
+/**
+ * With the keyboard alone, from `start`, the stop before the table: Tab stops on Columns, on Search
+ * and filter, on the box that scrolls sideways where `scrollStop` (named "Table, scrolls
+ * sideways"), and on each header's sort control, in the order they show. Enter opens Columns and
+ * Escape gives the focus back; Space opens Search and filter with the focus in its search box, and
+ * Enter on Close shuts it with the focus back on Search and filter; the Right arrow scrolls the
+ * box; Enter and Space each sort by their header, and the last two presses give back the order of
+ * the document.
+ */
+async function expectTabWalk(
+  page: Page,
+  table: Locator,
+  start: Locator,
+  place: string,
+  scrollStop: boolean
+): Promise<void> {
+  const frame = frameOf(table);
+  const scrollBox = frame.locator("[data-markdown-table-scroll]");
+  const focused = page.locator(":focus");
+  if (scrollStop) {
+    await expect(scrollBox, `${place}: the box that scrolls is no tab stop`).toHaveAttribute(
+      "tabindex",
+      "0"
+    );
+  }
+  await start.focus();
+  await expect(start, `${place}: the focus stands before the table`).toBeFocused();
+
+  const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+  await page.keyboard.press("Tab");
+  await expect(columns, `${place}: Tab stops first on Columns`).toBeFocused();
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("dialog", { name: "Columns" });
+  await expect(menu, `${place}: Enter opens the Columns menu`).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu, `${place}: Escape shuts the Columns menu`).toHaveCount(0);
+  await expect(columns, `${place}: Escape gives the focus back to Columns`).toBeFocused();
+
+  const searchAndFilter = frame.getByRole("button", { exact: true, name: "Search and filter" });
+  await page.keyboard.press("Tab");
+  await expect(searchAndFilter, `${place}: Tab stops next on Search and filter`).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(
+    frame.getByRole("searchbox", { name: "Search this table" }),
+    `${place}: Space opens Search and filter in its search box`
+  ).toBeFocused();
+  // The row's own controls follow its search box: Clear, then Columns, then Close.
+  for (const name of ["Clear", "Columns", "Close"]) {
+    await page.keyboard.press("Tab");
+    await expect(focused, `${place}: Tab in the open row stops on ${name}`).toHaveAccessibleName(
+      name
+    );
+  }
+  await page.keyboard.press("Enter");
+  await expect(control(frame, CONTROL.controlRow), `${place}: Enter on Close`).toHaveCount(0);
+  await expect(searchAndFilter, `${place}: Close gives the focus back`).toBeFocused();
+
+  if (scrollStop) {
+    await page.keyboard.press("Tab");
+    await expect(scrollBox, `${place}: Tab stops once on the box that scrolls`).toBeFocused();
+    await expect(scrollBox, `${place}: the box's name`).toHaveAccessibleName(TABLE_SCROLL_LABEL);
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => scrollBox.evaluate((element) => element.scrollLeft), {
+        message: `${place}: the Right arrow on the box does not scroll it`,
+      })
+      .toBeGreaterThan(0);
+  }
+
+  for (const [index, name] of SEEDED_HEADERS.entries()) {
+    await page.keyboard.press("Tab");
+    const sort = frame.getByRole("button", { name: `Sort by ${name}` });
+    await expect(sort, `${place}: Tab stops on the sort control of ${name}`).toBeFocused();
+    await page.keyboard.press(index % 2 === 0 ? "Enter" : "Space");
+    await expect(
+      frame.getByRole("columnheader", { name: new RegExp(`^${name}\\b`, "u") }),
+      `${place}: ${index % 2 === 0 ? "Enter" : "Space"} sorts by ${name}`
+    ).toHaveAttribute("aria-sort", "ascending");
+  }
+  const last = SEEDED_HEADERS[SEEDED_HEADERS.length - 1] ?? "";
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  await expect(
+    frame.getByRole("columnheader", { name: new RegExp(`^${last}\\b`, "u") }),
+    `${place}: the third press gives back the order of the document`
+  ).not.toHaveAttribute("aria-sort");
+  await expect(focused, `${place}: the sort keeps the focus`).toHaveAccessibleName(
+    `Sort by ${last}`
+  );
+}
+
+// SLOW(>=2s): Tab walks over a comment, an earlier version and the live spec, the caret moved by
+// the arrow keys across a header row, and the row keys of the new issue page walked twice.
+test("keyboard reaches every table control and the scrolling box", async ({ browser, page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize(DESKTOP);
+  const { comment, issue, wideTable } = await seedTableSpecAndComment({
+    beforeTable: BEFORE_LINK,
+  });
+
+  // In a comment, which takes no edits.
+  const commentTable = await openCommentTable(page, issue.key, comment.id);
+  await expectTabWalk(
+    page,
+    commentTable,
+    commentTable
+      .locator("xpath=ancestor::div[contains(@class,'dispatch-markdown')][1]")
+      .getByRole("link", { name: "Before table" }),
+    "comment",
+    true
+  );
+
+  // In an earlier version of the spec, which takes no edits.
+  await editArtifact(issue.primary_artifact_id, {
+    ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
+  });
+  await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`);
+  const version = page.getByTestId("version-view");
+  await expect(version.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
+    "contenteditable",
+    "false"
+  );
+  const versionTable = version.locator(".milkdown table").first();
+  await expect(versionTable).toBeVisible();
+  await expectTabWalk(
+    page,
+    versionTable,
+    version.getByRole("link", { name: "Before table" }),
+    "earlier version",
+    true
+  );
+
+  // In the live spec, whose box takes no tab stop: the caret moves into it.
+  const specTable = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expectTabWalk(page, specTable, documentEditor(page), "live spec", false);
+  // The caret moved by the Right arrow alone from the first header's start to the last header,
+  // past the frame's right edge: each read follows one press, so the walk stops in the first
+  // place of the last column.
+  const scrollBox = frameOf(specTable).locator("[data-markdown-table-scroll]");
+  await scrollBox.evaluate((element) => {
+    element.scrollLeft = 0;
+  });
+  await expect
+    .poll(() => scrollBox.evaluate((element) => element.scrollWidth - element.clientWidth), {
+      message: "the spec's table is no wider than its frame",
+    })
+    .toBeGreaterThan(0);
+  await placeCaret(page, "before", SEEDED_HEADERS[0], headerText(specTable, 0));
+  await expect
+    .poll(() => caretCell(specTable), { message: "the caret is not in the first header" })
+    .toEqual({ column: 0, header: true, row: -1 });
+  await expect
+    .poll(
+      async () => {
+        await page.keyboard.press("ArrowRight");
+        return caretCell(specTable);
+      },
+      { intervals: [20], message: "the arrows did not reach the last column", timeout: 30_000 }
+    )
+    .toEqual({ column: SEEDED_HEADERS.length - 1, header: true, row: -1 });
+  await expect
+    .poll(() => scrollBox.evaluate((element) => element.scrollLeft), {
+      message: "the frame did not scroll to the caret",
+    })
+    .toBeGreaterThan(0);
+  const caret = await scrollBox.evaluate((element) => {
+    const range = document.getSelection()?.getRangeAt(0);
+    const rect = range?.getClientRects()[0] ?? range?.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return {
+      box: { left: box.left, right: box.right },
+      caret: rect === undefined ? null : { left: rect.left, right: rect.right },
+    };
+  });
+  expect(caret.caret, "the caret has no rectangle").not.toBeNull();
+  expect(caret.caret?.left ?? -1, "the caret is left of the frame's box").toBeGreaterThanOrEqual(
+    caret.box.left - 1
+  );
+  expect(
+    caret.caret?.right ?? Number.POSITIVE_INFINITY,
+    "the caret is right of the frame's box"
+  ).toBeLessThanOrEqual(caret.box.right + 1);
+
+  // In a row of the new issue page, the keys that reach the row's links reach the frame's
+  // controls: `f` steps through the links, then Columns, Search and filter and each sort control.
+  const tableNote = "table-note";
+  // `force`: its spec holds the same table as the issue above, which Dispatch would refuse as a
+  // likely duplicate.
+  const outlineIssue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: [
+      "The release checks.",
+      "",
+      ':::callout{#summary kind="note"}',
+      "Checks for the release.",
+      ":::",
+      "",
+      `:::callout{#${tableNote} kind="note"}`,
+      "The table lists each check.",
+      "",
+      wideTable,
+      ":::",
+      "",
+    ].join("\n"),
+    title: "A note that holds the seeded table",
+  });
+  const reader = await asUser(browser, READER, { viewport: DESKTOP });
+  try {
+    await withIssuePage(reader, READER);
+    const outline = await reader.newPage();
+    await openOutline(outline, outlineIssue.key);
+    const row = await focusRow(outline, blockNode("spec", tableNote));
+    const rowTable = rowWords(row).locator("table");
+    await expect(rowTable, "the row draws its table").toHaveCount(1);
+    const rowFrame = frameOf(rowTable);
+    await expect(rowFrame.getByRole("button", { name: "Sort by Sum" })).toHaveCount(1);
+    /** Where `f` left the focus: whether on a control of the frame's line or of a header, and its
+     *  name. */
+    const stop = () =>
+      outline.evaluate(() => {
+        const focusedNow = document.activeElement;
+        return {
+          frame:
+            focusedNow?.closest(
+              "[data-markdown-table-bar], [data-markdown-table-header-controls]"
+            ) != null,
+          name: (focusedNow?.getAttribute("aria-label") ?? focusedNow?.textContent ?? "").trim(),
+        };
+      });
+    // More presses than the row has stops - its thirty links and its controls - so the walk goes
+    // round at least once.
+    const stops: { readonly frame: boolean; readonly name: string }[] = [];
+    for (let press = 0; press < 80; press += 1) {
+      await outline.keyboard.press("f");
+      stops.push(await stop());
+    }
+    const frameStops = stops.filter(({ frame }) => frame).map(({ name }) => name);
+    expect(frameStops.slice(0, 2 + SEEDED_HEADERS.length), "f's stops on the frame").toEqual([
+      "Columns",
+      "Search and filter",
+      ...SEEDED_HEADERS.map((name) => `Sort by ${name}`),
+    ]);
+    // And its inputs: Search and filter, pressed with Enter, puts the focus in its search box,
+    // Escape gives the row back, and `f` then reaches a header's filter and the search box.
+    const searchAndFilter = rowFrame.getByRole("button", {
+      exact: true,
+      name: "Search and filter",
+    });
+    await expect
+      .poll(
+        async () => {
+          await outline.keyboard.press("f");
+          return (await stop()).name;
+        },
+        { intervals: [50], message: "f never came back to Search and filter" }
+      )
+      .toBe("Search and filter");
+    await expect(searchAndFilter).toBeFocused();
+    await outline.keyboard.press("Enter");
+    const searchBox = rowFrame.getByRole("searchbox", { name: "Search this table" });
+    await expect(searchBox, "Enter on Search and filter").toBeFocused();
+    await outline.keyboard.press("Escape");
+    await expect(row, "Escape from the search box gives the row back").toBeFocused();
+    const reached: string[] = [];
+    await expect
+      .poll(
+        async () => {
+          await outline.keyboard.press("f");
+          const now = await stop();
+          reached.push(now.name);
+          return searchBox.evaluate((element) => element === document.activeElement);
+        },
+        { intervals: [50], message: "f never reached the table's search box" }
+      )
+      .toBe(true);
+    expect(
+      reached.some((name) => name.startsWith("Filter Team")),
+      `f reaches no header's filter on its way: ${reached.join(", ")}`
+    ).toBe(true);
+  } finally {
+    await reader.close();
+  }
+});
+
+/** The state the rows below make of a table and read again: the widths of its columns, rounded,
+ *  Mixed's sort, the Code of each row that shows, whether the Alpha filter's chip and the open
+ *  control row show, and the count. */
+function tableState(table: Locator) {
+  return table.evaluate((element) => {
+    const frame = element.closest("[data-markdown-table-frame]");
+    const headers = [...element.querySelectorAll("th")];
+    const mixed = headers.find(
+      (header) =>
+        header.querySelector("[data-markdown-table-header-text]")?.textContent?.trim() === "Mixed"
+    );
+    const projected = element.querySelector<HTMLElement>("tbody[data-markdown-table-projected]");
+    const rows =
+      projected !== null && !projected.hidden
+        ? [...projected.querySelectorAll<HTMLTableRowElement>(":scope > tr")]
+        : [
+            ...element.querySelectorAll<HTMLTableRowElement>(
+              "tbody[data-markdown-table-content] > tr"
+            ),
+          ]
+            .slice(1)
+            .filter((row) => !row.hidden && getComputedStyle(row).display !== "none");
+    const bar = frame?.querySelector("[data-markdown-table-bar]");
+    return {
+      codes: rows.map((row) => (row.cells[9]?.textContent ?? "").trim()),
+      count: /\d+ of \d+ rows|\d+ rows/u.exec(bar?.textContent ?? "")?.[0] ?? null,
+      filterChip: frame?.querySelector('[aria-label="Remove Team: Alpha filter"]') != null,
+      open: frame?.querySelector('[data-control="control-row"]') != null,
+      sort: mixed?.getAttribute("aria-sort") ?? null,
+    };
+  });
+}
+
+/** Widens the second column by 80 px, sorts by Mixed and opens Search and filter with Team's
+ *  Alpha filter on; answers the widths and the state that make. */
+async function makeTableState(page: Page, table: Locator, place: string) {
+  const frame = frameOf(table);
+  const start = await headerWidths(table);
+  await dragResizeEdge(page, table, 1, 80, "mouse");
+  const widths = await headerWidths(table);
+  expectPixels(widths[1], start[1] + 80, `${place}: the second column 80 px wider`);
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await filterTeam(page, frame, "Alpha", ALPHA_ROWS.length);
+  const state = {
+    codes: rowsByMixed(ALPHA_ROWS).map(seededCodeOf),
+    count: `${ALPHA_ROWS.length} of 30 rows`,
+    filterChip: true,
+    open: true,
+    sort: "ascending",
+  };
+  await expect
+    .poll(() => tableState(table), { message: `${place}: the state made` })
+    .toEqual(state);
+  return { start, state, widths };
+}
+
+/** Holds `table`'s column widths to `widths`, each within 2 px. */
+async function expectWidths(table: Locator, widths: readonly number[], what: string) {
+  const now = await headerWidths(table);
+  expect(now, `${what}: the number of columns`).toHaveLength(widths.length);
+  for (const [column, width] of widths.entries()) {
+    expectPixels(now[column] ?? 0, width, `${what}: column ${column}`);
+  }
+}
+
+/** Marks the element `locator` names, so a later read can tell a new element from it. */
+function markElement(locator: Locator): Promise<void> {
+  return locator.evaluate((element) => {
+    (element as HTMLElement & { keepsStateMark?: true }).keepsStateMark = true;
+  });
+}
+
+/** Whether the element `locator` names now is one `markElement` marked. */
+function isMarked(locator: Locator): Promise<boolean> {
+  return locator.evaluate(
+    (element) => (element as HTMLElement & { keepsStateMark?: true }).keepsStateMark === true
+  );
+}
+
+// SLOW(>=2s): a spec and a comment each widened, sorted and filtered, both shown again after a tab
+// switch, the editor built again after the issue is left and come back to, the comment painted
+// again after its author's edit, and a reload.
+test("keeps its state through repaint and reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(DESKTOP);
+  const { comment, issue, wideTable } = await seedTableSpecAndComment();
+  const start = {
+    codes: ALL_ROWS.map(seededCodeOf),
+    count: `${SEEDED_ROW_COUNT} rows`,
+    filterChip: false,
+    open: false,
+    sort: null,
+  };
+  const conversationTab = page.getByRole("tab", { name: "Conversation" });
+  const specTab = page.getByRole("tab", { name: "Spec" });
+
+  // In a spec: a width, a sort and Search and filter open with one filter on.
+  let specTable = (await openSpecTables(page, issue.key)).first();
+  const spec = await makeTableState(page, specTable, "spec");
+  await markElement(documentEditor(page));
+  // The Conversation tab and the Spec tab again, in the same page: the view is as before.
+  await conversationTab.click();
+  await expect(conversationTab).toHaveAttribute("aria-selected", "true");
+  await specTab.click();
+  await expect(specTab).toHaveAttribute("aria-selected", "true");
+  await expect
+    .poll(() => tableState(specTable), { message: "the spec's view after the tab switch" })
+    .toEqual(spec.state);
+  await expectWidths(specTable, spec.widths, "the spec's widths after the tab switch");
+  // The issue page keeps a tab it has drawn (`IssuePage.tsx`'s tab panels), so the editor that
+  // shows is the one before the switch. Left for the Inbox and come back to, in the same page,
+  // the issue builds its editor again, and the new editor draws the table under the same view.
+  await openFromSidebar(page, "Inbox");
+  await expect(documentEditor(page), "the Inbox draws the spec's editor").toHaveCount(0);
+  await page.goBack();
+  specTable = documentEditor(page).locator("table").first();
+  await expect(specTable).toBeVisible();
+  expect(await isMarked(documentEditor(page)), "the issue built no new editor").toBe(false);
+  await expect
+    .poll(() => tableState(specTable), { message: "the spec's view in the new editor" })
+    .toEqual(spec.state);
+  await expectWidths(specTable, spec.widths, "the spec's widths in the new editor");
+
+  // In a comment: the same, and its author's edit paints it again, under the same view.
+  await conversationTab.click();
+  let commentTable = await expandCommentTable(page, comment.id);
+  const commentStart = await headerWidths(commentTable);
+  const made = await makeTableState(page, commentTable, "comment");
+  await specTab.click();
+  await expect(specTab).toHaveAttribute("aria-selected", "true");
+  await conversationTab.click();
+  await expect(conversationTab).toHaveAttribute("aria-selected", "true");
+  await expect
+    .poll(() => tableState(commentTable), { message: "the comment's view after the tab switch" })
+    .toEqual(made.state);
+  await expectWidths(commentTable, made.widths, "the comment's widths after the tab switch");
+
+  await markElement(commentTable);
+  const firstRow = "|Ready|Preflight check step|yes|";
+  expect(wideTable, "the seeded table's first row").toContain(firstRow);
+  await editComment(
+    comment.id,
+    { body: wideTable.replace(firstRow, "|Ready|Preflight check step|yes edited|") },
+    { login: "bob" }
+  );
+  const firstRowAt = made.state.codes.indexOf(seededCodeOf(0));
+  await expect
+    .poll(async () => (await visibleColumnValues(commentTable, TAG))[firstRowAt], {
+      message: "the edit did not paint the comment again under the same view",
+    })
+    .toBe("yes edited");
+  expect(await isMarked(commentTable), "the edit painted no new table").toBe(false);
+  await expect
+    .poll(() => tableState(commentTable), { message: "the comment's view on its new text" })
+    .toEqual(made.state);
+  await expectWidths(commentTable, made.widths, "the comment's widths on its new text");
+
+  // A reload gives the start state, in the comment and in the spec.
+  await page.reload();
+  commentTable = await expandCommentTable(page, comment.id);
+  await expect
+    .poll(() => tableState(commentTable), { message: "the comment after a reload" })
+    .toEqual(start);
+  await expectWidths(commentTable, commentStart, "the comment's widths after a reload");
+  await specTab.click();
+  specTable = documentEditor(page).locator("table").first();
+  await expect(specTable).toBeVisible();
+  await expect
+    .poll(() => tableState(specTable), { message: "the spec after a reload" })
+    .toEqual(start);
+  await expectWidths(specTable, spec.start, "the spec's widths after a reload");
 });
