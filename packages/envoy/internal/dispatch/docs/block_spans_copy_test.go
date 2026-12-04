@@ -46,9 +46,9 @@ var blockTextsRuleOff = flag.Bool("block-texts-rule-off", false,
 var oversizedFixedDeadline = flag.Bool("oversized-fixed-deadline", false,
 	"give a large key's transaction the fixed copyBatchDeadline as its Go deadline, which TestAnOversizedTextIsCopiedInATransactionOfItsOwn's row a copy longer than the batch's Go deadline must then fail")
 
-// The bounds of the rule's bytes per item (check c-block-texts-rule): document_block_spans' bytes,
-// heap, TOAST and indexes (pg_total_relation_size), over each item of the block-text fixture of
-// production's shape, after the copy to its end and the contract migrations. Each is the figure
+// The bounds of the rule's bytes per item: document_block_spans' bytes, heap, TOAST and indexes
+// (pg_total_relation_size), over each item of the block-text fixture of production's shape, after
+// the copy to its end and the contract migrations. Each is the figure
 // TestTheBlockTextRuleHoldsTheStatedBytesPerItem measured (Postgres 18.7: 3,678,208 bytes over
 // 11,398 rows, 504 indexed versions, 8,953 pairs and 7,104 current blocks, against main's
 // document_block_texts' 6,062,080 bytes, 60.7 %), rounded up by about 5 %.
@@ -1388,6 +1388,81 @@ func TestARepairOfAHolderWithMoreDependentsThanABatchRunsAcrossTransactions(t *t
 	})
 }
 
+// This build writes a version of a list of four groups of ten items, the list's text holding each
+// group's and each item's, so HoldTexts holds every group and every item in the list, and main's
+// statement then rewrites the list. The repair detaches the list's 44 dependents, whose old texts
+// together are about twice the list's, under a byte cap of the rewritten list's bytes, so the
+// holder is within it. Each detach batch writes at most the byte cap's bytes of text, read in its
+// own transaction from the rows it wrote (their xmin is its id); the batches together write every
+// dependent's old text, in at least two batches; and the version reaches its stored form.
+func TestARepairDetachesDependentsOverTheByteCapInBatchesWithinIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document := newCopyDocument(t, database, "nested-list")
+	const heading = "# A heading an earlier build added\n"
+	var markdown strings.Builder
+	blocks := []handBlock{{id: "list"}}
+	for group := 1; group <= 4; group++ {
+		from := markdown.Len()
+		for item := 1; item <= 10; item++ {
+			start := markdown.Len()
+			fmt.Fprintf(&markdown, "item %d.%02d of a nested list", group, item)
+			blocks = append(blocks, handBlock{fmt.Sprintf("i%d.%02d", group, item), start, markdown.Len()})
+			markdown.WriteString("\n")
+		}
+		blocks = append(blocks, handBlock{fmt.Sprintf("g%d", group), from, markdown.Len() - 1})
+	}
+	blocks[0].to = markdown.Len()
+	writeHandVersion(t, database, document.ID, 1, markdown.String(), false, blocks...)
+	if held := copyCount(t, database, `select count(*) from document_block_spans where artifact_id = $1 and held_in = 'list'`, document.ID); held != 44 {
+		t.Fatalf("this build stored %d groups and items held in the list, want 44", held)
+	}
+	rewritten := heading + markdown.String()
+	legacyWrite(t, database, document.ID, 1, []string{"list"}, []string{rewritten})
+	byteCap := int64(len(rewritten))
+	dependents := int64(0)
+	for _, block := range blocks[1:] {
+		dependents += int64(block.to - block.from)
+	}
+	if dependents <= byteCap {
+		t.Fatalf("the dependents' old texts are %d bytes, within the byte cap of %d", dependents, byteCap)
+	}
+	service, _ := copyService(t, database)
+	service.blockTextsCopy.limits.byteCap = byteCap
+	var detaches []int64
+	measure := func(ctx context.Context, event copyEvent) error {
+		if event.Artifact != document.ID || event.Step != copyStepDetach || event.Stage != copyStageWritten {
+			return nil
+		}
+		var bytes int64
+		if err := event.Tx.QueryRow(ctx, `
+			select coalesce(sum(octet_length(text)), 0)::bigint from document_block_spans
+			where artifact_id = $1 and xmin = pg_current_xact_id()::xid
+		`, document.ID).Scan(&bytes); err != nil {
+			return err
+		}
+		if bytes > byteCap {
+			t.Errorf("a detach batch wrote %d rows and %d bytes of text, over the byte cap of %d", event.Rows, bytes, byteCap)
+		}
+		detaches = append(detaches, bytes)
+		return nil
+	}
+	service.blockTextsCopy.duringCopyBatch, service.blockTextsCopy.duringOversizedCopy = measure, measure
+	(&copyLoop{service: service}).untilCopied(t, database, document.ID)
+	written := int64(0)
+	for _, bytes := range detaches {
+		written += bytes
+	}
+	if len(detaches) < 2 || written != dependents {
+		t.Errorf("the detach batches wrote %v bytes of text, want at least two batches that together write the dependents' %d", detaches, dependents)
+	}
+	at := len([]rune(heading))
+	for _, block := range []handBlock{blocks[1], blocks[11]} {
+		requireSpan(t, database, document.ID, block.id, 1, spanAs{heldIn: "list", start: at + block.from, length: block.to - block.from})
+	}
+	requireConsistent(t, database)
+}
+
 // The contract census counts the document whose key main's statement rewrites between the copy's
 // last check of it and the delete of its entry: the delete matches no row, the entry stays, and
 // C1 fails on document_block_spans_owed_drained. The next tick copies the newer text, the entry
@@ -1966,9 +2041,10 @@ type boundedTx struct {
 // to its own (substr), so a batch of the cap's spans in a long holder can pass the deadline, and its
 // document is retried at half the cap. Each row also holds that its step committed and the copy
 // went on. A plan's read-only transaction leaves the owner lock free: another connection takes it
-// while the plan reads (duringCopyPlan). The holder's replacement counts the rows still held in the
-// list through document_block_spans_held_in (EXPLAIN), beside the earlier version's rows outside
-// it. The sub-batch row holds the first sub-batch past its Go deadline: it rolls back, the next tick
+// while the plan reads (duringCopyPlan). A detach batch reaches the items it names through the
+// primary key (EXPLAIN), and the holder's replacement counts the rows still held in the list
+// through document_block_spans_held_in (EXPLAIN), beside the earlier version's rows outside it.
+// The sub-batch row holds the first sub-batch past its Go deadline: it rolls back, the next tick
 // retries at half the cap and copies keys the failed try did not, and the version finishes and its
 // entry goes; and the statements a batch writes and reads its keys with reach each key's rows
 // through an index (requireKeyedBatchPlans). The whole-document batch (copyStepCopy) has no row: a
@@ -1992,7 +2068,7 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 
 	var txs []boundedTx
 	var open *boundedTx
-	var countPlan string
+	var countPlan, detachPlan string
 	// during is a row's own work at each stage of the copy's transactions, after the record.
 	var during func(ctx context.Context, event copyEvent) error
 	record := func(ctx context.Context, event copyEvent) error {
@@ -2008,12 +2084,23 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 			`).Scan(&open.settings); err != nil {
 				return err
 			}
-			if event.Step == copyStepReplace {
+			switch {
+			case event.Step == copyStepReplace:
 				plan, err := explainOf(ctx, event.Tx, copyHeldCountStatement, document.ID, event.Version, "list")
 				if err != nil {
 					return err
 				}
 				countPlan = plan
+			case event.Step == copyStepDetach && detachPlan == "":
+				ids := make([]string, copyBatchRows)
+				for index := range ids {
+					ids[index] = fmt.Sprintf("i%04d", index+1)
+				}
+				plan, err := explainOf(ctx, event.Tx, copyDetachStatement, document.ID, event.Version, "list", ids)
+				if err != nil {
+					return err
+				}
+				detachPlan = plan
 			}
 		case copyStageMarked:
 			open.marked = true
@@ -2267,6 +2354,11 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 			}
 			if detached < 5000/copyBatchRows+1 {
 				t.Errorf("the list's 5,000 items took their own text in %d transactions, want at least %d", detached, 5000/copyBatchRows+1)
+			}
+			t.Logf("a detach batch's update of the %d items it names runs as:\n%s", copyBatchRows, detachPlan)
+			if !strings.Contains(detachPlan, "using document_block_spans_pkey on document_block_spans s") ||
+				strings.Contains(detachPlan, "document_block_spans_held_in") || strings.Contains(detachPlan, "Seq Scan") {
+				t.Errorf("a detach batch reaches the items it names otherwise than by the primary key:\n%s", detachPlan)
 			}
 		}},
 		{"the holder's replacement with its count of the rows still held in it", func(t *testing.T) {
@@ -3765,7 +3857,7 @@ func verifyAgain(t *testing.T, database *store.Store) {
 }
 
 // copyLockBound is the longest a transaction of the copy may hold a write or a read of its
-// document: no lock of the copy stops either for more than a second (spec v7's R2).
+// document: no lock of the copy stops either for more than a second.
 const copyLockBound = time.Second
 
 // changedItem is the item of a list that a write during the copy changes (boundedCalls), to

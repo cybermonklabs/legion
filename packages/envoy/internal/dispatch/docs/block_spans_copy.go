@@ -174,10 +174,18 @@ const (
 		on conflict (artifact_id, block_id, version) do update set
 			text = null, held_in = excluded.held_in, start = excluded.start, length = excluded.length
 		returning block_id, version`
-	// copyDetachSet is the start of copyDetachStatement and copyDetachKeyStatement, up to the
-	// condition that chooses their rows: each row of version $2 of document $1 it updates, held in
-	// $3, takes a text of its own, its old row's, where one exists, else the text it holds.
-	copyDetachSet = `
+	// copyDetachStatement gives each row $4 of version $2 of document $1 that is held in $3 a text
+	// of its own: its old row's, where one exists, else the text it holds. The rows held in $3 are
+	// chosen in the subquery the array holds, from the rows $4 names read by the primary key behind
+	// an offset 0, which keeps the condition on held_in out of that read, and each is then updated
+	// by the primary key, its old row and its holder read for it by theirs; so the statement's work
+	// is its rows, whatever the holder holds beside them and whatever plan the table's statistics
+	// give. With that condition beside the keys in the update's own condition, the planner, where
+	// the statistics counted the holder's dependents as one, read every row held in the holder
+	// through document_block_spans_held_in for each batch
+	// (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key of held_in keeps the holder
+	// there while a row is held in it.
+	copyDetachStatement = `
 		update document_block_spans s set
 			text = (
 				select case when t.block_id is not null then t.text else substr(h.text, s.start + 1, s.length) end
@@ -186,25 +194,14 @@ const (
 				where h.artifact_id = $1 and h.block_id = $3 and h.version = $2
 			),
 			held_in = null, start = null, length = null
-		where s.artifact_id = $1 and s.version = $2 and `
-	// copyDetachStatement gives at most $4 rows of version $2 of document $1 held in $3 a text of
-	// their own (copyDetachSet). The rows are chosen once, in the subquery the array holds, and
-	// each is then reached by the primary key, its old row and its holder read for it by theirs, so
-	// the statement's work is its rows whatever plan the table's statistics give. Joined to the rows
-	// it chose, the update was planned, where the statistics counted the holder's dependents as
-	// one, from every row of the version, each compared with every chosen row
-	// (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key of held_in keeps the holder
-	// there while a row is held in it.
-	copyDetachStatement = copyDetachSet + `s.block_id = any(array(
-			select d.block_id from document_block_spans d
-			where d.artifact_id = $1 and d.version = $2 and d.held_in = $3
-			order by d.block_id limit $4
+		where s.artifact_id = $1 and s.version = $2 and s.block_id = any(array(
+			select d.block_id from (
+				select d.block_id, d.held_in from document_block_spans d
+				where d.artifact_id = $1 and d.version = $2 and d.block_id = any($4::text[])
+				offset 0
+			) d
+			where d.held_in = $3
 		))
-		returning s.block_id`
-	// copyDetachKeyStatement gives row $4 of version $2 of document $1, where it is held in $3, a
-	// text of its own (copyDetachSet), reached by the primary key: a dependent whose old text is
-	// over the byte cap, which a repair detaches alone.
-	copyDetachKeyStatement = copyDetachSet + `s.block_id = $4 and s.held_in = $3
 		returning s.block_id`
 	// copyHeldCountStatement counts the rows of version $2 of document $1 held in $3, through
 	// document_block_spans_held_in.
@@ -294,10 +291,9 @@ const (
 )
 
 // copyEvent is what the copy hands a test hook: the step and its stage, the document and the
-// version (0 for a batch of several), the key of a large key's transaction (for a large holder's
-// detach, the holder until it has detached a dependent, and that dependent from then on) and the
-// bytes that scale its limits, the rows the step wrote, Held of them as spans, or the keys it
-// compared, and the transaction while one is open.
+// version (0 for a batch of several), for a large key's transaction its key, the same at each of
+// its stages, and the bytes that scale its limits, the rows the step wrote, Held of them as spans,
+// or the keys it compared, and the transaction while one is open.
 type copyEvent struct {
 	Step, Stage string
 	Artifact    string
@@ -704,6 +700,23 @@ func (v *copyVersion) repairOps() (holders []string, others []copyOp) {
 		others = append(others, op)
 	}
 	return holders, others
+}
+
+// detachOps is what a repair's detach of holder writes: each key the spans hold in it, which takes
+// a text of its own. Every key of a plan is a row of document_block_texts
+// (copyVersionRowsStatement), so the detach gives each its old row's text, none for a deletion, and
+// bytes is that text's; reads is the larger of those and the holder's, its text in the spans or its
+// old row's, which makes the key a large key past the byte cap.
+func (v *copyVersion) detachOps(holder string) []copyOp {
+	holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder))
+	deps := v.deps[holder]
+	ops := make([]copyOp, len(deps))
+	for index, dep := range deps {
+		key := v.keys[dep]
+		ops[index] = copyOp{copyKeyRef: copyKeyRef{key.id, v.number}, bytes: textBytes(key.text)}
+		ops[index].reads = max(ops[index].bytes, holderBytes)
+	}
+	return ops
 }
 
 // formOps is what sets the stored form of a version whose keys all read as their old rows: first
@@ -1437,57 +1450,34 @@ func (tick *copyTick) repairVersion(ctx context.Context, document string, number
 
 // runRepair copies what repairOps found in a plan made at generation: for each holder, its
 // dependents' own texts, then, in a batch of its own that first counts again the rows held in it,
-// the holder; then the other keys in batches. A dependent takes its old row's text, so one whose
-// old text is over the cap is a large key, which takes it alone, in a transaction of its own
-// scaled to the larger of that text and its holder's. The other dependents take theirs in batches
-// of the cap; a large holder's are each a large key too, and take their texts one a transaction,
-// as many as the plan read held in it, so no transaction of a large key detaches nothing, and the
-// replacement's count finds any held since. Every batch first checks that the owed entry still
-// holds generation and names the version in rehold (nameReholdAt), so a write since the plan
-// leaves it writing nothing. It answers whether every batch committed.
+// the holder; then the other keys. A holder's dependents are the keys the plan read held in it
+// (detachOps), and they and the other keys are each cut into batches of at most the cap's rows and
+// the byte cap's bytes of text (chunkOps), each large key a batch of its own, in a transaction
+// scaled to it: a dependent is a large key where its old text or its holder's is over the byte
+// cap. A detach batch names its rows by key, so the replacement's count finds any row held in the
+// holder that the plan did not name. Every batch first checks that the owed entry still holds
+// generation and names the version in rehold (nameReholdAt), so a write since the plan leaves it
+// writing nothing. It answers whether every batch committed.
 func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVersion, generation int64, holders []string, others []copyOp) (bool, error) {
-	byteCap := tick.c.limits.cap()
+	capRows, byteCap := tick.c.capOf(document), tick.c.limits.cap()
 	for _, holder := range holders {
-		holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder))
-		left := 0
-		for _, dep := range v.deps[holder] {
-			bytes := textBytes(v.keys[dep].text)
-			if bytes <= byteCap {
-				left++
-				continue
-			}
-			if tick.over() {
+		for _, chunk := range chunkOps(v.detachOps(holder), capRows, byteCap) {
+			if !tick.fits(len(chunk)) {
 				return false, nil
 			}
-			spec := copyTx{step: copyStepDetach, document: document, version: v.number, block: v.keys[dep].id, bytes: max(bytes, holderBytes), oversized: true}
-			if _, err := tick.detach(ctx, spec, generation, holder, v.keys[dep].id, 1); err != nil || tick.stopped {
-				return false, err
-			}
-		}
-		large := holderBytes > byteCap
-		for !large || left > 0 {
-			if tick.over() {
-				return false, nil
-			}
-			limit := min(tick.c.capOf(document), tick.budget)
 			spec := copyTx{step: copyStepDetach, document: document, version: v.number}
-			if large {
-				limit, spec.oversized, spec.bytes, spec.block = 1, true, holderBytes, holder
+			if len(chunk) == 1 && chunk[0].reads > byteCap {
+				spec.oversized, spec.bytes, spec.block = true, chunk[0].reads, chunk[0].id
 			}
-			detached, err := tick.detach(ctx, spec, generation, holder, "", limit)
-			if err != nil || tick.stopped {
+			if err := tick.detach(ctx, spec, generation, holder, chunk); err != nil || tick.stopped {
 				return false, err
-			}
-			left -= detached
-			if detached < limit {
-				break
 			}
 		}
 		if tick.over() {
 			return false, nil
 		}
 		spec := copyTx{step: copyStepReplace, document: document, version: v.number}
-		if holderBytes > byteCap {
+		if holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder)); holderBytes > byteCap {
 			spec.oversized, spec.bytes, spec.block = true, holderBytes, holder
 		}
 		err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
@@ -1516,7 +1506,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 			return false, err
 		}
 	}
-	for _, chunk := range chunkOps(others, tick.c.capOf(document), byteCap) {
+	for _, chunk := range chunkOps(others, capRows, byteCap) {
 		if !tick.fits(len(chunk)) {
 			return false, nil
 		}
@@ -1545,43 +1535,36 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 	return true, nil
 }
 
-// detach runs one detach batch, spec, of a repair planned at generation: it gives rows of the
-// version held in holder a text of their own, dependent alone where it names one
-// (copyDetachKeyStatement), else at most limit of them (copyDetachStatement), reads them back, and
-// answers how many it detached.
-func (tick *copyTick) detach(ctx context.Context, spec copyTx, generation int64, holder, dependent string, limit int) (int, error) {
-	detached := 0
-	err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
+// detach runs one detach batch, spec, of a repair planned at generation: it gives each key of
+// chunk, which the plan read held in holder, a text of its own (copyDetachStatement), and reads
+// back the rows it detached.
+func (tick *copyTick) detach(ctx context.Context, spec copyTx, generation int64, holder string, chunk []copyOp) error {
+	ids := make([]string, len(chunk))
+	for index, op := range chunk {
+		ids[index] = op.id
+	}
+	return tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
 		if err := tick.nameReholdAt(ctx, tx, spec.document, spec.version, generation); err != nil {
 			return err
 		}
-		statement, chosen := copyDetachStatement, any(limit)
-		if dependent != "" {
-			statement, chosen = copyDetachKeyStatement, dependent
-		}
-		rows, err := tx.Query(ctx, statement, spec.document, spec.version, holder, chosen)
+		rows, err := tx.Query(ctx, copyDetachStatement, spec.document, spec.version, holder, ids)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		detached, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return err
 		}
-		detached = len(ids)
-		if spec.oversized && detached == 1 {
-			event.Block = ids[0]
-		}
-		event.wrote(len(ids), 0)
+		event.wrote(len(detached), 0)
 		if err := stage(copyStageWritten); err != nil {
 			return err
 		}
-		keys := make([]copyKeyRef, len(ids))
-		for index, id := range ids {
+		keys := make([]copyKeyRef, len(detached))
+		for index, id := range detached {
 			keys[index] = copyKeyRef{id, spec.version}
 		}
 		return readBack(ctx, tx, spec.document, keys)
 	})
-	return detached, err
 }
 
 // nameReholdAt is the first work of a repair's locked batch planned at generation: it answers
@@ -2128,13 +2111,12 @@ const oversizedLine = "dispatch: block text over the byte cap held in a transact
 // runs work, which calls stage at its stages, and commits. Its Go deadline is copyBatchDeadline, a
 // check range's the range deadline; a large key's limits, server and Go alike, grow with its bytes
 // at oversizedCopyBytesPerSecond with a margin of two, and it logs a line of its own
-// (oversizedLine) once it ends: its key (the event's Block, which a detach sets to the dependent
-// it detached), its step, its bytes, how long it held the owner lock, to the microsecond, and how
-// it ended. It hands each stage to its hook, and the step to the stop hook once it commits. A
-// transaction that passes its Go deadline or a server bound (serverEndedOnTime), or whose
-// connection is lost once it has held the owner lock for copyIdleBound (connectionLost), as the
-// server's end of a session idle past that bound can reach the client, answers an error wrapping
-// errCopyDeadline.
+// (oversizedLine) once it ends: its key, its step, its bytes, how long it held the owner lock, to
+// the microsecond, and how it ended. It hands each stage to its hook, and the step to the stop hook
+// once it commits. A transaction that passes its Go deadline or a server bound
+// (serverEndedOnTime), or whose connection is lost once it has held the owner lock for
+// copyIdleBound (connectionLost), as the server's end of a session idle past that bound can reach
+// the client, answers an error wrapping errCopyDeadline.
 func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error) error {
 	c := tick.c
 	deadline := c.limits.batchDeadline()
@@ -2213,12 +2195,12 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 		if tick.largeKeys == nil {
 			tick.largeKeys = map[copyLargeKey]bool{}
 		}
-		tick.largeKeys[copyLargeKey{spec.document, copyKeyRef{event.Block, spec.version}}] = true
+		tick.largeKeys[copyLargeKey{spec.document, copyKeyRef{spec.block, spec.version}}] = true
 		tick.stats.OversizedTexts = len(tick.largeKeys)
 		tick.stats.OversizedLargestBytes = max(tick.stats.OversizedLargestBytes, spec.bytes)
 		tick.stats.OversizedLockHeldMax = max(tick.stats.OversizedLockHeldMax, held)
 		tick.s.log().Info(oversizedLine,
-			"artifact", spec.document, "block", event.Block, "version", spec.version, "step", spec.step,
+			"artifact", spec.document, "block", spec.block, "version", spec.version, "step", spec.step,
 			"bytes", spec.bytes, "lock_held_ms", float64(held.Microseconds())/1000, "outcome", ended)
 	}
 	_ = call(ctx, ended, nil)
