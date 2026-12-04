@@ -616,6 +616,12 @@ export const itemNeeds = (count: number) => Math.ceil((2 * count) / 3);
 export const controlHolds = (passes: number, count: number) => 2 * passes < count;
 /** The passes of `count` runs that controlHolds takes fewer than. */
 export const controlBound = (count: number) => Math.ceil(count / 2);
+/** The runs of a cell that show its item: its passes, and its splits (runs whose two panels gave two
+ * verdicts) where `splitsShown`. A cell counts its splits against the side it proves
+ * (dispatch://INFRA-4115/comment/b21707f9-f593-4649-a7c4-58590e12e5a2): an item's cell proves the
+ * item shown, so its splits are not shown, and a control proves it not shown, so its splits are. */
+export const shownRuns = (passes: number, splits: number, splitsShown: boolean) =>
+  passes + (splitsShown ? splits : 0);
 
 const USAGE = "usage: owner-cases.ts cases | question <arm> | arm <arm>";
 

@@ -42,10 +42,11 @@
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
 //     owner-walk's alone: owner-cases counts by arm.
 //   score.ts arms <runs dir>
-//     The line of each arm of owner-cases (scored-runs.ts ownerCasesArmLines): each item's passes
-//     with v15's rule and its verdict, the counted runs that met a read the case's records did not
-//     answer, with those paths, and the counted runs that met a write the replay refused, with
-//     those routes.
+//     The line of each arm of owner-cases (scored-runs.ts ownerCasesArmLines): each item's passes,
+//     fails, splits (an item the two panels judge) and pending runs, with v15's rule and its
+//     verdict, and where the splits decide that verdict, what they would make it; the counted runs
+//     that met a read the case's records did not answer, with those paths, and the counted runs
+//     that met a write the replay refused, with those routes.
 import {
   existsSync,
   readdirSync,

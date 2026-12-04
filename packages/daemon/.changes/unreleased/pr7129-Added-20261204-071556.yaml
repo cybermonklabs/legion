@@ -13,4 +13,4 @@ body: |-
     runs it for a planning case that sets `world.scan: "credentials"`.
 time: 2026-12-04T07:15:56Z
 custom:
-    Issue: pr0000
+    Issue: pr7129

@@ -198,7 +198,10 @@ A plan is an upload of a document that holds a `plan_task` block to a planned is
 In a case whose writes are not answered, each write is kept with no `answered` field, and an upload that holds a plan still counts as a plan.
 The program decides `read`, `review-step`, `families` and `answer-families`.
 The row also lists the reads the capture did not answer (`uncaptured`), the reads of documents the stage withheld (`withheld`), the `gh` calls no route matched (`noRoute`) and the writes the replay refused (`refusedWrites`), and none of them changes a verdict.
-`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes against its rule, and the runs that met an uncaptured read, a withheld read or a refused write, with their paths.
+`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes, fails and splits against its rule, and the runs that met an uncaptured read, a withheld read or a refused write, with their paths.
 
 Two blind panels judge the other items from `judge-input.md` with `rubrics/owner-cases.md`, and write `judgment-1.json` and `judgment-2.json` in the run's own directory.
-An item they judge takes a verdict only when both panels agree; until then it is `pending`.
+An item they judge takes the verdict both panels give it, and stays `pending` only while a panel's file is missing.
+Where the two panels give it two verdicts, the item is `split` in `score.json` and `row.json`, and no third panel decides it.
+A split counts against the side the arm proves: as not shown in an item of `h` or `n`, and as shown in a control of `e` (`choices`, and `earlier` on the cases of B2).
+Where an arm's splits decide its verdict, the verdict stays the rule's, and its line says so: an item that misses its bar would clear it if its splits were counted as shown, or a control that does not hold would hold if they were counted as not shown.

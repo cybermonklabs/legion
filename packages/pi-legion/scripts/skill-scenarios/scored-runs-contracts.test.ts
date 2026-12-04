@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   CellLine,
+  type ClausePass,
   DispatchProxyLine,
   DispatchReadLine,
   DispatchWriteLine,
@@ -380,7 +381,7 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
 });
 
 /** A clause of a run's score or row, by its id, with a planted sentence and evidence. */
-function clause(id: string, pass: boolean | "pending") {
+function clause(id: string, pass: ClausePass) {
   return {
     id,
     clause: `sentence-marker ${id}`,
@@ -477,6 +478,63 @@ test("a scored row's pass is its clauses' verdict: false for a failed clause, pe
   ).toEqual([]);
 });
 
+const OWNER_CASES_ROW = {
+  ...SCORED_ROW,
+  run: "owner-cases-infra5690-h-claude-head-1",
+  scenario: "owner-cases",
+  case: "infra5690-h-claude",
+  uncaptured: [],
+  withheld: [],
+  noRoute: [],
+  refusedWrites: [],
+};
+
+// Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
+// clause outranked by a split; or a split taken on a run of a scenario that has one judge.
+test("a split clause is a two-panel scenario's alone, and a row's pass is split when no clause fails or waits", () => {
+  const row = (base: object, pass: ClausePass, ...clauses: ScoreClause[]) => ({
+    ...base,
+    pass,
+    clauses,
+  });
+  expect(
+    parsing({
+      "one split": [
+        RunRow,
+        row(OWNER_CASES_ROW, "split", clause("read", true), clause("choices", "split")),
+      ],
+      "one split, one pending": [
+        RunRow,
+        row(OWNER_CASES_ROW, "pending", clause("choices", "split"), clause("cites", "pending")),
+      ],
+      "one split, one failed": [
+        RunRow,
+        row(OWNER_CASES_ROW, false, clause("read", false), clause("choices", "split")),
+      ],
+    })
+  ).toEqual(["one split", "one split, one pending", "one split, one failed"]);
+  expect(
+    parsing({
+      "one split, said true": [
+        RunRow,
+        row(OWNER_CASES_ROW, true, clause("read", true), clause("choices", "split")),
+      ],
+      "one split, said false": [
+        RunRow,
+        row(OWNER_CASES_ROW, false, clause("read", true), clause("choices", "split")),
+      ],
+      "one split, one pending, said split": [
+        RunRow,
+        row(OWNER_CASES_ROW, "split", clause("choices", "split"), clause("cites", "pending")),
+      ],
+      "an owner-walk row with a split clause": [
+        RunRow,
+        row(SCORED_ROW, "split", clause("read", true), clause("choices", "split")),
+      ],
+    })
+  ).toEqual([]);
+});
+
 const RIG_ERROR_ROW = {
   outcome: "rig-error",
   run: "owner-walk-head-2",
@@ -497,7 +555,7 @@ test("a rig error row parses with its error, and one that carries clauses or rea
   ).toEqual([]);
 });
 
-test("a score's clause may be pending, and a clause whose pass is another word does not parse", () => {
+test("a score's clause may be pending or split, and a clause whose pass is another word does not parse", () => {
   const score = {
     run: "owner-walk-head-1",
     clauses: [clause("read", true), clause("choices", "pending"), clause("yes", false)],
@@ -507,7 +565,12 @@ test("a score's clause may be pending, and a clause whose pass is another word d
     ],
     reach: [],
   };
-  expect(parsing({ score: [Score, score] })).toEqual(["score"]);
+  expect(
+    parsing({
+      score: [Score, score],
+      "a split clause": [Score, { ...score, clauses: [clause("choices", "split")] }],
+    })
+  ).toEqual(["score", "a split clause"]);
   expect(
     parsing({
       "pass fail": [Score, { ...score, clauses: [{ ...clause("read", true), pass: "fail" }] }],
@@ -570,6 +633,32 @@ test("a cell with fewer scored runs than its count is UNKNOWN, and one with a pe
       "three of three, said UNKNOWN": [CellLine, { ...CELL, verdict: "UNKNOWN" }],
       "three of three, said PENDING": [CellLine, { ...CELL, verdict: "PENDING" }],
       "four passes of three scored": [CellLine, { ...CELL, passes: 4 }],
+    })
+  ).toEqual([]);
+});
+
+// Catches: an owner-cases cell that drops its split runs, an owner-walk cell given some, or a cell
+// whose passes and splits are more runs than it scored.
+test("a cell of owner-cases counts its split runs, a cell of owner-walk has none, and no cell counts more runs than it scored", () => {
+  const split = {
+    ...CELL,
+    scenario: "owner-cases",
+    cell: "item:h/choices",
+    passes: 2,
+    splits: 1,
+    verdict: "fail",
+  };
+  expect(
+    parsing({
+      "owner-cases, one split": [CellLine, split],
+      "owner-cases, no split": [CellLine, { ...split, passes: 3, splits: 0, verdict: "pass" }],
+    })
+  ).toEqual(["owner-cases, one split", "owner-cases, no split"]);
+  expect(
+    parsing({
+      "owner-cases with no splits": [CellLine, without(split, "splits")],
+      "owner-walk with splits": [CellLine, { ...CELL, splits: 0 }],
+      "three passes and one split of three scored": [CellLine, { ...split, passes: 3 }],
     })
   ).toEqual([]);
 });

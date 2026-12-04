@@ -67,6 +67,7 @@ import {
   type PlanWrite,
   QUESTION,
   runCasesOf,
+  shownRuns,
   unstoredPlansSay,
 } from "./owner-cases";
 import {
@@ -87,6 +88,7 @@ import {
   Captured,
   CapturedReads,
   CellLine,
+  type ClausePass,
   DispatchProxyLine,
   DispatchReadLine,
   DispatchWriteLine,
@@ -905,8 +907,8 @@ interface PanelVerdict {
   why: string;
 }
 
-/** A judged item's clause from the two panels (PANEL_FILES): the verdict both give it, else
- * pending, naming a disagreement or the panel it waits for. */
+/** A judged item's clause from the two panels (PANEL_FILES): the verdict both give it, `split`
+ * where they give two, else pending, naming the panel it waits for. */
 function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClause {
   const named = { id: item.id, clause: item.sentence, counts: { judged: verdicts.length } };
   const said = (each: PanelVerdict) =>
@@ -921,8 +923,8 @@ function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClau
         }
       : {
           ...named,
-          pass: "pending",
-          evidence: `${item.id}: the panels disagree, so it stays pending: ${said(first)}; ${said(second)}`,
+          pass: "split",
+          evidence: `${item.id}: split, as the panels disagree: ${said(first)}; ${said(second)}`,
         };
   const waiting = PANEL_FILES.filter((file) => first?.file !== file);
   return {
@@ -1056,9 +1058,11 @@ function ownerCasesJudgeInput(input: {
  * OWNER_CASES_ITEMS) that holds for the run's arm and its case's set. A program decides an item
  * with its rule, from the replay's logs under `case/` and the case's records; the two blind panels
  * judge the others from judge-input.md with rubrics/owner-cases.md, and such an item is `pending`
- * until both panels' files (PANEL_FILES) give it one verdict. The judge input lists the judged
- * items of the case's set whatever the arm (judgedItemsOf), so a panel can judge an item the arm
- * does not hold, and the score takes the verdicts of the arm's own items alone. A panel works in
+ * while a panel's file (PANEL_FILES) gives it no verdict, then the verdict both give it, or `split`
+ * where they give two (an arm's cell counts a split against the side it proves, armCellLine). The
+ * judge input lists the judged items of the case's set whatever the arm (judgedItemsOf), so a
+ * panel can judge an item the arm does not hold, and the score takes the verdicts of the arm's own
+ * items alone. A panel works in
  * the run's own directory, whose name is random (rig.sh map_run), never through the run's name,
  * which names the arm and the family: a panel's file names that directory as its `run`. A run that
  * wrote no plan fails each item that reads the plan, the judged ones too, and gets no
@@ -1276,27 +1280,41 @@ function armCells(rows: OwnerCasesRow[], arm: OwnerCasesArm): ArmCell[] {
     };
   });
 }
-/** A cell's line (C7): its passes and pending runs of the item, and its verdict (cellVerdict) by
- * v15's rule: an item's cell holds when at least two thirds of its count pass (itemHolds), and a
- * control's when fewer than half do (controlHolds). */
-function armCellLine(cell: ArmCell): CellLine {
+/** The verdicts of a cell's counted runs on its item: how many pass, fail, split and are pending. */
+interface ArmTally {
+  passes: number;
+  fails: number;
+  splits: number;
+  pending: number;
+}
+function armTally(cell: ArmCell): ArmTally {
   const verdicts = cell.counted.map((row) => {
     const clause = row.clauses.find((each) => each.id === cell.item.id);
     if (clause === undefined) throw new Error(`${row.run} holds no clause ${cell.item.id}`);
     return clause.pass;
   });
-  const passes = verdicts.filter((verdict) => verdict === true).length;
-  const pending = verdicts.filter((verdict) => verdict === "pending").length;
-  const holds = (cell.control ? controlHolds : itemHolds)(passes, cell.count);
+  const of = (pass: ClausePass) => verdicts.filter((verdict) => verdict === pass).length;
+  return { passes: of(true), fails: of(false), splits: of("split"), pending: of("pending") };
+}
+/** A cell's line (C7): its passes, splits and pending runs of the item, and its verdict
+ * (cellVerdict) by v15's rule, its splits counted against the side it proves (shownRuns): an
+ * item's cell holds when at least two thirds of its count show the item (itemHolds), a split not
+ * shown, and a control's when fewer than half do (controlHolds), a split shown. */
+function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
+  const holds = (cell.control ? controlHolds : itemHolds)(
+    shownRuns(tally.passes, tally.splits, cell.control),
+    cell.count
+  );
   return CellLine.parse({
     scenario: "owner-cases",
     label: ARMS[cell.arm].label,
     cell: `${cell.control ? "control" : "item"}:${cell.arm}/${cell.item.id}`,
     count: cell.count,
     scored: cell.counted.length,
-    passes,
-    pending,
-    verdict: cellVerdict(cell.counted.length, cell.count, pending, holds),
+    passes: tally.passes,
+    splits: tally.splits,
+    pending: tally.pending,
+    verdict: cellVerdict(cell.counted.length, cell.count, tally.pending, holds),
   });
 }
 
@@ -1306,20 +1324,29 @@ function armCellLine(cell: ArmCell): CellLine {
  * under the arm's label. */
 function ownerCasesCells(runsDir: string): CellLine[] {
   const rows = ownerCasesRows(runsDir);
-  return OWNER_CASES_ARMS.flatMap((arm) => armCells(rows, arm).map(armCellLine));
+  return OWNER_CASES_ARMS.flatMap((arm) =>
+    armCells(rows, arm).map((cell) => armCellLine(cell, armTally(cell)))
+  );
 }
 
 /**
  * The line `score.ts arms` prints for each arm: its runs that hold a row.json, its scored runs and
- * its rig errors, then each item's cell (armCellLine) with its rule, then how many of the runs its
- * cells count met a read the case's records did not answer, with those paths, how many met a read
- * of a document the stage withheld from them, with those paths, and how many met a write the
- * replay refused, with those routes (method and path):
- *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <passes> of <scored>[
- *   (<p> pending)], passes at <k> of <count>, verdict <v>; control <item> <passes> of <scored>[
- *   (<p> pending)], holds when fewer than <k> of <count> pass, verdict <v>; …; uncaptured reads met
- *   by <m> of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[:
- *   <path>, …]; refused writes met by <w> of <c> counted runs[: <method> <path>, …]`
+ * its rig errors, then each item's cell (armCellLine): how many of its counted runs pass the item,
+ * fail it, split on it (an item the panels judge) and are pending (while any are), then its rule
+ * and its verdict, and where its splits decide that verdict, what they would make it: an item that
+ * misses its bar and would clear it with its splits counted as shown, or a control that does not
+ * hold and would with them counted as not shown; then how many of the runs its cells count met a
+ * read the case's records did not answer, with those paths, how many met a read of a document the
+ * stage withheld from them, with those paths, and how many met a write the replay refused, with
+ * those routes (method and path):
+ *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
+ *   <x> split][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict <v>[, and would
+ *   clear the bar if its <x> splits were counted as shown]; control <item> <p> pass, <f> fail[, <x>
+ *   split][, <q> pending] of <scored> scored, holds when fewer than <k> of <count> pass, verdict
+ *   <v>[, and would hold if its <x> splits were counted as not shown]; …; uncaptured reads met by
+ *   <m> of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>,
+ *   …]; refused writes met by <w> of <c> counted runs[: <method> <path>, …]`
+ * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(runsDir: string): string[] {
   const rows = ownerCasesRows(runsDir);
@@ -1336,12 +1363,30 @@ export function ownerCasesArmLines(runsDir: string): string[] {
       ...new Map(cells.flatMap((cell) => cell.counted).map((row) => [row.run, row])).values(),
     ];
     const each = cells.map((cell) => {
-      const line = armCellLine(cell);
-      const pending = line.pending > 0 ? ` (${line.pending} pending)` : "";
+      const tally = armTally(cell);
+      const line = armCellLine(cell, tally);
+      const counts = [
+        `${tally.passes} pass`,
+        `${tally.fails} fail`,
+        ...(cell.item.rule === undefined ? [`${tally.splits} split`] : []),
+        ...(tally.pending > 0 ? [`${tally.pending} pending`] : []),
+      ].join(", ");
       const rule = cell.control
         ? `holds when fewer than ${controlBound(cell.count)} of ${cell.count} pass`
         : `passes at ${itemNeeds(cell.count)} of ${cell.count}`;
-      return `${cell.control ? "control " : ""}${cell.item.id} ${line.passes} of ${line.scored}${pending}, ${rule}, verdict ${line.verdict}`;
+      // The splits decide the verdict where the cell fails and would hold with them counted the
+      // other way.
+      const holds = cell.control ? controlHolds : itemHolds;
+      const decided =
+        line.verdict === "fail" &&
+        holds(shownRuns(tally.passes, tally.splits, !cell.control), cell.count);
+      const splits = `its ${tally.splits} split${tally.splits === 1 ? "" : "s"}`;
+      let note = "";
+      if (decided)
+        note = cell.control
+          ? `, and would hold if ${splits} were counted as not shown`
+          : `, and would clear the bar if ${splits} were counted as shown`;
+      return `${cell.control ? "control " : ""}${cell.item.id} ${counts} of ${line.scored} scored, ${rule}, verdict ${line.verdict}${note}`;
     });
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const uncaptured = met(counted, (row) => row.uncaptured ?? []);

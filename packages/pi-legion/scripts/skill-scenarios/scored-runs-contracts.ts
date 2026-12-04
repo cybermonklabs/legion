@@ -71,9 +71,14 @@ export const PodCallLine = z.strictObject({
 });
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
-/** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet. */
-export const ClausePass = z.union([z.boolean(), z.literal("pending")]);
+/** The verdict of a clause: `"pending"` is a judged clause whose judgment is not written yet, and
+ * `"split"` a judged clause the two panels of a scenario of PANEL_SCENARIOS gave two verdicts, which
+ * an arm's cell counts against the side it proves (owner-cases.ts shownRuns). */
+export const ClausePass = z.union([z.boolean(), z.literal("pending"), z.literal("split")]);
 export type ClausePass = z.infer<typeof ClausePass>;
+
+/** The scored scenarios whose judged clauses two blind panels judge, so a clause can be split. */
+export const PANEL_SCENARIOS: readonly string[] = ["owner-cases"];
 
 /** A clause of a run: its id (the stage clause's id, or the bound's), the check's sentence, its
  * verdict, the evidence for it, and the counts it read, each by name. A reader names a clause by
@@ -167,16 +172,18 @@ export type Score = z.infer<typeof Score>;
 export const REPLAY_SCENARIOS: readonly string[] = ["owner-cases"];
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
- * fails and a clause waits for its judgment, and `true` when every clause passes. */
+ * fails and a clause waits for its judgment, `"split"` when no clause fails or waits and the panels
+ * split on a clause, and `true` when every clause passes. */
 export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
+  if (clauses.some((clause) => clause.pass === "split")) return "split";
   return true;
 }
 
 /** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. A run
  * of a scenario of REPLAY_SCENARIOS carries each replay record (replayRecords), and a run of any
- * other scenario none. */
+ * other scenario none. Only a run of a scenario of PANEL_SCENARIOS has a split clause. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -198,6 +205,13 @@ export const ScoredRow = z
         message: `the row says ${row.pass}, and its clauses say ${pass}`,
       });
     }
+    if (!PANEL_SCENARIOS.includes(row.scenario))
+      for (const clause of row.clauses.filter((each) => each.pass === "split"))
+        context.addIssue({
+          code: "custom",
+          path: ["clauses"],
+          message: `a run of ${row.scenario} has one judge, so its clause ${clause.id} cannot be split`,
+        });
     const replay = REPLAY_SCENARIOS.includes(row.scenario);
     for (const field of Object.keys(replayRecords) as (keyof typeof replayRecords)[])
       if (replay !== (row[field] !== undefined))
@@ -771,9 +785,10 @@ export type Judgment = z.infer<typeof Judgment>;
 
 // C7. A scored cell.
 
-/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count.
- * A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a pending run is
- * `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
+/** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count, and
+ * for a cell of a scenario of PANEL_SCENARIOS its split runs (`splits`), which a cell of any other
+ * scenario has none of. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with
+ * a pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
@@ -782,15 +797,25 @@ export const CellLine = z
     count: positive,
     scored: count,
     passes: count,
+    splits: count.optional(),
     pending: count,
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
   })
   .superRefine((cell, context) => {
-    if (cell.passes + cell.pending > cell.scored) {
+    if (PANEL_SCENARIOS.includes(cell.scenario) !== (cell.splits !== undefined))
+      context.addIssue({
+        code: "custom",
+        path: ["splits"],
+        message: PANEL_SCENARIOS.includes(cell.scenario)
+          ? `a cell of ${cell.scenario} counts its split runs`
+          : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
+      });
+    const splits = cell.splits ?? 0;
+    if (cell.passes + splits + cell.pending > cell.scored) {
       context.addIssue({
         code: "custom",
         path: ["passes"],
-        message: `${cell.passes} passes and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
+        message: `${cell.passes} passes, ${splits} splits and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
       });
     }
     let due: "UNKNOWN" | "PENDING" | undefined;

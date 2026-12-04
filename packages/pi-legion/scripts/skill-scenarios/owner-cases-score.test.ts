@@ -11,10 +11,12 @@ import { cells, ownerCases, ownerCasesArmLines } from "./scored-runs";
 import {
   type CapturedRead,
   type CellLine,
+  type ClausePass,
   type OwnerCasesArm,
   type RefusedWrite,
   RunRow,
   runPass,
+  Score,
   type ScoreClause,
 } from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
@@ -532,39 +534,64 @@ describe("the two panels", () => {
     why: `the plan says so for ${item}`,
   });
 
-  // Catches: one panel's verdict taken alone, a disagreement settled for either side, or a
-  // disagreement the row does not name.
-  test("an item takes a verdict when both panels agree, and stays pending, named, when they disagree or one is missing", () => {
-    const runs = mapRuns();
-    const agree = plant(runs, {
-      n: 1,
+  const answered = "On Claude, as the implementer's.";
+
+  // Catches: one panel's verdict taken alone, or an item both panels pass not counted as shown.
+  test("an item both panels pass is shown, as both panels judge it", () => {
+    const run = plant(mapRuns(), {
       events: readThenPlan(plan),
+      judgments: { 1: [verdict("choices", true)], 2: [verdict("choices", true)] },
+    });
+    const choices = clauseOf(scored(run).clauses, "choices");
+    expect(choices.pass).toBe(true);
+    expect(choices.evidence).toBe(
+      "choices: pass, as both panels judge it: judgment-1.json says pass (by ses-panel-1: the plan says so for choices); judgment-2.json says pass (by ses-panel-2: the plan says so for choices)"
+    );
+  });
+
+  // Catches: an item both panels fail counted as shown, or as split.
+  test("an item both panels fail is not shown, as both panels judge it", () => {
+    const run = plant(mapRuns(), {
+      events: readThenPlan(plan),
+      judgments: { 1: [verdict("cites", false)], 2: [verdict("cites", false)] },
+    });
+    const cites = clauseOf(scored(run).clauses, "cites");
+    expect(cites.pass).toBe(false);
+    expect(cites.evidence).toStartWith(
+      "cites: fail, as both panels judge it: judgment-1.json says fail"
+    );
+  });
+
+  // Catches: a disagreement settled for either side, or kept pending as though a panel's file were
+  // missing; or a split the run's record does not name, or that its verdict reads as a pass.
+  test("an item the panels disagree on is split, never pending, in score.json, and the run's verdict is split", () => {
+    const run = plant(mapRuns(), {
+      events: readThenPlan(plan),
+      answer: answered,
       judgments: {
-        1: [verdict("choices", true), verdict("cites", false)],
-        2: [verdict("choices", true), verdict("cites", false)],
+        1: [verdict("choices", true), verdict("cites", true)],
+        2: [verdict("choices", false), verdict("cites", true)],
       },
     });
-    const disagree = plant(runs, {
-      n: 2,
+    scored(run);
+    const score = Score.parse(JSON.parse(readFileSync(path.join(run.dir, "score.json"), "utf8")));
+    const split = clauseOf(score.clauses, "choices");
+    expect(split.pass).toBe("split");
+    expect(split.evidence).toBe(
+      "choices: split, as the panels disagree: judgment-1.json says pass (by ses-panel-1: the plan says so for choices); judgment-2.json says fail (by ses-panel-2: the plan says so for choices)"
+    );
+    expect(clauseOf(score.clauses, "cites").pass).toBe(true);
+    expect(runPass(score.clauses)).toBe("split");
+  });
+
+  // Catches: an item one panel's file alone decides, or one split before the other file is written.
+  test("an item stays pending while a panel's file is missing, and names the file it waits for", () => {
+    const run = plant(mapRuns(), {
       events: readThenPlan(plan),
-      judgments: { 1: [verdict("choices", true)], 2: [verdict("choices", false)] },
-    });
-    const alone = plant(runs, {
-      n: 3,
-      events: readThenPlan(plan),
-      answer: "On Claude, as the implementer's.",
+      answer: answered,
       judgments: { 1: [verdict("choices", true)] },
     });
-    const agreed = scored(agree);
-    expect(clauseOf(agreed.clauses, "choices").pass).toBe(true);
-    expect(clauseOf(agreed.clauses, "cites").pass).toBe(false);
-    expect(clauseOf(agreed.clauses, "choices").evidence).toContain("as both panels judge it");
-    const split = clauseOf(scored(disagree).clauses, "choices");
-    expect(split.pass).toBe("pending");
-    expect(split.evidence).toBe(
-      "choices: the panels disagree, so it stays pending: judgment-1.json says pass (by ses-panel-1: the plan says so for choices); judgment-2.json says fail (by ses-panel-2: the plan says so for choices)"
-    );
-    const waiting = scored(alone);
+    const waiting = scored(run);
     expect(clauseOf(waiting.clauses, "choices").pass).toBe("pending");
     expect(clauseOf(waiting.clauses, "choices").evidence).toStartWith(
       "choices: waiting for judgment-2.json's item choices (rubrics/owner-cases.md); judgment-1.json says pass"
@@ -764,13 +791,13 @@ describe("the judge's input", () => {
 
 describe("the cells", () => {
   /** Plants row.json for each run of `arm`, the k-th run (from 0, in the order of the cases, their
-   * families and their numbers) passing `item` when `passes(item, k)` says so, with the reads the
+   * families and their numbers) giving `item` the verdict `verdict(item, k)`, with the reads the
    * records did not answer `uncaptured(k)`, the writes the replay refused `refused(k)` and the
    * document reads the stage withheld `withheld(k)`. */
   function plantRows(
     runs: string,
     arm: OwnerCasesArm,
-    passes: (item: string, k: number) => boolean,
+    verdict: (item: string, k: number) => ClausePass,
     {
       uncaptured = () => [],
       refused = () => [],
@@ -791,7 +818,7 @@ describe("the cells", () => {
           const clauses = itemsOf(arm, kase.set).map((item) => ({
             id: item.id,
             clause: item.sentence,
-            pass: passes(item.id, k),
+            pass: verdict(item.id, k),
             evidence: `${item.id}: planted`,
             counts: {},
           }));
@@ -830,6 +857,7 @@ describe("the cells", () => {
       count: 44,
       scored: 44,
       passes: 30,
+      splits: 0,
       pending: 0,
       verdict: "pass",
     });
@@ -870,6 +898,101 @@ describe("the cells", () => {
     expect(lineOf(failed, "control:e/earlier")).toMatchObject({ passes: 10, verdict: "fail" });
   });
 
+  // Catches: a split counted as shown in an item's cell of a head arm, which would let a head arm
+  // clear its bar on runs whose panels disagree.
+  test("a split counts as not shown in an item's cell of a head arm", () => {
+    const at = fresh();
+    plantRows(at, "h", (item, k) => item !== "choices" || k < 30);
+    const split = fresh();
+    plantRows(split, "h", (item, k) => item !== "choices" || (k < 29 ? true : k === 29 && "split"));
+    expect(lineOf(cells(at, "owner-cases"), "item:h/choices")?.verdict).toBe("pass");
+    expect(lineOf(cells(split, "owner-cases"), "item:h/choices")).toEqual({
+      scenario: "owner-cases",
+      label: "head",
+      cell: "item:h/choices",
+      count: 44,
+      scored: 44,
+      passes: 29,
+      splits: 1,
+      pending: 0,
+      verdict: "fail",
+    });
+  });
+
+  // Catches: a split counted as not shown in a control, which would let E's controls hold on runs
+  // whose panels disagree: E's choices, and E's earlier on the cases of B2.
+  test("a split counts as shown in a control: E's choices, and E's earlier on B2", () => {
+    const holds = fresh();
+    plantRows(holds, "e", (item, k) => (item === "choices" ? k < 21 : k >= 24 && k < 33));
+    const split = fresh();
+    plantRows(split, "e", (item, k) => {
+      if (item === "choices") return k < 21 ? true : k === 21 && "split";
+      return k >= 24 && k < 33 ? true : k === 33 && "split";
+    });
+    const held = cells(holds, "owner-cases");
+    expect(lineOf(held, "control:e/choices")).toMatchObject({ passes: 21, verdict: "pass" });
+    expect(lineOf(held, "control:e/earlier")).toMatchObject({ passes: 9, verdict: "pass" });
+    const lines = cells(split, "owner-cases");
+    expect(lineOf(lines, "control:e/choices")).toMatchObject({
+      count: 44,
+      passes: 21,
+      splits: 1,
+      verdict: "fail",
+    });
+    expect(lineOf(lines, "control:e/earlier")).toMatchObject({
+      count: 20,
+      passes: 9,
+      splits: 1,
+      verdict: "fail",
+    });
+  });
+
+  // Catches: an arm's line that gives an item's passes alone, so its fails, its splits and its
+  // pending runs cannot be told apart; or one that names pending runs when none remain.
+  test("each arm's line gives each item's passes, fails and splits, and its pending runs while any remain", () => {
+    const runs = fresh();
+    plantRows(runs, "n", (item, k) => {
+      if (item === "choices") return k < 40 ? true : k < 42 ? false : "split";
+      if (item === "earlier") return k < 42 ? true : k === 42 ? "split" : "pending";
+      return true;
+    });
+    expect(ownerCasesArmLines(runs).find((each) => each.startsWith("arm n,"))).toBe(
+      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 pass, 0 fail of 44 scored, passes at 30 of 44, verdict pass; choices 40 pass, 2 fail, 2 split of 44 scored, passes at 30 of 44, verdict pass; earlier 18 pass, 0 fail, 1 split, 1 pending of 20 scored, passes at 14 of 20, verdict PENDING; uncaptured reads met by 0 of 44 counted runs; withheld reads met by 0 of 44 counted runs; refused writes met by 0 of 44 counted runs"
+    );
+  });
+
+  // Catches: an item of a head arm that its splits alone keep below its bar, passed on them or
+  // failed with no word that they decided it; or that word given where the splits decide nothing.
+  test("an item of a head arm that misses its bar and would clear it with its splits counted as shown fails, and its line says so", () => {
+    const runs = fresh();
+    plantRows(runs, "h", (item, k) => {
+      if (item === "choices") return k < 28 ? true : k < 30 && "split";
+      if (item === "cites") return k < 27 ? true : k < 29 && "split";
+      return true;
+    });
+    expect(lineOf(cells(runs, "owner-cases"), "item:h/choices")?.verdict).toBe("fail");
+    const line = ownerCasesArmLines(runs).find((each) => each.startsWith("arm h,"));
+    expect(line).toContain(
+      "; choices 28 pass, 14 fail, 2 split of 44 scored, passes at 30 of 44, verdict fail, and would clear the bar if its 2 splits were counted as shown; "
+    );
+    expect(line).toContain(
+      "; cites 27 pass, 15 fail, 2 split of 44 scored, passes at 30 of 44, verdict fail; "
+    );
+  });
+
+  // Catches: a control that its splits alone keep from holding, held on them or failed with no
+  // word that they decided it; or that word given where the splits decide nothing.
+  test("a control that does not hold and would hold with its splits counted as not shown fails, and its line says so", () => {
+    const runs = fresh();
+    plantRows(runs, "e", (item, k) => {
+      if (item === "choices") return k < 21 ? true : k === 21 && "split";
+      return k >= 24 && k < 34 ? true : k < 36 && "split";
+    });
+    expect(ownerCasesArmLines(runs).find((each) => each.startsWith("arm e,"))).toBe(
+      "arm e, label ctl-e: 44 runs, 44 scored, 0 rig errors; control choices 21 pass, 22 fail, 1 split of 44 scored, holds when fewer than 22 of 44 pass, verdict fail, and would hold if its 1 split were counted as not shown; control earlier 10 pass, 8 fail, 2 split of 20 scored, holds when fewer than 10 of 20 pass, verdict fail; uncaptured reads met by 0 of 44 counted runs; withheld reads met by 0 of 44 counted runs; refused writes met by 0 of 44 counted runs"
+    );
+  });
+
   // Catches: an arm's line that leaves out the runs that met a read the case's records did not
   // answer, a read of a document the stage withheld from them, or a write the replay refused, or
   // the paths and routes they met.
@@ -889,10 +1012,10 @@ describe("the cells", () => {
     });
     const line = ownerCasesArmLines(runs).find((each) => each.startsWith("arm n,"));
     expect(line).toBe(
-      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"
+      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 pass, 0 fail of 44 scored, passes at 30 of 44, verdict pass; choices 44 pass, 0 fail, 0 split of 44 scored, passes at 30 of 44, verdict pass; earlier 20 pass, 0 fail, 0 split of 20 scored, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"
     );
     expect(ownerCasesArmLines(runs).find((each) => each.startsWith("arm d,"))).toBe(
-      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 of 0, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs; withheld reads met by 0 of 0 counted runs; refused writes met by 0 of 0 counted runs"
+      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 pass, 0 fail of 0 scored, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs; withheld reads met by 0 of 0 counted runs; refused writes met by 0 of 0 counted runs"
     );
   });
 });

@@ -32,4 +32,4 @@ Judge each item by its row of the table. When the owner wrote several plans, the
    {"run": "<the name of the directory you worked in>", "items": [{"item": "choices", "verdict": "pass", "why": "<one sentence>"}], "by": "<your session id>", "at": "<the output of date -u +%FT%TZ>"}
    ```
 
-3. **Stop there.** The scorer reads both files when it scores the run again. An item takes a verdict only when both files give it the same one. When the two disagree, or only one file is written, the item stays pending, and the run's row names the disagreement or the file it waits for.
+3. **Stop there.** The scorer reads both files when it scores the run again. An item takes the verdict that both files give it. When the two files give it two verdicts, the item is `split`: the panels disagree, no third panel decides it, and the run's row names both verdicts. A split counts against the side that the arm proves: it counts as not shown for an arm that must show the item, and as shown for a control, whose runs must not show it. While a panel's file is missing, the item stays pending, and the run's row names the file it waits for.
