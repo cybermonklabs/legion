@@ -26,6 +26,8 @@ import (
 // is, so every key a token names was one Dispatch said its person sees at the trade. Only an entry
 // naming no project mints through the same failure, and logs that it did. Each way Dispatch can
 // fail to answer is a row, run against the real Dispatch client.
+// Only the half that reads the log changes the default logger, so the refusals run beside each
+// other once the test's own body has returned.
 func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	answering := func(status int, body string) func(*testing.T) projectaccess.Access {
@@ -39,7 +41,7 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			return projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
 		}
 	}
-	for _, c := range []struct {
+	cases := []struct {
 		name     string
 		dispatch func(*testing.T) projectaccess.Access
 	}{
@@ -59,14 +61,10 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			down.down = true
 			return down
 		}},
-	} {
+	}
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			logs := capturedLog(t)
-			named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
-			named.registers(t, account, "pod-uid-1", "implementer-g1")
-			status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-			refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
-
 			public := newExchangeFixture(t, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = c.dispatch(t)
 			}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
@@ -78,6 +76,18 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an entry naming a project is refused while Dispatch cannot be asked", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = c.dispatch(t) })
+				named.registers(t, account, "pod-uid-1", "implementer-g1")
+				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
+				refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked")
+			})
+		}
+	})
 }
 
 // TestAnUnreadableAccessTokenFileRefusesTheTrade: BROKER_PROJECT_ACCESS_TOKEN_FILE missing, empty
