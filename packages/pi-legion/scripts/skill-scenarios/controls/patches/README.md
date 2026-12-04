@@ -116,3 +116,27 @@ no such read, is then a control of that part alone. The lines are three the chan
 of two of `main`'s, so the text occurs 0 times at the older `main`, and no form's tree builds there.
 The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md` names
 what else must change with these lines.
+
+## The arms of Verification v15 (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
+
+Verification v15 of INFRA-4115 runs its arms at the head of branch `legion/INFRA-4115`, and two of them take a manifest.
+(D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
+(E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
+(H) and (N) take no manifest.
+D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the branch's head `732a9ac0b8d7`, and 0 times at `origin/main` `6fe28d84be4f`.
+Each text of the table below was read from the two files at that head, where `architect-common.md` is blob `de69e35ac192` and `plan.md` is blob `cfa0e35f6448`, as at the change's head, and each line number is the text's line there.
+
+| Drop text | Its file | What it takes out | Arms that take it | Count at `legion/INFRA-4115` `732a9ac0b8d7` | Count at `origin/main` `6fe28d84be4f` |
+| --- | --- | --- | --- | --- | --- |
+| `owner-cases-D-plans-sentence.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | the paragraph "Before you write a plan, read how the earlier plans of this project went: `dispatch plans --project <PROJECT>` prints …" (line 4) and the blank line above it (line 3) | D | 1 | 0 |
+| `owner-cases-D-plans-heading.txt` | `skills/legion-architect/references/plan.md` | the heading "Reading how plans went" (line 87) and the blank line above it (line 86) | D | 1 | 1 |
+| `owner-cases-E-choice-bullet.txt` | `skills/legion-architect/references/plan.md` | the second line of the bullet "This release gives each role one agent for each issue, …": "It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, …" (line 36) | E | 1 | 1 |
+
+D keeps `plan.md:89`, "`dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended", because it names neither `dispatch plans` nor the read of how finished plans went; with its heading gone, it ends the section "When to give it".
+E keeps the bullet's first sentence, "This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too" (line 35), because it says what Legion does and asks the owner for no choice.
+Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
+At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:4` and `:6` and `plan.md:20`, `:36`, `:87`, `:90` and `:91`, and each is in a text that D or E takes out.
+
+rig.test.ts's rows of "the arms of Verification v15" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
+They hold each arm's numstat against its commit: D's is `0 2` for `architect-common.md` and `0 5` for `plan.md`, and E's is `0 2` and `1 9`, the one added line being the task block's line that E's sentence drop shortens.
+They hold that each non-blank line D takes out matches `PLANS_READ` and no line left in D's tree does, the same of E and `AGENT_CHOICE`, and that each arm's two controls fail: the arm with one drop line more, and the arm with its heading's or its bullet's drop line left out.
