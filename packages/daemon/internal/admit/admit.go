@@ -1459,7 +1459,8 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue); err != nil {
 		return err
 	}
-	if logOrphan && observation.Parent != "" {
+	// An issue under a parent of another project is at the top of a tree of its own, and no orphan.
+	if logOrphan && observation.UnderParentOfItsProject() {
 		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", observation.Key, "parent", observation.Parent) })
 	}
 	return nil
