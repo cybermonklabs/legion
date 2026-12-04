@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -855,4 +856,106 @@ func TestTheOutboxFencesEachTaskAgainstItsOwnPhase(t *testing.T) {
 	}
 	currentB := runTaskStart(t, rig, "b", claim.RoleTester, "test-b", phase.Testing, 3)
 	assertTaskStart(t, rig, currentB, "b", 3)
+}
+
+// Both tasks stand at testing, at entries 4 and 3. The parent waits for children on a's
+// testing start alone. Only b has a start row; a's start is held in its plan task.
+func seedStartWhileSiblingWaits(t *testing.T) (oneStartRig, entryStartRow, record.HeldStart) {
+	t.Helper()
+	rig := newOneStartRig(t)
+	seedStartFenceTasks(t, rig, 2, claim.RoleTester)
+	issue := *readIssue(t, rig.pool, rig.issue.Key)
+	now := time.Now()
+	held := record.HeldStart{Start: phase.Testing, Task: "Test a.", Reason: "a child is open"}
+	issue.Phase = phase.AwaitingChildren
+	issue.ChildrenWait = &record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason,
+		Since: now, Children: []string{"LEGION-210"}}
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MoveTask(ctx, tx, issue.Key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.SetHeldStart(ctx, tx, issue.Key, 1, "a", held); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 4}); err != nil {
+			return err
+		}
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, issue.Key, record.SuperviseRequest{
+			Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: mustClaimToken(t, issue.Key, "test-b"),
+			Phase: phase.Testing, PlanTask: "b", Generation: 1, Entry: 3, Task: "Test b.",
+		}, now)
+	}); err != nil {
+		t.Fatalf("seed the wait and b's testing start: %v", err)
+	}
+	rows := roleStartRows(t, rig.pool, issue.Key, claim.RoleTester)
+	if len(rows) != 1 || rows[0].request.PlanTask != "b" {
+		t.Fatalf("tester starts while a waits = %+v, want only b's", rows)
+	}
+	return rig, rows[0], held
+}
+
+func assertTaskAStillWaits(t *testing.T, rig oneStartRig, want record.HeldStart) {
+	t.Helper()
+	err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		p, err := record.NewStore().Plan(ctx, tx, rig.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		if a, ok := p.TaskOf("a"); !ok || a.HeldStart != want {
+			t.Fatalf("task a's held start = %+v, want %+v", a.HeldStart, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read a's held start: %v", err)
+	}
+}
+
+func TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	rig, b, held := seedStartWhileSiblingWaits(t)
+	if err := rig.runner.execute(t.Context(), b.row); err != nil {
+		t.Fatalf("execute b's queued start: %v", err)
+	}
+	assertTaskStart(t, rig, b.request.Claim, "b", 3)
+	// A duplicate delivery attempt cannot start the task whose start the children hold.
+	a := runTaskStart(t, rig, "a", claim.RoleTester, "test-a", phase.Testing, 4)
+	if _, found := rig.sup.Machine(a); found {
+		t.Fatal("a acquired a claim while its own start was held for children")
+	}
+	assertTaskAStillWaits(t, rig, held)
+}
+
+func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	rig, b, held := seedStartWhileSiblingWaits(t)
+	rig.sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).phaseHolds
+	// Ask the supervisor directly so the outbox's earlier check cannot decide this test.
+	spawn := func(task string, token claim.Token) (*supervise.Machine, error) {
+		m, _, err := rig.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion",
+			Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		if err != nil {
+			t.Fatalf("create claim for %s: %v", task, err)
+		}
+		return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{
+			Phase: b.request.Phase, Generation: b.request.Generation, PlanTask: task,
+		}})
+	}
+	m, err := spawn("b", b.request.Claim)
+	if err != nil {
+		t.Fatalf("start b under the machine lock: %v", err)
+	}
+	m.Wait()
+	if got := m.Claim(); got.Locator == nil {
+		t.Fatalf("b's accepted start did not launch a process: %+v", got)
+	}
+	a, err := spawn("a", mustClaimToken(t, rig.issue.Key, "test-a"))
+	if !errors.Is(err, supervise.ErrStartLeft) || a.Claim().Locator != nil {
+		t.Fatalf("start a under the machine lock = %v, want refusal and no process", err)
+	}
+	assertTaskAStillWaits(t, rig, held)
 }

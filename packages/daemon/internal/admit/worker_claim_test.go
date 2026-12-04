@@ -525,3 +525,62 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		t.Fatalf("testing starts after the repair = %+v, want only b's %+v: a is implementing, b is testing", got, want)
 	}
 }
+
+func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const key = "LEGION-315"
+	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
+	putTwoImplementerTasks(t, pool, key)
+	parent := issue(t, pool, key)
+	held := record.HeldStart{Start: phase.Testing, Task: "Test a.", Reason: "a child is open"}
+	parent.Phase = phase.AwaitingChildren
+	parent.ChildrenWait = &record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason,
+		Since: fixedNow, Children: []string{"LEGION-316"}}
+	records := record.NewStore()
+	testB := keyedToken(t, key, "test-b")
+	inTx(t, pool, func(tx pgx.Tx) {
+		for _, task := range []string{"a", "b"} {
+			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+				t.Fatalf("move %s to testing: %v", task, err)
+			}
+		}
+		if err := records.SetHeldStart(ctx, tx, key, 1, "a", held); err != nil {
+			t.Fatalf("hold a's start for children: %v", err)
+		}
+		if err := records.PutIssue(ctx, tx, parent); err != nil {
+			t.Fatalf("record a parent waiting on children: %v", err)
+		}
+		if err := workflow.StartOrOwe(ctx, tx, records, key, record.SuperviseRequest{
+			Op: "start", Tree: key, Role: claim.RoleTester, Claim: testB,
+			Generation: 1, Phase: phase.Testing, PlanTask: "b", Task: "Test b.", Entry: 3,
+		}, fixedNow); err != nil {
+			t.Fatalf("queue b's testing start: %v", err)
+		}
+	})
+	want := []agentStart{{claim: testB, planTask: "b", entry: 3}}
+	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
+		t.Fatalf("tester starts before the repair = %+v, want only b's %+v", got, want)
+	}
+	a := newAdmission(t, 1, nil)
+	inTx(t, pool, func(tx pgx.Tx) {
+		issues, _, facts, err := a.reread(ctx, tx)
+		if err != nil {
+			t.Fatalf("read admission facts: %v", err)
+		}
+		if _, err := a.finishFencedStarts(ctx, tx, issues, facts); err != nil {
+			t.Fatalf("finish fenced starts: %v", err)
+		}
+		p, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			t.Fatalf("read the plan after the repair: %v", err)
+		}
+		if task, ok := p.TaskOf("a"); !ok || task.HeldStart != held {
+			t.Fatalf("task a's held start = %+v, want %+v", task.HeldStart, held)
+		}
+	})
+	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
+		t.Fatalf("tester starts after the repair = %+v, want b's %+v to survive while a waits", got, want)
+	}
+}
