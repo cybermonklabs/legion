@@ -1290,3 +1290,82 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 	})
 }
+
+// A request that joins the introspection a broker token's socket check opened gets the broker's
+// answer, not the check's deadline. The check wakes at the verifier's kept answer's end, so it is
+// usually the first caller after that end and opens the single flight, under a context that ends
+// one check later (callerStillResolves). A request on the same token in that second joins the
+// flight. When the broker answers after the check's deadline but inside introspectTimeout, the
+// check closes its socket for a reopen, as it must, and the joined request still waits for the
+// broker and is answered 200, as it was before the check had a deadline: the check's own bound
+// ends the check's wait alone, as the identity cache's joined reads outlive the request that
+// started them (identity.Cache.JoinToken).
+func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	transport := &slowIntrospectTransport{}
+	rig := newDocumentSocketTokenRig(t, check, fake, func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: transport}
+	})
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-socket-check-opens-the-flight"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
+		presentedHeaders(presented)).read()
+	var socket *liveSocket
+	waitUntil(t, "the live socket to register", func() bool {
+		all := rig.served.liveSockets.all()
+		if len(all) == 1 {
+			socket = all[0]
+			return true
+		}
+		return false
+	})
+	askedBefore := rig.broker.Count()
+	keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
+
+	// The socket's check at the kept answer's end misses the cache and opens the flight, which the
+	// broker stand-in holds.
+	started, release := transport.hold(t)
+	awaitArmedAt(t, fake, "the socket's check at the kept answer's end", keptEnd)
+	fake.Set(keptEnd)
+	testwait.Receive(t, "the socket check's introspection to enter the slow broker stand-in", started)
+
+	// A request on the same token inside that second misses the cache and joins the flight.
+	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	beforeReads := rig.verifierClock.reads.Load()
+	whoamiDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		rig.api.ServeHTTP(rec, whoami)
+		whoamiDone <- rec
+	}()
+	waitUntil(t, "the request to miss the verifier's cache and join the socket check's flight", func() bool {
+		return rig.verifierClock.reads.Load() > beforeReads
+	})
+
+	// The check's deadline passes while the broker is still held: the socket closes for a reopen.
+	fake.Set(keptEnd.Add(check))
+	testwait.Receive(t, "the socket's context to end at the kept answer's end + 1 s while the broker is held", socket.ctx.Done())
+	if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+		t.Fatalf("the socket closed with %d after %d frames, want %d after 0 frames", code, messages, contracts.LiveSocketMaxAgeClose)
+	}
+	select {
+	case rec := <-whoamiDone:
+		t.Fatalf("the request joined to the socket check's introspection was answered %d %s when the check's deadline passed, want it to wait for the broker's answer", rec.Code, rec.Body.String())
+	default:
+	}
+
+	release()
+	rec := testwait.Receive(t, "the joined request to be answered once the broker answers", whoamiDone)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the request joined to the socket check's introspection: status=%d body=%s, want 200, the broker's live answer", rec.Code, rec.Body.String())
+	}
+	if got := rig.broker.Count() - askedBefore; got != 1 {
+		t.Fatalf("the socket check and the joined request sent %d introspections to the broker, want 1", got)
+	}
+}
