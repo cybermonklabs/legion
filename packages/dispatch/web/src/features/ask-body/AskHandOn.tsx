@@ -45,9 +45,9 @@ import { authored, type TextMarks } from "./ask-text";
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
  * reader pressed it, as `AssignToMe` and `SnoozeControl` do; a hand-on of this ask a reload ended
- * without Dispatch's verdict shows there too, taken up from Pending changes while the control is
- * drawn (`useAskHandOn`'s `kept`), with Retry and Discard - and, as those two do, it asks
- * the list drawing it to hold the ask while that write is live (pending or failed), because
+ * without Dispatch's verdict shows there too while the control is drawn, beside its row in
+ * Pending changes (`useAskHandOn`'s `kept`), with Retry and Discard - and, as those two do, it
+ * asks the list drawing it to hold the ask while that write is live (pending or failed), because
  * the optimistic `waiting_on_person` takes the row out of the Inbox's own list the moment the
  * write starts (`isMine`, `inAssigneeFilter`): without the hold this card would be unmounted
  * before the server answered, and a refusal would put the row back with a fresh card that

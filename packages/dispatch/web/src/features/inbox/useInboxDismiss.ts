@@ -278,8 +278,8 @@ export interface InboxDismiss {
   readonly pending: ReadonlySet<string>;
   /** What the reader is told about the last refused press, until the next one starts. */
   readonly refusal: string | undefined;
-  /** A press of this list's view a reload ended without Dispatch's verdict, which the list takes
-   *  up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what it says - not
+  /** A press of this list's view a reload ended without Dispatch's verdict, which the list shows
+   *  while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what it says - not
    *  sent, or not confirmed - and its Retry, under its own key, and Discard; `undefined` while
    *  none is kept. */
   readonly kept:

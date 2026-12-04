@@ -14,8 +14,8 @@ export interface AskHandOnWrite {
   /** True after a hand-on failed until the next attempt starts. */
   failed: boolean;
   /** A hand-on of this ask a reload ended without Dispatch's verdict, which the control drawn
-   *  for the ask takes up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what
-   *  it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
+   *  for the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`):
+   *  what it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
    *  `undefined` while none is kept. */
   kept:
     | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
@@ -68,7 +68,7 @@ function handOnSubject(askId: string): string {
  * The hand-on is made from its request alone, so the store keeps it from the press, and the
  * ask's (`hand-on:<ask id>`): after a reload that ended it without Dispatch's verdict, the control
  * drawn for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and
- * Discard (`kept`), and Pending changes names it only while no such control is drawn.
+ * Discard (`kept`), and Pending changes names the same write too, with no alert of its own.
  */
 export function useAskHandOn(ask: Ask): AskHandOnWrite {
   const queryClient = useQueryClient();

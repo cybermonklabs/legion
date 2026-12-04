@@ -3000,9 +3000,10 @@ test("a write its kind makes in place of one refused while a lapse held it waits
   });
 });
 
-// A write with a subject keeps it across a reload, and a surface can claim a refused write that
-// ended without Dispatch's verdict (stopped or interrupted) and hand it back on unclaim.
-test("a write with a subject keeps it across a reload, and claim takes a stopped write and hands it back on unclaim", async () => {
+// A write with a subject keeps it across a reload, and no surface claims a refused write that
+// ended without Dispatch's verdict (stopped or interrupted): claim takes only a conflict, so the
+// shell's line shows a stopped write while the surface drawn for its subject shows it too.
+test("a write with a subject keeps it across a reload, and claim refuses a stopped write", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const before = new Writes(signedIn(), tab.page(), memoryFiles());
@@ -3042,15 +3043,10 @@ test("a write with a subject keeps it across a reload, and claim takes a stopped
       expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
 
       const id = resumed?.id ?? 0;
-      expect(after.claim(id)).toBe(true);
-      expect(after.rows()[0]).toMatchObject({ claimed: true, status: "refused" });
-      // Already claimed: a second surface cannot claim it.
       expect(after.claim(id)).toBe(false);
-      // Unclaim hands it back.
-      after.unclaim(id);
       expect(after.rows()[0]).toMatchObject({ claimed: false, status: "refused" });
 
-      // A plain non-conflict ApiError refusal is still not claimable.
+      // Nor is a refusal of Dispatch's that is no conflict.
       const badRequest: WriteRequest = {
         body: { status: "done" },
         method: "PATCH",

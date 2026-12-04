@@ -218,8 +218,10 @@ async function handTo(login: string): Promise<void> {
 }
 
 // A hand-on a reload interrupted before any request of it went out reached nothing: the control
-// drawn for its ask after the reload says it was not sent, and its Retry makes it.
-test("nothing went out: a hand-on a reload interrupted before its request went out says Not sent, and its Retry makes it", async () => {
+// drawn for its ask after the reload says it was not sent, as the one alert, beside one Pending
+// changes row of the same write with no alert of its own, and its Retry makes it, which takes
+// both away once it lands.
+test("nothing went out: a hand-on a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const ask = issueAsk({ id: "ask-1" });
   const handedOn = answerAskHandOns();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -252,7 +254,14 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
     try {
       const alert = await screen.findByRole("alert");
       expect(alert.querySelector("p")?.textContent).toBe(S4_HAND_ON);
-      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(
+          /^Not saved: Ask handed to bob — this page was closed before it went out\./
+        )
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
       const landed = Promise.withResolvers<Ask>();
       handedOn.mockImplementation(() => landed.promise);
       await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -261,6 +270,7 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
       expect(handedOn.mock.calls[0]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
       writes.clear();
@@ -271,9 +281,10 @@ test("nothing went out: a hand-on a reload interrupted before its request went o
 });
 
 // A hand-on a reload interrupted after its request went out may have been made: the control
-// says Dispatch has not confirmed it, Pending changes does not name it while the control is
-// drawn, and its Retry makes the same change again under the write's own key.
-test("unknown outcome: a hand-on a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the same
+// write with no alert of its own, and its Retry makes the same change again under the write's own
+// key, which takes both away once it lands.
+test("unknown outcome: a hand-on a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const ask = issueAsk({ id: "ask-1" });
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -302,7 +313,12 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
     try {
       const alert = await screen.findByRole("alert");
       expect(alert.querySelector("p")?.textContent).toBe(S3_HAND_ON);
-      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(/^Not confirmed: Ask handed to bob — it may have been made\./)
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
       const landed = Promise.withResolvers<Ask>();
       handedOn.mockImplementation(() => landed.promise);
       await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -311,6 +327,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
       writes.clear();

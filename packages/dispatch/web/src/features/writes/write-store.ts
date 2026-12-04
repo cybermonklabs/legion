@@ -824,19 +824,17 @@ export class Writes {
     return true;
   }
 
-  /** Takes the refused write `id` for a surface that shows it to the reader after the fact: a
-   *  conflict a page drawn after the refusal arrived settles with them (`WriteKind.claims`), or a
-   *  write that ended without Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key
-   *  spent) that a surface drawn for its subject shows with Retry and Discard (`useKeyedWrite`).
-   *  The write stays, kept as any refusal is, until the reader acts on it there (`settle`,
-   *  `retry`, `discard`) or the surface goes (`unclaim`). Says whether it took it: a claimable
-   *  refusal no surface holds. */
+  /** Takes the refused write `id` for a surface that settles its conflict with the reader after
+   *  the fact: a page drawn after the refusal arrived, which keeps the reader's text beside what
+   *  the write was of, as one drawn then would have (`WriteKind.claims`). The write stays, kept as
+   *  any refusal is, until the reader settles it there (`settle`) or the surface goes
+   *  (`unclaim`). Says whether it took it: a conflict no surface holds. A write that ended without
+   *  Dispatch's verdict (`SendStoppedError`) is never taken: the line shows it beside the surface
+   *  that shows it too, so no surface leaves it hidden in both places (`useKeyedWrite`). */
   claim(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.write.claimed) return false;
-    if (!isConflict(entry.write.refusal) && !(entry.write.refusal instanceof SendStoppedError)) {
-      return false;
-    }
+    if (!isConflict(entry.write.refusal)) return false;
     this.#show(entry, { ...entry.write, claimed: true });
     return true;
   }
@@ -908,7 +906,7 @@ export class Writes {
 
   /** Hands the claimed write `id` back to the shell's line for Retry and Discard, or to copy
    *  its draft and Discard if its refusal is a conflict. A surface drawn later can take a
-   *  claimable refusal again (`claim`). An unsent claim on the line that a refused write which went out
+   *  conflict again (`claim`). An unsent claim on the line that a refused write which went out
    *  carries too goes, whichever of the two came back first (`#supersedeUnsent`). */
   unclaim(id: number): void {
     const entry = this.#entries.get(id);

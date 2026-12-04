@@ -268,11 +268,11 @@ function DecisionControls({
       );
     },
   });
-  // A Change of this decision a reload ended without Dispatch's verdict is taken up here, where
-  // the decision's controls are drawn whether or not its form is open, and Pending changes names
-  // a kept one only while no decision that holds its Change is drawn for it. The form presses
-  // each Change the reader writes itself (`ChangeComposer`); this write presses only the Send of
-  // a kept one, which is a new comment under a key of its own, since a Change's Retry is.
+  // A Change of this decision a reload ended without Dispatch's verdict is shown here, where the
+  // decision's controls are drawn whether or not its form is open, and Pending changes names the
+  // same write too, with no alert of its own. The form presses each Change the reader writes
+  // itself (`ChangeComposer`); this write presses only the Send of a kept one, which is a new
+  // comment under a key of its own, since a Change's Retry is.
   const resend = useKeyedWrite({
     ...changeWrite(decision, documentId, issueKey, name),
     drawnFor: quote === undefined ? undefined : changeSubject(decision.ref),

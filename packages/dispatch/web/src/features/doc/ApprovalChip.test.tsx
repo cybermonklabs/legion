@@ -1229,9 +1229,10 @@ test("unknown outcome: Request changes pressed after an Approve stopped goes out
 });
 
 // After a reload that interrupted a sent review pressed more than KEPT_SEND_RESUME_MS before,
-// the chip claims it (hiding it from Pending changes while mounted, returning it on unmount),
-// shows S3, and Retry sends under the original key and lands the review.
-test("unknown outcome: after a reload interrupted a sent review, the chip shows S3, claims it from Pending changes while mounted, and Retry keeps the original key", async () => {
+// the chip shows S3 as the one alert, and Pending changes shows the same write as one row with no
+// alert of its own, whether the chip is drawn or not. The chip's Retry sends under the original
+// key, and once the review lands both the note and the row go.
+test("unknown outcome: after a reload interrupted a sent review, the chip shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pending = Promise.withResolvers<ArtifactReview>();
@@ -1282,27 +1283,32 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
 
   const page = render(renderPage(true));
   try {
-    // Chip claims the kept write and shows S3; Pending changes does not show it a second time.
+    // The chip shows S3, the one alert; Pending changes shows the same write as one row.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
-    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Approval on Design notes/)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    // Discard on the chip's line and on the row: each drops the one write.
+    expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
 
-    // Unmounting the chip hands the write back so Pending changes names it again.
+    // With the chip gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
-    await waitFor(() => expect(screen.getByTestId("pending-writes")).toBeInTheDocument());
-    await user.click(screen.getByTestId("pending-writes"));
-    expect(await screen.findByText(/Not confirmed: Approval on Design notes/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
 
-    // Mounting the chip again re-claims it and Retry sends under the original key.
+    // Drawn again, the chip takes it up again, and Retry sends one request under the original key.
     page.rerender(renderPage(true));
-    const reclaimed = await screen.findByRole("alert");
-    expect(reclaimed.querySelector("p")?.textContent).toBe(S3_REVIEW);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const again = await screen.findByRole("alert");
+    expect(again.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
 
     const retried = Promise.withResolvers<ArtifactReview>();
     createArtifactReview.mockImplementation(() => retried.promise);
-    await user.click(within(reclaimed).getByRole("button", { name: "Retry" }));
+    await user.click(within(again).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
     expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
     await act(async () => {
@@ -1310,6 +1316,7 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
     });
     await waitFor(() => expect(reviewed).toBe(1));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(afterWrites.rows()).toEqual([]);
   } finally {
     afterWrites.clear();
@@ -1392,9 +1399,11 @@ test("nothing went out: a kept review interrupted before any request went out sa
 });
 
 // After Stop trying on the chip's Approve, the write stays in the store and in sessionStorage
-// across navigation and reload: Pending changes does not show it while the chip is mounted, and
-// shows it with "Not confirmed:" and Retry once the chip unmounts.
-test("unknown outcome: a stopped Approve stays kept in sessionStorage, is hidden from Pending changes while mounted, and shows Not confirmed with Retry on unmount", async () => {
+// across navigation and reload. The chip shows S3 as the one alert, and Pending changes shows the
+// same write as one row with no alert of its own: the stop is the reader's own act. The chip's
+// Retry sends one request under the original key in that row's place, and once it is stopped
+// again the row's Discard drops the one write, which takes the chip's note with it.
+test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending changes row with no alert, its Retry keeps the key, and Discard there takes both away", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const firstAttempt = Promise.withResolvers<ArtifactReview>();
@@ -1429,11 +1438,16 @@ test("unknown outcome: a stopped Approve stays kept in sessionStorage, is hidden
     });
     await tick(0);
 
-    // Chip shows S3 with Retry; Pending changes does not name it a second time while mounted.
+    // The chip shows S3 with Retry, the one alert; Pending changes shows the same write as one row.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Approval on Design notes — it may have been made\./)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
 
     // The kept entry stays in sessionStorage after the stop so a reload keeps it too.
     const keptRaw = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
@@ -1444,17 +1458,33 @@ test("unknown outcome: a stopped Approve stays kept in sessionStorage, is hidden
       subject: `review:${doc.id}`,
     });
 
-    // Unmounting the chip hands the write back to Pending changes with "Not confirmed:" and Retry.
-    page.rerender(renderPage(false));
-    await waitFor(() => expect(screen.getByTestId("pending-writes")).toBeInTheDocument());
-    await user.click(screen.getByTestId("pending-writes"));
-    const rowText = await screen.findByText(
+    // The chip's Retry goes out once, under the original key, in the stopped row's place.
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+    expect(writesOf(queryClient).rows()).toHaveLength(1);
+    expect(within(screen.getByTestId("pending-writes")).queryAllByRole("listitem")).toEqual([]);
+
+    // Stopped again, the chip and the row say so again; the row's Discard takes both away.
+    await tick(SEND_DEADLINE_MS);
+    await user.click(within(chip).getByRole("button", { name: "Stop trying" }));
+    await act(async () => {
+      retried.reject(droppedReview());
+    });
+    await tick(0);
+    expect((await screen.findByRole("alert")).querySelector("p")?.textContent).toBe(S3_REVIEW);
+    const rowText = within(screen.getByTestId("pending-writes")).getByText(
       /^Not confirmed: Approval on Design notes — it may have been made\./
     );
     const row = within(rowText.closest("li") as HTMLElement);
     expect(row.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(row.getByRole("button", { name: "Discard" })).toBeInTheDocument();
-    expect(window.sessionStorage.getItem(`dispatch.write:${originalKey}`)).not.toBeNull();
+    await user.click(row.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(window.sessionStorage.getItem(`dispatch.write:${originalKey}`)).toBeNull();
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
   } finally {
     page.unmount();
     writesOf(queryClient).clear();

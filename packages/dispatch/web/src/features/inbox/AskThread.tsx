@@ -255,9 +255,10 @@ export function UnsentReply({ className, text }: { className?: string; text: str
  * the draft.
  *
  * A reply a reload ended without Dispatch's verdict is the ask's as well (`reply:<ask id>`): the
- * composer drawn for that ask takes it up from Pending changes while it is drawn, says that it
- * was not sent or that Dispatch has not confirmed it, and offers Retry under its own key and
- * Discard (`useKeyedWrite`'s `kept`).
+ * composer drawn for that ask shows it while it is drawn, says that it was not sent or that
+ * Dispatch has not confirmed it, and offers Retry under its own key and Discard
+ * (`useKeyedWrite`'s `kept`). Pending changes shows the same write too, with no alert of its own,
+ * and both act on it.
  */
 export function AskReplyComposer({
   ask,

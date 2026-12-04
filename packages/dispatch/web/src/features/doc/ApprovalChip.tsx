@@ -513,14 +513,11 @@ export function ApprovalChip({
   const page = usePageWords();
 
   const review = useKeyedWrite({
-    claimsStopped: ({ artifact: reviewed, input }) =>
-      input.state === "approved" && reviewed.id === artifact.id,
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
     // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
     // again until its text changes, so the shell's corner offers no Retry for it. Every other
-    // refusal stays in the store for the corner (a stopped Approve is claimed while this chip is
-    // mounted via `claimsStopped`, so it is kept across navigation and reload without showing in
-    // both places at once).
+    // refusal is the corner's, with Retry and Discard: a stopped Approve shows there too, while
+    // the chip says Dispatch has not confirmed it, and both act on the one kept write.
     inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
     // The press carries the document it reviews: the indicator names it, the route takes its id,
     // and the reads made again are its own, from the press rather than from the render the write

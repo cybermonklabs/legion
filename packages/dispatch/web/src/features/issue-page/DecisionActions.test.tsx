@@ -653,9 +653,10 @@ const CHANGE_INPUT = {
 };
 
 // A Change a reload interrupted before any request of it went out reached nothing: the
-// decision's controls after the reload say so in the page's one sentence, and its Retry sends it
-// under its own key.
-test("nothing went out: a Change a reload interrupted before its request went out says Not sent, and its Retry sends it", async () => {
+// decision's controls after the reload say so in the page's one sentence, as the one alert,
+// beside one Pending changes row of the same write with no alert of its own, and its Retry sends
+// it under its own key, which takes both away once it lands.
+test("nothing went out: a Change a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const posted = answerIssueComments();
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
@@ -690,7 +691,14 @@ test("nothing went out: a Change a reload interrupted before its request went ou
         "Not sent: this page was closed before your change went out."
       );
       expect(within(alert).getByRole("button", { name: "Discard" })).toBeDefined();
-      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(
+          /^Not saved: Change One tree, five presets — this page was closed before it went out\./
+        )
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
       await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -700,6 +708,7 @@ test("nothing went out: a Change a reload interrupted before its request went ou
       expect(posted.mock.calls[0]?.[2].key).toBe(key);
       await act(async () => landed.resolve({} as Comment));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
       writes.clear();
@@ -711,10 +720,11 @@ test("nothing went out: a Change a reload interrupted before its request went ou
 });
 
 // A Change a reload interrupted after its request went out may have been posted: the decision's
-// controls say Dispatch has not confirmed it in the page's one sentence, Pending changes does not
-// name it while they are drawn, and Send posts it again as a new comment, under a key of its own,
-// since a Change's Retry is a new comment.
-test("unknown outcome: a Change a reload interrupted after its request went out says Dispatch has not confirmed it, and Send posts it as a new comment", async () => {
+// controls say Dispatch has not confirmed it in the page's one sentence, as the one alert, beside
+// one Pending changes row of the same write with no alert of its own, and Send posts it again as
+// a new comment, under a key of its own, since a Change's Retry is a new comment; the kept write
+// goes as it does, from both places.
+test("unknown outcome: a Change a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and Send posts it as a new comment", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
   const documentText = spyDocumentText(DOCUMENT_TEXT);
@@ -745,7 +755,14 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
         "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
       );
       expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
-      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(
+          /^Not confirmed: Change One tree, five presets — it may have been posted\./
+        )
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
       await userEvent
@@ -756,6 +773,7 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
       expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
       await act(async () => landed.resolve({} as Comment));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
       expect(writes.rows()).toEqual([]);
     } finally {
       second.unmount();

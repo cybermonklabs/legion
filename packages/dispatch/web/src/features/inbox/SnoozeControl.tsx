@@ -24,8 +24,9 @@ import { useAskSnooze } from "./useAskSnooze";
  * is live and the Inbox keeps the row rendered until it settles. The fold is the feedback for a
  * snooze that lands; a snooze the
  * server refuses rolls the row back with the reason still attached to it. A snooze of this ask a
- * reload ended without Dispatch's verdict is said where the reader pressed it too, taken up from
- * Pending changes while the control is drawn (`useAskSnooze`'s `kept`), with Retry and Discard.
+ * reload ended without Dispatch's verdict is said where the reader pressed it too, while the
+ * control is drawn (`useAskSnooze`'s `kept`), with Retry and Discard, beside its row in Pending
+ * changes.
  *
  * `label` names the row for assistive tech; the Inbox passes the issue key or the document.
  */

@@ -245,9 +245,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
  * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. A refusal a surface claims stays with that
- * surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A write
- * still within its deadline is only counted, since there is nothing to do about it yet.
+ * drawn as written, to copy, beside Discard. The line of a write Dispatch refused, or that failed
+ * otherwise, is an `alert`. The line of one that ended without Dispatch's verdict
+ * (`SendStoppedError`: stopped, interrupted, or its key spent) is none: the stop is the reader's
+ * own act, and the surface drawn for that write, which shows it too and acts on the same write,
+ * says so in the one alert (`useKeyedWrite`). A refusal a surface claims stays with that surface
+ * and is shown here again when it hands the refusal back (`Writes.unclaim`). A write still within
+ * its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -298,7 +302,10 @@ export function PendingWritesIndicator(): ReactNode {
               >
                 {row.status === "refused" ? (
                   <>
-                    <span className={`min-w-0 flex-1 ${dangerText}`}>
+                    <span
+                      className={`min-w-0 flex-1 ${dangerText}`}
+                      role={row.refusal instanceof SendStoppedError ? undefined : "alert"}
+                    >
                       {conflict === undefined
                         ? refusedLine(row, row.refusal)
                         : `${conflict}: ${row.label}`}

@@ -888,8 +888,10 @@ async function snoozeTillTomorrow(): Promise<void> {
 }
 
 // A snooze a reload interrupted before any request of it went out reached nothing: the control
-// drawn for its row after the reload says it was not sent, and its Retry saves it.
-test("nothing went out: a snooze a reload interrupted before its request went out says Not sent, and its Retry saves it", async () => {
+// drawn for its row after the reload says it was not sent, as the one alert, beside one Pending
+// changes row of the same write with no alert of its own, and its Retry saves it, which takes
+// both away once it lands.
+test("nothing went out: a snooze a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry saves it", async () => {
   const snoozed = answerAskSnoozes();
   const before = signedInClient();
   const beforeWrites = writesOf(before);
@@ -921,7 +923,14 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S4_SNOOZE);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Ask snoozed — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<AskSnooze>();
     snoozed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -933,6 +942,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     expect(bounds?.key).toBe(key);
     await act(async () => landed.resolve({ snoozed_until: UNTIL }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();
@@ -940,9 +950,10 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
 });
 
 // A snooze a reload interrupted after its request went out may have been saved: the control
-// says Dispatch has not confirmed it, Pending changes does not name it while the control is
-// drawn, and its Retry makes the same change again under the write's own key.
-test("unknown outcome: a snooze a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the same
+// write with no alert of its own, and its Retry makes the same change again under the write's own
+// key, which takes both away once it lands.
+test("unknown outcome: a snooze a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
   const first = render(snoozePage(before));
@@ -965,7 +976,12 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_SNOOZE);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Ask snoozed — it may have been saved\./)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<AskSnooze>();
     snoozed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -973,6 +989,7 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
     expect(snoozed.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ snoozed_until: UNTIL }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();

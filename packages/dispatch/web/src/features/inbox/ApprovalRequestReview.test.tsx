@@ -199,9 +199,10 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
 });
 
 // After a reload that interrupted a sent approval pressed more than KEPT_SEND_RESUME_MS before,
-// ApprovalRequestReview claims it (hiding it from Pending changes while mounted, returning it on
-// unmount), shows S3, and Retry sends under the original key and lands the approval.
-test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve shows S3, claims it from Pending changes while mounted, and Retry keeps the original key", async () => {
+// ApprovalRequestReview shows S3 as the one alert, and Pending changes shows the same write as one
+// row with no alert of its own, whether the review is drawn or not. Its Retry sends under the
+// original key, and once the approval lands both the note and the row go.
+test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const ask = approvalRow();
@@ -257,29 +258,33 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
 
   const page = render(renderPage(true));
   try {
-    // Component claims the kept write and shows S3; Pending changes does not show it a second time.
+    // The review shows S3, the one alert; Pending changes shows the same write as one row.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_APPROVAL);
-    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-
-    // Unmounting hands the write back so Pending changes names it again.
-    page.rerender(renderPage(false));
-    await waitFor(() => expect(screen.getByTestId("pending-writes")).toBeInTheDocument());
-    await user.click(screen.getByTestId("pending-writes"));
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
-      await screen.findByText(/Not confirmed: Approval of spec\.md and verification\.md/)
+      within(corner).getByText(/^Not confirmed: Approval of spec\.md and verification\.md/)
     ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    // Discard on the review's line and on the row: each drops the one write.
+    expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
 
-    // Mounting again re-claims it and Retry sends under the original key.
+    // With the review gone, Pending changes still names it, and nothing on the page is an alert.
+    page.rerender(renderPage(false));
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Drawn again, the review takes it up again, and Retry sends one request under the original
+    // key.
     page.rerender(renderPage(true));
-    const reclaimed = await screen.findByRole("alert");
-    expect(reclaimed.querySelector("p")?.textContent).toBe(S3_APPROVAL);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const again = await screen.findByRole("alert");
+    expect(again.querySelector("p")?.textContent).toBe(S3_APPROVAL);
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(reclaimed).getByRole("button", { name: "Retry" }));
+    await user.click(within(again).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
     await act(async () => {
@@ -287,6 +292,7 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(afterWrites.rows()).toEqual([]);
   } finally {
     afterWrites.clear();

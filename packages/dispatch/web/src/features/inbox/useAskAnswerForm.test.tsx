@@ -152,9 +152,10 @@ test("unknown outcome: after Stop trying the answer card shows S3 and Retry keep
 });
 
 /** After a reload that interrupted a sent answer pressed more than KEPT_SEND_RESUME_MS before,
- *  the card claims it (hiding it from Pending changes while mounted, returning it on unmount),
- *  shows S3, and Retry sends under the original key and lands the answer. */
-test("unknown outcome: after a reload interrupted a sent answer, its card shows S3, claims it from Pending changes while mounted, and Retry keeps the original key", async () => {
+ *  the card shows S3 as the one alert, and Pending changes shows the same write as one row with
+ *  no alert of its own, whether the card is drawn or not. The card's Retry sends under the
+ *  original key, and once the answer lands both the note and the row go. */
+test("unknown outcome: after a reload interrupted a sent answer, its card shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -202,27 +203,30 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
 
   const page = render(renderPage(true));
   try {
-    // Card claims the kept write and shows S3; Pending changes does not show it a second time.
+    // The card shows S3, the one alert; Pending changes shows the same write as one row.
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_ANSWER);
-    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(/^Not confirmed: Answer to/)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    // Discard on the card's line and on the row: each drops the one write.
+    expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
 
-    // Unmounting the card hands the write back so Pending changes names it again.
+    // With the card gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
-    await waitFor(() => expect(screen.getByTestId("pending-writes")).toBeInTheDocument());
-    await user.click(screen.getByTestId("pending-writes"));
-    expect(await screen.findByText(/Not confirmed: Answer to/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
 
-    // Mounting the card again re-claims it and Retry sends under the original key.
+    // Drawn again, the card takes it up again, and Retry sends one request under the original key.
     page.rerender(renderPage(true));
-    const reclaimed = await screen.findByRole("alert");
-    expect(reclaimed.querySelector("p")?.textContent).toBe(S3_ANSWER);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const again = await screen.findByRole("alert");
+    expect(again.querySelector("p")?.textContent).toBe(S3_ANSWER);
+    expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(reclaimed).getByRole("button", { name: "Retry" }));
+    await user.click(within(again).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
     await act(async () => {
@@ -230,6 +234,7 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
     });
     await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(afterWrites.rows()).toEqual([]);
   } finally {
     afterWrites.clear();
@@ -400,8 +405,10 @@ async function askBack(text: string): Promise<void> {
 }
 
 // A question back a reload interrupted before any request of it went out reached nothing: the
-// card drawn for its ask after the reload says it was not sent, and its Retry sends it.
-test("nothing went out: a question back a reload interrupted before its request went out says Not sent, and its Retry sends it", async () => {
+// card drawn for its ask after the reload says it was not sent, as the one alert, beside one
+// Pending changes row of the same write with no alert of its own, and its Retry sends it, which
+// takes both away once it lands.
+test("nothing went out: a question back a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments();
   const before = signedInClient();
@@ -429,7 +436,14 @@ test("nothing went out: a question back a reload interrupted before its request 
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S4_CLARIFICATION);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Question back on .* — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -439,6 +453,7 @@ test("nothing went out: a question back a reload interrupted before its request 
     expect(posted.mock.calls[0]?.[2].key).toBe(key);
     await act(async () => landed.resolve({} as Comment));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();
@@ -446,9 +461,10 @@ test("nothing went out: a question back a reload interrupted before its request 
 });
 
 // A question back a reload interrupted after its request went out may have been sent: the card
-// says Dispatch has not confirmed it, Pending changes does not name it while the card is drawn,
-// and its Retry goes under the question back's own key.
-test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the
+// same write with no alert of its own, and its Retry goes under the question back's own key,
+// which takes both away once it lands.
+test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
@@ -472,7 +488,10 @@ test("unknown outcome: a question back a reload interrupted after its request we
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_CLARIFICATION);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(/^Not confirmed: Question back on /)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -480,6 +499,7 @@ test("unknown outcome: a question back a reload interrupted after its request we
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({} as Comment));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();

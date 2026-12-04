@@ -828,10 +828,11 @@ test("late and stop follow the newest press's row", async () => {
   }
 });
 
-// A surface with `drawnFor` claims a kept stopped write of its subject (so Pending changes does
-// not show it and a second mounted surface cannot claim it), hands it back on unmount or subject
-// change, and retries under the original key with `onKeptSuccess` firing when it lands.
-test("a surface claims a kept stopped write of its subject, hands it back on unmount, and retries under its key", async () => {
+// A surface with `drawnFor` shows a kept stopped write of its subject as `kept` and never claims
+// it: the row stays unclaimed in the store, so Pending changes shows it too, and every surface
+// drawn for that subject shows it. A surface drawn for another subject shows it no longer, and its
+// Retry sends under the original key, `onKeptSuccess` firing when it lands, which leaves both.
+test("a surface shows a kept stopped write of its subject without claiming it, and its Retry keeps the key", async () => {
   jest.useFakeTimers();
   const writes = writesOf(signedInClient());
   const answerAsk = answerAskAnswers().mockImplementation(
@@ -900,22 +901,21 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
       await waitFor(() => expect(first.result.current.kept).toBeDefined());
       expect(first.result.current.kept?.method).toBe("POST");
       expect(first.result.current.kept?.refusal).toBeInstanceOf(SendStoppedError);
-      expect(afterWrites.rows()[0]).toMatchObject({ claimed: true, status: "refused" });
-      // Already claimed by `first`: `second` does not take it.
-      expect(second.result.current.kept).toBeUndefined();
+      // Never claimed: the row stays the shell's line's too.
+      expect(afterWrites.rows()).toMatchObject([{ claimed: false, status: "refused" }]);
+      // A second surface drawn for the same subject shows the same write.
+      expect(second.result.current.kept?.id).toBe(first.result.current.kept?.id);
 
-      // Moving `first` to another subject hands the write back, and `second` can claim it.
+      // A surface drawn for another subject shows it no longer; the other one still does.
       first.rerender({ drawnFor: "answer:ask-2" });
       await waitFor(() => expect(first.result.current.kept).toBeUndefined());
-      await waitFor(() => expect(second.result.current.kept).toBeDefined());
+      expect(second.result.current.kept).toBeDefined();
 
-      // Unmounting `second` hands it back to the store (unclaimed).
       second.unmount();
-      await waitFor(() =>
-        expect(afterWrites.rows()[0]).toMatchObject({ claimed: false, status: "refused" })
-      );
+      expect(afterWrites.rows()).toMatchObject([{ claimed: false, status: "refused" }]);
 
-      // Returning `first` to `answer:ask-1` re-claims it, and Retry sends under the original key.
+      // Drawn for `answer:ask-1` again, the surface shows it, and Retry sends under the original
+      // key.
       first.rerender({ drawnFor: "answer:ask-1" });
       await waitFor(() => expect(first.result.current.kept).toBeDefined());
       answerAsk.mockResolvedValueOnce({ id: "ask-1", state: "answered" } as never);
@@ -926,6 +926,7 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
       expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
       expect(landed).toEqual([{ id: "ask-1", state: "answered" }]);
       expect(afterWrites.rows()).toEqual([]);
+      expect(first.result.current.kept).toBeUndefined();
     } finally {
       first.unmount();
       second.unmount();
@@ -937,10 +938,11 @@ test("a surface claims a kept stopped write of its subject, hands it back on unm
   }
 });
 
-// `claimsStopped` claims the store row of the hook's own newest stopped press while mounted so
-// Pending changes does not show it twice while the write stays kept in sessionStorage, unclaims
-// it on unmount or when a newer press starts, and settles it when retried under its own key.
-test("claimsStopped claims the hook's own stopped press, unclaims on unmount or newer press, and settles on retry", async () => {
+// A press the reader stopped stays on the shell's line, unclaimed, while the surface says
+// Dispatch has not confirmed it, and the two act on the one write: the surface's Retry makes it
+// again under its own key and lets the stopped row go as it does, so the line never names it
+// twice, and the line's Discard drops it, which clears the surface's error with it (`reset`).
+test("a stopped press stays unclaimed on the shell's line, the surface's Retry replaces its row, and the line's Discard clears the surface's error", async () => {
   jest.useFakeTimers();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -956,7 +958,6 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
   const hook = renderHook(
     () =>
       useKeyedWrite({
-        claimsStopped: true,
         label: () => "Answer to “Ship?”",
         made: "saved",
         request: (choice: string) =>
@@ -968,7 +969,8 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
   );
 
   try {
-    // Press 1: goes late, reader stops it -> claimed while mounted, still kept in sessionStorage.
+    // The press goes late and the reader stops it: the line keeps its row, unclaimed, and the tab
+    // keeps the write.
     act(() => hook.result.current.mutate("Ship"));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
@@ -978,21 +980,20 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
       first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
     });
     await tick(0);
-
-    await waitFor(() =>
-      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
-    );
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }]);
     expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
 
-    // Retry under the same key settles the old refused row so landing leaves no duplicate behind.
+    // The surface's Retry goes under the same key and takes the stopped row's place: one row.
     const retried = Promise.withResolvers<never>();
     answerAsk.mockImplementationOnce(() => retried.promise);
     act(() => hook.result.current.retry());
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(firstKey);
+    expect(writes.rows()).toMatchObject([{ key: firstKey, status: "sending" }]);
     expect(writes.rows()).toHaveLength(1);
 
-    // Stop the retry too, then start a newer press: the stopped row is unclaimed (handed back).
+    // Stopped again, it is the line's row again, unclaimed.
     await tick(SEND_DEADLINE_MS);
     act(() => hook.result.current.stop());
     await act(async () => {
@@ -1001,47 +1002,20 @@ test("claimsStopped claims the hook's own stopped press, unclaims on unmount or 
       );
     });
     await tick(0);
-    await waitFor(() =>
-      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
-    );
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    const [stopped, ...more] = writes.rows();
+    expect(stopped).toMatchObject({ claimed: false, key: firstKey, status: "refused" });
+    expect(more).toEqual([]);
 
-    const second = Promise.withResolvers<never>();
-    answerAsk.mockImplementationOnce(() => second.promise);
-    act(() => hook.result.current.mutate("Hold"));
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(3));
-    const secondKey = answerAsk.mock.calls[2]?.[2].key ?? "";
-    expect(secondKey).not.toBe(firstKey);
-    await waitFor(() =>
-      expect(writes.rows().find((row) => row.key === firstKey)).toMatchObject({
-        claimed: false,
-        status: "refused",
-      })
-    );
-
-    // Stop press 2 -> claimed while mounted, unclaimed on unmount.
-    await tick(SEND_DEADLINE_MS);
-    act(() => hook.result.current.stop());
-    await act(async () => {
-      second.reject(
-        new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
-      );
+    // The line's Discard drops the one write, and the surface's note goes with it.
+    act(() => {
+      writes.discard(stopped?.id ?? 0);
     });
-    await tick(0);
-    await waitFor(() =>
-      expect(writes.rows().find((row) => row.key === secondKey)).toMatchObject({
-        claimed: true,
-        status: "refused",
-      })
-    );
-
-    hook.unmount();
-    await waitFor(() =>
-      expect(writes.rows().find((row) => row.key === secondKey)).toMatchObject({
-        claimed: false,
-        status: "refused",
-      })
-    );
-    expect(window.sessionStorage.getItem(`dispatch.write:${secondKey}`)).not.toBeNull();
+    expect(writes.rows()).toEqual([]);
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.method).toBeUndefined();
+    expect(hook.result.current.stopped(() => true)).toBeUndefined();
+    expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).toBeNull();
   } finally {
     hook.unmount();
     writes.clear();
@@ -1321,10 +1295,10 @@ test("a surface is told of a kept write of its subject that a reload made again 
   }
 });
 
-// With `claimsStopped: true`, if `request(variables)` throws on Retry, the claimed stopped write
-// must stay intact in the store and in `sessionStorage` rather than being settled before the retry
-// actually starts.
-test("claimsStopped keeps the stopped write in the store and sessionStorage when request throws on retry", async () => {
+// Where `request(variables)` throws as the surface's Retry makes a stopped press again, the
+// stopped row stays on the shell's line and in `sessionStorage`: the hook lets it go only as the
+// press goes out again in its place, so a Retry that never went out loses nothing.
+test("a surface's Retry whose request cannot be built leaves the stopped write on the shell's line and in sessionStorage", async () => {
   jest.useFakeTimers();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1341,7 +1315,6 @@ test("claimsStopped keeps the stopped write in the store and sessionStorage when
   const hook = renderHook(
     () =>
       useKeyedWrite({
-        claimsStopped: true,
         label: () => "Answer to “Ship?”",
         made: "saved",
         request: (choice: string) => {
@@ -1365,9 +1338,7 @@ test("claimsStopped keeps the stopped write in the store and sessionStorage when
     });
     await tick(0);
 
-    await waitFor(() =>
-      expect(writes.rows()).toMatchObject([{ claimed: true, key: firstKey, status: "refused" }])
-    );
+    expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }]);
     expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
 
     failRequest = true;
@@ -1385,6 +1356,57 @@ test("claimsStopped keeps the stopped write in the store and sessionStorage when
     hook.unmount();
     writes.clear();
     answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// The shell's Discard of a kept stopped write that a surface shows drops the one write: the
+// surface drawn for its subject shows it no longer, as the shell's line does not.
+test("a kept stopped write the shell's Discard drops leaves the surface drawn for its subject", async () => {
+  jest.useFakeTimers();
+  const writes = writesOf(signedInClient());
+  answerAskAnswers().mockImplementation(() => Promise.withResolvers<never>().promise);
+
+  try {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "Answer to “Ship?”",
+        made: "saved",
+        presentation: "indicator",
+        request: answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+        subject: "answer:ask-1",
+      })
+      .catch(() => {});
+    await settle();
+    const key = writes.rows()[0]?.key ?? "";
+    const kept = keptWriteOf(key);
+    writes.clear();
+
+    const { client: afterClient, writes: afterWrites } = reloadWith(key, kept);
+    const surface = renderHook(() => useKeyedWrite(ANSWER_OF_ASK_1), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={afterClient}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await waitFor(() => expect(surface.result.current.kept).toBeDefined());
+      const [row] = afterWrites.rows();
+      expect(row).toMatchObject({ claimed: false, status: "refused" });
+      expect(surface.result.current.kept?.id).toBe(row?.id);
+
+      act(() => {
+        afterWrites.discard(row?.id ?? 0);
+      });
+      expect(afterWrites.rows()).toEqual([]);
+      expect(surface.result.current.kept).toBeUndefined();
+    } finally {
+      surface.unmount();
+      afterWrites.clear();
+    }
+  } finally {
+    writes.clear();
     realClock();
   }
 });

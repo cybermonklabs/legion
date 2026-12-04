@@ -371,8 +371,10 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
 }
 
 // A reply a reload interrupted before any request of it went out reached nothing: the composer
-// drawn for its ask after the reload says it was not sent, and its Retry sends it under its key.
-test("nothing went out: a reply a reload interrupted before its request went out says Not sent, and its Retry sends it", async () => {
+// drawn for its ask after the reload says it was not sent, as the one alert, beside one Pending
+// changes row of the same write with no alert of its own, and its Retry sends it under its key,
+// which takes both away once it lands.
+test("nothing went out: a reply a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const posted = answerIssueComments().mockResolvedValue(reply);
   // Page 1: another tab's sign-out holds alice's writes, so Reply keeps its request and sends
   // nothing (`carried: null`).
@@ -401,8 +403,16 @@ test("nothing went out: a reply a reload interrupted before its request went out
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S4_REPLY);
-    expect(within(second.container).getByRole("button", { name: "Discard" })).toBeDefined();
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Reply on .* — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    // Discard on the composer's line and on the row: each drops the one write.
+    expect(within(second.container).getAllByRole("button", { name: "Discard" })).toHaveLength(2);
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -412,6 +422,7 @@ test("nothing went out: a reply a reload interrupted before its request went out
     expect(posted.mock.calls[0]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();
@@ -419,9 +430,10 @@ test("nothing went out: a reply a reload interrupted before its request went out
 });
 
 // A reply a reload interrupted after its request went out may have been posted: the composer
-// drawn for its ask says Dispatch has not confirmed it, Pending changes does not name it a second
-// time while the composer is drawn, and its Retry goes under the reply's own key.
-test("unknown outcome: a reply a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+// drawn for its ask says Dispatch has not confirmed it, as the one alert, beside one Pending
+// changes row of the same write with no alert of its own, and its Retry goes under the reply's own
+// key, which takes both away once it lands.
+test("unknown outcome: a reply a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
   const first = render(replyPage(before));
@@ -444,7 +456,10 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
   try {
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(S3_REPLY);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(/^Not confirmed: Reply on /)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -452,6 +467,7 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(writes.rows()).toEqual([]);
   } finally {
     second.unmount();

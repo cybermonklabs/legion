@@ -74,8 +74,10 @@ async function keptLine(): Promise<HTMLElement> {
 }
 
 // A dismissal a reload interrupted before any request of it went out reached nothing: the
-// Inbox drawn after the reload says it was not sent, and its Retry makes it.
-test("nothing went out: a dismissal a reload interrupted before its request went out says Not sent, and its Retry makes it", async () => {
+// Inbox drawn after the reload says it was not sent, as the one alert, beside one Pending changes
+// row of the same write with no alert of its own, and its Retry makes it, which takes both away
+// once it lands.
+test("nothing went out: a dismissal a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {
   const dismissed = answerInboxDismisses();
   const before = seededPage(signedInClient());
   const beforeWrites = writesOf(before);
@@ -102,7 +104,14 @@ test("nothing went out: a dismissal a reload interrupted before its request went
   try {
     const alert = await keptLine();
     expect(alert.querySelector("p")?.textContent).toBe(S4_DISMISS);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Threads dismissed — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -114,6 +123,7 @@ test("nothing went out: a dismissal a reload interrupted before its request went
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
     await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();
@@ -121,9 +131,10 @@ test("nothing went out: a dismissal a reload interrupted before its request went
 });
 
 // A dismissal a reload interrupted after its request went out may have been made: the Inbox
-// says Dispatch has not confirmed it, Pending changes does not name it while the list is drawn,
-// and its Retry asks again under the press's own key.
-test("unknown outcome: a dismissal a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+// says Dispatch has not confirmed it, as the one alert, beside one Pending changes row of the same
+// write with no alert of its own, and its Retry asks again under the press's own key, which takes
+// both away once it lands.
+test("unknown outcome: a dismissal a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const dismissed = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
   const before = seededPage(signedInClient());
   const first = renderInbox(before);
@@ -146,7 +157,10 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
   try {
     const alert = await keptLine();
     expect(alert.querySelector("p")?.textContent).toBe(S3_DISMISS);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(/^Not confirmed: Threads dismissed — /)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
@@ -154,6 +168,7 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
     expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
     await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();

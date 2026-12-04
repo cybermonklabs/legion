@@ -806,9 +806,9 @@ test("a Stop trying pressed by keyboard whose row stays keeps the focus, with no
   }
 });
 
-// A write Dispatch refused says so in its own words, and its Retry asks again - under a key of
-// its own, since Dispatch replays the refusal it stored under the first.
-test("a refused write names Dispatch's reason, and Retry sends it again", async () => {
+// A write Dispatch refused says so in its own words, as an `alert`, and its Retry asks again -
+// under a key of its own, since Dispatch replays the refusal it stored under the first.
+test("a refused write names Dispatch's reason in an alert, and Retry sends it again", async () => {
   const user = userEvent.setup();
   const tab = keptTab();
   const patchIssue = spyOn(api, "patchIssue").mockRejectedValueOnce(verdict);
@@ -822,9 +822,9 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
     await settle();
 
     const indicator = await screen.findByTestId("pending-writes");
-    expect(
-      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
-    ).toBeTruthy();
+    expect(within(indicator).getByRole("alert").textContent).toBe(
+      "Not saved: CORE-1 set to done — the key names another write"
+    );
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
 
     patchIssue.mockResolvedValueOnce({ key: "CORE-1" } as never);
@@ -971,6 +971,8 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
         `Not confirmed: CORE-1 set to done — it may have been saved. ${expiredRetryNote("saved")}`
       )
     ).toBeTruthy();
+    // No verdict of Dispatch's ended it, so its line is no `alert`.
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(attempts).toBe(1);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
 
@@ -1159,9 +1161,9 @@ test("a new priority whose id is taken reads why, with its title to copy and no 
   }
 });
 
-// Any other refusal of a write carrying the reader's text reads as every refusal does, with
-// Retry and Discard: a 500 says nothing of what the write goes over.
-test("a 500 refusal still reads Not saved with its reason, Retry and Discard", async () => {
+// Any other refusal of a write carrying the reader's text reads as every refusal does, in an
+// `alert`, with Retry and Discard: a 500 says nothing of what the write goes over.
+test("a 500 refusal still reads Not saved with its reason in an alert, Retry and Discard", async () => {
   const { client, unmount } = mountIndicator();
   const writes = writesOf(client);
   try {
@@ -1172,9 +1174,9 @@ test("a 500 refusal still reads Not saved with its reason, Retry and Discard", a
     );
     await settle();
     const indicator = await screen.findByTestId("pending-writes");
-    expect(
-      within(indicator).getByText("Not saved: Rename the priority “P1” — the server failed")
-    ).toBeTruthy();
+    expect(within(indicator).getByRole("alert").textContent).toBe(
+      "Not saved: Rename the priority “P1” — the server failed"
+    );
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(indicator).getByRole("button", { name: "Discard" })).toBeTruthy();
     expect(within(indicator).queryByRole("button", { name: "Copy your text" })).toBeNull();
@@ -1273,8 +1275,9 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
 
 // A write the reader stopped may have landed: its row says that Dispatch has not confirmed it and
 // what it may have been, in the write's own word for what it does once it lands, never that it
-// was not saved, and its Retry asks again under the write's own key.
-test("unknown outcome: a stopped write reads Not confirmed with what it may have been, and its Retry keeps its key", async () => {
+// was not saved, and its Retry asks again under the write's own key. The stop is the reader's own
+// act, so its line is no `alert`.
+test("unknown outcome: a stopped write reads Not confirmed with what it may have been, with no alert, and its Retry keeps its key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
@@ -1306,6 +1309,7 @@ test("unknown outcome: a stopped write reads Not confirmed with what it may have
       `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetryWords("posted")}`
     );
     expect(within(indicator).queryByText(/Not saved/)).toBeNull();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
 
     const tried = keys.length;
     await user.click(
@@ -1338,8 +1342,8 @@ function resumedInterrupted(
 
 // A write a reload interrupted after its request went out may have landed as much as one the
 // reader stopped: its row says so, in the write's own word for what it does once it lands, and
-// offers Retry under its key and Discard. It never says it was not saved.
-test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed with what it may have been", async () => {
+// offers Retry under its key and Discard, with no `alert`. It never says it was not saved.
+test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed with what it may have been, with no alert", async () => {
   const { client, unmount } = mountIndicator();
   try {
     resumedInterrupted(client, "Approval of spec.md", "recorded", "POST");
@@ -1351,14 +1355,16 @@ test("unknown outcome: a write a reload interrupted after its request went out r
     expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(row.getByRole("button", { name: "Discard" })).toBeTruthy();
     expect(within(indicator).queryByText(/Not saved|Not sent/)).toBeNull();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
   } finally {
     unmount();
   }
 });
 
 // A write a reload interrupted before any request of it went out never reached Dispatch: its row
-// alone says it was not saved, because the page closed before it went out, and what its Retry does.
-test("nothing went out: a write a reload interrupted before its request went out reads Not saved, closed before it went out", async () => {
+// alone says it was not saved, because the page closed before it went out, and what its Retry
+// does. No verdict of Dispatch's ended it, so its line is no `alert`.
+test("nothing went out: a write a reload interrupted before its request went out reads Not saved, closed before it went out, with no alert", async () => {
   const { client, unmount } = mountIndicator();
   try {
     resumedInterrupted(client, "Answer to “Ship it?”", "saved", null);
@@ -1369,6 +1375,7 @@ test("nothing went out: a write a reload interrupted before its request went out
     const row = within(line.closest("li") as HTMLElement);
     expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(row.getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
   } finally {
     unmount();
   }

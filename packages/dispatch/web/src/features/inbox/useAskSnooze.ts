@@ -17,8 +17,8 @@ export interface AskSnoozeWrite {
   /** True after a save failed until the next attempt starts. */
   failed: boolean;
   /** A snooze of this ask a reload ended without Dispatch's verdict, which the control drawn for
-   *  the ask takes up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what it
-   *  says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
+   *  the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what
+   *  it says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
    *  kept. */
   kept:
     | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
@@ -73,7 +73,7 @@ function snoozeSubject(askId: string): string {
  * The save is made from its request alone, so the store keeps it from the press, and the ask's
  * (`snooze:<ask id>`): after a reload that ended it without Dispatch's verdict, the control drawn
  * for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and Discard
- * (`kept`), and Pending changes names it only while no such control is drawn.
+ * (`kept`), and Pending changes names the same write too, with no alert of its own.
  */
 export function useAskSnooze(askId: string): AskSnoozeWrite {
   const queryClient = useQueryClient();
