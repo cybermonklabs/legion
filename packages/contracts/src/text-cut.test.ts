@@ -14,9 +14,6 @@ const cuts = [
   ["lone high surrogate ending a text under the limit", "ab\uD800", 5, "ab"],
   ["lone low surrogate ending a text under the limit", "ab\uDC00", 5, "ab"],
   ["pair ending a text under the limit", "a\uD83D\uDE00", 5, "a\uD83D\uDE00"],
-  // A cut never ends in an unmatched surrogate (the changelog's words), also where the text
-  // ends in more than one: dropping one unit leaves the next unmatched one last, which
-  // `URLSearchParams` writes as U+FFFD.
   ["two lone high surrogates ending a text under the limit", "ab\uD800\uD800", 10, "ab"],
   ["two lone low surrogates ending a text under the limit", "ab\uDC00\uDC00", 10, "ab"],
   ["a lone low then a lone high ending a text under the limit", "a\uDC00\uD800", 10, "a"],
