@@ -109,6 +109,7 @@ go_test(
     srcs = [
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
+        "api_pods_test.go",
         "api_test.go",
         "apiauth_credentials_test.go",
         "apiauth_issuer_unavailable_test.go",
@@ -326,6 +327,7 @@ go_test(
         "role_takeover_record_writes_test.go",
         "role_takeover_stream_full_test.go",
         "role_takeover_sweep_load_test.go",
+        "role_takeover_term_test.go",
         "role_takeover_two_sessions_test.go",
         "role_takeover_unanswered_test.go",
         "role_takeover_unrecorded_warning_test.go",
