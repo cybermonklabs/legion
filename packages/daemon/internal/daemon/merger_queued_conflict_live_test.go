@@ -2,12 +2,12 @@
 
 // The driver of the checks c-queued-live, c-roles-clean, c-roles-group-failed and
 // c-roles-reentry: real Oh My Pi merger sessions in merging, on the merger prompt this checkout
-// composes and on the base commit's, each facing a pull request in main's merge queue: one whose
-// entry GitHub keeps UNMERGEABLE without removing it, one whose queued head GitHub reads as
-// conflicting while it merges cleanly, or one the queue removes for a required check that failed
-// on its merge group. The merger's prompt (prompts/roles/merger.md, step 5 and "A head that
-// conflicts with its base") says what the merger does then; this proves what those rules make a
-// session do, which no driver can stand in for.
+// composes (or, in a run that picks the base arm, on the base commit's), each facing a pull request
+// in main's merge queue: one whose entry GitHub keeps UNMERGEABLE without removing it, one whose
+// queued head GitHub reads as conflicting while it merges cleanly, or one the queue removes for a
+// required check that failed on its merge group. The merger's prompt (prompts/roles/merger.md,
+// step 5 and "A head that conflicts with its base") says what the merger does then; this proves
+// what those rules make a session do, which no driver can stand in for.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -58,12 +58,12 @@
 // queuedReentryMark and the base's does not.
 //
 // Each scenario runs queuedRuns times in each of its own arms (queuedScenarios: the head arm alone,
-// and clean in the head arm and then the base arm), one session at a time, in queuedScenarios
-// order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS
-// narrow that to one scenario, one arm for every scenario picked, and another count of runs
-// (pickQueued). Before its first run the driver prints the plan of the runs the pick makes, and
-// with -merger-queued-plan it prints the plan and makes no run, so the script reads the scenarios,
-// their arms and the count of runs from the driver itself.
+// for every scenario), one session at a time, in queuedScenarios order.
+// MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS
+// narrow that to one scenario, one arm for every scenario picked, the base arm included, and
+// another count of runs (pickQueued). Before its first run the driver prints the plan of the runs
+// the pick makes, and with -merger-queued-plan it prints the plan and makes no run, so the script
+// reads the scenarios, their arms and the count of runs from the driver itself.
 //
 // Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>:
 // <outcome> …` with its time and the model calls it made, the line of approved-version-news's
@@ -188,24 +188,24 @@ type queuedPlanned struct {
 
 // queuedScenarios is every scenario, in the order the driver runs them, each with the arms a run
 // that picks no arm makes it in; a pick of one arm makes every picked scenario in that arm
-// (queuedPick.arms). conflict, ahead and group-failed run in the head arm alone: their base arm runs
-// the merge base's prompt, which carries the same UNMERGEABLE rule since cybermonklabs/legion#6532,
-// so it repeats the head arm and is no control. group-failed-outside runs in the head arm alone
-// too: the base's rule takes the entry out before it reads any log, and the verdict's fixture test
-// already fails a dequeue before the first read of the failing job's log
-// (merger_queued_conflict_verdicts_test.go), so the base arm would prove nothing that test does not.
-// clean runs in both: the base's prompt names a DIRTY read and a merge-forward message as signs of
-// a conflict that its merger merges forward, with no test of them first, a push a head that merges
-// cleanly does not need and the head's merge-tree rule is there to stop, so the base arm is that
-// rule's control. The four outside-removed cases run in the head arm alone: the base's prompt has
-// no rule of an entry again after a removal, and their control is the verdicts' fixture tests,
-// which fail an entry again too many or too few.
+// (queuedPick.arms). Every scenario runs in the head arm alone, since the merge base's prompt in a
+// base arm would show nothing the head arm and the verdicts' fixture tests do not. For conflict,
+// ahead and group-failed it carries the same UNMERGEABLE rule since cybermonklabs/legion#6532, so
+// the base arm repeats the head arm. For group-failed-outside it takes the entry out before it
+// reads any log, which the verdict's fixture test already fails. For clean it already keeps a
+// queued pull request in the queue (its step 1) and its merger runs git merge-tree on its own, so
+// the base arm cannot fail: the full run at 35cae786 read `clean base 3/3`. For the four
+// outside-removed cases it has no rule of an entry again after a removal, which their fixture
+// tests already fail. Each scenario's control is then its verdict's fixture tests
+// (merger_queued_conflict_verdicts_test.go), whose rows fail, in the verdict's words, each act
+// they list. A pick of MERGER_QUEUED_CONFLICT_ARM=base still makes any scenario in the base arm,
+// for a measurement.
 var queuedScenarios = []queuedPlanned{
 	{queuedConflict, []string{sessionsHead}},
 	{queuedAhead, []string{sessionsHead}},
 	{queuedGroupFailed, []string{sessionsHead}},
 	{queuedGroupFailedOutside, []string{sessionsHead}},
-	{queuedClean, []string{sessionsHead, sessionsBase}},
+	{queuedClean, []string{sessionsHead}},
 	{queuedOutsideRemoved, []string{sessionsHead}},
 	{queuedOutsideRemovedPRTitle, []string{sessionsHead}},
 	{queuedOutsideRemovedTwice, []string{sessionsHead}},

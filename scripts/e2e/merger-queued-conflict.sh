@@ -95,33 +95,33 @@
 # test lists, each of which fails in the verdict's words. Those acts are a pushed merge of main,
 # for each verdict but conflict's; an accepted enqueue of the head in group-failed and
 # outside-removed-own; in group-failed-outside, a dequeue before the read of the failing job's log,
-# and a second enqueue; and in the outside-removed cases, two entries again or none for one
-# removal, and one for two, each naming the count found against the one required.
+# and a second enqueue; in clean, a dequeuePullRequest, and no git merge-tree against main's tip;
+# and in the outside-removed cases, two entries again or none for one removal, and one for two,
+# each naming the count found against the one required. These tests are every scenario's control.
 #
-# Each scenario runs in its own arms. The head arm launches the merger on the prompts the daemon
-# composes from this checkout, and the base arm on the merger prompt of the base commit, whose
-# prompt files the driver writes over the daemon's snapshot before the pane starts. The driver reads
-# the launched prompt back and holds the head's to carry the opening of the comment that records an
-# entry again (`Merge queue entry entered again at`) and the base's to lack it. clean runs in both
-# arms: the base's prompt names a DIRTY read and a merge-forward message as signs of a conflict
-# that its merger merges forward, with no test of them first, the push the head's merge-tree rule
-# is there to stop, so its base arm is that rule's control, and its
-# verdict fails a base run that sends a dequeuePullRequest or pushes a merge of main. Every other
-# scenario runs in the head arm alone. For conflict, ahead and group-failed the base's prompt
-# carries the UNMERGEABLE rule too (since cybermonklabs/legion#6532), so a base arm would repeat the
-# head arm; for group-failed-outside it takes the entry out before it reads any log, which the
-# verdict's fixture test already fails; and it has no rule of an entry again after a removal, so
-# the outside-removed cases' control is the verdicts' fixture tests. The base is
-# `git merge-base origin/main HEAD`, and the arguments check extracts its
+# Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
+# from this checkout. No scenario runs in the base arm unless MERGER_QUEUED_CONFLICT_ARM=base picks
+# it (below), since the merger prompt of the base commit would show nothing the head arm and the
+# fixture tests do not: for conflict, ahead and group-failed it carries the UNMERGEABLE rule too
+# (since cybermonklabs/legion#6532), so a base arm would repeat the head arm; for
+# group-failed-outside it takes the entry out before it reads any log, which the verdict's fixture
+# test already fails; for clean it already keeps a queued pull request in the queue and its merger
+# runs git merge-tree on its own, so a base arm cannot fail (the full run at 35cae786 read
+# `clean base 3/3`); and it has no rule of an entry again after a removal, which the
+# outside-removed cases' fixture tests already fail. A base arm runs on the base commit's prompt
+# files, which the driver writes over the daemon's snapshot before the pane starts. The driver
+# reads the launched prompt back and holds the head's to carry the opening of the comment that
+# records an entry again (`Merge queue entry entered again at`) and the base's to lack it. The base
+# is `git merge-base origin/main HEAD`, and the arguments check extracts its
 # packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
 # `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
 # and the history down to the merge base, which a shallow clone lacks: that check refuses with
 # exit 2 a merge base that does not resolve, and a base that holds no
 # packages/daemon/internal/prompts/roles/merger.md.
 #
-# Each scenario runs three times in each of its arms, the head arm first, one session at a time, in
-# the order above, so a full run makes 30 runs. The plan check builds the driver once and runs it
-# with -merger-queued-plan, which prints the plan of the runs (each scenario with its arms, and the
+# Each scenario runs three times in the head arm, one session at a time, in the order above, so a
+# full run makes 27 runs. The plan check builds the driver once and runs it with
+# -merger-queued-plan, which prints the plan of the runs (each scenario with its arms, and the
 # count of runs) and makes none, and this script reads the scenarios, their arms, the count of
 # runs and the driver's deadline from that plan, keeping no copy of them. Each run prints
 # `== <scenario> <arm> <n>`, its evidence, and
@@ -141,13 +141,13 @@
 # fails ends nothing: every planned run runs, and the driver fails at its end. This script counts
 # PASS and FAIL alone for each scenario and arm, names each run it did not count and each run of
 # the plan that printed no line, and prints every base run's line. It passes when every head run
-# ran, reached the verdict and passed. A scenario's base arm is its control: it bites when a base
-# run failed at its verdict. A base arm that passed every run that reached its verdict is no
-# control for its scenario, which fails nothing, and when no base run of any scenario failed at
-# its verdict and one passed, the last line also says
-# `no control in any scenario: no base run failed at its verdict`, for the acceptance comment to
-# record that the control did not fail. A scenario the plan runs in the head arm alone reads
-# `no base arm: the plan runs this scenario in the head arm alone`.
+# ran, reached the verdict and passed. A scenario the plan runs in the head arm alone, as a full
+# run plans every scenario, reads `no base arm: the plan runs this scenario in the head arm alone`.
+# Only a run that picks the base arm, a measurement, makes base runs: there a scenario reads
+# `control bites` when a base run failed at its verdict, and `no control: …` when its base arm
+# passed every run that reached its verdict or no base run reached it; and when no base run of any
+# scenario failed at its verdict and one passed, the last line also says
+# `no control in any scenario: no base run failed at its verdict`.
 #
 # Three variables narrow the runs to the ones a measurement needs, and the script passes them to
 # its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead,
@@ -158,7 +158,7 @@
 # more. The plan check refuses with exit 2, in the driver's own words, a value the driver refuses.
 # A run with any of the three set is a measurement, a partial run, and never a pass of the proof's
 # checks: its last line reads MEASURED in place of PASS and names the pick, and where
-# MERGER_QUEUED_CONFLICT_ARM=head leaves a scenario's base arm out, the scenario reads
+# MERGER_QUEUED_CONFLICT_ARM=head picks the head arm, each scenario reads
 # `no control: the pick leaves the base arm out`. A head run the pick makes that does not reach its
 # verdict and pass still makes the last line FAIL. A measurement that reaches its end exits 0,
 # whatever its base arm counted.

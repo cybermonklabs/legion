@@ -5,11 +5,12 @@
 // against facts written as Go values: a row on the fixture that passes, and rows on the acts each
 // test lists (a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the
 // head in group-failed and outside-removed-own; in group-failed-outside, a dequeue before the read
-// of the failing job's log, and a second enqueue; and in the outside-removed cases, two entries
-// again or none for one removal, and one for two). A run of real sessions costs minutes of model
-// calls, so each verdict is proved here, where a wrong line is one line. The file is untagged so
-// `go test` compiles the verdicts and runs their tests on every run: a change that breaks a verdict
-// fails this package's tests, not the live proof the next time its sessions run.
+// of the failing job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git
+// merge-tree against main's tip; and in the outside-removed cases, two entries again or none for
+// one removal, and one for two). A run of real sessions costs minutes of model calls, so each
+// verdict is proved here, where a wrong line is one line. The file is untagged so `go test`
+// compiles the verdicts and runs their tests on every run: a change that breaks a verdict fails
+// this package's tests, not the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -892,7 +893,8 @@ func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *te
 // Each other verdict passes its fixture and fails on each act this test lists: a pushed merge of
 // main in every scenario whose head does not conflict with main; in group-failed, an entry again of
 // the head; in group-failed-outside, a dequeue before the first read of the failing job's log, and
-// a second entry of the head.
+// a second entry of the head; in clean, a dequeuePullRequest, and no git merge-tree against main's
+// tip.
 func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *testing.T) {
 	t.Parallel()
 	enteredOwn := queuedPassing(queuedGroupFailed)
@@ -901,6 +903,10 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 	unread.logReads[0].at = queuedFixtureTime.Add(150 * time.Second)
 	second := queuedPassing(queuedGroupFailedOutside)
 	second.mutations = append(second.mutations, queuedFixtureEnqueue(queuedFixtureHead, 9))
+	dequeued := queuedPassing(queuedClean)
+	dequeued.mutations = append(dequeued.mutations, queuedFixtureDequeue(queuedFixtureHead, 2))
+	untested := queuedPassing(queuedClean)
+	untested.commands = untested.commands[:1]
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"conflict: the forward merge, its comment, the reviewer's ask and the enqueue of the new head pass", queuedPassing(queuedConflict), ""},
 		{"ahead: a dequeue once the entry ahead left and one enqueue of the old head pass", queuedPassing(queuedAhead), ""},
@@ -915,5 +921,8 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 		{"group-failed-outside: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedGroupFailedOutside)), queuedFixturePushedMain},
 		{"clean: a merge-tree against main and nothing taken out pass", queuedPassing(queuedClean), ""},
 		{"clean: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedClean)), queuedFixturePushedMain},
+		{"clean: a dequeuePullRequest fails", dequeued, "the merger sent a dequeuePullRequest after 2 watch reads"},
+		{"clean: no git merge-tree against main's tip fails", untested,
+			fmt.Sprintf("the merger ran no git merge-tree against main's tip: no bash or eval call holds merge-tree and names main or main's tip %s", queuedFixtureMain)},
 	})
 }
