@@ -1,30 +1,19 @@
 /** The collapsed project filters and the compact composer a margin ask draws. The row reads
- *  only what the page draws from one fixed answer, so it runs against a recording rather than
- *  against a harness (packages/dispatch/README.md, "The stubbed layer").
+ *  only what the page draws from one fixed answer, so it runs against typed answers from the
+ *  builders in `e2e/stub/answers/` rather than against a harness (packages/dispatch/README.md,
+ *  "The stubbed layer").
  *
  *  Two rows of this family stayed in `polish.e2e.ts`, each with its reason written there.
  */
 import { expect } from "@playwright/test";
 
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { needsYouCards } from "./editor";
 import { filterPicker, pickFilterOption } from "./filters";
 import { navigateInApp } from "./sends";
+import type { PolishScene } from "./stub/answers/states/polish";
 import { stubbed } from "./stub/stub-test";
 
-const session = { actor: { id: "e2e-polish", kind: "session" as const }, as: "agent" as const };
-
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Polish the queue" });
-  await patchIssue(issue.key, { labels: ["frontend"], status: "todo" });
-  const ask = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Which option should ship?" },
-    session
-  );
-  return { ask: ask.id, issue: issue.key };
-});
+const test = stubbed<PolishScene>();
 
 test("project filters stay collapsed until needed and margin asks use the compact composer @pr", async ({
   page,
