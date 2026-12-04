@@ -12,7 +12,7 @@ import (
 // related_terms_refresh_test.go and the old release this change has to meet during a roll.
 // It holds the release before's read of those statistics too (mainRelatedTermsSQL), which its
 // related-item check picks its words by: this release's picker reads the search table's own
-// statistics (searchItemsTermStats), and these statistics are kept for that release alone.
+// statistics (store.RelatedTermStatsCTEs), and these statistics are kept for that release alone.
 //
 // The statements are a literal copy of that release's text, nothing built from this package's own
 // constants: an oracle that shared a constant with the statement under test would move with it

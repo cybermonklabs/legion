@@ -519,15 +519,16 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 }
 
 // queueVisibilityMarks queues, after the move of a node write, the `keyword` mark of each item
-// whose node the move gave another visibility and left at its state (visibilityMarksQuery): a
-// change of who may read an issue, a document, a comment, an ask or a message and of nothing else
-// of it, which no event of the item's records, so that the search table's worker, whose term
-// statistics count no item reserved for its author, reads the item again (store.MarkSearchItem).
-// A node the write made carries its state in its mark (markMade) and is marked by nothing here:
-// the write that makes an item appends the item's own event. A node the write restates keeps its
-// row's visibility, and a write that holds no node of those kinds otherwise, such as a version's
-// block index, queues nothing. No write of this build moves an item node's visibility alone; the
-// mark is there for the write that will.
+// whose node the move gave another visibility and left at its state
+// (store.QueueSearchItemNodeMarks, over the marks visibilityMovedMarks names): a change of who may
+// read an issue, a document, a comment, an ask or a message and of nothing else of it, which no
+// event of the item's records, so that the search table's worker, whose term statistics count no
+// item reserved for its author, reads the item again (store.MarkSearchItem). A node the write made
+// carries its state in its mark (markMade) and is marked by nothing here: the write that makes an
+// item appends the item's own event. A node the write restates keeps its row's visibility, and a
+// write that holds no node of those kinds otherwise, such as a version's block index, queues
+// nothing. No write of this build moves an item node's visibility alone; the mark is there for the
+// write that will.
 func queueVisibilityMarks(b *store.WriteBatch, nodes []Node, mark int64) {
 	var kinds, ids []string
 	for _, node := range nodes {
@@ -543,25 +544,22 @@ func queueVisibilityMarks(b *store.WriteBatch, nodes []Node, mark int64) {
 	if len(kinds) == 0 {
 		return
 	}
-	b.Queue("mark the items whose node's visibility moved", visibilityMarksQuery, kinds, ids, mark)
+	store.QueueSearchItemNodeMarks(b, kinds, ids, visibilityMovedMarks(mark))
 }
 
-// visibilityMarksQuery marks the item of each node of $1 and $2 (kind, id) whose row carries the
-// mark $3 of the node write that has just run (markedBy) with the visibility among the attributes
-// it moved and the state not among them (markAttributes), as store.SearchItemNodeMarksQuery marks
-// the item of a node. Each node probes its own row through graph_nodes' primary key, behind an
-// offset 0, as the append's read of the marks does (queueAppendStatement).
-var visibilityMarksQuery = store.SearchItemNodeMarksQuery(`
-		select moved.kind, moved.id
-		from unnest($1::text[], $2::text[]) as moved(kind, id)
-		cross join lateral (
-			select g.source_event from graph_nodes g
-			where g.kind = moved.kind and g.id = moved.id
-			offset 0
-		) held
-		where ` + markedBy("held", "$3") + `
-		  and (` + markAttributes("held") + ` & ` + strconv.Itoa(markVisibility) + `) <> 0
-		  and (` + markAttributes("held") + ` & ` + strconv.Itoa(markState) + `) = 0`)
+// visibilityMovedMarks is each source_event the node write of mark leaves on a row whose
+// visibility it moved and whose state it did not (markSQL): mark with each set of attributes that
+// holds markVisibility and not markState. A row carries one of them exactly where markedBy holds
+// of mark and markAttributes holds the visibility and not the state.
+func visibilityMovedMarks(mark int64) []int64 {
+	marks := make([]int64, 0, markSpan/4)
+	for attributes := int64(0); attributes < markSpan; attributes++ {
+		if attributes&markVisibility != 0 && attributes&markState == 0 {
+			marks = append(marks, -(mark*markSpan + attributes))
+		}
+	}
+	return marks
+}
 
 // fillsProject and movesParties are whether the move gives a row the project it does not hold
 // yet, and the parties it holds otherwise or not at all, read as writtenVisibility is.

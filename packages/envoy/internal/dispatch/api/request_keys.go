@@ -1551,22 +1551,6 @@ func versionNumber(version any) (int64, bool) {
 	return value, err == nil
 }
 
-// offersReadableQuery answers which of the items a kept answer's related-item checks offered a
-// reader may read now. $1 and $2 are each offer's kind and id, pairwise, as the check answered
-// them (model.WriteSuggestion), $3 the acting credential (refs.VisibilityArg) and $4 the caller's
-// projects (access.VisibilityArgument). It answers the place in those lists, from 1, of each offer
-// that passes the two tests the check's own statements bind over the rows they rank
-// (searchKindsCTE): the registry's predicate over the item's node (refs.VisibleEnd), a search
-// row's kind being the reader's word for it, and `document` the node kind `artifact`; and the
-// rule of project access over the item's own row (searchItemAccess, which an offer that carries
-// its kind and its id alone reads by its primary key). Each offer reads graph_nodes and its own
-// row by their primary keys.
-var offersReadableQuery = `
-	select offered.place
-	  from unnest($1::text[], $2::text[]) with ordinality as offered (kind, id, place)
-	 where ` + refs.VisibleEnd(`case offered.kind when 'document' then 'artifact' else offered.kind end`, `offered.id`, false, "$3") + `
-	   and ` + searchItemAccess("offered.kind", "offered.id", "null::text", "null::text", "$4")
-
 // answerLessUnreadableOffers is the answer held's key kept, less each item a related-item check
 // offered in it that r's caller may not read now, and whether it left any out.
 //
@@ -1582,8 +1566,8 @@ var offersReadableQuery = `
 //
 // The check offered each item to whoever could read it when the first request ran. A replay
 // answers its caller as a read does now, so it holds an offer to the rules the check applied when
-// it offered it (offersReadableQuery): the item's node is one a reader who proves no author may
-// see (relatedSearch says why the check reads as nobody), and the item is in a project the
+// it offered it (store.ReadableOffersQuery): the item's node is one a reader who proves no author
+// may see (relatedSearch says why the check reads as nobody), and the item is in a project the
 // caller may read now, by the caller's projects as the request resolves them (callerViewer),
 // since the check answers from its caller's projects (relatedInput.viewer). An item reserved for
 // its author since, and one whose project the caller may no longer read - made private with the
@@ -1611,11 +1595,7 @@ func (s *server) answerLessUnreadableOffers(r *http.Request, held heldRequestKey
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, offersReadableQuery, kinds, ids, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, false, fmt.Errorf("read which offers of a kept answer may be read now: %w", err)
-	}
-	places, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	places, err := s.deps.Store.ReadableOfferPlaces(ctx, kinds, ids, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, false, fmt.Errorf("read which offers of a kept answer may be read now: %w", err)
 	}

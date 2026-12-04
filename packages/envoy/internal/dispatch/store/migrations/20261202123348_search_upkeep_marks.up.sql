@@ -1,3 +1,4 @@
+-- owner: search
 -- 20261202123348_search_upkeep_marks.up.sql — the one table of marks of the writes the work after
 -- the commit must take, and the index each reader of a source reads it by.
 --
@@ -29,6 +30,9 @@ create table public.search_upkeep_marks (
   key text,
   items bigint,
   title text,
+  -- spec_version holds an artifact_versions.number, an integer, and INFRA-7301's migration
+  -- creates the column as int in the same statement.
+  -- squawk-ignore prefer-bigint-over-int
   spec_version int,
   version_id uuid
 ) with (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);

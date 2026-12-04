@@ -147,7 +147,7 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 	return set, nil
 }
 
-// The gate's read of the search table. Each of the gate's statements (nearCopyTermsSQL,
+// The gate's read of the search table. Each of the gate's statements (store.TextTermStatsQuery,
 // duplicateScoreQuery, duplicateEqualLexemesQuery) reads search_items (20261201082431), its term
 // statistics and the live tables, and no structure a keyword trigger keeps: no table's own
 // `search` column, no issues.title_lexemes, no document_search, no search_term_stats.
@@ -185,8 +185,8 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // Each candidate is bound to the creator's projects too (the access package's rule: an issue by
 // its project, access.ProjectClause, and its primary document as access.DocumentClause reads it,
 // over the creator's projects the statement binds last, access.VisibilityArgument), and so are
-// the term statistics the gate weighs the words by (searchItemsTermStats): an issue of a project
-// the creator may not read is no near copy it may be told of, and its words weigh nothing.
+// the term statistics the gate weighs the words by (store.TextTermStatsQuery): an issue of a
+// project the creator may not read is no near copy it may be told of, and its words weigh nothing.
 //
 // The live read costs a vector of each issue changed since the reach, which a worker that keeps up
 // holds to the writes of the last second or so. A worker that has stopped leaves more and more of
@@ -210,37 +210,6 @@ var (
 	duplicateEqualReadableIssue    = access.ProjectClause("i.project_key", "$7")
 	duplicateEqualReadableDocument = access.DocumentClause("a", "$7")
 )
-
-// nearCopyTermsSQL is the gate's term statement (pickRelatedTerms with priceUnknownTerms), in
-// relatedTermsSQL's columns: for every lexeme of the text, its tf, its quoted form, its df in the
-// project, an empty surface and the project's item count. The text is tokenized as
-// relatedTermsSQL tokenizes it, so its lexemes are the ones stored vectors hold.
-//
-// df and the item count are the search table's term statistics of the project less the counted
-// items whose node is reserved for its author now (searchItemsTermStats, the one form of that
-// read the related-item check's picker shares): the weights count no item some reader may not
-// read. A df that the subtraction brings to 0 is priced as a word the statistics do not hold.
-//
-// A project with no totals row has statistics no build has made yet (store's
-// RebuildUnbuiltSearchItemsTerms), and the statement reads none of it: df and the item count are
-// null, so the picker prices no lexeme and takes each at df 1, and every term weighs the same.
-// That is what the gate weighed in a project with no statistics before it read the search table,
-// and a project's statistics are built by the worker's first pass that finds the project
-// without them.
-//
-// It excludes no owner's items, since the new issue owns none yet, and reads no surface, since the
-// gate names no search words.
-//
-// Parameters: $1 project, $2 text, $3 the creator's projects (access.VisibilityArgument).
-var nearCopyTermsSQL = `
-with text_lexemes as (
-  select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
-    from unnest(search_vector('', search_document_text($2::text))) u
-),
-` + searchItemsTermStats("", "$3") + `
-select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
-  from text_lexemes l
-  join term_stats s on s.lexeme = l.lexeme`
 
 // duplicateScoreQuery scores the project's open issues against the new text's picked rarest
 // words: the share of the picked weight that a candidate's vector, its title and spec, and its

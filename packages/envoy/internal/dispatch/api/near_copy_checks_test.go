@@ -217,8 +217,8 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 	}
 }
 
-// gateTermReadWaiting is the backend of this test's database whose term pick (nearCopyTermsSQL)
-// waits for a lock on search_items_terms, or 0 when none does.
+// gateTermReadWaiting is the backend of this test's database whose term pick
+// (store.TextTermStatsQuery) waits for a lock on search_items_terms, or 0 when none does.
 func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	var pid int

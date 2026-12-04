@@ -68,7 +68,7 @@ func keywordReaderForms() []keywordReaderForm {
 		keywordReaderForm{"the related-item check", "relatedOtherProjectsSQL", relatedOtherProjectsSQL},
 		keywordReaderForm{"the related terms", "relatedTermsSQL", relatedTermsSQL},
 		keywordReaderForm{"the related terms", "relatedProbeSQL", relatedProbeSQL},
-		keywordReaderForm{"the term weights of the near-copy gate and the related-item check", "nearCopyTermsSQL", nearCopyTermsSQL},
+		keywordReaderForm{"the term weights of the near-copy gate and the related-item check", "store.TextTermStatsQuery", store.TextTermStatsQuery},
 		keywordReaderForm{"broadening", "searchRarestWordsIn, one project", searchRarestWordsSQL},
 		keywordReaderForm{"broadening", "searchRarestWordsIn, several projects", searchRarestWordsSeveralSQL},
 		keywordReaderForm{"the near-copy gate", "duplicateScoreQuery, with the gate's live read", duplicateScoreQuery},
@@ -524,8 +524,8 @@ func TestEveryKeywordReaderAnswersFromTheSearchTable(t *testing.T) {
 			t.Errorf("the probe answered %v, want %q", probed, readersWord)
 		}
 	})
-	t.Run("the term weights, nearCopyTermsSQL", func(t *testing.T) {
-		if df := world.termDF(t, nearCopyTermsSQL, readersWord, readersProject, readersWord, everyProjectArgument); df <= 0 {
+	t.Run("the term weights, store.TextTermStatsQuery", func(t *testing.T) {
+		if df := world.termDF(t, store.TextTermStatsQuery, readersWord, readersProject, readersWord, everyProjectArgument); df <= 0 {
 			t.Errorf("the term weights answered df %d for %q, want the items that hold it", df, readersWord)
 		}
 	})

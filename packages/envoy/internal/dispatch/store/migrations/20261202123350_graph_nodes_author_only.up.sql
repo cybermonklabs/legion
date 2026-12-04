@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- owner: graph
 -- 20261202123350_graph_nodes_author_only.up.sql — the index a read of whether one node is reserved
 -- for its author now takes.
 --

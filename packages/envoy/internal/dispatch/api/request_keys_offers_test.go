@@ -86,7 +86,8 @@ func keptRelatedOf(t *testing.T, result json.RawMessage) (items []string, raw []
 // (other_projects), and one of those projects is then made private with bob off its list
 // (makeProjectPrivate). The replay offers the other project's question and not that one, and its
 // bytes are the first answer's with that one offer and the comma beside it cut out: the replay
-// binds the caller's projects as the check binds them (relatedInput.viewer, offersReadableQuery).
+// binds the caller's projects as the check binds them (relatedInput.viewer,
+// store.ReadableOffersQuery).
 //
 // Negative control, run once and not kept: with replayAnswer's call of answerLessUnreadableOffers
 // taken out, so that a replay answers the stored body byte for byte, every row fails at its

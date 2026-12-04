@@ -903,9 +903,9 @@ func hiddenRowsBoundStatements() []struct{ name, sql string } {
 		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery},
 		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery},
 		{"relatedOtherProjectsSQL", relatedOtherProjectsSQL}, {"relatedTermsSQL", relatedTermsSQL},
-		{"relatedProbeSQL", relatedProbeSQL}, {"nearCopyTermsSQL", nearCopyTermsSQL},
+		{"relatedProbeSQL", relatedProbeSQL}, {"store.TextTermStatsQuery", store.TextTermStatsQuery},
 		{"duplicateScoreQuery", duplicateScoreQuery}, {"duplicateEqualLexemesQuery", duplicateEqualLexemesQuery},
-		{"offersReadableQuery", offersReadableQuery},
+		{"store.ReadableOffersQuery", store.ReadableOffersQuery},
 	}
 }
 

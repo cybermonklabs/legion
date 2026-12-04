@@ -1,3 +1,4 @@
+-- owner: search
 -- 20261202123347_search_items_title_lexemes.up.sql — an issue's title lexemes on its row of
 -- 20261201082431's search_items, so the near-copy check (api/duplicates.go) can read them from
 -- the table rather than from issues.title_lexemes.

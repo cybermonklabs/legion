@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -358,28 +357,15 @@ func (r *searchItemsIndexRunner) refreshTermQueue(ctx context.Context) {
 	refreshQueuedSearchTermStats(ctx, r.cfg.Store.Pool, r.logger)
 }
 
-// searchTermQueuedProjectsQuery is every project a row of search_term_queue names
-// (searchTermQueueProjectSQL).
-const searchTermQueuedProjectsQuery = `select distinct p.project_key
-  from (select ` + searchTermQueueProjectSQL + ` as project_key from search_term_queue q) p
- where p.project_key is not null
- order by 1`
-
 // refreshQueuedSearchTermStats is the related terms refresh's pass over the projects the queue
-// names alone: each project's refresh in its own transaction (refreshSearchTermStats, with its own
-// claim of the totals row and its own choice of a step or a full build), then the sweep of the rows
-// no project can apply (sweepSearchTermQueue). A project the queue names no row of is left as it
-// is, which is what the refresh's own pass would leave of it. A failure is logged, and the next
-// pass that finds the rows tries again.
+// names alone (store.SearchTermQueuedProjects, by searchTermQueueProjectSQL's rule): each
+// project's refresh in its own transaction (refreshSearchTermStats, with its own claim of the
+// totals row and its own choice of a step or a full build), then the sweep of the rows no project
+// can apply (sweepSearchTermQueue). A project the queue names no row of is left as it is, which is
+// what the refresh's own pass would leave of it. A failure is logged, and the next pass that finds
+// the rows tries again.
 func refreshQueuedSearchTermStats(ctx context.Context, pool *store.Pool, logger *slog.Logger) {
-	rows, err := pool.Query(ctx, searchTermQueuedProjectsQuery)
-	if err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("dispatch: list the projects the search term queue names", "error", err)
-		}
-		return
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	projects, err := store.SearchTermQueuedProjects(ctx, pool)
 	if err != nil {
 		if ctx.Err() == nil {
 			logger.Warn("dispatch: list the projects the search term queue names", "error", err)

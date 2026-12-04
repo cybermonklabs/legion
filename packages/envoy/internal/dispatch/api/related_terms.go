@@ -44,7 +44,7 @@ const (
 // it. These are the release before's statistics (search_term_stats, search_term_totals), which
 // its related-item check, near-copy gate and broadening read during a roll and after a rollback;
 // no reader of this build reads them, since each reads the search table's own
-// (searchItemsTermStats).
+// (store.RelatedTermStatsCTEs, store.TextTermStatsQuery).
 const SearchTermStatsInterval = 10 * time.Minute
 
 // searchTermStatsLease names the lease one refresh pass runs under, as the suggestion-outcome
@@ -468,77 +468,6 @@ type relatedTerms struct {
 	TextLexemes int
 }
 
-// searchItemsTermStats is the read of the search table's term statistics that every statement
-// weighing a text's words by them shares (nearCopyTermsSQL, which the near-copy gate and the
-// related-item check's weights read, and relatedTermsSQL, which the check picks its words by), so
-// the statistics are corrected for what a reader may not read in one form. It is CTEs over
-// text_lexemes (lexeme), the text's lexemes, which the statement defines before them, for the
-// project $1 names, read by the reader whose projects the statement binds at sees
-// (access.VisibilityArgument).
-//
-// The statistics (search_items_terms and search_items_term_totals, 20261202123349) count each
-// item of the project whose node was not reserved for its author when the search table's worker
-// took it (store's countSearchItemsQuery). An item reserved since by a change of visibility alone
-// stays counted until the worker takes its `keyword` mark, so the read subtracts, from each
-// lexeme's ndoc and from the item count, the counted items of the project (search_items_counted)
-// whose node is reserved for its author now (graph_nodes, read through graph_nodes_author_only,
-// 20261202123350): no item some reader may not read moves a df or N, from the moment its
-// visibility changes. subtracted names a CTE of further counted items, (kind, id, lexemes) as
-// search_items_counted holds them, that each df leaves out, or is empty for none; an item both
-// name is subtracted once.
-//
-// It sums only over a project of its scope that the reader may read: each of its reads of the
-// three tables keeps a row of a project the reader's projects pass (access.ProjectClause over the
-// row's own project_key), so the statistics of a project the reader may not read are none at all,
-// as those of a project no build has made are: no totals row, and every df null.
-//
-// It writes four CTEs:
-//
-//   - hidden, the counted items of the project whose node is reserved for its author now;
-//   - subtracted_counts, for each lexeme of the text, how many of those and of subtracted hold it;
-//   - totals, the project's item count less the hidden items, as items, and no row where the
-//     project has no totals row the reader may read: statistics no build has made yet, which the
-//     worker builds in its next pass (store's RebuildUnbuiltSearchItemsTerms), or those of a
-//     project the reader may not read;
-//   - term_stats, one row for each lexeme of the text: df, the lexeme's ndoc less the items
-//     subtracted_counts holds of it, never below 0, and null where the statistics hold no such
-//     lexeme or no totals row; and items, totals' item count, null where it has no row.
-func searchItemsTermStats(subtracted, sees string) string {
-	counted := `select h.kind, h.id, h.lexemes from hidden h`
-	if subtracted != "" {
-		counted += ` union select x.kind, x.id, x.lexemes from ` + subtracted + ` x`
-	}
-	return `hidden as (
-  select c.kind, c.id, c.lexemes
-    from public.graph_nodes g
-    left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
-    join public.search_items_counted c
-      on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
-     and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
-   where g.visibility = 'author' and c.project_key = $1 and ` + access.ProjectClause("c.project_key", sees) + `
-),
-subtracted_counts as (
-  select u.lexeme, count(*) as n
-    from (` + counted + `) x cross join lateral unnest(x.lexemes) u(lexeme)
-   where u.lexeme in (select lexeme from text_lexemes)
-   group by u.lexeme
-),
-totals as (
-  select greatest(t.items - (select count(*) from hidden), 0) as items
-    from public.search_items_term_totals t
-   where t.project_key = $1 and ` + access.ProjectClause("t.project_key", sees) + `
-),
-term_stats as (
-  select l.lexeme,
-         case when t.items is not null and s.ndoc is not null then greatest(s.ndoc - coalesce(x.n, 0), 0) end as df,
-         t.items
-    from text_lexemes l
-    left join totals t on true
-    left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme and ` + access.ProjectClause("s.project_key", sees) + `
-    left join subtracted_counts x on x.lexeme = l.lexeme
-)`
-}
-
 // relatedTermsSQL reads, for every lexeme of the text, its frequency there (tf), its df from the
 // project's term statistics, and its surface word in the title, in one statement.
 //
@@ -547,7 +476,7 @@ term_stats as (
 // lexemes are the ones stored vectors hold. Each lexeme's tf is its position count.
 //
 // df and the item count are the search table's term statistics less what a reader may not read
-// (searchItemsTermStats), and df leaves out the excluded owner's items too (own_items): the
+// (store.RelatedTermStatsCTEs), and df leaves out the excluded owner's items too (own_items): the
 // issue $3, its documents and the document $4, and the comments, asks and messages on either,
 // each with the lexemes the statistics counted of it (search_items_counted), so what is
 // subtracted is exactly what was counted. df is null for a lexeme the statistics do not hold, and
@@ -562,7 +491,7 @@ term_stats as (
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none), $5 the title, $6 the reader's projects (access.VisibilityArgument),
 // which the statistics and the subtraction of the excluded owner's items bind
-// (searchItemsTermStats).
+// (store.RelatedTermStatsCTEs).
 var relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
@@ -596,7 +525,7 @@ own_items as (
     join public.search_items_counted c on c.kind = 'message' and c.id = m.id::text
    where m.issue_key = $3 and c.project_key = $1 and ` + access.ProjectClause("c.project_key", "$6") + `
 ),
-` + searchItemsTermStats("own_items", "$6") + `,
+` + store.RelatedTermStatsCTEs + `,
 words as (
   select w.word, min(w.n) as n
     from regexp_split_to_table(search_text($5::text), '\s+') with ordinality w(word, n)
@@ -619,12 +548,12 @@ select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, coalesce(sf.word, ''), s.i
 // statistics would count, leaving out the excluded owner's items: a row of the search table
 // (search_items, 20261201082431) of the project whose vector holds the lexeme and whose node is
 // not reserved for its author now (graph_nodes, read through graph_nodes_author_only), the items
-// the statistics count (searchItemsTermStats), in a project the reader may read (searchItemAccess
-// over the row's own project_key, bound at $5), as the statistics sum over no other. It is the
-// picker's read of a lexeme the statistics do not hold, or whose df they bring to zero: a row the
-// release before's queue drain wrote, which moves no statistics, or the rows of a project the
-// worker has built no statistics for yet. An item the worker has not taken is in neither, and the
-// check reads it nowhere.
+// the statistics count (store.RelatedTermStatsCTEs), in a project the reader may read
+// (searchItemAccess over the row's own project_key, bound at $5), as the statistics sum over no
+// other. It is the picker's read of a lexeme the statistics do not hold, or whose df they bring to
+// zero: a row the release before's queue drain wrote, which moves no statistics, or the rows of a
+// project the worker has built no statistics for yet. An item the worker has not taken is in
+// neither, and the check reads it nowhere.
 //
 // The lexeme test is a subquery of its own, which `offset 0` keeps the planner from folding into
 // the exists around it. Folded in, it is costed as the search for a single row, for which a scan
@@ -716,12 +645,13 @@ const (
 // excluded owner's items count toward no df.
 //
 // df comes from the search table's term statistics of the project less the items a reader may
-// not read (searchItemsTermStats): the related-item check's through relatedTermsSQL, which also
-// leaves out the excluded owner's items and reads each term's surface, and the near-copy gate's,
-// the one price caller, through nearCopyTermsSQL, which excludes no owner and reads no surface. A
-// lexeme they do not hold, or whose df the subtracted items bring to zero, is probed in the search
-// table (relatedProbeSQL), the relatedProbeLimit most frequent in the text, and a hit counts as
-// df 1, or is priced instead where the caller asks for that (priceUnknownTerms).
+// not read (store.RelatedTermStatsCTEs): the related-item check's through relatedTermsSQL, which
+// also leaves out the excluded owner's items and reads each term's surface, and the near-copy
+// gate's, the one price caller, through store.TextTermStatsQuery, which excludes no owner and
+// reads no surface. A lexeme they do not hold, or whose df the subtracted items bring to zero, is
+// probed in the search table (relatedProbeSQL), the relatedProbeLimit most frequent in the text,
+// and a hit counts as df 1, or is priced instead where the caller asks for that
+// (priceUnknownTerms).
 //
 // A project with no totals row has statistics no build has made yet, and the related-item check
 // falls back as its keyword weights do (weighRelatedTerms): it starts no build, since the search
@@ -733,7 +663,7 @@ const (
 //
 // viewer is the reader whose projects every statement of the pick binds (access.VisibilityArgument):
 // the related-item check's caller, or the near-copy gate's creator. The statistics of a project
-// it may not read are none (searchItemsTermStats), and the probe finds no row of one.
+// it may not read are none (store.RelatedTermStatsCTEs), and the probe finds no row of one.
 func (s *server) pickRelatedTerms(
 	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion, viewer model.Viewer, probe bool,
 ) (relatedTerms, error) {
@@ -747,7 +677,7 @@ func (s *server) pickRelatedTerms(
 	if probe {
 		rows, err = q.Query(ctx, relatedTermsSQL, project, text, exclude.issueKey, artifactID, title, sees)
 	} else {
-		rows, err = q.Query(ctx, nearCopyTermsSQL, project, text, sees)
+		rows, err = store.QueryTextTermStats(ctx, q, project, text, sees)
 	}
 	if err != nil {
 		return relatedTerms{}, err

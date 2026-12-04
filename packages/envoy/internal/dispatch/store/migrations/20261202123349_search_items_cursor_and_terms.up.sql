@@ -1,3 +1,4 @@
+-- owner: search
 -- 20261202123349_search_items_cursor_and_terms.up.sql — the cursor of the worker that keeps
 -- 20261201082431's search_items from the event log, and the per-project term statistics it keeps
 -- beside the table.
@@ -51,7 +52,7 @@
 -- primary key, under ACCESS SHARE, which waits behind nothing but an ACCESS EXCLUSIVE, and it
 -- commits in milliseconds.
 create table search_items_cursor (
-  id smallint primary key check (id = 1),
+  id bigint primary key check (id = 1),
   event_id bigint not null,
   event_at timestamptz,
   reach timestamptz,

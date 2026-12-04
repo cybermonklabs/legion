@@ -116,20 +116,36 @@ func QueueSearchItemMarks(b *WriteBatch, kind string, ids []string) {
 	b.Queue("mark the "+kind+"s for the search table", queueSearchItemMarksQuery, kind, ids)
 }
 
-// SearchItemNodeMarksQuery is the statement that marks, as MarkSearchItem does, the item of each
-// node nodes answers, a select of a node's kind and id in that order: the node of an issue, a
-// document, a comment, an ask or a message, as searchItemSources names an item's node (an
-// issue's by its key, a document's as an artifact by its ref_key, a post's by its id). A node of
-// another kind, and an artifact node no artifacts row names, mark nothing. It is for a write of
-// graph_nodes that changes who may read an item and appends no event of the item's
-// (graphstore's queueNodes), which knows the node and not the item.
-func SearchItemNodeMarksQuery(nodes string) string {
-	return `insert into public.search_upkeep_marks (source, kind, key)
+// queueSearchItemNodeMarksQuery marks, as MarkSearchItem does, the item of each node of $1 and $2
+// (kind, id) whose row's source_event is one of $3: the node of an issue, a document, a comment,
+// an ask or a message, as searchItemSources names an item's node (an issue's by its key, a
+// document's as an artifact by its ref_key, a post's by its id). A node of another kind, and an
+// artifact node no artifacts row names, mark nothing. Each node probes its own row through
+// graph_nodes' primary key, behind an offset 0, as graphstore's append reads the marks of a node
+// write.
+const queueSearchItemNodeMarksQuery = `insert into public.search_upkeep_marks (source, kind, key)
 	select 'keyword', case when node.kind = 'artifact' then 'document' else node.kind end,
 	       case when node.kind = 'artifact' then a.id::text else node.id end
-	  from (` + nodes + `) as node (kind, id)
+	  from (
+		select moved.kind, moved.id
+		from unnest($1::text[], $2::text[]) as moved(kind, id)
+		cross join lateral (
+			select g.source_event from graph_nodes g
+			where g.kind = moved.kind and g.id = moved.id
+			offset 0
+		) held
+		where held.source_event = any($3::bigint[])
+	  ) as node (kind, id)
 	  left join public.artifacts a on node.kind = 'artifact' and a.ref_key = node.id
 	 where node.kind in ('issue', 'comment', 'ask', 'message') or a.id is not null`
+
+// QueueSearchItemNodeMarks queues on b, after the statements queued before it, the `keyword` mark
+// of the item of each node of kinds and ids, pairwise, whose row carries one of sourceEvents
+// (queueSearchItemNodeMarksQuery). It is for a write of graph_nodes that changes who may read an
+// item and appends no event of the item's (graphstore's queueVisibilityMarks), which knows the
+// node and the marks its write leaves on the node's row, and not the item.
+func QueueSearchItemNodeMarks(b *WriteBatch, kinds, ids []string, sourceEvents []int64) {
+	b.Queue("mark the items whose node's visibility moved", queueSearchItemNodeMarksQuery, kinds, ids, sourceEvents)
 }
 
 // searchItemsEvent is what a batch reads of one event (searchItemsEventsQuery): its id, its type,
@@ -435,18 +451,18 @@ const (
 	returning reach`
 )
 
-// searchItemsEmptyQueries empty the search table and its statistics for a log that was reset,
-// delete rather than truncate so no read of them waits on an exclusive lock, write the cursor row
-// again at no event (searchItemsCreateCursorQuery follows them), and set the fill's record back to
-// a pass no batch has moved, so every item stored is written again (FillSearchItems).
-var searchItemsEmptyQueries = []string{
-	`delete from public.search_items`,
-	`delete from public.search_items_counted`,
-	`delete from public.search_items_terms`,
-	`delete from public.search_items_term_totals`,
-	`delete from public.search_items_cursor`,
-	`update public.search_items_fill set kind = '', id = '', done = false, completed_at = null`,
-}
+// searchItemsEmptyQuery empties the search table and its statistics for a log that was reset,
+// deleting rather than truncating so no read of them waits on an exclusive lock, deletes the
+// cursor row so it is written again at no event (searchItemsCreateCursorQuery follows it), and
+// sets the fill's record back to a pass no batch has moved, so every item stored is written again
+// (FillSearchItems). It is one string of statements, which takes no parameter, so the simple
+// protocol sends them in one round trip.
+const searchItemsEmptyQuery = `delete from public.search_items;
+delete from public.search_items_counted;
+delete from public.search_items_terms;
+delete from public.search_items_term_totals;
+delete from public.search_items_cursor;
+update public.search_items_fill set kind = '', id = '', done = false, completed_at = null`
 
 // searchItemsLogWasReset is whether the event log was reset under the cursor, from what
 // searchItemsLogCheckQuery read for it (newest, cursorAt) and what the batch that moved the cursor
@@ -688,7 +704,7 @@ func (x *SearchItemsIndex) batch(ctx context.Context, safe int64) (SearchItemsIn
 	if err != nil {
 		return SearchItemsIndexBatch{}, fmt.Errorf("search table worker: take the keyword marks: %w", err)
 	}
-	queued, err := takeSearchItemKeys(ctx, tx, drainSearchItemsQueueQuery, SearchItemsQueueBatch, claimed)
+	queued, err := takeSearchItemKeys(ctx, tx, SearchItemsQueueBatch, claimed)
 	if err != nil {
 		return SearchItemsIndexBatch{}, fmt.Errorf("search table worker: take the search items queue: %w", err)
 	}
@@ -785,15 +801,13 @@ func (x *SearchItemsIndex) lockCursor(ctx context.Context, tx pgx.Tx) (int64, *t
 
 // empty empties search_items and its statistics in tx for a log that was reset, under the shared
 // lock every writer of them takes, writes the cursor row again at no event with no reach, and
-// sets the fill's record back to a pass not begun (searchItemsEmptyQueries).
+// sets the fill's record back to a pass not begun (searchItemsEmptyQuery).
 func (x *SearchItemsIndex) empty(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
 		return fmt.Errorf("search table worker: take the search items lock: %w", err)
 	}
-	for _, statement := range searchItemsEmptyQueries {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("search table worker: empty the table of a reset log: %w", err)
-		}
+	if _, err := tx.Exec(ctx, searchItemsEmptyQuery); err != nil {
+		return fmt.Errorf("search table worker: empty the table of a reset log: %w", err)
 	}
 	if _, err := tx.Exec(ctx, searchItemsCreateCursorQuery, x.holderArg()); err != nil {
 		return fmt.Errorf("search table worker: start the cursor of a reset log: %w", err)
@@ -857,11 +871,12 @@ func (c *searchItemClaims) addReadable(kind, id *string) bool {
 	return true
 }
 
-// takeSearchItemKeys runs query, a delete of at most limit rows answering the kind and the id of
-// the item each names (drainSearchItemsQueueQuery), claims each item, and answers how many rows it
-// took. A row whose id its kind cannot be read by is taken and claims nothing (addReadable).
-func takeSearchItemKeys(ctx context.Context, tx pgx.Tx, query string, limit int, claimed *searchItemClaims) (int, error) {
-	rows, err := tx.Query(ctx, query, limit)
+// takeSearchItemKeys takes at most limit rows of search_items_queue (drainSearchItemsQueueQuery, a
+// delete answering the kind and the id of the item each names), claims each item, and answers how
+// many rows it took. A row whose id its kind cannot be read by is taken and claims nothing
+// (addReadable).
+func takeSearchItemKeys(ctx context.Context, tx pgx.Tx, limit int, claimed *searchItemClaims) (int, error) {
+	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -948,27 +963,33 @@ func (x *SearchItemsIndex) claimEvents(ctx context.Context, tx pgx.Tx, read []se
 			versioned = append(versioned, *rule.id(e))
 		}
 	}
-	for _, follow := range []struct {
-		ids         []string
-		query, kind string
-	}{
-		{documents, searchItemsPrimaryIssuesQuery, "issue"},
-		{versioned, searchItemsBlockAsksQuery, "ask"},
-	} {
-		if len(follow.ids) == 0 {
-			continue
+	if len(documents) > 0 {
+		rows, err := tx.Query(ctx, searchItemsPrimaryIssuesQuery, documents)
+		if err := claimQueried(rows, err, "issue", claimed); err != nil {
+			return fmt.Errorf("search table worker: read the issues of the documents the events name: %w", err)
 		}
-		rows, err := tx.Query(ctx, follow.query, follow.ids)
-		if err != nil {
-			return fmt.Errorf("search table worker: read the %ss of the documents the events name: %w", follow.kind, err)
+	}
+	if len(versioned) > 0 {
+		rows, err := tx.Query(ctx, searchItemsBlockAsksQuery, versioned)
+		if err := claimQueried(rows, err, "ask", claimed); err != nil {
+			return fmt.Errorf("search table worker: read the asks of the documents the events name: %w", err)
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("search table worker: read the %ss of the documents the events name: %w", follow.kind, err)
-		}
-		for _, id := range ids {
-			claimed.add(follow.kind, id)
-		}
+	}
+	return nil
+}
+
+// claimQueried claims an item of kind for each id rows answers, one a row, where queried, the
+// error of the read that answered rows, is nil; it answers that error, else the rows'.
+func claimQueried(rows pgx.Rows, queried error, kind string, claimed *searchItemClaims) error {
+	if queried != nil {
+		return queried
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		claimed.add(kind, id)
 	}
 	return nil
 }
@@ -1045,7 +1066,7 @@ func indexSearchItems(ctx context.Context, tx pgx.Tx, keys []searchItemKey, buil
 //
 // A project with no row of search_items_term_totals has statistics no build has made: its terms
 // and totals are left alone, and its counted rows written, for its build to replace
-// (rebuildSearchItemsTermsQueries). So a project's totals row says its statistics count every
+// (buildSearchItemsTerms). So a project's totals row says its statistics count every
 // item, and a reader reads none where it is absent.
 //
 // It answers how many items' counted rows changed, and each project of a changed item, before or
@@ -1137,7 +1158,7 @@ select (select count(*) from changed),
 // countSearchItems moves the term statistics by keys, the items a batch claimed, of which items
 // are those a source read (countSearchItemsQuery), and answers how many items' counted rows
 // changed. Where build is set, it then builds in tx, from search_items as tx holds it, the
-// statistics of each project of those items that has none (rebuildSearchItemsTermsQueries), so
+// statistics of each project of those items that has none (buildSearchItemsTerms), so
 // the worker's batch that writes a new project's first items writes its statistics with them; a
 // fill's batch leaves such a project to the worker's build of the projects that have none
 // (RebuildUnbuiltSearchItemsTerms), which costs no fill batch the count of a whole project.
@@ -1166,41 +1187,63 @@ func countSearchItems(ctx context.Context, tx pgx.Tx, keys []searchItemKey, item
 		return changed, nil
 	}
 	for _, project := range unbuilt {
-		for _, statement := range rebuildSearchItemsTermsQueries {
-			if _, err := tx.Exec(ctx, statement, project); err != nil {
-				return 0, fmt.Errorf("build project %s's search term statistics: %w", project, err)
-			}
+		if err := buildSearchItemsTerms(ctx, tx, project); err != nil {
+			return 0, fmt.Errorf("build project %s's search term statistics: %w", project, err)
 		}
 	}
 	return changed, nil
 }
 
-// The statements of a project's build (RebuildSearchItemsTerms, and a worker batch's build of a
-// project it finds with none, countSearchItems), each taking the project's key as $1.
-var rebuildSearchItemsTermsQueries = []string{
-	`delete from public.search_items_terms where project_key = $1`,
-	`delete from public.search_items_counted where project_key = $1`,
+// The statements of a project's build (buildSearchItemsTerms), each taking the project's key as $1.
+const (
+	searchItemsBuildDeleteTermsQuery   = `delete from public.search_items_terms where project_key = $1`
+	searchItemsBuildDeleteCountedQuery = `delete from public.search_items_counted where project_key = $1`
 	// No route moves an item to another project (api/project_scope.go), so no item of the project
 	// is counted under another; an item a hand write moved is taken here, its counted row with
 	// it, and RefillSearchItems, which rebuilds every project, repairs the project it left.
-	`insert into public.search_items_counted (kind, id, project_key, lexemes)
+	searchItemsBuildCountQuery = `insert into public.search_items_counted (kind, id, project_key, lexemes)
 	 select s.kind, s.id, s.project_key, tsvector_to_array(s.search)
 	   from public.search_items s
 	  where s.project_key = $1
 	    and not exists (select from public.graph_nodes g
 	                     where g.kind = s.node_kind and g.id = s.node_id and g.visibility = 'author')
-	 on conflict (kind, id) do update set project_key = excluded.project_key, lexemes = excluded.lexemes`,
-	`insert into public.search_items_terms (project_key, lexeme, ndoc)
+	 on conflict (kind, id) do update set project_key = excluded.project_key, lexemes = excluded.lexemes`
+	searchItemsBuildTermsQuery = `insert into public.search_items_terms (project_key, lexeme, ndoc)
 	 select $1, l.lexeme, count(*)
 	   from public.search_items_counted c
 	   cross join lateral unnest(c.lexemes) as l (lexeme)
 	  where c.project_key = $1
-	  group by l.lexeme`,
-	`insert into public.search_items_term_totals (project_key, items, lexemes)
+	  group by l.lexeme`
+	searchItemsBuildTotalsQuery = `insert into public.search_items_term_totals (project_key, items, lexemes)
 	 select $1, count(*), coalesce(sum(cardinality(c.lexemes)), 0)
 	   from public.search_items_counted c
 	  where c.project_key = $1
-	 on conflict (project_key) do update set items = excluded.items, lexemes = excluded.lexemes`,
+	 on conflict (project_key) do update set items = excluded.items, lexemes = excluded.lexemes`
+)
+
+// buildSearchItemsTerms makes project's term statistics again in tx, which holds the shared lock
+// (lockSearchItemsQuery), one statement after another: it deletes the project's lexemes and
+// counted rows, counts each row of search_items of the project whose node is not reserved for its
+// author, and writes the project's lexemes and its totals row from those counted rows. It is the
+// build of RebuildSearchItemsTerms and of a worker batch that finds a project with none
+// (countSearchItems).
+func buildSearchItemsTerms(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, searchItemsBuildDeleteTermsQuery, project); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, searchItemsBuildDeleteCountedQuery, project); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, searchItemsBuildCountQuery, project); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, searchItemsBuildTermsQuery, project); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, searchItemsBuildTotalsQuery, project); err != nil {
+		return err
+	}
+	return nil
 }
 
 // RebuildSearchItemsTerms makes one project's term statistics again from search_items and
@@ -1222,10 +1265,8 @@ func (s *Store) RebuildSearchItemsTerms(ctx context.Context, project string) err
 	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)
 	}
-	for _, statement := range rebuildSearchItemsTermsQueries {
-		if _, err := tx.Exec(ctx, statement, project); err != nil {
-			return fmt.Errorf("rebuild project %s's search term statistics: %w", project, err)
-		}
+	if err := buildSearchItemsTerms(ctx, tx, project); err != nil {
+		return fmt.Errorf("rebuild project %s's search term statistics: %w", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the rebuild of project %s's search term statistics: %w", project, err)

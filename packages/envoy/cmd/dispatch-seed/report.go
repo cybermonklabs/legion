@@ -229,33 +229,15 @@ func bandReport(bands map[string]int) string {
 // list and the three words are chosen from what the database actually holds.
 var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 16_000, 19_000, 20_000}
 
-// wordDocumentsQuery counts, for each word of $1, the documents of the search table (search_items,
-// 20261201082431) whose vector matches plainto_tsquery('english', word): one row for each document
-// at its latest version with markdown, the rows search's document arm, the related-item check and
-// the near-copy gate read.
-const wordDocumentsQuery = `
-	select w.word, (select count(*) from search_items s
-	                 where s.kind = 'document' and s.search @@ plainto_tsquery('english', w.word))
-	from unnest($1::text[]) as w (word)`
-
-// wordVersionsQuery is wordDocumentsQuery on the schema of a release before the search table,
-// which has no search_items to count: each artifact's latest version's own vector
-// (artifact_versions.search), as the report counted the words before that table.
-const wordVersionsQuery = `
-	with latest as (
-		select distinct on (artifact_id) artifact_id, search
-		from artifact_versions order by artifact_id, number desc
-	)
-	select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))
-	from unnest($1::text[]) as w (word)`
-
 // reportWords measures how many documents each candidate word is in, at their latest version,
 // and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
 // stemmer, not the draw, decides what a tsvector finally holds. On a schema that carries the
 // search table (schemaCarriesSearchItems) they count its document rows, one for each document at
-// its latest version with markdown, which every keyword reader reads (wordDocumentsQuery); on the
-// schema of a release before it, each artifact's latest version (wordVersionsQuery).
+// its latest version with markdown, which every keyword reader reads
+// (store.SearchItemsDocumentsMatching); on the schema of a release before it, each artifact's
+// latest version's own vector (artifact_versions.search), as the report counted the words before
+// that table.
 func (r *seedRun) reportWords(ctx context.Context) error {
 	words := make([]string, len(wordRanks))
 	for index, rank := range wordRanks {
@@ -265,24 +247,38 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	query := wordVersionsQuery
-	if searchItems {
-		query = wordDocumentsQuery
-	}
-	rows, err := r.database.Pool.Query(ctx, query, words)
-	if err != nil {
-		return fmt.Errorf("count the candidate words: %w", err)
-	}
 	type hit struct {
 		word string
 		docs int
 	}
-	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
-		var found hit
-		return found, row.Scan(&found.word, &found.docs)
-	})
-	if err != nil {
-		return fmt.Errorf("count the candidate words: %w", err)
+	var hits []hit
+	if searchItems {
+		counts, err := r.database.SearchItemsDocumentsMatching(ctx, words)
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
+		for index, word := range words {
+			hits = append(hits, hit{word: word, docs: counts[index]})
+		}
+	} else {
+		rows, err := r.database.Pool.Query(ctx, `
+		with latest as (
+			select distinct on (artifact_id) artifact_id, search
+			from artifact_versions order by artifact_id, number desc
+		)
+		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))
+		from unnest($1::text[]) as w (word)
+	`, words)
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
+		hits, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
+			var found hit
+			return found, row.Scan(&found.word, &found.docs)
+		})
+		if err != nil {
+			return fmt.Errorf("count the candidate words: %w", err)
+		}
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
 	// The rare word is the one closest to search's per-arm limit from below: a word no document

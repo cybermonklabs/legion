@@ -674,13 +674,13 @@ func (s *server) relatedCheckTerms(
 // weight in the check's keyword rank (relatedCoordinationRank, which reads it through
 // relatedTermWeights): relatedIDF of the lexeme's df and the project's item count as the search
 // table's term statistics hold them (search_items_terms and search_items_term_totals,
-// 20261202123349). It reads them with the near-copy gate's term statement (nearCopyTermsSQL),
-// which answers the df of every lexeme of a text from those statistics less the counted items
-// whose node is reserved for its author now (searchItemsTermStats, the read the picker's
-// relatedTermsSQL shares). The statistics count no item reserved for its author, so no row a
-// reader may not read moves a weight, and with it the order of the rows the check offers. The
-// statement excludes no owner, so the weights count the items of the check's own source that the
-// worker has taken, which the picker's df leaves out.
+// 20261202123349). It reads them with the near-copy gate's term statement
+// (store.TextTermStatsQuery), which answers the df of every lexeme of a text from those statistics
+// less the counted items whose node is reserved for its author now (the read the picker's
+// relatedTermsSQL shares, store.RelatedTermStatsCTEs). The statistics count no item reserved for
+// its author, so no row a reader may not read moves a weight, and with it the order of the rows
+// the check offers. The statement excludes no owner, so the weights count the items of the check's
+// own source that the worker has taken, which the picker's df leaves out.
 //
 // A lexeme the statistics do not hold is weighed at df 1: the picker chose it because its probe
 // found some row of the search table holding it that the statistics do not count yet, and a word
@@ -695,7 +695,7 @@ func (s *server) relatedCheckTerms(
 // viewer is the check's caller (relatedInput.viewer), whose projects the statement binds: the
 // statistics of a project it may not read weigh nothing.
 func weighRelatedTerms(ctx context.Context, q queryer, project, text string, viewer model.Viewer, terms []relatedTerm) error {
-	rows, err := q.Query(ctx, nearCopyTermsSQL, project, text, access.VisibilityArgument(viewer))
+	rows, err := store.QueryTextTermStats(ctx, q, project, text, access.VisibilityArgument(viewer))
 	if err != nil {
 		return err
 	}

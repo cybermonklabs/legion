@@ -126,12 +126,6 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 }
 
-// searchItemsCursorTable answers whether the schema carries the search table's worker's cursor
-// and term statistics (20261202123349), read from the catalogue as searchItemsQueueTable is: a
-// database migrated from a release before that migration has the queue and the table and
-// neither of those, and the worker that reads them does not run there.
-const searchItemsCursorTable = `select to_regclass('search_items_cursor') is not null`
-
 // settleSearchItemsStatistics leaves the search table's term statistics and its worker's cursor
 // as a server's worker leaves them once caught up, after the queue's drain (settleSearchItems),
 // whose batch, the release before's, moves no statistics: it runs the fill to its end
@@ -141,11 +135,12 @@ const searchItemsCursorTable = `select to_regclass('search_items_cursor') is not
 // the event log's safe horizon (store.MoveSearchItemsCursorToHorizon): nothing writes while the
 // seed settles, so every seeded event's write is in the table, and a server started on the
 // seeded database takes none of them again and builds no project's statistics. A schema without
-// the cursor (searchItemsCursorTable) has no statistics to settle.
+// the cursor (store.SearchItemsCursorPresent, 20261202123349), one migrated from a release before
+// that migration, has no statistics to settle.
 func (r *seedRun) settleSearchItemsStatistics(ctx context.Context) error {
-	var present bool
-	if err := r.database.Pool.QueryRow(ctx, searchItemsCursorTable).Scan(&present); err != nil {
-		return fmt.Errorf("look for the search table's cursor: %w", err)
+	present, err := r.database.SearchItemsCursorPresent(ctx)
+	if err != nil {
+		return err
 	}
 	if !present {
 		return nil
