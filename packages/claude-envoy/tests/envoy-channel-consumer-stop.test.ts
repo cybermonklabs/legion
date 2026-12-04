@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { EnvoyApiError, type SubscribeInput } from "@legion/envoy-client/transport"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -24,6 +25,9 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 const SESSION = "ses_claude"
 
@@ -33,6 +37,7 @@ const SESSION = "ses_claude"
 // the close is no outage. This test holds that race open on purpose. Its control is the row
 // after it.
 test("a heartbeat that runs after the session's shutdown closed its relay tells the session nothing", async () => {
+  jest.useFakeTimers()
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -58,7 +63,9 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
   const notices = () => notifier.written.filter((written) => written.eventId === undefined)
   try {
     // The session is registered and receiving: a later relay-less registration is no start race.
-    await waitFor(async () => registrations.length >= 2, "two accepted registrations")
+    await turnsUntil(() => registrations.length >= 2, "two accepted registrations", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(notices()).toEqual([])
 
     // A follow's registration is held on the wire, so the next heartbeat waits behind it on
@@ -66,10 +73,10 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
     hold = Promise.withResolvers<void>()
     const asked = registrations.length
     const following = session.follow(["notifications.team.r24-shutdown"])
-    await waitFor(async () => registrations.length > asked, "the held registration")
-    // The heartbeat's own interval timer is what puts its write on the chain, and nothing
-    // marks a write queued there, so the test lets several intervals pass.
-    await Bun.sleep(60)
+    await turnsUntil(() => registrations.length > asked, "the held registration")
+    // Advance the fake clock past several heartbeat intervals so a tick queues its write on the
+    // registration chain behind the held follow.
+    jest.advanceTimersByTime(60)
 
     // The session shuts down: it closes its relay, then waits out the chain, and the held
     // registration is answered meanwhile.
@@ -84,6 +91,7 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
     hold?.resolve()
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+    jest.useRealTimers()
   }
 })
 
@@ -92,6 +100,7 @@ test("a heartbeat that runs after the session's shutdown closed its relay tells 
 // after that finds no relay subject, and a registration was accepted already, so that is no start
 // race: the session is told at once.
 test("control: a heartbeat that runs after the connection closed the relay with no shutdown begun tells the session its inbound is unavailable", async () => {
+  jest.useFakeTimers()
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -116,26 +125,32 @@ test("control: a heartbeat that runs after the connection closed the relay with 
   // A notice this server writes for itself is the one write that names no Envoy event.
   const notices = () => notifier.written.filter((written) => written.eventId === undefined)
   try {
-    await waitFor(async () => registrations.length >= 2, "two accepted registrations")
+    await turnsUntil(() => registrations.length >= 2, "two accepted registrations", {
+      each: () => jest.advanceTimersByTime(1),
+    })
     expect(notices()).toEqual([])
 
     // A follow's registration is held on the wire, and heartbeats queue behind it, as in the row
-    // above: nothing marks a write queued on the chain, so the row lets several intervals pass.
+    // above: advance the fake clock past several intervals so a tick queues on the chain.
     hold = Promise.withResolvers<void>()
     const asked = registrations.length
     const following = session.follow(["notifications.team.r24-no-shutdown"])
-    await waitFor(async () => registrations.length > asked, "the held registration")
-    await Bun.sleep(60)
+    await turnsUntil(() => registrations.length > asked, "the held registration")
+    jest.advanceTimersByTime(60)
 
     // The connection closes for good, which closes the relay, and the held registration is
     // answered meanwhile. No shutdown begins.
     await nats.closeForGood()
     hold.resolve()
     await following.catch(() => [])
-    await waitFor(async () => {
-      for (const write of notifier.pending) write.resolve()
-      return notices().length > 0
-    }, "the outage notice")
+    await turnsUntil(
+      () => {
+        for (const write of notifier.pending) write.resolve()
+        return notices().length > 0
+      },
+      "the outage notice",
+      { boundMs: 5_000 },
+    )
 
     expect(notices().map((written) => written.content)).toEqual([
       expect.stringContaining("Envoy inbound unavailable"),
@@ -144,6 +159,7 @@ test("control: a heartbeat that runs after the connection closed the relay with 
     hold?.resolve()
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+    jest.useRealTimers()
   }
 })
 

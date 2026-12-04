@@ -532,7 +532,6 @@ test("registers no delivery mode for a session whose channel Claude Code did not
     ])
   } finally {
     await session.shutdown()
-    await Bun.sleep(5)
   }
 })
 

@@ -12,10 +12,6 @@
       "category": "outside-process-or-server",
       "reason": "Waits for a real loopback broker server HTTP token renewal that no in-process fake clock can advance."
     },
-    "packages/claude-envoy/tests/codex-owner.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
     "packages/claude-envoy/tests/codex-real.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls for the record written by a real spawned Codex CLI hook subprocess against a live loopback server."
@@ -32,43 +28,15 @@
       "category": "outside-process-or-server",
       "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
     },
-    "packages/claude-envoy/tests/envoy-channel-consumer-stop.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/claude-envoy/tests/envoy-channel-handoff.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/claude-envoy/tests/envoy-channel-registry.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/claude-envoy/tests/envoy-channel-relay-loss.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
     "packages/claude-envoy/tests/envoy-channel-reopen.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."
-    },
-    "packages/claude-envoy/tests/envoy-channel-server.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
     },
     "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Bounds exit of a real spawned channel server subprocess after a live reopen sequence."
     },
-    "packages/claude-envoy/tests/envoy-channel-stop-gates.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
     "packages/claude-envoy/tests/envoy-role-reassertion.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
-    },
-    "packages/claude-envoy/tests/legion-claim.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
     },

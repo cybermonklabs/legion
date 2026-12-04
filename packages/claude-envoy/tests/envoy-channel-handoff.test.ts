@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelNotifier,
   executeEnvoyTool,
@@ -40,6 +41,9 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer", async () => {
   const stateDirectory = scratchState()
@@ -401,6 +405,7 @@ test("two channel servers under different Claude processes rebind independently"
 })
 
 test("a heartbeat tick that outlives the interval is never overlapped by the next one", async () => {
+  jest.useFakeTimers()
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const events: string[] = []
@@ -421,18 +426,24 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
   )
 
   try {
-    await waitFor(async () => registrations === 2, "the first heartbeat tick to begin")
-    // Real time on purpose: the server's own setInterval is what must not fire
-    // a second registration while this one is stalled, so give it several
-    // intervals to try.
-    await Bun.sleep(100)
+    await turnsUntil(() => registrations === 2, "the first heartbeat tick to begin", {
+      each: () => jest.advanceTimersByTime(1),
+    })
+    // Advance the fake clock across several heartbeat intervals while this tick is stalled:
+    // the server's interval must not overlap it with a second registration.
+    jest.advanceTimersByTime(100)
+    await turn()
     expect(events).toEqual(["start 1", "end 1", "start 2"])
 
     release.resolve()
-    await waitFor(async () => registrations === 3, "the heartbeat to resume after the slow tick")
+    await turnsUntil(() => registrations === 3, "the heartbeat to resume after the slow tick", {
+      each: () => jest.advanceTimersByTime(25),
+    })
     expect(events.slice(0, 5)).toEqual(["start 1", "end 1", "start 2", "end 2", "start 3"])
   } finally {
+    release.resolve()
     await session.shutdown()
+    jest.useRealTimers()
   }
 })
 

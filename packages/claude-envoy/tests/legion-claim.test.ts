@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -6,6 +6,7 @@ import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import type { SetRoleInput, SetRoleResult } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import pkg from "../package.json" with { type: "json" }
@@ -43,6 +44,7 @@ const firstTurnNow = (started: () => void): void => {
 }
 const scratch: string[] = []
 afterEach(async () => {
+  jest.useRealTimers()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -633,7 +635,10 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
 
 /** Boots a claim on the pane `env` describes, with its transcript already written, and returns
  * what it posted to the daemon and the transcript's path. */
-async function bootOn(env: Record<string, string>): Promise<{
+async function bootOn(
+  env: Record<string, string>,
+  delay?: (ms: number, signal?: AbortSignal) => Promise<void>,
+): Promise<{
   readonly posted: Posted[]
   readonly transcript: string
   readonly booted: Promise<void>
@@ -676,24 +681,42 @@ async function bootOn(env: Record<string, string>): Promise<{
     stop: () => undefined,
     onFirstTurn: firstTurnNow,
     pollMs: 5,
+    ...(delay === undefined ? {} : { delay }),
   })
   return { posted, transcript, booted: claim.booted }
 }
 
 test("in a pod whose launcher keeps the transcript, the registration waits for the launcher's first save", async () => {
-  const { posted, transcript, booted } = await bootOn({ LEGION_CLAUDE_SESSION_ID: SESSION })
-  // A real delay, deliberately: the boot polls the real filesystem every 5 ms, and the only sign
-  // that it waits is a registration that does not come, which no fake clock can stand in for.
-  // Twelve polls with the transcript there and no marker register nothing.
-  await Bun.sleep(60)
-  expect(posted).toEqual([])
-  await writeFile(`${transcript}${SAVED_MARKER_SUFFIX}`, "")
-  await booted
-  expect(posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
+  const polls: PromiseWithResolvers<void>[] = []
+  const { posted, transcript, booted } = await bootOn({ LEGION_CLAUDE_SESSION_ID: SESSION }, () => {
+    const poll = Promise.withResolvers<void>()
+    polls.push(poll)
+    return poll.promise
+  })
+  try {
+    // Hold each poll with an injected delay so the test drives twelve polls with the transcript
+    // present and no marker, confirming nothing registers until the marker lands.
+    for (let n = 1; n <= 12; n++) {
+      await turnsUntil(
+        () => polls.length === n || posted.length > 0,
+        `poll ${n} waiting for marker`,
+      )
+      expect(posted).toEqual([])
+      polls[n - 1]?.resolve()
+    }
+    await turnsUntil(() => polls.length === 13 || posted.length > 0, "poll 13 waiting for marker")
+    expect(posted).toEqual([])
+    await writeFile(`${transcript}${SAVED_MARKER_SUFFIX}`, "")
+    polls[12]?.resolve()
+    await booted
+    expect(posted.map(({ path }) => path)).toEqual([
+      "/legion/v1/claims/register",
+      "/legion/v1/claims/ready",
+    ])
+    expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
+  } finally {
+    for (const poll of polls) poll.resolve()
+  }
 })
 
 test("a pane no launcher keeps registers once the transcript exists, waiting for no save", async () => {
@@ -837,27 +860,32 @@ test("a prompt submitted before the boot registered its step takes no name, the 
   // claim exists: it is what writes the transcript the boot waits for. The server keeps no
   // signal from before its step is registered, or the name would be taken one microtask after
   // `claims/ready` answers — ahead of the daemon's task, the order this change exists to end.
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    beforeRegistration: (submitPrompt) => submitPrompt(),
-  })
+  jest.useFakeTimers()
+  try {
+    const pane = await registeredPane({
+      env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+      beforeRegistration: (submitPrompt) => submitPrompt(),
+    })
 
-  // The assertion below is that nothing happened, and nothing has a signal to await, so this
-  // waits out the one thing that could: the claim step runs on a microtask of its own, and the
-  // ten-minute bound is the only other way the name could be taken inside this case.
-  await Bun.sleep(20)
-  expect(pane.posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(pane.setRoles).toEqual([])
+    // Advance the fake clock to 1 ms short of the ten-minute bound and flush one event-loop turn:
+    // if the pre-registration prompt had been remembered, the claim step would have run already.
+    jest.advanceTimersByTime(599_999)
+    await turn()
+    expect(pane.posted.map(({ path }) => path)).toEqual([
+      "/legion/v1/claims/register",
+      "/legion/v1/claims/ready",
+    ])
+    expect(pane.setRoles).toEqual([])
 
-  // The daemon's own task, which reaches Claude Code as a `UserPromptSubmit` of its own: that
-  // turn is already running when the name is taken.
-  pane.submitPrompt()
-  await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
-  expect(pane.stops()).toBe(0)
+    // The daemon's own task, which reaches Claude Code as a `UserPromptSubmit` of its own: that
+    // turn is already running when the name is taken.
+    pane.submitPrompt()
+    await pane.claim.claimed
+    expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
+    expect(pane.stops()).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test("a pane that submits no prompt takes its name at the bound its environment sets", async () => {

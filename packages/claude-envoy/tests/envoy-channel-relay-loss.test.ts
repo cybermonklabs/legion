@@ -15,9 +15,10 @@
 //   and be reported, rather than move the identity and end with the new id's registration refused;
 // - the relay subscription ends as the session shuts down, with a registration still queued for
 //   it: the leaving session is told no outage, and nothing registers behind the DELETE.
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -36,6 +37,9 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 /** nats.js's error for a server's refusal, as it reaches a subscription or the closed connection. */
 function serverRefusal(code: string, text: string): Error {
@@ -226,6 +230,7 @@ for (const lost of [
 }
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
+  jest.useFakeTimers()
   const SESSION = "ses_clear_closed"
   const NEXT = "ses_clear_closed_next"
   const directory = scratchState()
@@ -273,36 +278,48 @@ test("a connection closed for good between a /clear's deregistration and its reg
   )
   try {
     await writeSessionHandoff(handoff, NEXT)
-    await waitFor(
-      async () => notices(notifier, "Envoy inbound unavailable").length === 1,
+    await turnsUntil(
+      () => notices(notifier, "Envoy inbound unavailable").length === 1,
       "the outage told",
-      () => JSON.stringify({ moves, registered }),
+      {
+        boundMs: 5_000,
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ moves, registered }),
+      },
     )
     expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
     // Several heartbeats pass with no connection, and none moves the credential on the closed one
-    // or flushes or subscribes on it. An absence needs the time to pass: eight 25 ms heartbeats.
+    // or flushes or subscribes on it: eight 25 ms heartbeats on the fake clock.
     const callsBefore = first.flushes + first.subscribes
-    await Bun.sleep(200)
+    for (let ms = 0; ms < 200; ms++) {
+      jest.advanceTimersByTime(1)
+      await turn()
+    }
     expect(moves).toEqual([])
     expect(first.flushes + first.subscribes).toBe(callsBefore)
     expect(registered).not.toContain(NEXT)
 
     reopened.resolve()
-    await waitFor(
-      async () =>
+    await turnsUntil(
+      () =>
         registered.includes(NEXT) &&
         second.subscriptions.has(deliverSubject(NEXT)) &&
         notices(notifier, "Envoy inbound restored").length === 1,
       "the /clear completed on the new connection, and the end told",
-      () => JSON.stringify({ moves, registered }),
+      {
+        boundMs: 5_000,
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ moves, registered }),
+      },
     )
     expect(moves).toEqual(["second"])
     expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
     expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
   } finally {
     await session.shutdown()
+    jest.useRealTimers()
   }
 }, 30_000)
 
@@ -557,6 +574,7 @@ test(
 // more than `register`'s own guard: the stopped relay sets `relayMissing`, so `registerWithRelay`
 // sends nothing, and `closeRelay()` removes the relay; this row cannot tell those apart.
 test("a registration queued behind a held listener call as the session shuts down tells no outage and registers nothing after the DELETE", async () => {
+  jest.useFakeTimers()
   const SESSION = "ses_relay_shutdown"
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
@@ -589,6 +607,7 @@ test("a registration queued behind a held listener call as the session shuts dow
     }),
   )
   try {
+    jest.advanceTimersByTime(25)
     await heldAsked.promise
     // The relay subscription ends with the server's refusal: a registration is queued behind the
     // held one, and would refuse itself and name the outage.
@@ -599,16 +618,23 @@ test("a registration queued behind a held listener call as the session shuts dow
         `Permissions Violation for Subscription to "${RELAY}"`,
       ),
     )
-    await waitFor(async () => nats.liveSubscriptions(RELAY) === 0, "the relay subscription ended")
+    await turnsUntil(() => nats.liveSubscriptions(RELAY) === 0, "the relay subscription ended")
 
-    await session.shutdown()
+    const stopping = session.shutdown()
+    await turnsUntil(() => calls.includes(`unregister ${SESSION}`), "the DELETE", {
+      each: () => jest.advanceTimersByTime(1),
+    })
+    await stopping
     const deregisteredAt = calls.indexOf(`unregister ${SESSION}`)
     expect(deregisteredAt).toBeGreaterThan(-1)
 
     // The held registration is answered now, after the DELETE, and the queued one runs behind it.
-    // Its absence needs the time to pass: a few turns are ample for a chain with no wait left.
+    // Advance 200 ms of fake time across event-loop turns to let any queued work settle.
     held.resolve()
-    await Bun.sleep(200)
+    for (let ms = 0; ms < 200; ms++) {
+      jest.advanceTimersByTime(1)
+      await turn()
+    }
     expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
     expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     expect(calls.slice(deregisteredAt + 1).filter((call) => call.startsWith("subscribe "))).toEqual(
@@ -617,5 +643,6 @@ test("a registration queued behind a held listener call as the session shuts dow
   } finally {
     held.resolve()
     await session.shutdown()
+    jest.useRealTimers()
   }
 }, 30_000)
