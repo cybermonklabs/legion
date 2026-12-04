@@ -55,20 +55,25 @@ func (item Interest) Wire() listenerwire.Interest {
 
 // keepsTopic reports whether a stopped row keeps topic (keptTopics).
 func keepsTopic(sessionID, topic string) bool {
-	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.StreamCaptures(topic) &&
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.CanFilterOn(topic) &&
 		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
 }
 
-// keptTopics returns, in their original order, the topics that the stream captures, that are
-// not agent subjects, and that reach no private stream subject when judged with no role. This
-// includes deployment topics for a role (ENVOY_ROLE_TOPICS) and topics a controller watches,
-// which a process registered while it held the role.
+// keptTopics returns, in their original order, the topics that a session's consumer can filter
+// on (bus.CanFilterOn), that are not agent subjects, and that reach no private stream subject
+// when judged with no role. This includes deployment topics for a role (ENVOY_ROLE_TOPICS) and
+// topics a controller watches, which a process registered while it held the role.
+//
+// The row keeps every followed topic a consumer can filter on, one no stream subject captures
+// yet among them: a newer build's subject may capture it, and a message stored on it then must
+// still wake the session (Registry.MatchStopped, cmd/listener's reportFollowedWakes).
 //
 // The row drops agent subjects because every registration's filter already includes its inbox.
-// The row drops topics the stream does not capture because the stream stores nothing on them.
-// A role lane is one of these topics and goes with the role claim. The row drops topics that
-// reach a private stream subject. This includes a controller notice lane, which belongs to the
-// holder only while it holds the role.
+// The row drops what bus.CanFilterOn refuses: a role lane or the exception lane of one
+// (bus.RoleLane), which the stream never stores and which goes with the role claim, a topic
+// outside bus.NotificationTopicPrefix, and a subject no consumer filter takes
+// (bus.CheckFilterSubject). The row drops topics that reach a private stream subject. This
+// includes a controller notice lane, which belongs to the holder only while it holds the role.
 func keptTopics(sessionID string, topics []string) []string {
 	var kept []string
 	for _, topic := range topics {

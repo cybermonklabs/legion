@@ -1,0 +1,32 @@
+packages/dispatch/web/src/features/ask-body/AskHeader.test.tsx	the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars colours a bar that meets the target met and one that misses it missed
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars draws a bar per day and one dashed target line
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars draws a one-pixel stub on a day with nothing to measure
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars without a target draws every bar neutral and no line
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	SpreadBars colours each bar met under the target and missed at or over it
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	SpreadBars draws a stub on a day with nothing to measure, naming the noun and today
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	SpreadBars draws the p90 behind the median each day and one dashed target line
+packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	SpreadBars without a target draws the neutral pair and no line
+packages/dispatch/web/src/features/doc/picture-view.test.ts	an issue's picture at a version draws from the version's bytes route, captioned by its alt
+packages/dispatch/web/src/features/issue-page/IssuePresets.test.tsx	before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)
+packages/dispatch/web/src/features/issue-page/node-references/NodeReferences.test.tsx	a code block that quotes the row is named by its code's first line, drawn as code with its address as typed
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	ApprovalSteps at its default layout draws main's list
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	ApprovalSteps with layout contents adds no box of its own and keeps each entry's actions together
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	chipClassName replaces the chip's class and lets labels wrap
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	inRow draws the claim as a sentence that wraps between words
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	inside NoTooltips a label chip wraps a long label and is never cut
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	outside NoTooltips a labelled CopyButton's words and a route marker's route keep main's classes
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	the compact size draws the chip and both actions at the header's size, with Approve in the ink
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	the default shapes keep their recorded class strings
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	the priorities' trigger has the height of its siblings in Details
+packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips AgentName's link draws in the page's ink with its underline
+packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips the components picker's trigger draws in the page's colours
+packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips the repository's clear control is described by what its title said, and a refusal is the page's failed red
+packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	a 94-character title shows whole on its row, with no clamp and no cut
+packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	a row counts the work in flight, waiting and in backlog or icebox, shows its newest event, and what closed when asked
+packages/dispatch/web/src/features/refs/AgentName.test.tsx	the control variant keeps the host control around a user or system actor's id
+packages/dispatch/web/src/features/refs/MarkdownBody.test.tsx	a body drawn with chips keeps the punctuation after a chip against it, on its line	#3924
+packages/dispatch/web/src/features/refs/MarkdownPreview.test.tsx	a search mark inside a marked link keeps the surface's class
+packages/dispatch/web/src/features/refs/Timestamp.test.tsx	Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant
+packages/dispatch/web/src/features/refs/stored-text-drawing.test.tsx	a hit inside a reference's own words is drawn inside the reference, in the surface's class
+packages/dispatch/web/src/features/refs/stored-text-drawing.test.tsx	a preview marks the runs the server matched, from the snippet's own tree

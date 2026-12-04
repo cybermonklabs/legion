@@ -1,0 +1,66 @@
+Job: the planted inputs of the stopped-write-note rows of census-rules.test.ts, kept in a text file
+so that no census rule counts a planted call where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-W1 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+import { stoppedWriteNote } from "../writes/keyed-write";
+
+test("a stopped save says so", () => {
+  expect(stoppedWriteNote("x")).toContain("x");
+});
+=== R-W2 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+
+test("a stopped save says so", () => {
+  // The note is stoppedWriteNote("x")'s, which keyed-write.test.ts holds.
+  expect(document.body.textContent).toContain("stopped");
+});
+=== R-W3 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+import { stoppedWriteNote } from "../writes/keyed-write";
+
+test("a stopped save says so", () => {
+  expect(typeof stoppedWriteNote).toBe("function");
+});
+=== R-W4 packages/dispatch/web/src/features/writes/keyed-write.test.ts
+import { expect, test } from "bun:test";
+import { stoppedWriteNote } from "./keyed-write";
+
+test("the note names what stopped", () => {
+  expect(stoppedWriteNote("x")).toContain("x");
+});
+=== R-W5 packages/dispatch/web/src/features/issue/keyed-write.test.ts
+import { expect, test } from "bun:test";
+import { stoppedWriteNote } from "../writes/keyed-write";
+
+test("the note names what stopped", () => {
+  expect(stoppedWriteNote("x")).toContain("x");
+});
+=== R-W6 packages/dispatch/e2e/write-notes.ts
+import { stoppedWriteNote } from "../web/src/features/writes/keyed-write";
+
+export function stoppedNoteOf(field: string): string {
+  return stoppedWriteNote(field);
+}
+=== R-W7 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+import { stoppedWriteNote as noteOf } from "../writes/keyed-write";
+
+test("the note names what stopped", () => {
+  expect(noteOf("x")).toContain("x");
+});
+=== R-W8 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+import { stoppedWriteNote as noteOf } from "../drafts/draft-note";
+
+test("the draft's note names what stopped", () => {
+  expect(noteOf("x")).toContain("x");
+});
+=== R-W9 packages/dispatch/e2e/write-notes.ts
+export async function stoppedNoteOf(field: string): Promise<string> {
+  const { stoppedWriteNote: noteOf } = await import("../web/src/features/writes/keyed-write.ts");
+  return noteOf(field);
+}

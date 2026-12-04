@@ -98,6 +98,10 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
+33. `src/lib-headless.ts` exports its parse chain up to the soft-break policy as `APP_PARSE_PLUGINS`, a `PluggableList` whose type its `unified` import names, in the order, with the options and with the comments that the chain's `.use(...)` calls had.
+    `buildParser` builds each parser with `unified().use(...)` of that list, leaving out `remarkRawHtmlAsText` unless `rawHtml === 'text'`, and then installs the soft-break policy and the read-only or typed-block plugins as before; the list's doc comment and the comment beside `buildParser` say so.
+    So `tests/going-answer-no-link.test.ts` parses with the app's own list rather than a copy of it.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

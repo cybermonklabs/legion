@@ -1,0 +1,62 @@
+{
+  "summary": {
+    "changed": 0,
+    "unchanged": 1,
+    "matches": 0,
+    "duration": 7890467,
+    "errors": 4,
+    "warnings": 0,
+    "infos": 0,
+    "skipped": 0,
+    "suggestedFixesSkipped": 0,
+    "diagnosticsNotPrinted": 0,
+    "scannerDuration": 409770
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "message": "no-fixed-wait: a fixed wait. Wait for the state itself: a web-first assertion, expect.poll, an event or a fake clock.",
+      "category": "plugin",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f1/x.e2e.ts",
+        "start": { "line": 9, "column": 9 },
+        "end": { "line": 9, "column": 33 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "no-fixed-wait: a fixed wait. Wait for the state itself: a web-first assertion, expect.poll, an event or a fake clock.",
+      "category": "plugin",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f1/x.e2e.ts",
+        "start": { "line": 10, "column": 9 },
+        "end": { "line": 10, "column": 23 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "no-fixed-wait: a fixed wait. Wait for the state itself: a web-first assertion, expect.poll, an event or a fake clock.",
+      "category": "plugin",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f1/x.e2e.ts",
+        "start": { "line": 11, "column": 9 },
+        "end": { "line": 11, "column": 18 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "no-fixed-wait: a fixed wait. Wait for the state itself: a web-first assertion, expect.poll, an event or a fake clock.",
+      "category": "plugin",
+      "location": {
+        "path": "/legion/scratch/tmp/w2.oCEO6j/f1/x.e2e.ts",
+        "start": { "line": 12, "column": 9 },
+        "end": { "line": 14, "column": 4 }
+      },
+      "advices": []
+    }
+  ],
+  "command": "lint"
+}

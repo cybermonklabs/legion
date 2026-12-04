@@ -2817,6 +2817,12 @@ nested biome.json that sets none (packages/claude-envoy's), which stays at Biome
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
 every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
 
+The same step then runs `bun run lint` in packages/dispatch for the fixed-wait rule, a Biome plugin in a config of its own (packages/dispatch/biome/fixed-waits.json) that the whole-tree check does not load.
+The step runs it whatever the whole-tree check's status, and fails when either fails.
+The package's census runs that config with `--reporter=json --max-diagnostics=none` and reads every diagnostic of the report.
+`bun run lint` is `bunx biome check web/src e2e && bun e2e/tools/census/census.ts --rule fixed-waits`, so a Biome failure in packages/dispatch/web/src or packages/dispatch/e2e also skips the fixed-wait census in that run.
+That first half carries neither flag of this section: the whole-tree check before it in the same step has printed every diagnostic of the same files, under the same root config.
+
 ## Why Biome is pinned
 
 Every package.json that names `@biomejs/biome` names it as `2.5.15` exactly, so bun.lock holds one
@@ -4236,9 +4242,10 @@ among them, which the fixture CI job's suite builds beside the CI-result stack's
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the
 Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
-four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
-the same directory, so each starts the two binaries and builds nothing. A link in each suite
-would share the processors with rows that read real clocks, as a compile does.
+four stall suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and
+the step "Role takeover smoke" name the same directory, so each starts the two binaries and builds
+nothing. A link in each suite would share the processors with rows that read real clocks, as a
+compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

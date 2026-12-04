@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { minimumReasonWords } from "../fixed-waits";
+import { minimumReasonWords } from "../reason-comments";
 import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "../row-limits";
 
-// Like e2e/__tests__/fixed-waits.test.ts, this file starts no subprocess and imports no
-// Playwright config: it reads this directory from its own source, so the whole file is a parse
-// of the directory's test files and states no limit of its own.
+// This file starts no subprocess and imports no Playwright config: it reads this directory from
+// its own source, so the whole file is a parse of the directory's test files and states no limit
+// of its own.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
 const scannedFiles = testFiles(e2eDirectory);
