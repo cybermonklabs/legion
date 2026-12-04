@@ -409,16 +409,14 @@ func seedIndexedReads(t *testing.T, w world) {
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 4) n`)
 	w.exec(`
-		with twice(id) as (values (md5('notes-20')::uuid), (md5('handbook-2')::uuid)),
-		planned as (
-			select id, issue_key, ref_key, name, twice,
-				created_at + case when twice then interval '30 minutes' else interval '3 hours 30 minutes' end as retired_at,
-				created_at + interval '3 hours 30 minutes' as last_retired_at,
-				case when twice then 2 else 0 end as mark
-			from (
-				select a.id, a.issue_key, a.ref_key, a.name, a.created_at, twice.id is not null as twice
-				from artifacts a left join twice on twice.id = a.id
-				where a.issue_key is null or split_part(a.issue_key, '-', 2)::int % 10 = 0) a),
+		with planned as (
+			select a.id, a.issue_key, a.ref_key, a.name, t.twice,
+				a.created_at + case when t.twice then interval '30 minutes' else interval '3 hours 30 minutes' end as retired_at,
+				a.created_at + interval '3 hours 30 minutes' as last_retired_at,
+				case when t.twice then 2 else 0 end as mark
+			from artifacts a
+			cross join lateral (select a.id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) as twice) t
+			where a.issue_key is null or split_part(a.issue_key, '-', 2)::int % 10 = 0),
 		retired as (
 			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
 			select id, retired_at, last_retired_at, mark from planned)
@@ -462,7 +460,7 @@ func seedLongHistory(t *testing.T, w world) {
 			(md5('long-handbook')::uuid, '2026-11-01T02:00:00Z', '2026-11-01T02:00:00Z')`)
 	w.exec(`
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
-		select case when owned.issue then 'IDX-401' end, case when owned.issue then null else a.id end, s,
+		select a.issue_key, case when a.issue_key is null then a.id end, s,
 			case when s = 1 then (case when owned.issue then 'issue.created' else 'artifact.created' end)
 				when s = 2 then 'document.retired'
 				when owned.issue then 'comment.created' else 'artifact.version' end,

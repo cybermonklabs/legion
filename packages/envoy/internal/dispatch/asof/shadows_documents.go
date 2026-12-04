@@ -50,27 +50,30 @@ func artifactsShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// documentRetiredOnOwner is the FROM of a read of the first document.retired event, by order, of
-// the document aliased `a` on the document's owner, aliased `e`, where RetireDocument appends it
-// (docs' documentAskEvent): an issue's document's events name the issue alone and are read by
-// issue_key (events_issue_key_seq_key, or events_issue_activity, whose predicate the type
-// implies), and a project document's name the document alone (artifact_id) and are read through
-// events_artifact_id_seq_key. The two reads are the arms of one UNION ALL; each tests the type,
-// the payload's document and the caller's condition where (empty, or starting with `and`), and
-// takes its first row by order, so it reads its owner's index in that order and stops at its
-// first match. The limit sits in each arm because an order and a limit above the UNION ALL are
-// taken after both arms are read: an arm without its own limit reads every keyed event of the
-// owner. The arm of the other owner reads nothing. The caller takes the one row with the same
-// order and a limit of its own.
+// documentRetiredOnOwner is the FROM of a read of a document.retired event of the document
+// aliased `a` on the document's owner, aliased `e`: the first by order of those that meet where
+// (empty, or starting with `and`). RetireDocument appends the event on the owner (docs'
+// documentAskEvent): an issue's document's events name the issue alone and are read by issue_key
+// (events_issue_key_seq_key, or events_issue_activity, whose predicate the type implies), and a
+// project document's name the document alone (artifact_id) and are read through
+// events_artifact_id_seq_key. The two reads are the arms of one UNION ALL, each with its own order
+// and limit. Their owner conditions exclude each other, the issue's arm needing a.issue_key and
+// the project's arm needing it null, so the union holds at most one row. The limit in an arm
+// stops it early where its index scan supplies the order, as the role read's seq does; an arm
+// without its own limit reads every keyed event of the owner. The caller still orders the union
+// by the same order and limits it to one row: with these, Postgres reads the role read's arms as a
+// Merge Append of their ordered index scans, and with no order above the union, it read the
+// issue's arm of the long history in TestTheShadowsUseTheirIndexes through a bitmap of all 501 of
+// the owner's indexed events and sorted them.
 func documentRetiredOnOwner(where, order string) string {
-	arm := func(owner, alias string) string {
-		return `select * from (select * from public.events
+	arm := func(owner string) string {
+		return `(select * from public.events
 				where ` + owner + ` and type = 'document.retired' and payload->>'artifact_id' = a.id::text` + where + `
-				order by ` + order + ` limit 1) ` + alias
+				order by ` + order + ` limit 1)`
 	}
-	return `(` + arm(`issue_key = a.issue_key`, `issue`) + `
+	return `(` + arm(`issue_key = a.issue_key`) + `
 			union all
-			` + arm(`a.issue_key is null and artifact_id = a.id`, `project`) + `) e`
+			` + arm(`a.issue_key is null and artifact_id = a.id`) + `) e`
 }
 
 // artifactRetirementsShadow includes each document first retired at or before the cut. Where the
