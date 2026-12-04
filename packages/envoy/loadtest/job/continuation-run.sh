@@ -656,7 +656,8 @@ setup_stack() {
   [ -x "$lt/stack.sh" ] || fail "the tree at $head_commit holds no loadtest/stack.sh"
   logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
   built=$(jq -r '.dispatch_commit // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
-  dirty=$(jq -r '.build_dirty // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
+  # `// ""` would read false as absent, so the value is read as its JSON text: true, false or null.
+  dirty=$(jq -r '.build_dirty | tostring' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
   [ "$built" = "$head_commit" ] || fail "stack.sh built Dispatch at '$built', not $head_commit (bin/envoy-dispatch.json)"
   [ "$dirty" = "$want_dirty" ] || fail "stack.sh built Dispatch with build_dirty $dirty, not $want_dirty (bin/envoy-dispatch.json)"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
