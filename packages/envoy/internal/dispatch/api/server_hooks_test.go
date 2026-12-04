@@ -52,10 +52,9 @@ func quiesceDocumentRooms(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 }
 
-// documentsIdle is the quiet wait's read of a document service (quietBusy): it waits out the
-// updates and appends documents has not taken yet, and answers an error naming a settlement that
-// runs or is armed (docs.Service.IdleForTest, which only this build holds). The production build's
-// twin skips the test.
+// documentsIdle is the quiet wait's read of a document service (quietBusy):
+// docs.Service.IdleForTest, which only this build holds. The production build's twin skips the
+// test.
 func documentsIdle(_ testing.TB, ctx context.Context, documents *docs.Service) error {
 	return documents.IdleForTest(ctx)
 }

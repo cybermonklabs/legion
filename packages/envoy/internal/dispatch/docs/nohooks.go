@@ -15,7 +15,6 @@ import (
 // testhooks build's IdleForTest reads. The testhooks build's twin holds it.
 type roomSettleDue struct{}
 
-// arm does nothing: the production build keeps no due time.
 func (*roomSettleDue) arm(clock.Clock, time.Duration) {}
 
 // settleSeams is empty: the production build sets no hook in a settlement. The testhooks build's
