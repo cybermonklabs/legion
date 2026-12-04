@@ -56,8 +56,11 @@
 --     M's, unchanged, which that approval was carried to", N being the version of the approval,
 --     the one the rule matches, and M the version whose text the review's version holds;
 --   - by its parts, the carry of the carry cases: the changes of the cases that carried, joined,
---     as any text that is not empty, and then ", were the whole change since it" at the very end.
---     Its middle is not spelled out, since a release that adds a case changes it.
+--     as any text that is not empty, and then, at the very end, ", were the whole change since
+--     it", or, where the approval N names had been carried to the version the changes are
+--     compared with, ", were the whole change since version M, which that approval was carried
+--     to" (carriedChainReasonEnd), M being that version. Its middle is not spelled out, since a
+--     release that adds a case changes it.
 -- More about the rule:
 --   - An approval alone: a carry writes state 'approved' (docs.writeCarriedReview), so a request
 --     for changes whose reason a person wrote as a carry sentence is no carry.
@@ -103,7 +106,7 @@ create function artifact_review_named_version(review_version integer, review_rea
 returns integer language sql immutable as $$
   select named.version
   from (select (regexp_match(review_reason,
-    '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it)[.]$'))[1]::integer) named (version)
+    '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it|.+, were the whole change since version [1-9][0-9]{0,8}, which that approval was carried to)[.]$'))[1]::integer) named (version)
   where named.version < review_version
 $$;
 

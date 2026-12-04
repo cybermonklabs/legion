@@ -1860,7 +1860,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The `/healthz` probe. |
+| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
@@ -8380,7 +8380,7 @@ Each item below names a path with its method and identity, then its purpose.
   Each review holds `kind` and `carries_version`, the version of the person's approval that Dispatch carried to it.
   It is the version the person approved however many carries stand between, so a carry of a carried approval records the version first approved, not the version of the review it carried.
   A carry this release writes names that version in its reason too, and a carry stored before the field can name a later version of its chain.
-  Only a carry sets `carries_version`, and a carry is one of two kinds: the restore of the approved text (`restoreReason`, or `restoreCarriedReason` where that approval was itself carried) and the carry cases (`carriedReasonPrefix` … `carriedReasonEnd`, today the server-owned attributes of ask blocks).
+  Only a carry sets `carries_version`, and a carry is one of two kinds: the restore of the approved text (`restoreReason`, or `restoreCarriedReason` where that approval was itself carried) and the carry cases (`carriedReasonPrefix` … `carriedReasonEnd`, or … `carriedChainReasonEnd` where that approval was itself carried; today the server-owned attributes of ask blocks and the marks a check block gained).
   Either runs on a version write, on an upload that replaces a document (`CarryUploadedApproval`) and on a reopen's follow of a closed issue's versions.
   Every other review holds it null, whatever its `reason` says, so a person's own reason that is a carry's sentence word for word is no carry.
   The payload of the `artifact.approved` or `artifact.changes_requested` a review appends holds it beside `kind`, and a document's `approval` holds its latest review's.

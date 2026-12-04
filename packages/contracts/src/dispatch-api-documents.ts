@@ -245,10 +245,10 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  approval ask open at that version. A third provenance is the carry: Dispatch records an
  *  `artifact.approved` in the name and kind of the approval it carries, at a later version whose
  *  text is the approved version's (a restore), or whose every difference from it is a carry case
- *  (today the server-owned attributes of its ask blocks); its `carries_version` is the version
- *  the person approved, however many carries stand between, which its `reason` names too, and
- *  its `ask_id` is null unless a request was open at the carry, which it answers (see
- *  `ArtifactReview`). */
+ *  (today the server-owned attributes of its ask blocks and the marks a check block gained); its
+ *  `carries_version` is the version the person approved, however many carries stand between,
+ *  which its `reason` names too, and its `ask_id` is null unless a request was open at the carry,
+ *  which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
