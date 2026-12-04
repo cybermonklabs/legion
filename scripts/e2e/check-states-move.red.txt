@@ -1,0 +1,13 @@
+# The tests that dispatch://INFRA-7217's Verification document names and this change adds, one on
+# each line. Each reads RED or BUILD-FAILED at main, the commit of main the change merges into:
+#   bash scripts/red-at-base.sh --base "$(git merge-base HEAD origin/main)" --list scripts/e2e/check-states-move.red.txt
+go packages/daemon/internal/api ^TestTheTesterMoveReadsNothingOfDispatchButTheHandoff$ packages/daemon/internal/api/check_states_test.go
+go packages/daemon/internal/api ^TestAPhaseCompletionCarriesNoVerdict$ packages/daemon/internal/api/handoff_verdict_test.go packages/daemon/internal/api/check_states_test.go
+go packages/daemon/internal/workflow ^TestOnlyTheStateEventMovesTheTester$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/workflow ^TestTheMoveReadsTheStatesAtTheTestedHead$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/workflow ^TestJudgeStates$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/workflow ^TestTheTestingMoveStateTable$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/workflow ^TestATestingStepPassesWhenItsChecksPass$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/workflow ^TestAFailStateBeforeTheTesterCompletesStartsNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go
+go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/daemon/check_states_test.go
+go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go
