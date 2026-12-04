@@ -927,7 +927,7 @@ export class AgentStreamPublisher {
    * Dispatch message a user message delivered, which the caller alone can know. A `journal` record
    * fixes its position. A queued `update` cannot open a new slot after a conversation replacement.
    * An explicit journal position places the row without changing its displayed time or identity.
-   * Returns whether the message was recorded.
+   * Returns whether there is a new snapshot to publish.
    */
   record(
     subject: string,
@@ -1053,9 +1053,24 @@ export class AgentStreamPublisher {
     this.#evict();
   }
 
-  /** Puts one message into the ring, dropping the oldest past the bound, and returns its entry;
-   *  undefined for a message this build does not carry, and for a late streaming update of a
-   *  message the host has already settled (see the class note). */
+  /** An implicit commit goes after the other journal entries at this sort time. Keep the
+   *  existing wire order if that would not move the row past another row. */
+  #keepsJournalOrder(previous: RingEntry): boolean {
+    const order = this.#seq + 1;
+    if (previous.sortAt !== this.#journalAt || previous.order > order) return false;
+    for (const entry of this.#history.values()) {
+      if (
+        entry.sortAt === previous.sortAt &&
+        entry.order >= previous.order &&
+        entry.order <= order
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Keeps a message within the ring's bound and returns its entry if it needs publication. */
   #keep(
     raw: unknown,
     streaming: boolean,
@@ -1096,7 +1111,17 @@ export class AgentStreamPublisher {
     }
     if (firstCommit && position === undefined) {
       this.#journalAt = Math.max(this.#journalAt, message.timestamp);
-      if (previous !== undefined) this.#history.delete(key);
+      if (previous !== undefined) {
+        this.#history.delete(key);
+        if (
+          !previous.streaming &&
+          (dispatchMessageId === undefined || dispatchMessageId === previous.dispatchMessageId) &&
+          this.#keepsJournalOrder(previous)
+        ) {
+          this.#history.set(key, { ...previous, committed: true });
+          return undefined;
+        }
+      }
     }
     const sortAt =
       position?.sortAt ??

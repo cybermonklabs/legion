@@ -267,6 +267,7 @@ import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
+  DISPATCH_FIRST_ENTRY,
   ordinaryStreamMessage,
   transcriptEntryId,
   transcriptMessage,
@@ -3143,12 +3144,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  alone does not say so: the host can record a turn under a session before a pass has taken
    *  that session up, and that ring holds the one turn and none before it. */
   const restoredAgentStreams = new Set<string>();
-  /** Last journal entry inspected and the first entry retained by the context cut. */
-  const agentStreamBranch = new WeakMap<
-    AgentStreamPublisher,
-    { readonly tip: string | undefined; readonly first: string | undefined }
-  >();
-  /** Dispatch-first is prompt-only. Show its origin once, not on every request that repeats it. */
+  /** Last journal entry inspected on each ring's branch. */
+  const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
+  /** The active conversation already records its first Dispatch-first insertion. */
   const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
   const pruneAgentStreams = (...kept: string[]): void => {
@@ -3172,6 +3170,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return ring;
   };
+  const projectStreamBranch = (
+    stream: AgentStreamPublisher,
+    branch: readonly unknown[],
+    live: readonly unknown[]
+  ): unknown[] => {
+    const { hasDispatchFirst, messages } = transcriptMessages(branch, live);
+    if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
+    else agentStreamDispatchFirst.delete(stream);
+    return messages;
+  };
   // A session this process takes up with turns already in its transcript (its start on a session
   // it resumes: a pod's restart, `omp --continue`, `--resume`; a `/resume`; a fork) gets a ring
   // that holds none of them, so a viewer who opened it was replayed none of what its terminal
@@ -3191,18 +3199,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     restoredAgentStreams.add(session);
     const handled = handledMessages(entries);
     const stream = agentStreamOf(session);
-    agentStreamBranch.set(stream, {
-      first: transcriptEntryId(live[0]),
-      tip: transcriptEntryId(branch.at(-1)),
-    });
-    stream.restore(transcriptMessages(live), (message) => {
+    const tip = transcriptEntryId(branch.at(-1));
+    if (tip !== undefined) agentStreamTip.set(stream, tip);
+    stream.restore(projectStreamBranch(stream, branch, live), (message) => {
       const tag = messageTag(message);
       return tag !== undefined && handled.has(tag) ? tag : undefined;
     });
   };
 
-  /** Read new records in journal order. A change of branch or of its retained cut replaces the
-   *  same-session conversation; a repeated watch of the same leaf reads nothing. */
+  /** Read new records in journal order. A branch move or reset replaces the conversation;
+   *  a linear compaction adds its summary without republishing the turns already shown. */
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
@@ -3213,40 +3219,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     try {
       const stream = agentStreamOf(session);
-      const previous = agentStreamBranch.get(stream);
-      if (previous?.tip !== undefined && previous.tip === context.sessionManager.getLeafId?.()) {
-        return;
-      }
+      const previous = agentStreamTip.get(stream);
+      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
       const branch = readBranch();
       const tip = transcriptEntryId(branch.at(-1));
-      if (previous !== undefined && tip === previous.tip) return;
+      if (tip === previous) return;
       const from =
-        previous?.tip === undefined
+        previous === undefined
           ? -1
-          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous.tip);
-      let cut = from === -1;
-      for (let index = from + 1; !cut && index < branch.length; index += 1) {
+          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+      let replace = previous !== undefined && from === -1;
+      for (let index = from + 1; !replace && index < branch.length; index += 1) {
         const entry = branch[index];
-        cut =
+        replace =
           entry !== null &&
           typeof entry === "object" &&
           "type" in entry &&
-          (entry.type === "compaction" || entry.type === "reset_boundary");
+          entry.type === "reset_boundary";
       }
-      const live = cut ? liveContext(branch) : undefined;
-      const first = live === undefined ? previous?.first : transcriptEntryId(live[0]);
       const subject = agentStreamFramesSubject(session);
-      if (previous?.tip !== undefined && (from === -1 || first !== previous.first)) {
+      if (replace) {
         const handled = handledMessages(context.sessionManager.getEntries());
-        agentStreamDispatchFirst.delete(stream);
-        stream.replaceConversation(subject, transcriptMessages(live ?? branch), (message) => {
+        const messages = projectStreamBranch(stream, branch, liveContext(branch));
+        stream.replaceConversation(subject, messages, (message) => {
           const tag = messageTag(message);
           return tag !== undefined && handled.has(tag) ? tag : undefined;
         });
       } else {
-        const entries = live ?? branch;
-        for (let index = from + 1; index < entries.length; index += 1) {
-          const message = transcriptMessage(entries[index]);
+        const restored =
+          from === -1 ? projectStreamBranch(stream, branch, liveContext(branch)) : undefined;
+        for (let index = from + 1; index < (restored?.length ?? branch.length); index += 1) {
+          const message =
+            restored === undefined ? transcriptMessage(branch[index]) : restored[index];
           if (message === undefined) continue;
           stream.record(
             subject,
@@ -3257,7 +3261,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         }
       }
-      agentStreamBranch.set(stream, { first, tip });
+      if (tip === undefined) agentStreamTip.delete(stream);
+      else agentStreamTip.set(stream, tip);
     } catch (error) {
       // A live-view failure must not change the context the hook returns to the host.
       logger.warn("envoy: could not stream agent conversation events", {
@@ -3267,23 +3272,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  const recordStreamDispatchFirst = (session: string): void => {
+  const recordStreamDispatchFirst = (session: string, context: SessionContext): void => {
     const stream = agentStreamOf(session);
     if (agentStreamDispatchFirst.has(stream)) return;
-    agentStreamDispatchFirst.add(stream);
+    if (context.sessionManager.getSessionId() !== session) return;
     try {
-      stream.record(
-        agentStreamFramesSubject(session),
-        {
-          id: "omp:dispatch-first",
-          origin: "Envoy Dispatch instructions",
-          role: "event",
-          timestamp: Date.now(),
-        },
-        false,
-        undefined,
-        "journal"
-      );
+      pi.appendEntry(DISPATCH_FIRST_ENTRY);
+      agentStreamDispatchFirst.add(stream);
+      recordStreamBranchEvents(session, context);
     } catch (error) {
       logger.warn("envoy: could not stream the Dispatch instructions origin", {
         error: messageFor(error),
@@ -3631,7 +3627,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     context: SessionContext,
     source?: "update"
   ): boolean => {
-    if (sessionID === "" || host === "" || !ordinaryStreamMessage(message)) return false;
+    if (sessionID === "" || host === "") return false;
+    if (!ordinaryStreamMessage(message)) {
+      // A typed /skill: submits a custom message. Match its Send even without an ordinary row.
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "role" in message &&
+        message.role === "custom"
+      ) {
+        matchInjectedUserTurn(host, message);
+      }
+      return false;
+    }
     // The host can add context after the context hook and before its first response snapshot.
     recordStreamBranchEvents(host, context);
     agentStreamOf(host).record(
@@ -5732,7 +5740,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const aged = cardAges.annotate(event.messages, readBranch, id);
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
-      if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id);
+      if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request

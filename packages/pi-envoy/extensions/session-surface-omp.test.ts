@@ -21,6 +21,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
 import { z } from "zod";
+import { DISPATCH_FIRST_ENTRY } from "../src/transcript-messages";
 import { SHELL_OUTPUT_MAX, SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
@@ -770,8 +771,8 @@ async function settledReading(session: SurfaceSession): Promise<Reading | undefi
 // before it; the numbers rise by at least one and by no more than the whole intervals between two
 // frames on the session's clock, so no two frames share an interval and no number is missing that
 // the clock does not account for; a reading taken inside the interval the frame before it opened
-// goes out under the number after that frame's; the turn's frame comes before the turn's first
-// message; and the figure after the reply comes after the reply's own message and carries what the
+// goes out under the number after that frame's; the turn's frame comes before the person's
+// prompt; and the figure after the reply comes after the reply's own message and carries what the
 // reply added. The row reads no clock of its own. envoy.test.ts's "the session's context frame"
 // rows hold the interval with a host stand-in.
 test.skipIf(skip)(
@@ -842,14 +843,15 @@ test.skipIf(skip)(
         )
         .map(({ frame }) => frame.interval)
     ).toEqual([]);
-    // In the order the session numbered them: the turn's frame went out when the turn started,
-    // ahead of the person's message the host ends after that, and the figure after the reply
-    // after the reply's own message.
+    // The request's context hook can publish supplemental journal rows before `turn_start`.
+    // The turn's own frame still precedes its first ordinary message, the person's prompt.
     const first = turnFrames[0] as Reading;
-    const firstMessage = messageFrames(session.frames.slice(from)).sort(
-      (one, other) => one.seq - other.seq
-    )[0];
-    if (firstMessage === undefined) throw new Error("the turn published no message frame");
+    const firstMessage = messageFrames(session.frames.slice(from))
+      .filter(({ message }) => typeof message.id === "string" && !message.id.startsWith("e:"))
+      .sort((one, other) => one.seq - other.seq)[0];
+    if (firstMessage === undefined) throw new Error("the turn published no ordinary message");
+    expect(firstMessage.message.role).toBe("user");
+    expect(frameText(firstMessage.message)).toBe("What is the first case?");
     expect(first.seq).toBeLessThan(firstMessage.seq);
     expect(after.seq).toBeGreaterThan(reply.seq);
     expect(first.contextWindow).toBe(200_000);
@@ -992,9 +994,29 @@ test.skipIf(skip)(
     });
     await session.settled();
 
-    // Nothing of the conversation drove it: no message was written after the compaction's summary
-    // call, no turn of the conversation ran, and the frame carries figures of its own.
-    expect(messageFrames(session.frames.slice(from))).toEqual([]);
+    // Only the summary enters the stream: no new conversation turn ran or repeated an old reply.
+    expect(
+      session.frames
+        .slice(from)
+        .map(({ frame }) => frame)
+        .filter(
+          ({ kind }) =>
+            kind === "message" || kind === "tool-result" || kind === "conversation-cleared"
+        )
+        .map(({ kind, message }) => {
+          if (kind !== "message") return { kind };
+          const { id, parts, role, streaming } = message as Record<string, unknown>;
+          return { kind, id, parts, role, streaming };
+        })
+    ).toEqual([
+      {
+        kind: "message",
+        id: expect.stringMatching(/^e:omp:.+$/),
+        parts: [{ text: "Oh My Pi compaction summary:", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+    ]);
     expect(
       session.turns.slice(summary.index + 1).filter((call) => !isSummarization(call.request))
     ).toEqual([]);
@@ -1558,9 +1580,9 @@ test.skipIf(skip)(
 // A pod's restart ends the session's omp and starts another on the same session with
 // `--continue`, which resumes it from its transcript: the terminal shows every earlier turn, and
 // the live view replayed none of them (dispatch://INFRA-5990, R1). The replay after the restart
-// holds the message frames the replay before it held, each the same but for the number its own
-// process gave it: a prompt and its reply, a person's Send, still tagged with its Dispatch message
-// so the page shows it once, and an Envoy card with the reply it started.
+// holds the same message frames in the same order, apart from process-local ordering numbers:
+// the Dispatch instructions marker, a prompt and its reply, a person's Send still tagged with
+// its Dispatch message so the page shows it once, and an Envoy card with the reply it started.
 test.skipIf(skip)(
   "after omp restarts on the session it resumes, the live view's replay holds the turns it held before",
   async () => {
@@ -1597,7 +1619,24 @@ test.skipIf(skip)(
     const conversationOf = async () =>
       (await session.replay()).frames
         .filter((frame) => frame.kind === "message")
-        .map(({ seq: _seq, ...frame }) => frame as { readonly message: Record<string, unknown> });
+        .map(({ seq: _seq, message, ...frame }) => {
+          const { order: _order, ...visible } = message as Record<string, unknown>;
+          return { ...frame, message: visible };
+        });
+    const markerSchema = z.object({
+      id: z.string().min(1),
+      timestamp: z.string(),
+      data: z.undefined().optional(),
+      content: z.undefined().optional(),
+    });
+    const instructionEntries = async () =>
+      (await session.entries())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((entry) => entry.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY)
+        .map((entry) => markerSchema.parse(entry));
+    const isInstructionsRow = ({ message }: { readonly message: Record<string, unknown> }) =>
+      message.id === "e:omp:dispatch-first";
     const before = await conversationOf();
     const said = before.map((frame) => frameText(frame.message));
     expect(said).toEqual(
@@ -1614,12 +1653,34 @@ test.skipIf(skip)(
       (frame) => frameText(frame.message) === "What is the second question?"
     );
     expect(send?.message.dispatchMessageId).toBe(sent.messageID);
+    const markers = await instructionEntries();
+    expect(markers).toHaveLength(1);
+    const instructions = before.filter(isInstructionsRow);
+    expect(instructions).toMatchObject([
+      {
+        kind: "message",
+        message: {
+          at: Date.parse(markers[0]?.timestamp ?? ""),
+          id: "e:omp:dispatch-first",
+          parts: [{ text: "Envoy Dispatch instructions:", type: "text" }],
+          role: "user",
+          streaming: false,
+        },
+      },
+    ]);
 
     await session.restart();
     await session.arm();
     const after = await conversationOf();
     // A card the new process shows as it starts comes after every turn before it.
     expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.filter(isInstructionsRow)).toEqual(instructions);
+    expect(await instructionEntries()).toEqual(markers);
+    await session.command({ type: "prompt", message: "What is the question after restart?" });
+    (await session.nextTurn("the prompt after restart")).reply([text("The answer after restart.")]);
+    await session.settled();
+    expect((await conversationOf()).filter(isInstructionsRow)).toEqual(instructions);
+    expect(await instructionEntries()).toEqual(markers);
   },
   120_000
 );

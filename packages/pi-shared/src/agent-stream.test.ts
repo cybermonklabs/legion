@@ -113,6 +113,49 @@ describe("AgentStreamPublisher", () => {
     ).toEqual(["e:z", "a50"]);
   });
 
+  test("the journal commits a settled snapshot without republishing an unchanged position", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const reply = assistant(50, [{ text: "The settled reply.", type: "text" }]);
+    const next = user(60, "A later prompt.");
+    publisher.record(SUBJECT, reply, false);
+    publisher.record(SUBJECT, next, false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+    // The host can now prune its journal copy without changing the settled snapshot.
+    publisher.record(SUBJECT, assistant(50, []), false);
+    expect(published.map(textOf)).toEqual(["The settled reply.", "A later prompt."]);
+    expect(publisher.replay("s1").frames).toEqual(published);
+  });
+
+  for (const earlier of [40, 50]) {
+    test(`the journal corrects a settled snapshot at ${earlier} written after a row at 50`, () => {
+      const { published, publisher } = harness();
+      publisher.noteViewer();
+      const reply = assistant(earlier, [{ text: "The settled reply.", type: "text" }]);
+      const event = {
+        id: "z",
+        origin: "Oh My Pi background result",
+        role: "event",
+        timestamp: 50,
+      } satisfies AgentStreamEvent;
+      publisher.record(SUBJECT, reply, false);
+      publisher.record(SUBJECT, event, false, undefined, "journal");
+      publisher.record(SUBJECT, reply, false, undefined, "journal");
+
+      expect(published.map(textOf)).toEqual([
+        "The settled reply.",
+        "Oh My Pi background result:",
+        "The settled reply.",
+      ]);
+      const corrected = published[2];
+      expect(corrected?.kind === "message" && corrected.message.at).toBe(earlier);
+      expect(corrected?.kind === "message" && corrected.message.sortAt).toBe(
+        earlier === 50 ? undefined : 50
+      );
+      expect(publisher.replay("s1").frames).toEqual([published[1], corrected]);
+    });
+  }
+
   // The Agents page's guard on what a streamed row may say of a person's message reads this one
   // spelling (`turnSaysBody`, `packages/dispatch/web/src/features/agent-view/conversation.ts`),
   // so the writer and the guard take it from `@legion/contracts`. Spelled in both files, a

@@ -1,6 +1,9 @@
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
+/** The main context hook records that it inserted the skill, never the skill itself. */
+export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
+
 function fields(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
@@ -131,6 +134,9 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
       break;
     case "custom":
       switch (entry.customType) {
+        case DISPATCH_FIRST_ENTRY:
+          origin = "Envoy Dispatch instructions";
+          break;
         case ANSWERS_SENT_ENTRY:
           if (!isAnswersSent(entry.data)) return undefined;
           origin = "Envoy Dispatch answers context";
@@ -159,7 +165,17 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   if (id === undefined || !Number.isFinite(timestamp)) {
     return undefined;
   }
-  const event = { id: `omp:${id}`, origin, role: "event", timestamp } as const;
+  // Dispatch-first has one wire row per conversation. The host still supplies its journal
+  // identity and time, just as it does for other event rows.
+  const event = {
+    id:
+      entry.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY
+        ? "omp:dispatch-first"
+        : `omp:${id}`,
+    origin,
+    role: "event",
+    timestamp,
+  } as const;
   if (publicBody === undefined) return event;
   const body = publicBody;
   return {
@@ -196,12 +212,27 @@ export function transcriptMessage(raw: unknown): unknown {
   return transcriptEvent(entry);
 }
 
-/** Project the retained branch oldest first. The publisher reads the bodies it keeps. */
-export function transcriptMessages(live: readonly unknown[]): unknown[] {
+/** Project the retained branch oldest first. Compaction may cut off the instructions marker,
+ *  but it does not start a new conversation. Read only marker metadata before the cut. */
+export function transcriptMessages(
+  branch: readonly unknown[],
+  live: readonly unknown[]
+): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
   const messages: unknown[] = [];
+  let hasDispatchFirst = false;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = fields(branch[index]);
+    if (entry?.type === "reset_boundary") break;
+    if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
+    const marker = transcriptEvent(entry);
+    if (marker === undefined) continue;
+    if (index < branch.length - live.length) messages.push(marker);
+    hasDispatchFirst = true;
+    break;
+  }
   for (const entry of live) {
     const message = transcriptMessage(entry);
     if (message !== undefined) messages.push(message);
   }
-  return messages;
+  return { hasDispatchFirst, messages };
 }

@@ -11,11 +11,14 @@ Committed rows follow journal order even when wrapper and message timestamps dis
 The view keeps the original display timestamp and the same message ID when a draft settles.
 On restart or a branch move, it reads the context retained after the latest compaction or clear.
 When the selected history changes under the same session ID, the plugin clears the old history and announces the bounded replacement.
+A linear compaction adds the summary without repeating turns the viewer already saw.
 Background results, workspace recreation notices, and tool roster notices show their visible text.
 Hidden notices, developer and hook context, terminal commands that enter context, file mentions, context notes, continuation and date reminders, summaries, and recorded Dispatch answers show their origin without private content or metadata.
 This includes nested custom messages written by the host's migration of legacy hook records.
-The live view shows the source of the Dispatch-first instructions when the plugin first inserts them in the main conversation.
-Those instructions have no transcript record, so a restarted plugin does not infer an insertion from the transcript.
+The first time the context hook inserts Dispatch-first instructions in the active conversation, it writes a marker to the branch.
+The live view and replay show one source label at the marker's timestamp, without the instructions.
+Compaction keeps this label, and a reset cuts it off.
+The plugin never infers a past insertion from settings.
 The stream does not reconstruct transient answers used only during compaction or context notes before the retained cut.
 It never publishes the system prompt or native compaction payloads.
 

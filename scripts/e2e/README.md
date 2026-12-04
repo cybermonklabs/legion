@@ -4573,8 +4573,9 @@ Without a gateway URL, the driver tries an abort and `/retry`.
 The case fails if the transcript contains no reminder.
 
 Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
-Dispatch-first has no journal row.
-Its entry names the runtime session, the native input turn, and the request on which the real context hook saw the instructions.
+The Dispatch-first hook writes a journal marker without the instructions.
+The report still uses the actual context hook as proof of insertion.
+Its entry names the runtime session, the native input turn, and the request on which the hook saw the instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
 Exit 1 proves the baseline: every expected omission and the old task notification attribution was observed both before and after reload, and every ordinary check passed.
 Exit 2 means the proof failed.

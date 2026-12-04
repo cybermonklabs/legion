@@ -549,7 +549,7 @@ describe("envoy OMP extension", () => {
   };
 
   /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
-   *  role and Dispatch message, and each tool result's call, in the order the answer gives them. */
+   *  role and Dispatch message, each event's visible parts, and each tool result's call, in order. */
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
@@ -557,9 +557,15 @@ describe("envoy OMP extension", () => {
       }
       if (frame.kind !== "message") return [];
       const message = z
-        .object({ dispatchMessageId: z.string().optional(), id: z.string(), role: z.string() })
+        .object({
+          dispatchMessageId: z.string().optional(),
+          id: z.string(),
+          parts: z.array(z.unknown()),
+          role: z.string(),
+        })
         .parse(frame.message);
-      return [{ dispatchMessageId: message.dispatchMessageId, id: message.id, role: message.role }];
+      const { dispatchMessageId, id, parts, role } = message;
+      return [{ dispatchMessageId, id, role, ...(id.startsWith("e:") && { parts }) }];
     });
 
   /** A session's transcript as Oh My Pi's `getBranch` lists it: a person's Send the session took
@@ -659,6 +665,12 @@ describe("envoy OMP extension", () => {
     { dispatchMessageId: undefined, id: "a20", role: "assistant" },
     { call: "call-1" },
     { dispatchMessageId: undefined, id: "c40:card-1", role: "user" },
+    {
+      dispatchMessageId: undefined,
+      id: "e:omp:e6",
+      parts: [{ text: "Envoy notice:", type: "text" }],
+      role: "user",
+    },
     { dispatchMessageId: undefined, id: "u50:other-input", role: "user" },
     { dispatchMessageId: undefined, id: "a60", role: "assistant" },
   ];
