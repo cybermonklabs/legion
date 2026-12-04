@@ -1342,10 +1342,12 @@ The last three projects run the rows whose claim is a wall-clock time, with the 
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
-back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
-stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
-the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
+back inside half a second, a sleeping view at the stream's worst case comes back inside 1.2
+seconds, and the Agents page paints six hundred sessions inside 100 milliseconds while holding
+the main thread under 150 ms on the same load, each at the median of five fresh readings, every
+one of them taken and printed, so three slow readings fail a row even when the other two are
+fast; `e2e/agent-workspace-timing-stats.ts` holds that rule and a sample of any other size reads
+`UNKNOWN`), and
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project holds none of their 51 rows, and each
 caps its own workers at one.

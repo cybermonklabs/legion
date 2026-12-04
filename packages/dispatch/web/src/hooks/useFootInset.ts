@@ -888,6 +888,16 @@ export function footPassNow(): boolean {
   return false;
 }
 
+/** The end room the last pass gave `scroller` inside its bottom padding for the floats over it
+ *  (`Mark`'s `room` for the `padding` way), in pixels; 0 where it holds none, or takes its room
+ *  after its content instead. Its computed bottom padding is its own and this together. The issues
+ *  table reads it to keep that room apart from the room its section keeps for the selection bar
+ *  (`components/table-layout.ts`). */
+export function footRoomOf(scroller: Element | null): number {
+  const held = scroller instanceof HTMLElement ? marks.get(scroller) : undefined;
+  return held?.way === "padding" ? held.room : 0;
+}
+
 /** Asks for a pass at the next animation frame, once however often it is asked. */
 function clearNextFrame(): void {
   if (clearFrame === 0) clearFrame = requestAnimationFrame(clearScrollers);

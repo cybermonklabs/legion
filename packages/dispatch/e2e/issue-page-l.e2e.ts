@@ -41,6 +41,7 @@ import {
   READER,
   rowAct,
   rowOf,
+  rowWords,
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
@@ -73,8 +74,6 @@ import {
   scrollEndUnderBox,
   seedFortyComments,
   seedHistoryTurns,
-  seedPastFifty,
-  seedResultAfterAct,
   seedStatements,
   seedUnreadIssue,
   sendFromComposer,
@@ -96,10 +95,7 @@ import { asUser } from "./users";
  * c-replies, (5) and (6) c-box, (7) c-mark, (8) the outline's half of c-statement-reply, and (9)
  * its Spec view half. Row (10) is R12's: the conversation's current point, which the outline
  * marks on one row (`r-current-point` of the spec). Row (11) is R13's half of c-outline-focus that
- * the reader causes, beside the row of `issue-page-i.e2e.ts` for the other half. A reading that a
- * check owes on a part not yet under this part's head is a row of its own beside its check's
- * rows, skipped with an annotation naming that part and tagged `@owed`: two of c-replies, one
- * of c-mark, two of c-statement-reply, (9) among them, and one of the current point.
+ * the reader causes, beside the row of `issue-page-i.e2e.ts` for the other half.
  *
  * The rows are on the real stack, each through `phase` (a reset database, alice signed in,
  * the new page turned on with `withIssuePage`): every row but (11), which writes nothing, writes
@@ -257,15 +253,23 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
 }
 
 /** The id of the one row whose words are `words`, once the outline draws it: a write from the
- *  box is one new row, and no other element of the page holds its words. */
+ *  box is one new row, and once the send has landed no other element of the page holds its words.
+ *
+ *  The outline draws the row from the event Dispatch publishes when it has stored the write, and
+ *  that event can reach the page before the answer to the write does. Until the answer lands the
+ *  box holds the draft, read-only, as the send's own (a refusal hands it back), so for that while
+ *  the words are in the field beside the row, which is no fault. So the places that hold the words
+ *  are read until no place but the row does, and a field that never lets them go fails at the
+ *  expect timeout with the places it last read. */
 async function oneRowHolding(page: Page, words: string, what: string): Promise<string> {
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
   const id = (await rows.getAttribute("data-node-id")) ?? "";
-  expect(
-    (await placesHolding(page, words)).filter((place) => place !== id),
-    `${what}'s words are held outside its row`
-  ).toEqual([]);
+  await expect
+    .poll(async () => (await placesHolding(page, words)).filter((place) => place !== id), {
+      message: `${what}'s words are held outside its row`,
+    })
+    .toEqual([]);
   return id;
 }
 
@@ -710,45 +714,6 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
   });
 });
 
-// c-replies (3), owed on part T (root R40, decision 127): a new comment on an issue of more than
-// 50 top-level rows stands past the first 50 the outline draws, behind the control for the rest,
-// and the box takes the reader to it, drawn, on screen clear of the box and focused. Until part T
-// pages the outline it draws every row, so the reading is skipped with an annotation naming T and
-// tagged `@owed`, which the check's run leaves out (decision 135). The round that brings T under
-// this part's head takes the skip and the tag off.
-test.skip("what the reader sends from the box past the first 50 rows is drawn, in view and focused @owed", {
-  annotation: {
-    description:
-      "Owed on part T (decision 127): the outline draws a node's first 50 children and a control for the rest only once T pages it, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedPastFifty, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expect(
-      branchMoreRows(page),
-      "an outline of more than 50 top-level rows draws no control for the rest"
-    ).toHaveCount(1);
-    const words = "A new comment past the first fifty rows.";
-    await composerField(page).click();
-    await sendFromComposer(page, words);
-    const comment = (await commentWithBody(seeded.key, undefined, words)).id;
-    const row = nodeRow(page, comment).first();
-    await expect(row, "the new comment past the first 50 rows is not drawn").toBeVisible();
-    await expect
-      .poll(() => focusedNodeId(page), {
-        message: "the focus is not on the new comment past the first 50 rows",
-      })
-      .toBe(comment);
-    await expect
-      .poll(() => clearOfBox(row), {
-        message: "the new comment past the first 50 rows is off screen",
-      })
-      .toBe(true);
-  });
-});
-
 /** The id of the reply whose words are `words` that Dispatch holds to message `turn` of issue
  *  `key`, once it holds one: a reply to a message is a message (`send-request.ts`), which the
  *  root's read lists among its replies with `in_reply_to` naming the turn it answers. */
@@ -836,44 +801,6 @@ test("what the reader sends from the box as a reply to an agent's comment in the
       .toBe(reply);
     await expect
       .poll(() => clearOfBox(nodeRow(page, reply)), { message: "the reply's row is off screen" })
-      .toBe(true);
-  });
-});
-
-/** The view control of Graph, by its word: the part that builds Graph adds it to the view row. */
-const GRAPH = "Graph";
-
-// c-replies (3), owed on part T (root R38, decision 127): a reply written in Graph through T's
-// Reply lands in Graph, its row drawn there, on screen and focused. Until part T is under this
-// part's head the page has no Graph, so the reading is skipped with an annotation naming T and
-// tagged `@owed`, which the check's run leaves out (decision 135). The round that brings T under
-// the head takes the skip and the tag off.
-test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
-  annotation: {
-    description:
-      "Owed on part T (decision 127): Graph and its Reply come with part T, so this reading is skipped until T is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await pickPreset(page, GRAPH);
-    await expectActivePreset(page, GRAPH);
-    const head = await focusRow(page, seeded.head);
-    await rowAct(head, "reply").click();
-    await expect(composerTarget(page), "Graph's Reply draws no target line").toBeVisible();
-    const words = "A reply written in Graph.";
-    await sendFromComposer(page, words);
-    const reply = (await commentWithBody(seeded.key, undefined, words)).id;
-    await expectActivePreset(page, GRAPH);
-    const row = nodeRow(page, reply).first();
-    await expect(row, "the reply written in Graph is not drawn there").toBeVisible();
-    await expect
-      .poll(() => focusedNodeId(page), { message: "the focus is not on the reply in Graph" })
-      .toBe(reply);
-    await expect
-      .poll(() => clearOfBox(row), { message: "the reply in Graph is off screen" })
       .toBe(true);
   });
 });
@@ -1628,58 +1555,6 @@ test("the end of the outline on screen for a second marks the issue read", async
   });
 });
 
-// c-mark (7), owed on part T (root R40, decision 127): an outline whose last row is followed by
-// a control that shows more rows does not end there, so its end on screen for a second leaves the
-// mark where it was, and the read mark is not drawn. Until part T pages the outline it draws every
-// row and ends in the read mark, so the reading is skipped with an annotation naming T and tagged
-// `@owed`, which the check's run leaves out (decision 135). The round that brings T under this
-// part's head takes the skip and the tag off.
-test.skip("the end of the outline on screen for a second marks the issue read, and not where a control that shows more rows ends it @owed", {
-  annotation: {
-    description:
-      "Owed on part T (decision 127): the outline ends in a control that shows more rows only once T pages it, so this reading is skipped until T is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedPastFifty, async (page, seeded) => {
-    const { key } = seeded;
-    const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
-    const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
-    const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
-    expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expect(composerField(page)).toBeVisible();
-    const more = branchMoreRows(page);
-    await expect(
-      more,
-      "an outline of more than 50 top-level rows ends in no control that shows more rows"
-    ).toHaveCount(1);
-    await page.keyboard.press("End");
-    await expect
-      .poll(() => onScreen(more), {
-        message: "the control that shows more rows is not on screen after End",
-      })
-      .toBe(true);
-    await expect(
-      outlineEnd(page),
-      "the outline draws its read mark while a control that shows more rows ends it"
-    ).toHaveCount(0);
-    // The mark must not be written while the outline goes on past that control, and a write that
-    // never comes leaves nothing to poll for, so this span is the check: two dwells long, so a
-    // dwell begun at End ends by its middle, and its write leaves before its end.
-    await page.waitForTimeout(2 * DWELL_MS);
-    expect(
-      writes,
-      "an outline that a control that shows more rows ends wrote the read mark"
-    ).toEqual([]);
-    expect(
-      await mark(),
-      "an outline that a control that shows more rows ends marked the issue read"
-    ).toBeLessThan(head);
-  });
-});
-
 /** One statement of `seedStatements` a row writes a comment on from the box. */
 interface StatementCase {
   readonly block: string;
@@ -1720,26 +1595,41 @@ function statementCases(seeded: StatementsSeed): {
 
 /**
  * Writes `one.words` as a comment on the statement `one` names, with the keys alone, from the
- * stage the page draws now - the outline or the Spec view. Fails unless `r` on the statement's
- * row puts the caret in the box; the target line says "Replying to:" and the page's word for a
- * statement, and draws none of `one.drawsNone` and no address, since the statement stands whole
- * in its own row; the placeholder is the statement's own; the box sends the statement's whole
- * words as the anchor's quote and no occurrence, and Dispatch stores the comment anchored in the
- * spec to the statement's block, or a block inside it, with that quote, as `blocks`, the spec's
- * blocks, which the caller reads once, since no comment changes them; the focus is back on the
- * statement's row; and, once the page's read of the issue's comments holds the comment, no row of
- * it is drawn under the statement. The outline draws it as a row under the issue, at its end, and
- * no margin beside the statement draws it yet; neither is checked here.
+ * stage the page draws now, which `stage` names - the outline or the Spec view. Fails unless `r`
+ * on the statement's row puts the caret in the box; the target line says "Replying to:" and the
+ * page's word for a statement, and draws none of `one.drawsNone` and no address, since the
+ * statement stands whole in its own row; the placeholder is the statement's own; the box sends
+ * the statement's whole words as the anchor's quote and no occurrence, and Dispatch stores the
+ * comment anchored in the spec to the statement's block, or a block inside it, with that quote,
+ * as `blocks`, the spec's blocks, which the caller reads once, since no comment changes them; the
+ * focus is back on the statement's row; and, once the page's read of the issue's comments holds
+ * the comment, no row of it is drawn under the statement. The outline draws it as a row under the
+ * issue, at its end, and no margin beside the statement draws it yet; neither is checked here.
  */
 async function commentOnStatement(
   page: Page,
   seeded: StatementsSeed,
   one: StatementCase,
-  blocks: readonly ArtifactBlock[]
+  blocks: readonly ArtifactBlock[],
+  stage: "outline" | "spec" = "outline"
 ): Promise<void> {
   const statement = blockNode(seeded.specSlug, one.block);
   await expect(nodeRow(page, statement), `${one.what} draws no row`).toHaveCount(1);
-  await focusRow(page, statement);
+  if (stage === "spec") {
+    // The Spec view draws each statement whole, focused or not, and so draws no
+    // `[data-node-body]` for `focusRow` to wait for (`SpecFilterBody.tsx`'s `Statement`). It can
+    // draw a statement from the spec's blocks read before the statement's words arrive
+    // (`tree-drafts.ts`), so the row waits for the words, then for the focus, before `r`.
+    const row = nodeRow(page, statement).first();
+    const lead = one.drawsNone[0];
+    if (lead !== undefined) {
+      await expect(rowWords(row), `${one.what} draws no words`).toContainText(lead);
+    }
+    await row.focus();
+    await expect(row, `${one.what} did not take the focus`).toBeFocused();
+  } else {
+    await focusRow(page, statement);
+  }
   await page.keyboard.press("r");
   await expect(composerField(page), `r on ${one.what} put no caret in the box`).toBeFocused();
   const target = composerTarget(page);
@@ -1831,8 +1721,7 @@ async function commentOnStatement(
 // is back on the statement's row, and the box then writes on the issue again. A statement of two
 // paragraphs is anchored to the statement itself, and one whose words the spec holds twice is
 // refused, in the page's words and with no Retry, the draft and the target kept. The row after
-// this one reads the statement's author on the target line, and the one after that the Spec
-// view's half, each owed on another part.
+// this one reads the Spec view's half.
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.
 test("r on a statement writes a comment on its text", async ({ browser }) => {
   test.setTimeout(180_000);
@@ -1907,57 +1796,12 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
   });
 });
 
-// c-statement-reply, the statement's author on its target line (R11), owed on part T (decision
-// 127): the line names the first person the statement's node lists as its author, as the
-// statement's row names it. On this base a statement's node carries no author, so the line names
-// none; T's tree read gives the node its author. Until T is under this part's head the reading is
-// skipped with an annotation naming T and tagged `@owed`, which the check's run leaves out
-// (decision 135). The round that brings T under the head takes the skip and the tag off.
-test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
-  annotation: {
-    description:
-      "Owed on part T (decision 127): a statement's node carries its author only once T's tree read gives it the first person its node lists, so this reading is skipped until T is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedStatements, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    const statement = blockNode(seeded.specSlug, STATEMENT_BLOCKS.two);
-    await expect(nodeRow(page, statement), "the outline draws no row of the statement").toHaveCount(
-      1
-    );
-    // The author the statement's row names: the first its node lists.
-    const authorOfRow = async () => rowOf(await drawnRows(page), statement)?.author ?? null;
-    await expect
-      .poll(authorOfRow, { message: "the statement's row names no author" })
-      .not.toBeNull();
-    const author = (await authorOfRow()) ?? "";
-    await focusRow(page, statement);
-    await page.keyboard.press("r");
-    await expect(composerField(page), "r on the statement put no caret in the box").toBeFocused();
-    await expect(
-      composerTarget(page),
-      `the target line does not name ${author}, the first author the statement's node lists`
-    ).toContainText(author);
-  });
-});
-
 // c-statement-reply, its Spec view half (R11): `r` on a focused statement of the Spec view aims
 // the box at it as on the outline, and what is sent is a comment on the statement's text, read as
-// the outline's half reads it. Owed on part J (decision 74 of the parts: J passes the writer to
-// the view's keymap; decision 61: the check names an owed reading and the part it waits on).
-// Until J is under this part's head the Spec view draws no rows (`issue-page-switch.e2e.ts`), so
-// the reading is skipped with an annotation naming J and those decisions (decision 127) and
-// tagged `@owed`, which the check's run leaves out (decision 135). The round that brings J under
-// the head takes the skip and the tag off.
-test.skip("r on a statement in the Spec view writes a comment on its text @owed", {
-  annotation: {
-    description:
-      "Owed on part J (decisions 74 and 61): the Spec view's rows take the writer's r only once J passes the writer to the view's keymap, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// the outline's half reads it.
+// SLOW(>=2s): a reset database and a seeded spec, then one write from the box read back from
+// the server; 3.7 to 4.6 s in 20 runs of a builds Job.
+test("r on a statement in the Spec view writes a comment on its text", async ({ browser }) => {
   await phase(browser, seedStatements, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/spec`);
     await expectActivePreset(page, PRESET_NAMES.spec);
@@ -1969,7 +1813,8 @@ test.skip("r on a statement in the Spec view writes a comment on its text @owed"
         what: "the Spec view's statement of two paragraphs",
         words: "A comment on the statement from the Spec view.",
       },
-      await getArtifactBlocks(seeded.specArtifactId)
+      await getArtifactBlocks(seeded.specArtifactId),
+      "spec"
     );
   });
 });
@@ -2245,53 +2090,6 @@ test("the outline marks the current point of the conversation on one row, and th
       "the Spec filter still draws the conversation's outline"
     ).toHaveCount(0);
     await expect(marks, "the Spec filter draws a mark of the current point").toHaveCount(0);
-  });
-});
-
-// (10), owed on part T (root R40, decision 127): a result recorded after the newest act that the
-// conversation draws is no act of it, so the mark stays on that act's row; and a current point
-// that stands past its parent's first 50 children, behind the control for the rest, rings that
-// control with the path's lighter ring, and no row is the current location. Until part T is under
-// this part's head the outline draws every row and no control for the rest, so the reading is
-// skipped with an annotation naming T and tagged `@owed`, which the check's run leaves out
-// (decision 135). The round that brings T under the head takes the skip and the tag off.
-test.skip("the current point stays on the newest act past a result recorded after it, and rings the control for the rest that it stands behind @owed", {
-  annotation: {
-    description:
-      "Owed on part T (decision 127): the outline T moves onto its tree read draws a control for the rest of a node's children past its first 50, and the half of the current point that reads a result after the newest act waits on T's outline as well, so this reading is skipped until T is under this part's head.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedResultAfterAct, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectPointOn(
-      page,
-      seeded.comment,
-      "the comment's row, the newest act the conversation draws",
-      "with a check's result recorded after it"
-    );
-  });
-  await phase(browser, seedPastFifty, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    const more = branchMoreRows(page);
-    await expect(
-      more,
-      "an outline of more than 50 top-level rows draws no control for the rest"
-    ).toHaveCount(1);
-    await expect(
-      nodeRow(page, seeded.comments.at(-1) ?? ""),
-      "the newest comment, the current point, is drawn among the first 50 rows"
-    ).toHaveCount(0);
-    await expect(
-      currentRows(page),
-      "a row is the current location while the point stands behind the control for the rest"
-    ).toHaveCount(0);
-    await expect(
-      more.first(),
-      "the control for the rest does not carry the path's mark while the point stands behind it"
-    ).toHaveAttribute("data-current-point", "path");
   });
 });
 

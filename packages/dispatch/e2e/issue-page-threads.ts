@@ -145,11 +145,6 @@ export const KIND_WORDS = {
   text: "Comment on text",
 } as const;
 
-/** The words a row and an opened record draw in `[data-thread-gone]` for a record on a node that
- *  was deleted in Graph (R7, R8). Owed until dispatch://INFRA-1253's change adds these words to
- *  `page-words-threads.ts` with the component that draws them. */
-export const GONE_NODE = "On text deleted in Graph";
-
 /** The words of a record's link to its node (R8), which the element `SELECTORS.nodeLink` names
  *  holds exactly. */
 export const OPEN_IN_CONVERSATION = "Open in Conversation";
@@ -225,8 +220,6 @@ export const SELECTORS = {
   /** The row's count of new writes (R7): its text is the number, or the number and `+`, such as
    *  `3+`. A row with no counted write draws no such element. */
   mark: "[data-thread-mark]",
-  /** The words of `GONE_NODE`, on a row and on an opened record. */
-  gone: "[data-thread-gone]",
   /** The main column: an opened record, New thread, or one line. */
   main: "[data-thread-main]",
   /** The opened record, whose value is the record's id. */
@@ -958,7 +951,7 @@ export async function seedParties(seed: ThreadsSeed): Promise<void> {
 // =============================================================================================
 
 /** One GET under the reader's session, its answer read as `T`. */
-export async function readAs<T>(path: string, login: string = READER): Promise<T> {
+async function readAs<T>(path: string, login: string = READER): Promise<T> {
   const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders(login) });
   if (!response.ok) {
     throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);

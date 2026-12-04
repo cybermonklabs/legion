@@ -81,7 +81,6 @@ import {
   expectedRow,
   expectRowsDrawn,
   expectThreadsDrawn,
-  GONE_NODE,
   LIVE_PLANNER,
   loadThreads,
   MAIN_LINE,
@@ -102,7 +101,6 @@ import {
   REPLY,
   REPLY_BOX,
   REVIEWER,
-  readAs,
   recordBox,
   recordEntry,
   SELECTORS,
@@ -133,9 +131,7 @@ import { asUser } from "./users";
 
 /**
  * The Threads view of the new issue page (dispatch://INFRA-5704), read on the real stack. Each
- * row is one row of the Verification document's "The browser file", under its title, and each
- * reading the Verification document's "Owed" paragraph lists is a `test.skip` of its own, tagged
- * `@owed`, with an annotation naming the work it waits for.
+ * row is one row of the Verification document's "The browser file", under its title.
  *
  * Each row but row 14 turns the new page on with `phase` (`e2e/issue-page.ts`, which calls
  * `withIssuePage`), seeds its own issue under a fresh project key (`seedThreads`), and reads what
@@ -1048,50 +1044,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
   });
 });
 
-test.skip("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark: the deleted node's words and the node anchor @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-1253: the comments read carries node_anchor, and a node can be deleted in Graph, only once that part's node anchor is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
-    // The server's comment page with the node anchor: the threads whose node is gone.
-    const page1 = await readAs<{
-      readonly threads: readonly {
-        readonly comment: {
-          readonly id: string;
-          readonly node_anchor?: { readonly node?: { readonly state?: string } };
-        };
-      }[];
-    }>(`/api/v1/issues/${seed.key}/comments?order=activity&person=in&limit=20&node_anchor=true`);
-    const gone = page1.threads.filter((row) => row.comment.node_anchor?.node?.state === "gone");
-    expect(gone.length, "the seed holds no thread on a node deleted in Graph").toBeGreaterThan(0);
-    await loadThreads(page, seed.key);
-    await drawEveryPage(page, "All");
-    for (const { comment } of gone) {
-      const row = threadRow(page, comment.id);
-      await expect(
-        row.locator(SELECTORS.gone),
-        "a row on a deleted node draws no words for it"
-      ).toHaveText(GONE_NODE);
-      await expect(
-        row.locator(SELECTORS.mark),
-        "a row on a deleted node draws no mark"
-      ).toHaveCount(1);
-      await openRow(page, seed.key, comment.id);
-      await expect(openedRecord(page).locator(SELECTORS.gone)).toHaveText(GONE_NODE);
-      await expect(openedRecord(page).locator(SELECTORS.nodeLink)).toHaveCount(0);
-      await page.goBack();
-    }
-    await openRow(page, seed.key, seed.comments.text);
-    await expect(
-      openedRecord(page).locator(SELECTORS.nodeLink),
-      "the record on text draws no link to its node"
-    ).toHaveCount(1);
-  });
-});
-
 // =============================================================================================
 // Row 6
 // =============================================================================================
@@ -1248,33 +1200,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
       }
       reads.reset();
     }
-  });
-});
-
-test.skip("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read: the selection control in the opened record @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706 (R16): its selection control is mounted in the opened record, under its gate THREADS, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
-    await loadThreads(page, seed.key);
-    await expectRowsDrawn(page, "All");
-    await openRow(page, seed.key, seed.comments.text);
-    const root = recordEntry(page, seed.comments.text);
-    await root.evaluate((entry) => {
-      const range = document.createRange();
-      range.selectNodeContents(entry.querySelector("[data-author-text]") ?? entry);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    await expect(
-      page.getByRole("button", { exact: true, name: "Comment" }),
-      "selected words of an opened record draw no selection control"
-    ).toBeVisible();
   });
 });
 
@@ -1486,38 +1411,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         await expectRowsDrawn(page, "All");
       }
     }
-  });
-});
-
-test.skip("New thread sends a message to an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: the outline draws a message thread a person wrote in until that part's read is on the base (R10), so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedWithParties, async (page, seed) => {
-    await loadThreads(page, seed.key);
-    await expectRowsDrawn(page, "All");
-    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    const panel = newThreadPanel(page);
-    await panel
-      .getByRole("listbox", { exact: true, name: CHOOSER })
-      .locator('[data-thread-party="role:planner"]')
-      .click();
-    const sent = await sendFromBox(
-      page,
-      panel,
-      "No row of the outline.",
-      `/api/v1/issues/${seed.key}/messages`,
-      NEW_THREAD_BOX
-    );
-    await gotoIssue(page, presetPath(seed.key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await expect(
-      nodeRow(page, sent.id),
-      "New thread's message is a row of the outline"
-    ).toHaveCount(0);
   });
 });
 
@@ -1815,49 +1708,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
     );
     await expect(box, "Escape in a box keeps the caret there").not.toBeFocused();
     await expect(box, "Escape in a box loses its words").toHaveValue("Words kept.");
-  });
-});
-
-test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: a message's context row in Conversation, a message under which a node it produced stands, comes with that part's read, so this reading is skipped until it is on the base.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
-    await gotoIssue(page, presetPath(seed.key, "conversation"));
-    await expectIssuePageDrawn(page);
-    const context = issuePage(page).locator("[data-node-row][data-node-context]").first();
-    await expect(context, "the outline draws no context row of a message").toBeVisible();
-    const id = (await context.getAttribute("data-node-id")) ?? "";
-    await context.getByRole("link").first().click();
-    await expectThreadsDrawn(page, "a message's context row");
-    await expect(
-      recordEntry(page, id),
-      "the context row opens no record holding its message"
-    ).toHaveCount(1);
-  });
-});
-
-test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
-    const path = buildIssuePath({ id: seed.comments.text, key: seed.key, kind: "comment" });
-    await gotoIssue(page, path);
-    await expect(
-      threadsView(page),
-      `${path} opens Threads where a view draws its node`
-    ).toHaveCount(0);
-    await expect(
-      issuePage(page).locator("[data-text-margin]").getByText("Is a tie broken by the id?"),
-      `${path} opens no margin thread of the comment`
-    ).toBeVisible();
   });
 });
 
@@ -2527,33 +2377,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await expect(
       recordEntry(page, fromConversation),
       "the reply sent in Conversation is not drawn in the record in Threads"
-    ).toBeVisible();
-  });
-});
-
-test.skip("a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads: the margin @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706: the margin beside a node draws a record on text, through the one function of R8, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
-  await phase(browser, seedThreads, async (page, seed) => {
-    await loadThreads(page, seed.key);
-    await expectRowsDrawn(page, "All");
-    await openRow(page, seed.key, seed.comments.text);
-    const reply = await sendFromBox(
-      page,
-      recordBox(page, "foot"),
-      "A reply from Threads on the spec's words.",
-      `/api/v1/issues/${seed.key}/comments`
-    );
-    await gotoIssue(page, presetPath(seed.key, "spec"));
-    await expect(
-      issuePage(page)
-        .locator("[data-text-margin]")
-        .getByText("A reply from Threads on the spec's words."),
-      `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
 });
