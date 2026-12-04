@@ -39,8 +39,10 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	parents := map[string]string{}
+	prose := map[string]string{}
 	for _, note := range model.Components {
 		parents[note.ID] = note.Parent
+		prose[note.ID] = note.Prose
 	}
 	var problems []string
 	for _, id := range moduleNoteIDs {
@@ -58,6 +60,9 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 				if !slices.Contains([]string{"title", "parent", "depends_on", "paths"}, key) {
 					problems = append(problems, id+".md sets the key "+key+"; a module note uses only title, parent, depends_on and paths")
 				}
+			}
+			if strings.TrimSpace(prose[id]) != "" {
+				problems = append(problems, id+".md has a body; a module note has front matter only")
 			}
 		}
 	}
@@ -327,6 +332,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 		files := map[string]string{
 			ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
 			ArchitectureDir + "/dispatch-zzfam.md":  noteText("dispatch-server", nil, family),
+			sharedPackagesFile:                      "",
 		}
 		set := loadFixture(t, files)
 		for _, dir := range []string{family, family + "/sub"} {

@@ -1,7 +1,8 @@
 package tables
 
-//ci:reads .dispatch/architecture/** The inventory tests read the architecture notes to resolve module claims and the shared-package list.
+//ci:reads .dispatch/architecture/** The inventory tests read the architecture notes to resolve module claims.
 //ci:reads packages/envoy/internal/dispatch/tables/lint-packages.txt TestTheLintCoversEveryDispatchPackage compares the lint input with the notes.
+//ci:reads packages/envoy/internal/dispatch/tables/shared-packages.txt TestEveryDispatchPackageBelongsToOneModule reads the shared-packages list from it.
 //ci:reads packages/envoy/** TestEveryDispatchPackageBelongsToOneModule (inventoryProblems) and TestTheLintCoversEveryDispatchPackage walk packages/envoy under -dispatch-root through Set.Packages, read each Go file's name, build constraint and imports and packages/envoy/go.mod's ignore lines, and run go list there.
 
 import (
@@ -18,17 +19,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
+
+const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 
 // dispatchRoot is the repository whose notes and source tree the tests read. go test -args
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
 
 // outsidePaths are the 19 paths outside internal/dispatch of F-dispatch-server-233, under
-// packages/envoy: each is held by a module or is in the list "Shared packages" of
-// dispatch-server.md, and not both.
+// packages/envoy: each is held by a module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
 	"going", "dispatchblocks", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
@@ -526,11 +526,29 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 			inventory: []named{{WireRoot + "/types", "the wire family"}}, exact: true},
 		{name: "an outside path in neither place and one in both",
 			files: map[string]string{
-				ArchitectureDir + "/dispatch-server.md": serverNote(EnvoyTree+"/internal/pglisten", EnvoyTree+"/going"),
-				ArchitectureDir + "/dispatch-going.md":  noteText("dispatch-server", nil, EnvoyTree+"/going"),
+				sharedPackagesFile:                     sharedPackagesText(EnvoyTree+"/internal/pglisten", EnvoyTree+"/going"),
+				ArchitectureDir + "/dispatch-going.md": noteText("dispatch-server", nil, EnvoyTree+"/going"),
+				EnvoyTree + "/going/going.go":          "package going\n",
 			},
 			outside:   []string{"internal/runnerlog", "going"},
 			inventory: []named{{EnvoyTree + "/internal/runnerlog", "neither held by a module nor listed"}, {EnvoyTree + "/going", "listed as shared"}}, exact: true},
+		{name: "a path in shared-packages.txt that does not exist",
+			files: map[string]string{
+				sharedPackagesFile: sharedPackagesText(EnvoyTree+"/internal/pglisten", EnvoyTree+"/internal/missing"),
+			},
+			inventory: []named{{EnvoyTree + "/internal/missing", "does not exist"}}, exact: true},
+		{name: "a line in shared-packages.txt with no reason",
+			files: map[string]string{
+				sharedPackagesFile: sharedPackagesText(EnvoyTree+"/internal/pglisten") +
+					EnvoyTree + "/internal/cistore\n" +
+					EnvoyTree + "/internal/contracts\t\n" +
+					EnvoyTree + "/internal/contracts\t   \n",
+			},
+			inventory: []named{
+				{sharedPackagesFile, fmt.Sprintf(":2: %q has no tab and reason", EnvoyTree+"/internal/cistore")},
+				{EnvoyTree + "/internal/contracts", fmt.Sprintf(":3: %s has no reason", EnvoyTree+"/internal/contracts")},
+				{EnvoyTree + "/internal/contracts", fmt.Sprintf(":4: %s has no reason", EnvoyTree+"/internal/contracts")},
+			}, exact: true},
 		{name: "new files of internal/cistore and internal/contracts in neither place",
 			files: map[string]string{
 				EnvoyTree + "/internal/cistore/zz_new.go":        "package cistore\n",
@@ -611,11 +629,12 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 // that holds the wire root, one that claims a file of internal/cistore, and shared packages.
 func inventoryFixture() map[string]string {
 	return map[string]string{
-		ArchitectureDir + "/dispatch-server.md":        serverNote(EnvoyTree + "/internal/pglisten"),
+		ArchitectureDir + "/dispatch-server.md":        "---\ntitle: Dispatch server\n---\n",
 		ArchitectureDir + "/dispatch-lib.md":           noteText("dispatch-server", nil, WireRoot),
 		ArchitectureDir + "/dispatch-asks.md":          noteText("dispatch-server", nil, dispatchDir+"/asks"),
 		ArchitectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, EnvoyTree+"/zzclaimed"),
 		ArchitectureDir + "/dispatch-deploys.md":       noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go"),
+		sharedPackagesFile:                             sharedPackagesText(EnvoyTree + "/internal/pglisten"),
 		EnvoyTree + "/go.mod":                          "module example.com/fixture\n\ngo 1.26\n",
 		dispatchDir + "/asks/asks.go":                  "package asks\n",
 		EnvoyTree + "/zzclaimed/zzclaimed.go":          "package zzclaimed\n",
@@ -626,13 +645,14 @@ func inventoryFixture() map[string]string {
 	}
 }
 
-// serverNote is dispatch-server.md with the list "Shared packages".
-func serverNote(shared ...string) string {
-	text := "---\ntitle: Dispatch server\n---\nDispatch.\n\n## Shared packages\n\n"
+// sharedPackagesText is a shared-packages.txt holding one path and reason per line.
+func sharedPackagesText(shared ...string) string {
+	var b strings.Builder
 	for _, name := range shared {
-		text += "- `" + name + "` — a reason.\n\n"
+		b.WriteString(name)
+		b.WriteString("\ta reason.\n")
 	}
-	return text
+	return b.String()
 }
 
 type inventoryLists struct {
@@ -686,14 +706,15 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 	}
 	problems = append(problems, set.treeProblems(true)...)
 
-	shared := sharedPackages(model)
+	shared, sharedProblems := sharedPackages(repo)
+	problems = append(problems, sharedProblems...)
 	for _, rel := range lists.outside {
 		name := EnvoyTree + "/" + rel
 		switch module := set.PackageModule(name); {
 		case module != "" && shared[name]:
 			problems = append(problems, Problem{name, fmt.Sprintf("%s belongs to dispatch-%s and is listed as shared", name, module)})
 		case module == "" && !shared[name]:
-			problems = append(problems, Problem{name, name + " is neither held by a module nor listed under Shared packages in dispatch-server.md"})
+			problems = append(problems, Problem{name, name + " is neither held by a module nor listed in " + sharedPackagesFile})
 		}
 	}
 
@@ -727,24 +748,49 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 	return set, problems
 }
 
-// sharedPackages reads the list "Shared packages" of dispatch-server.md through notes.Parse.
-func sharedPackages(model notes.Model) map[string]bool {
+// sharedPackages reads packages/envoy/internal/dispatch/tables/shared-packages.txt (one
+// "path\treason" per line) from repo and reports any unreadable file, malformed line, duplicate
+// path, or path that does not exist in repo.
+func sharedPackages(repo fs.FS) (map[string]bool, []Problem) {
 	shared := map[string]bool{}
-	for _, note := range model.Components {
-		if note.ID != "dispatch-server" {
+	data, err := fs.ReadFile(repo, sharedPackagesFile)
+	if err != nil {
+		return shared, []Problem{{sharedPackagesFile, fmt.Sprintf("%s: %v", sharedPackagesFile, err)}}
+	}
+	if len(data) == 0 {
+		return shared, nil
+	}
+	var problems []Problem
+	text := strings.TrimSuffix(string(data), "\n")
+	for i, raw := range strings.Split(text, "\n") {
+		lineNum := i + 1
+		line := strings.TrimSuffix(raw, "\r")
+		p, reason, ok := strings.Cut(line, "\t")
+		if !ok {
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s:%d: %q has no tab and reason", sharedPackagesFile, lineNum, line)})
 			continue
 		}
-		inList := false
-		for line := range strings.Lines(note.Prose) {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "## ") {
-				inList = line == "## Shared packages"
-			}
-			if item, ok := strings.CutPrefix(line, "- `"); inList && ok {
-				name, _, _ := strings.Cut(item, "`")
-				shared[name] = true
-			}
+		if strings.TrimSpace(p) == "" {
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s:%d: empty path in %q", sharedPackagesFile, lineNum, line)})
+			continue
 		}
+		if strings.TrimSpace(reason) == "" {
+			problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s has no reason", sharedPackagesFile, lineNum, p)})
+			continue
+		}
+		if shared[p] {
+			problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s is listed more than once", sharedPackagesFile, lineNum, p)})
+			continue
+		}
+		if _, err := fs.Stat(repo, p); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s does not exist", sharedPackagesFile, lineNum, p)})
+			} else {
+				problems = append(problems, Problem{p, fmt.Sprintf("%s:%d: %s: %v", sharedPackagesFile, lineNum, p, err)})
+			}
+			continue
+		}
+		shared[p] = true
 	}
-	return shared
+	return shared, problems
 }
