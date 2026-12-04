@@ -497,7 +497,10 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 		}
 		var checks, tasks []string
 		for index, r := range c.Requirements {
-			serves := "dispatch://" + c.Issue + "/" + specRef.name + "#b-r" + strconv.Itoa(index+1)
+			// A serving block names the requirement by the issue's spec, the reference form
+			// coverage counts (servingBlockCounts: block_refs of kind serves to the primary's
+			// requirement blocks), never by the document's slug.
+			serves := "dispatch://" + c.Issue + "/spec#b-r" + strconv.Itoa(index+1)
 			for n := range r.Checks {
 				checks = append(checks, fmt.Sprintf(":::check{#k%d-%d serves=%q surface=\"cli\" run=\"go test ./...\"}\nThe check %d of requirement %d.\n:::", index+1, n+1, serves, n+1, index+1))
 			}
@@ -579,7 +582,9 @@ func (w *issueReadsWriter) writeSteps(ctx context.Context) error {
 					body["returned_to"] = *step.ReturnedTo
 				}
 				if step.Report != nil && step.Report.Bytes > 0 {
-					body["report"] = newFillerWords(s.Issue + t.Task + strconv.Itoa(index)).text(step.Report.Bytes)
+					// A step's report is the id of the handoff its run's completion named (a uuid,
+					// the 36 bytes production's held): one of the run's own, as its id is.
+					body["report"] = uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("issue-reads-report/%s/%s/%d", s.Issue, t.Task, index))).String()
 				}
 				id := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("issue-reads-step/%s/%s/%d", s.Issue, t.Task, index))).String()
 				res := w.api.callRetry(ctx, "PUT", "/api/v1/issues/"+url.PathEscape(s.Issue)+"/steps/"+id, who{}, body)
