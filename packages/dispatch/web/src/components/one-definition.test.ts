@@ -389,6 +389,7 @@ const featureCode = new Map<string, string>();
 function codeOf(relativePath: string, file: string): string {
   let code = featureCode.get(relativePath);
   if (code === undefined) {
+    // census: checks how source is written: feature modules reuse shared controls rather than redefining them locally
     code = stripComments(readFileSync(file, "utf8"), relativePath);
     featureCode.set(relativePath, code);
   }
@@ -1034,6 +1035,7 @@ describe("the shared controls are defined once, under components/", () => {
     "%s is exported from components/ and sets its own `data-control`, and no page defines one",
     (name, key) => {
       const source = stripComments(
+        // census: checks how source is written: its own file exports it and reads its CONTROL key
         readFileSync(join(import.meta.dir, `${name}.tsx`), "utf8"),
         `components/${name}.tsx`
       );

@@ -1,0 +1,117 @@
+Job: the planted inputs of the junit-reader rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted reader of junit XML where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the path the test
+hands its lines to the rule under, which decides whether the rule reads them at all. Its lines
+run to the next such line.
+
+=== R-J1 packages/dispatch/e2e/tools/junit-names.ts
+/** The names of the testcases of a junit file's text. */
+export function testcaseNames(xml: string): string[] {
+  const names: string[] = [];
+  for (const match of xml.matchAll(/<([\w-]+)([^>]*)>/g)) {
+    const tag = { name: match[1], attributes: match[2] ?? "" };
+    if (tag.name === "testcase") names.push(tag.attributes);
+  }
+  return names;
+}
+=== R-J2 packages/dispatch/e2e/tools/junit-files.ts
+/** The files of a junit file's suites, from its tags as a reader of the text hands them over. */
+export function filesOf(tags: readonly { name: string; file: string }[]): string[] {
+  const files: string[] = [];
+  for (const { name, file } of tags) {
+    switch (name) {
+      case "testsuite":
+        files.push(file);
+        break;
+      default:
+        break;
+    }
+  }
+  return files;
+}
+=== R-J3 packages/dispatch/e2e/tools/junit-count.ts
+/** How many testcases a junit file's text holds. */
+export function testcaseCount(text: string): number {
+  return [...text.matchAll(/<testcase\b[^>]*>/g)].length;
+}
+=== R-J4 packages/dispatch/web/src/lib/junit-suites.ts
+/** The suites of a junit report, read with the browser's own parser. */
+export function suitesOf(report: string): number {
+  const document = new DOMParser().parseFromString(report, "application/xml");
+  return document.getElementsByTagName("testsuite").length;
+}
+=== R-J5 packages/dispatch/e2e/tools/junit-text.ts
+import { readFileSync } from "node:fs";
+
+/** The junit file's text, for a reader elsewhere. */
+export function junitAt(path: string): string {
+  return readFileSync(path, "utf8");
+}
+=== R-J6 packages/dispatch/e2e/tools/junit-run.ts
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+
+/** Runs a lane and leaves its junit file in `dir`. */
+export function runLane(dir: string): string {
+  const junit = join(dir, "junit.xml");
+  spawnSync("bun", ["test", "--reporter=junit", `--reporter-outfile=${junit}`]);
+  return junit;
+}
+=== R-J7 packages/dispatch/e2e/tools/junit-flags.ts
+/** The flags that make Bun write its junit file. */
+export const junitFlags = ["--reporter=junit", "--reporter-outfile=junit.xml"];
+=== R-J8 packages/dispatch/e2e/__tests__/junit-fixture.test.ts
+import { expect, test } from "bun:test";
+
+const file = "a.test.ts";
+const suite = `<testsuite name="${file}" file="${file}" tests="1">\n  <testcase name="x" />\n</testsuite>\n`;
+
+test("a planted suite names its file", () => {
+  expect(suite).toContain(file);
+});
+=== R-J9 packages/dispatch/web/src/features/issue-page/stored-note.test.ts
+import { expect, test } from "bun:test";
+
+const note = "It held at the head, read with the junit report.";
+
+test("the note reads whole", () => {
+  expect(note.length).toBeGreaterThan(0);
+});
+=== R-J10 packages/dispatch/e2e/rows-reporter.ts
+import type { Reporter, TestCase } from "@playwright/test/reporter";
+
+export default class RowsReporter implements Reporter {
+  private readonly rows = new Map<TestCase, string>();
+
+  onTestBegin(test: TestCase): void {
+    this.rows.set(test, test.title);
+  }
+}
+=== R-J11 packages/dispatch/e2e/tools/census/other.ts
+export function testcaseNames(xml: string): string[] {
+  const names: string[] = [];
+  for (const match of xml.matchAll(/<([\w-]+)([^>]*)>/g)) {
+    const tag = { name: match[1], attributes: match[2] ?? "" };
+    if (tag.name === "testcase") names.push(tag.attributes);
+  }
+  return names;
+}
+=== R-J12 packages/dispatch/e2e/tools/census/rules/junit-reader.ts
+export function testcaseNames(xml: string): string[] {
+  const names: string[] = [];
+  for (const match of xml.matchAll(/<([\w-]+)([^>]*)>/g)) {
+    const tag = { name: match[1], attributes: match[2] ?? "" };
+    if (tag.name === "testcase") names.push(tag.attributes);
+  }
+  return names;
+}
+=== R-J13 packages/dispatch/e2e/__recordings__/reader.ts
+export function testcaseNames(xml: string): string[] {
+  const names: string[] = [];
+  for (const match of xml.matchAll(/<([\w-]+)([^>]*)>/g)) {
+    const tag = { name: match[1], attributes: match[2] ?? "" };
+    if (tag.name === "testcase") names.push(tag.attributes);
+  }
+  return names;
+}

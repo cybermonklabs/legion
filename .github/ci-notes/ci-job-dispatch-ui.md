@@ -54,3 +54,6 @@ three attempts of run 46036413948 and run 46045442090), every reading:
 
 Each lane's own wall after the split is web 171/149/148/184 s and harness 130/162/144/146 s,
 against 135.7 to 177.4 s and 112.7 to 154.7 s over 9 jobs before it.
+
+The step "Test dispatch dashboard" of dispatch-ui also runs the test census (`bun run census:tests`), after its hold on the package's `test` script and before the web lane.
+The measurements above were taken before it.

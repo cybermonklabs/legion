@@ -422,6 +422,30 @@ The rules a row follows:
   counts do not (`shownAgentRows` and `agentRow` in `e2e/agents.ts`), and `toBeHidden()` passes
   when nothing matches, so put `toHaveCount(1)` beside it where the row must be mounted.
 
+## Test census and fixed-wait rule
+
+Run two checks from this package to keep test debt from growing:
+
+```bash
+bun run census:tests
+bun run lint
+```
+
+`bun run census:tests` runs the twelve test-census rules (`e2e/tools/census/census.ts`) over `packages/dispatch` and `packages/proof-editor`.
+It refuses any item of the checked tree missing from that tree's `e2e/tools/census/baselines/<rule>.txt`, and any `spyon-api` file count above its baseline.
+It also compares the baseline files of the head with those of the base, and refuses any entry the head adds or any count it raises.
+The base is the merge base with `main` of the head, or `--base <rev>` or `CENSUS_BASE`.
+The head is `pull_request.head.sha` on a `pull_request` run, whose checked tree is GitHub's merge ref; it is `--head <rev>` or `CENSUS_HEAD` where set, and otherwise the checked tree itself.
+Where the base holds no baseline of a rule and the head adds one, the census reads the rule's items at the base and at the commits `baselines/heads.txt` pins; an entry above both the base's and the checked tree's items only warns.
+`bun run lint` runs Biome over `web/src` and `e2e`, and then runs `bun e2e/tools/census/census.ts --rule fixed-waits`.
+That rule refuses any fixed wait outside `e2e/tools/census/baselines/fixed-waits.txt`: `waitForTimeout` on any receiver, optional calls included; `Bun.sleep` and `Bun.sleepSync`, `globalThis.Bun` included, and `sleep` and `sleepSync` imported from `"bun"`; `setTimeout` and `scheduler.wait` of `node:timers/promises`; a `new Promise` wrapping `setTimeout`; and a `setTimeout` passed a `Promise.withResolvers()` resolver.
+It refuses any allow-list entry that the head adds against the base, as the other rules do.
+A `biome-ignore` comment allows no wait: the census blanks every such comment in the copies of the files it hands Biome.
+A baseline entry that no longer matches the tree prints a warning and exits 0.
+To shrink the baselines after removing items, run `bun e2e/tools/census/census.ts --update`, which drops unmatched unnumbered lines and lowers unnumbered counts to the working tree without touching numbered lines or adding entries.
+When a pull request pinned in `e2e/tools/census/baselines/heads.txt` closes unmerged, the next change to a baseline runs `bun e2e/tools/census/census.ts --drop <n>` to remove every `#<n>` line and its `heads.txt` entry.
+Make every baseline change with `--update` or `--drop`, and never add a baseline line by hand.
+
 ## What a spec costs the browser lane
 
 In most merge groups the full browser lane is the last check to finish, and its slowest leg

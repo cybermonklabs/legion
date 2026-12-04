@@ -1,0 +1,142 @@
+packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts	packages/dispatch/e2e/__tests__/agent-stream-conversation.test.ts
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts
+packages/dispatch/e2e/__tests__/bounded-subprocess.ts	packages/dispatch/e2e/__tests__/bounded-subprocess.ts
+packages/dispatch/e2e/__tests__/bus-selection.test.ts	packages/dispatch/e2e/__tests__/bus-selection.test.ts
+packages/dispatch/e2e/__tests__/check-slow-rows.test.ts	packages/dispatch/e2e/__tests__/check-slow-rows.test.ts
+packages/dispatch/e2e/__tests__/clock-selection.test.ts	packages/dispatch/e2e/__tests__/clock-selection.test.ts
+packages/dispatch/e2e/__tests__/compare-recordings-refusal.test.ts	packages/dispatch/e2e/__tests__/compare-recordings-refusal.test.ts
+packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts	packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts
+packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#6606
+packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts	#7045
+packages/dispatch/e2e/__tests__/fake-envoy.test.ts	packages/dispatch/e2e/__tests__/fake-envoy.test.ts
+packages/dispatch/e2e/__tests__/fake-host-server.ts	packages/dispatch/e2e/__tests__/fake-host-server.ts
+packages/dispatch/e2e/__tests__/fake-models.test.ts	packages/dispatch/e2e/__tests__/fake-models.test.ts	#3924
+packages/dispatch/e2e/__tests__/first-rollout.test.ts	packages/dispatch/e2e/__tests__/first-rollout.test.ts
+packages/dispatch/e2e/__tests__/fixtures/browser-row.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/browser-row.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/compiler-options.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/compiler-options.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/cross-file-row-callback.ts	packages/dispatch/e2e/__tests__/fixtures/cross-file-row-callback.ts
+packages/dispatch/e2e/__tests__/fixtures/cross-file-row-shape.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/cross-file-row-shape.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/doubled-project.config.ts	packages/dispatch/e2e/__tests__/fixtures/doubled-project.config.ts
+packages/dispatch/e2e/__tests__/fixtures/harness-postgres.stand-in.ts	packages/dispatch/e2e/__tests__/fixtures/harness-postgres.stand-in.ts	#7125
+packages/dispatch/e2e/__tests__/fixtures/harness-start.stand-in.ts	packages/dispatch/e2e/__tests__/fixtures/harness-start.stand-in.ts	#7125
+packages/dispatch/e2e/__tests__/fixtures/hold-artifacts-removal.cjs	packages/dispatch/e2e/__tests__/fixtures/hold-artifacts-removal.cjs
+packages/dispatch/e2e/__tests__/fixtures/named-callback-fixtures.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/named-callback-fixtures.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/no-browser-row.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/no-browser-row.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/row-callee-spellings.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/row-callee-spellings.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/row-callees.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/row-callees.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/row-keys.config.ts	packages/dispatch/e2e/__tests__/fixtures/row-keys.config.ts
+packages/dispatch/e2e/__tests__/fixtures/row-keys.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/row-keys.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/row-keys.reporter.ts	packages/dispatch/e2e/__tests__/fixtures/row-keys.reporter.ts
+packages/dispatch/e2e/__tests__/fixtures/row-limits-spellings.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/row-limits-spellings.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/shadowed-names-callbacks.ts	packages/dispatch/e2e/__tests__/fixtures/shadowed-names-callbacks.ts
+packages/dispatch/e2e/__tests__/fixtures/shadowed-names.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/shadowed-names.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/shard-groups.config.ts	packages/dispatch/e2e/__tests__/fixtures/shard-groups.config.ts
+packages/dispatch/e2e/__tests__/fixtures/shard-groups.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/shard-groups.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/tsx-row-callback.tsx	packages/dispatch/e2e/__tests__/fixtures/tsx-row-callback.tsx
+packages/dispatch/e2e/__tests__/fixtures/unread-row-shapes.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/unread-row-shapes.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/unresolved-row-shape.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/unresolved-row-shape.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/worker-exit.config.ts	packages/dispatch/e2e/__tests__/fixtures/worker-exit.config.ts
+packages/dispatch/e2e/__tests__/fixtures/worker-exit.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/worker-exit.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/zero-wait-calls.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/zero-wait-calls.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/zero-wait-cases.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/zero-wait-cases.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/zero-wait-loops.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/zero-wait-loops.fixture.ts
+packages/dispatch/e2e/__tests__/fixtures/zero-wait-probes.fixture.ts	packages/dispatch/e2e/__tests__/fixtures/zero-wait-probes.fixture.ts
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	packages/dispatch/e2e/__tests__/fsync-stall.test.ts
+packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	packages/dispatch/e2e/__tests__/graph-database-guard.test.ts
+packages/dispatch/e2e/__tests__/harness-launcher.test.ts	packages/dispatch/e2e/__tests__/harness-launcher.test.ts	#7119
+packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts
+packages/dispatch/e2e/__tests__/harness-postgres-darwin.test.ts	packages/dispatch/e2e/__tests__/harness-postgres-darwin.test.ts
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	packages/dispatch/e2e/__tests__/harness-signin.test.ts
+packages/dispatch/e2e/__tests__/harness-stacks.test.ts	packages/dispatch/e2e/__tests__/harness-stacks.test.ts
+packages/dispatch/e2e/__tests__/harness-switches.test.ts	packages/dispatch/e2e/__tests__/harness-switches.test.ts	#7119
+packages/dispatch/e2e/__tests__/harness-up-interrupt.test.ts	packages/dispatch/e2e/__tests__/harness-up-interrupt.test.ts
+packages/dispatch/e2e/__tests__/harness-up.test.ts	packages/dispatch/e2e/__tests__/harness-up.test.ts
+packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts	packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts
+packages/dispatch/e2e/__tests__/layout-check.test.ts	packages/dispatch/e2e/__tests__/layout-check.test.ts
+packages/dispatch/e2e/__tests__/layout-routes.test.ts	packages/dispatch/e2e/__tests__/layout-routes.test.ts
+packages/dispatch/e2e/__tests__/leg-rows.test.ts	packages/dispatch/e2e/__tests__/leg-rows.test.ts
+packages/dispatch/e2e/__tests__/listing-cache.test.ts	packages/dispatch/e2e/__tests__/listing-cache.test.ts	#7125
+packages/dispatch/e2e/__tests__/listing-cache.ts	packages/dispatch/e2e/__tests__/listing-cache.ts	#7125
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	packages/dispatch/e2e/__tests__/local-instance-support.test.ts
+packages/dispatch/e2e/__tests__/measure-summary.test.ts	packages/dispatch/e2e/__tests__/measure-summary.test.ts
+packages/dispatch/e2e/__tests__/no-browser-rows.test.ts	packages/dispatch/e2e/__tests__/no-browser-rows.test.ts
+packages/dispatch/e2e/__tests__/none-of.test.ts	packages/dispatch/e2e/__tests__/none-of.test.ts
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts
+packages/dispatch/e2e/__tests__/outside-agent-fixture.ts	packages/dispatch/e2e/__tests__/outside-agent-fixture.ts
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	packages/dispatch/e2e/__tests__/outside-agent-public.test.ts
+packages/dispatch/e2e/__tests__/outside-agent-stand-in-dispatch.ts	packages/dispatch/e2e/__tests__/outside-agent-stand-in-dispatch.ts
+packages/dispatch/e2e/__tests__/outside-agent-tailnet-stand-ins.ts	packages/dispatch/e2e/__tests__/outside-agent-tailnet-stand-ins.ts
+packages/dispatch/e2e/__tests__/outside-edge-refusals-edge.ts	packages/dispatch/e2e/__tests__/outside-edge-refusals-edge.ts
+packages/dispatch/e2e/__tests__/outside-edge-refusals-fixtures.ts	packages/dispatch/e2e/__tests__/outside-edge-refusals-fixtures.ts
+packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts	packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts
+packages/dispatch/e2e/__tests__/outside-path-reach-blackhole.test.ts	packages/dispatch/e2e/__tests__/outside-path-reach-blackhole.test.ts
+packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts	packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts
+packages/dispatch/e2e/__tests__/outside-path-reach-input.test.ts	packages/dispatch/e2e/__tests__/outside-path-reach-input.test.ts
+packages/dispatch/e2e/__tests__/outside-path-reach-origin.ts	packages/dispatch/e2e/__tests__/outside-path-reach-origin.ts
+packages/dispatch/e2e/__tests__/outside-path-reach-tmout.test.ts	packages/dispatch/e2e/__tests__/outside-path-reach-tmout.test.ts
+packages/dispatch/e2e/__tests__/outside-path-reach.test.ts	packages/dispatch/e2e/__tests__/outside-path-reach.test.ts
+packages/dispatch/e2e/__tests__/plain-http-proxy.test.ts	packages/dispatch/e2e/__tests__/plain-http-proxy.test.ts
+packages/dispatch/e2e/__tests__/playwright-argv.test.ts	packages/dispatch/e2e/__tests__/playwright-argv.test.ts
+packages/dispatch/e2e/__tests__/playwright-listing.ts	packages/dispatch/e2e/__tests__/playwright-listing.ts
+packages/dispatch/e2e/__tests__/playwright-worker-exit.test.ts	packages/dispatch/e2e/__tests__/playwright-worker-exit.test.ts
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	packages/dispatch/e2e/__tests__/priorities-production.test.ts
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	packages/dispatch/e2e/__tests__/priority-list-production.test.ts
+packages/dispatch/e2e/__tests__/production-look-fixture.ts	packages/dispatch/e2e/__tests__/production-look-fixture.ts
+packages/dispatch/e2e/__tests__/projects-on-command-line.test.ts	packages/dispatch/e2e/__tests__/projects-on-command-line.test.ts
+packages/dispatch/e2e/__tests__/psql-password.test.ts	packages/dispatch/e2e/__tests__/psql-password.test.ts
+packages/dispatch/e2e/__tests__/psql-session.test.ts	packages/dispatch/e2e/__tests__/psql-session.test.ts
+packages/dispatch/e2e/__tests__/pull-request-lane.test.ts	packages/dispatch/e2e/__tests__/pull-request-lane.test.ts
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	packages/dispatch/e2e/__tests__/reading-walk.test.ts
+packages/dispatch/e2e/__tests__/real-models.test.ts	packages/dispatch/e2e/__tests__/real-models.test.ts	#3924
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts
+packages/dispatch/e2e/__tests__/review-routes.test.ts	packages/dispatch/e2e/__tests__/review-routes.test.ts
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	packages/dispatch/e2e/__tests__/row-configurations.test.ts
+packages/dispatch/e2e/__tests__/row-limits-polling.test.ts	packages/dispatch/e2e/__tests__/row-limits-polling.test.ts
+packages/dispatch/e2e/__tests__/row-limits.test.ts	packages/dispatch/e2e/__tests__/row-limits.test.ts
+packages/dispatch/e2e/__tests__/row-map.test.ts	packages/dispatch/e2e/__tests__/row-map.test.ts
+packages/dispatch/e2e/__tests__/run-outcome.test.ts	packages/dispatch/e2e/__tests__/run-outcome.test.ts
+packages/dispatch/e2e/__tests__/run-server-spec-roots.test.ts	packages/dispatch/e2e/__tests__/run-server-spec-roots.test.ts
+packages/dispatch/e2e/__tests__/second-global-setup.test.ts	packages/dispatch/e2e/__tests__/second-global-setup.test.ts
+packages/dispatch/e2e/__tests__/sends.test.ts	packages/dispatch/e2e/__tests__/sends.test.ts
+packages/dispatch/e2e/__tests__/shard-split-fixtures.test.ts	packages/dispatch/e2e/__tests__/shard-split-fixtures.test.ts	#7125
+packages/dispatch/e2e/__tests__/shard-split.test.ts	packages/dispatch/e2e/__tests__/shard-split.test.ts
+packages/dispatch/e2e/__tests__/shard-weights-run.test.ts	packages/dispatch/e2e/__tests__/shard-weights-run.test.ts
+packages/dispatch/e2e/__tests__/shard-weights.test.ts	packages/dispatch/e2e/__tests__/shard-weights.test.ts
+packages/dispatch/e2e/__tests__/signal-ignores.test.ts	packages/dispatch/e2e/__tests__/signal-ignores.test.ts
+packages/dispatch/e2e/__tests__/silence-read.test.ts	packages/dispatch/e2e/__tests__/silence-read.test.ts
+packages/dispatch/e2e/__tests__/spec-node-schema.test.ts	packages/dispatch/e2e/__tests__/spec-node-schema.test.ts
+packages/dispatch/e2e/__tests__/stays-fixed-waits-inventory.test.ts	packages/dispatch/e2e/__tests__/stays-fixed-waits-inventory.test.ts	#7125
+packages/dispatch/e2e/__tests__/stays-row-guards-inventory.test.ts	packages/dispatch/e2e/__tests__/stays-row-guards-inventory.test.ts	#7125
+packages/dispatch/e2e/__tests__/stub-recording.test.ts	packages/dispatch/e2e/__tests__/stub-recording.test.ts
+packages/dispatch/e2e/__tests__/stub-recordings.test.ts	packages/dispatch/e2e/__tests__/stub-recordings.test.ts
+packages/dispatch/e2e/__tests__/stub-selection.test.ts	packages/dispatch/e2e/__tests__/stub-selection.test.ts
+packages/dispatch/e2e/__tests__/stub-web-server.test.ts	packages/dispatch/e2e/__tests__/stub-web-server.test.ts
+packages/dispatch/e2e/__tests__/traffic.test.ts	packages/dispatch/e2e/__tests__/traffic.test.ts
+packages/dispatch/e2e/__tests__/two-builds-routes.test.ts	packages/dispatch/e2e/__tests__/two-builds-routes.test.ts
+packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts	packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	packages/dispatch/e2e/__tests__/unit-repeat.test.ts
+packages/dispatch/e2e/__tests__/visual-guard.test.ts	packages/dispatch/e2e/__tests__/visual-guard.test.ts
+packages/dispatch/e2e/__tests__/visual-run-order.test.ts	packages/dispatch/e2e/__tests__/visual-run-order.test.ts	#3924
+packages/dispatch/e2e/__tests__/visual-run.test.ts	packages/dispatch/e2e/__tests__/visual-run.test.ts
+packages/dispatch/e2e/__tests__/zero-wait-calls.test.ts	packages/dispatch/e2e/__tests__/zero-wait-calls.test.ts
+packages/dispatch/e2e/__tests__/zero-wait-cases.test.ts	packages/dispatch/e2e/__tests__/zero-wait-cases.test.ts
+packages/dispatch/e2e/__tests__/zero-wait-loops.test.ts	packages/dispatch/e2e/__tests__/zero-wait-loops.test.ts
+packages/dispatch/e2e/__tests__/zero-wait-probes.test.ts	packages/dispatch/e2e/__tests__/zero-wait-probes.test.ts
+packages/dispatch/e2e/failure-reporter.ts	packages/dispatch/e2e/failure-reporter.ts
+packages/dispatch/e2e/measure-reporter.ts	packages/dispatch/e2e/measure-reporter.ts
+packages/dispatch/e2e/shard-reporter.ts	packages/dispatch/e2e/shard-reporter.ts
+packages/dispatch/e2e/tools/check-slow-rows.ts	packages/dispatch/e2e/tools/check-slow-rows.ts
+packages/dispatch/e2e/tools/compare-recordings.ts	packages/dispatch/e2e/tools/compare-recordings.ts
+packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh	packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh
+packages/dispatch/e2e/tools/leg-rows.ts	packages/dispatch/e2e/tools/leg-rows.ts
+packages/dispatch/e2e/tools/measure-summary.ts	packages/dispatch/e2e/tools/measure-summary.ts
+packages/dispatch/e2e/tools/row-map.ts	packages/dispatch/e2e/tools/row-map.ts
+packages/dispatch/e2e/tools/shard-weights.ts	packages/dispatch/e2e/tools/shard-weights.ts
+packages/dispatch/e2e/tools/unit-repeat-progress.ts	packages/dispatch/e2e/tools/unit-repeat-progress.ts
+packages/dispatch/e2e/tools/unit-repeat.ts	packages/dispatch/e2e/tools/unit-repeat.ts

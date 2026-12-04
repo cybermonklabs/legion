@@ -1,0 +1,373 @@
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	a bounded child at its bound reports its last output and the processes it still runs
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	a bounded child that exits leaves no process it started behind
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	a bounded child's kill hands this process's event loop back while it reads the process table
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	a kill's read of the process table holds no timer of this process while a read of /proc waits
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	a kill's walk by parent pid takes a parent's many children without copying its list for each
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	an interrupted `bun test --parallel` takes every bounded child its workers wait for with it
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	eventually returns once the fact holds	#7089
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", "short")
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", "short")
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", "short", "short")
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", { atOnce: ["short", "listing"] }, "short")	#7089
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit("short", { atOnce: [] })	#7089
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	rowLimit()	#7089
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	the harness runner returns both pipes and a nonzero exit with a Dispatch-relative label	#7089
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	the table a kill reads lists a process of another cgroup whose environment reads empty as not unknown
+packages/dispatch/e2e/__tests__/bounded-subprocess.test.ts	whether retries until the fact holds or the process ends first	#7089
+packages/dispatch/e2e/__tests__/compare-recordings-refusal.test.ts	the committed set named by its absolute path is refused
+packages/dispatch/e2e/__tests__/compare-recordings-refusal.test.ts	the committed set named by the path a person types is refused, not compared with itself
+packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts	build:dispatch writes the file of every contracts subpath the dashboard and the proof editor import
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	--compare names each pull request, run and measure a GET answer differs in, and exits 1
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	`${flag} longer than a timer keeps is a usage error, exit 2`
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	`after a ${what} close the probe reconnects at once and resumes with the change and revisions it holds`
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a --compare read that receives nothing ends the probe by itself after SIGINT with exit 1, naming the route
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a --compare read whose body keeps arriving is read whole, however long it takes
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a --reconnect-spread-ms no timer can hold is a usage error, exit 2
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a blank --reconnect-spread-ms is a usage error, exit 2
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a legion view's --compare grows each issues entry of the push and of the GET to one moment and finds them equal
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a legion view's --compare names an issues value that differs past 0.001 hour at one moment, and exits 1
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a missing flag is a usage error, exit 2
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a refused upgrade ends the probe with exit 1, naming the refusal
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a refused view ends the watch with exit 1, naming the code
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	a watch whose socket never opens ends on its own, and not as a clean watch
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	after a restart close the probe reconnects within the spread and resumes with the change and revisions it holds
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	each close line reports the wait, which --reconnect-spread-ms 0 makes zero after a restart
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	the probe writes one line per frame and holds what the page would after them
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	the probe's own end line comes no sooner than --minutes after its open
+packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts	the watch subscribes and ends on its own when its socket opens late
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row declared by `it`
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row declared through `each`
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row declared through `skipIf`
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row declared through `skip`
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that awaits a module-load listing under a reason
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that awaits a module-load listing under rowLimit
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that awaits an assigned listing under rowLimit
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that awaits an assigned listing under the harnessChild bound	#7125
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that awaits an assigned listing under the short bound
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that calls a listing under the harnessChild bound	#7125
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that calls a listing under the short bound
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that polls with eventually under rowLimit
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that waits for a bounded child under a reason
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row that waits for a bounded child under rowLimit
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row under a reason a blank line carried away
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row under a reason of its own
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row under a reason of too few words
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose limit is a literal
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose limit is a name this file binds
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose limit is a name this file imports
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose limit is a timeout option
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose limit is read from the bounds
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose reason trails its limit
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose rowLimit is this file's own
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	a row whose runBounded names a bound its rowLimit falls short of
+packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	boundedBy("listing")
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} waits while the stall file exists, and goes through once it is removed`
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} with the library preloaded ends at once where no stall file is named, or the named one is absent`
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} with the stall file present and no library preloaded ends at once`
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a build clears a stall file an earlier run left behind
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a stall directory holding whitespace or a colon is refused, the message naming what it holds
+packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a stall directory that holds files of its own is refused and keeps its mode
+packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} accepts the loopback authority ${new URL(databaseUrl).hostname}`
+packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} refuses ${shape} before any HTTP request`
+packages/dispatch/e2e/__tests__/harness-launcher.test.ts	a SIGTERM stops the launcher and every stack	#7119
+packages/dispatch/e2e/__tests__/harness-launcher.test.ts	a launcher that ends before its ready line fails the start, naming its last lines	#7119
+packages/dispatch/e2e/__tests__/harness-launcher.test.ts	firstExit rejects naming the process when the launcher prints an exited line	#7119
+packages/dispatch/e2e/__tests__/harness-launcher.test.ts	the pool starts its stacks through the launcher and hands each worker its record	#7119
+packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	`a ${row.up}${"stop" in row ? ` and a ${row.stop} while the stack stops` : ""}${ignored === undefined ? "" : ` to a run started ignoring SIG${ignored}`} stops the pool's stack once and ends the process by the ${row.up}`
+packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	`a ${signal} to e2e/harness-up.ts over the pool stops its stack once`
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_BINARY_B > an earlier build given as B starts before A, this tree, and A starts first without one
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > dev sign-in starts no issuer and hands both servers one dev sign-in key
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > every harness importer refuses a value other than oidc or unset, naming those
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc is refused without two processes
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc starts the issuer before both servers and hands all three one client secret
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > run-server.sh refuses an unknown value, and oidc without its inputs
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > run-signin-issuer.sh refuses a port it cannot bind, and a missing input
+packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > the issuer's port joins the collision check under oidc only
+packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql names both variables when neither its stack nor the plain name has a database
+packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql reads its own stack's database
+packages/dispatch/e2e/__tests__/harness-up-interrupt.test.ts	row.name
+packages/dispatch/e2e/__tests__/harness-up.test.ts	`${row.name} stops the stack once, not the script alone`
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	Supervisor.stop > `ends every process group it started, a grandchild included, when the ${held} process exits last`
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	Supervisor.stop > ends a foreground step that a stop interrupts
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	Supervisor.stop > returns as soon as the leaders exit, not after the force-kill delay
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	agentViewRefusal > a Dispatch that never answers is the refusal within 1 s of the 2 s bound, naming what came instead
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	agentViewRefusal > a live socket that cannot be opened at all says so
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	agentViewRefusal > a session id Dispatch refuses is the refusal, named
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	agentViewRefusal > a socket that closes before any answer says so
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	agentViewRefusal > an agent view Dispatch carries is no refusal, and it subscribes as the page does
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	rowLimit("short", "short", "short", "short", "short")
+packages/dispatch/e2e/__tests__/local-instance-support.test.ts	shellQuote > quotes $word as $quoted, which reads back whole in bash
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	reading three counts a failed multiprocess row from the leg's second blob	#7142
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	rowLimit("short")	#7142
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	rowLimit("short", "short", "short")	#7142
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	the README's cost command totals only untagged rows	#7142
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	the merge step's report gate > `${event}: ${name}`	#7142
+packages/dispatch/e2e/__tests__/merge-reports.test.ts	the verdict fails on a tagged job's failed row in the merged report alone	#7142
+packages/dispatch/e2e/__tests__/no-browser-rows.test.ts	the scanned files are exactly the files the four Playwright listings run
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > every row passes on the owner commands, the workflow's checks and its window step, with no edge listener pin, no agents' input and no owner's browser session; the same stand-ins under OUTSIDE_GATE=all read the edge listener's pin
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > outside-agent-grants.sh run alone prints the probe grant, `no grant with no approver and no operator` (exit 1), or UNKNOWN without the token (exit 2)
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the grants row passes on the runner's two rows and a control both reads hold, fails on either row's FAIL with or without the control, and reads UNKNOWN on an empty control, a probe grant that names an approver or an operator, or no artifact
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the owner rows: a token refused 403 BROWSER_SESSION_REQUIRED starts no run, an address already listed gets a link and fails unlisted, a remove that removes nobody holds T5, and OUTSIDE_PUBLIC_COMMAND is refused
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the owner's acts by the owner's browser session, with the called origin's Origin: every row passes with no owner command; a write sent another Origin is refused 403 ORIGIN_REFUSED, which the rows name; and with neither, the rows read UNKNOWN naming both
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > the workflow rows: a skipped window step, a late cookie, a check's FAIL, a check's missing exit and the driver's limits each hold their own row
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate against stand-ins > with no full member's cookie the sweep's proxy reads use the full member's token, and only a build that refuses it holds the sweep row, while the owner's rows pass on their commands
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the browser gate's refusals with no input > the browser gate reads each of its rows UNKNOWN with no input, OUTSIDE_GATE of another word reads every row UNKNOWN, and the check fails on a copy that defaults to PASS
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the outside agent's acceptance legs > the check fails on a copy of either leg that defaults to PASS
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the outside agent's acceptance legs > the public leg reads UNKNOWN for every row and exits 2 when it is given no input
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the outside agent's acceptance legs > the public leg reads UNKNOWN for every row and exits 2 when nothing answers behind its inputs
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the outside agent's acceptance legs > the tailnet leg reads UNKNOWN for every row and exits 2 when it is given no input
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the outside agent's acceptance legs > the tailnet leg reads UNKNOWN for every row and exits 2 when nothing answers behind its inputs
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the shapes a leg starts its children in > await_child ends as its child ends, and at its bound for one that never does
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the shapes a leg starts its children in > reap stops every shape the legs use, not the two they no longer use, and never a pid that is no child
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > P4 reads UNKNOWN where the peer was shown the public side's ping and reply before they were sent
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > T1 reads a login nobody approved UNKNOWN, and T4 counts a revoke row with no verdict as UNKNOWN and reads a retried revoke's FAIL then PASS as FAIL
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > T3, P7 and the sweep pass only with the full member's browser answered, and T2 only with the member kind's refusal
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > T5 fails on a trade answered past its bound after a removal the list confirms, and reads UNKNOWN on one within it
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > a dropped write outside the window, across its opening, across its closing or wholly before it, holds the sweep beside a delivered write inside it
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > a tailnet leg that cannot link a program it found reads every row UNKNOWN naming it
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > a writer line whose stamps are not of date's form, that began after it ended, or whose ids are not of Dispatch's form, holds the sweep beside a delivered write
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > one delivered write inside the window is no control beside a dropped one, nor when its own line also says not delivered
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the full member's helper's login is revoked when a TERM ends the leg, and a failed preparation leaves no stand-in running
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the gate counts only PASS: a Codex row the public TSV holds as UNKNOWN holds it, and the gate names that row; C4's PASS is held as P6's is, without the session outside the project
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the pins hold the gate when Dispatch serves another build than its pin, is half rolled out, a pin moves between the legs, the pins are local files, or the pins file names one deployment twice
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the pins row fails, and no leg starts, when Dispatch's build lacks a commit the check needs, and reads UNKNOWN for a commit list of blanks or of a word that is no commit id
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the public row holds the gate to the public leg's own verdict and end, a later PASS of a row hides no earlier FAIL, and P6's sub crossing stands
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the sweep counts a delivered write only when it began after the live window opened and ended before it closed, and holds a write inside it that was not written
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the sweep counts no write the writer did not deliver nor a line of the old form, and reads UNKNOWN for a fills file fills mode refused and for a runner's UNKNOWN
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the sweep reads UNKNOWN for each refusal a runner makes before its first request, and the leg sends no fills of another version than 4
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > the workflow gets only the inputs its file declares, on stdin, the sweep's project among them, only in a private or internal repository, and a refused dispatch holds the gate at once
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > without the full member's cookie the sweep's proxy reads use their token: PASS where Dispatch takes it, UNKNOWN naming the refusal where a build reads the proxy as a browser's person alone, UNKNOWN with fills that lack a proxy read's line, and PASS with fills that name a read by its /api/v1 spelling	#6606
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > without the full member's cookie the sweep's proxy reads use their token: PASS where Dispatch takes it, UNKNOWN naming the refusal where a build reads the proxy as a browser's person alone, UNKNOWN with fills that lack a proxy read's line, and PASS with fills that name a read by its /api/v1 spelling	#7045
+packages/dispatch/e2e/__tests__/outside-agent-acceptance.test.ts	the tailnet leg's own controls, against stand-ins > without the full member's cookie the sweep's proxy reads use their token: PASS where Dispatch takes it, UNKNOWN naming the refusal where a build reads the proxy as a browser's person alone, and UNKNOWN with fills that lack a proxy read's line
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg's provenance reads > attestation downloads the release's tarball and reads whether it is the bytes the registry's integrity names, and reads no registry or tarball that is not https
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C0 fails on a release with no provenance (as 5.0.0, published by hand), one whose provenance names another commit, and one whose commit lacks the device login
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C0 fails where the attestation's signing certificate names another commit than its payload, and reads UNKNOWN where the certificate was not read
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C0 fails where the tree Codex installed is not the attested tarball, where the registry's tarball is not its integrity, and where the provenance names another ref than main
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C0-C7 pass where the release's provenance holds, and the session registers, reads, writes, receives and sends as the outside person, its two controls failing as they should
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C2 reads UNKNOWN where its control did not fail, and C4 fails where a message to a session of another project reached the session
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C3 fails where the comment is not on the issue, and C5 where envoy_send errs or its message never reaches the probe
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C3 fails where the comment's author is of another kind, another session, not proven, another person, or names no project (a broker that does not name a restricted member's trade)
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C4 fails where the session never holds the probe's message, C1 where the edge never lists the session, and C2 where whoami names another person
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C6 fails where the whoami answers with the listener reachable and not with it refused, and C2 reads UNKNOWN where its control's call ended with no exit of the command
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > C7 passes where the installed entry's whoami says its token names the project, as a release since a token naming a project writes other projects says it
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > `the leg exits within ${exitAfterRows / 1000} s of its last row, the new-model control run as every other`
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > a Codex leg that cannot link a program it found runs nothing: every row reads UNKNOWN naming it
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > a development run reads C0 UNKNOWN; C7 fails where the installed release has no entry or its entry refuses the device login, and C2 where the tool refuses it
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > a first-run menu that draws each move late is answered with the entry it names, never one past it
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > a line the rows do not read ends no run: with an end logged before each turn's calls, the turn's own lines still come and C2-C6 pass
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > a screen the leg does not expect holds the runs, and their rows read UNKNOWN naming it
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > answering the first start otherwise than the outside person is told to fails the rows it breaks: hooks left untrusted, C1, C4 and C5; the new model, C2 and C3
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > nothing runs against a model that does not answer the leg's nonce, without an exact release, on a Codex that is not the pinned release, or one whose recorded integrity is not the pinned one: every row reads UNKNOWN
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > the wait for a session record ends at the turn's next request: a record filed before it is read, one filed after it is none
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the Codex leg, against stand-ins > with no input every row reads UNKNOWN and the leg exits 2, and the check fails on a copy that defaults to PASS
+packages/dispatch/e2e/__tests__/outside-agent-codex.test.ts	the leg's waits, on a clock only `sleep` moves > a screen that goes, or a turn that begins, in a window's last second is read as gone or begun, never as held
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	the public leg's own judgments, against stand-ins > P6, P7 and P10 pass only on the edge's own refusals, and T5's agent part only when every later trade is refused and the socket open at the refusal closes 4401 or 4403
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	the public leg's own judgments, against stand-ins > a T5 relay hold that never closes leaves a named timeout diagnostic
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	the public leg's own judgments, against stand-ins > a leg that cannot link a program it found reads P1 UNKNOWN naming it, and the rows after it wait on P1
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	the public leg's own judgments, against stand-ins > each of the browser's T5 rows reads as its worst copy: a FAIL then a PASS of T5-cookie reads FAIL
+packages/dispatch/e2e/__tests__/outside-agent-public.test.ts	the public leg's own judgments, against stand-ins > the leg's children run the program a version manager names, never a shim first on PATH
+packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts	`${scriptName}: the inputs it refuses` > `refuses ${name}, before it probes anything`
+packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts	`${scriptName}: the inputs it refuses` > `refuses to run under ${shell}, naming bash`
+packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts	`${scriptName}: the inputs it refuses` > refuses a refusal file it cannot read whole, in bash's own words
+packages/dispatch/e2e/__tests__/outside-edge-refusals-input.test.ts	`${scriptName}: the inputs it refuses` > taken ? `takes curl ${version}` : `reads UNKNOWN for curl ${version}, older than 8.4.0, before it probes anything`
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	`${scriptName}: a signal` > `reads UNKNOWN at once, never 143 with nothing printed, when a signal to its own process comes while it reads a list ${mode}${mode === "held open" ? ", and leaves no reader on it" : ""}`
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	`${scriptName}: a signal` > fails naming the line reached when a signal comes between recording a REACHED line and printing it
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	`${scriptName}: a signal` > fails naming the line reached, never reads UNKNOWN, when a signal stops the run after a line was reached
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	`${scriptName}: a signal` > prints one verdict and leaves no directory when a signal comes during the exit's cleanup
+packages/dispatch/e2e/__tests__/outside-edge-refusals-signal.test.ts	`${scriptName}: a signal` > reads UNKNOWN, never PASS, when a signal stops the run before its verdict, and leaves no scratch behind
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (a) passes when every refusal line is refused, the edge's own 404 with no marker or the answer its line names, after each routed control showed its marker
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (b) reads a planted route's own 404 that carries a marker as reached: the marker, not the status, says a route took it
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (c) reads UNKNOWN when a routed control answers with another backend's marker
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (d) reads UNKNOWN for an empty routed file: no control, so no refusal can be read
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (e) reads UNKNOWN at an edge address that answers nothing, under the script's own bounds
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (e) reads UNKNOWN when nothing listens at the edge address, never PASS
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (f) reads UNKNOWN, not refused, when the named answer came that curl did not read whole
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (f) refuses a line whose sixth field names its answer on exactly that answer: broker-token-get's 405 marked broker
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (h) reads UNKNOWN, never refused, when a route forwards a line without a marker to a backend that answers 404
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (h) reads UNKNOWN, never refused, when the edge's own 404 and a line's are both empty, naming each line
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > (i) fails naming a line reached when the hasher exits 1 with no output
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(b) fails naming ${line.name} and no other line when a route is planted for exactly that line`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(b) reads a planted route's ${status} with no marker as reached: only the edge's own 404 with no marker is a refusal`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(c) reads UNKNOWN, and probes no refusal line, when the marker of ${control.name} is removed`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(d) reads UNKNOWN for ${name}, and probes nothing`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(f) fails naming broker-token-get and no other line when it is answered ${name}, not its 405:broker`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(g) reads the marker of every header block, never the first alone: ${name}`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(h) reads UNKNOWN, never refused, when a line's unrouted control is answered ${name}, naming that cause`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(i) passes with a working ${name} where each line's 404 is the edge's own`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(i) reads UNKNOWN before any request with ${name}`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `(i) reads UNKNOWN, never refused, with ${name}, naming each line of five fields`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > `reads UNKNOWN naming the refusal line whose probe met ${name}, when no line was reached`
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > fails on a reached line whatever else the run could not read, and reads a marked answer cut short as reached
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > prints the machine's host name in no line, whether the environment names it or bash reads it
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > probes https://<sni><path> through --resolve <sni>:443:<address>, with each line's Host and method and an empty body for a POST, each line of five fields after its unrouted control, and leaves no scratch behind
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > reads UNKNOWN, never refused, when a 404 with no marker carries a body past the 1 MiB bound
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > reads lists with comments, blank lines, tabs and CRLF line endings
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > takes a line whose dots stand in its query or in a longer segment, and sends its path as written
+packages/dispatch/e2e/__tests__/outside-edge-refusals.test.ts	scriptName > the stand-in routes on the path as it came on the wire, encoded dots and all
+packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts	name
+packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts	name
+packages/dispatch/e2e/__tests__/playwright-argv.test.ts	every option the help writes with a value is in its own class, in both spellings
+packages/dispatch/e2e/__tests__/playwright-worker-exit.test.ts	a worker that has not exited after its stop is still killed and reported
+packages/dispatch/e2e/__tests__/playwright-worker-exit.test.ts	a worker whose artifacts the runner is still removing has exited, and the run passes
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`${label} is a look that waits, and it reads no log`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look with ${label} cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	`a look with ${unset} unset cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a /healthz that gives no answer cannot be measured, and the look reads no log
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a WINDOW_START whose three hours are still to come is a look that waits, and it reads no log
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a deploy during the wait starts the three hours over for the new commit
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a fleet whose newest announcement names its commit four hours ago has served its three hours: the look reads those hours, not the three before now
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a form with fewer than 200 reads is a look that waits for the next three hours, which start where these end
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a line of the route without its status, elapsed_ms and bytes cannot be measured, and is named by its time
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log read that fails cannot be measured
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log whose lines all name /api/v2/priorities, as a real stack writes them, is read as the /api/v1 lines are: the full read and the summary told apart by bytes	#6606
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a log whose lines all name /api/v2/priorities, as a real stack writes them, is read as the /api/v1 lines are: the full read and the summary told apart by bytes	#7045
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	a read of the fleet's announcement that gcloud fails cannot be measured, and the look reads no log
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	an earlier look's FLEET_SINCE past the announcement stands: the three hours it named are the ones this look reads
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	exit 1 comes before exit 3: a form over 200 ms fails the look while the other holds fewer than 200 reads
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the negative control with fewer than 200 reads of a form waits for the next three hours, and names WINDOW_START
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the negative control: WINDOW_START reads the three hours from that time, tests no commit of the fleet, and fails the slow full read
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over
+packages/dispatch/e2e/__tests__/priorities-production.test.ts	three hours whose two forms are fast print the two lines the check greps for and exit 0; 2,047 bytes is the summary and 2,048 the full read
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`${label} cannot be measured, and the look reads no issue`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`${label} is a look that waits, and it reads no issue`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a fleet whose newest announcement names its commit an hour ago waits three hours from that time, ${label}`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look whose read of the fleet's announcement ${label} counts as before: from now on a first look, and from the FLEET_SINCE an earlier look named for the fleet's commit`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look with ${label} cannot measure, and reads no issue`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a look with ${unset === "DISPATCH_TOKEN" ? "no bearer" : `${unset} unset`} cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	`a probe id of ${label} read another build: the look cannot measure, and reads nothing`
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a deploy during the wait starts it over for the new commit
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a first answer that holds no issue fails, and the probe stops there
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a first answer that is not 200 cannot be measured, and the probe stops there
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a fleet whose newest announcement names its commit four hours ago has served its three hours: a first look does not wait, and goes on to the probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a line whose status is not 200 fails its form
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that holds no line of the probe after 10 minutes cannot be measured
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that lacks lines two hours after PROBE_AT has lost them, and the look waits for a new probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log that lacks lines within two hours of PROBE_AT is read every 30 s for 10 minutes, then the look waits naming the probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a log whose lines come late is read again until it holds every line
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a probe stopped by 21 slow reads whose server lines hold 21 over 200 ms fails that form
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a probe stopped by 21 slow reads whose server lines hold fewer over 200 ms is a look that waits for a new probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a probe whose lines are all fast prints the three lines the check greps for and exits 0, and its replay sends nothing and reads the same
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a replayed probe an earlier look sent, which called the page of 250 `whole` in its lines and its PROBE_STOPPED, is read as the page of 250	#6606
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a replayed probe an earlier look sent, which called the page of 250 `whole` in its lines and its PROBE_STOPPED, is read as the page of 250	#7045
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a replayed probe whose lines are all /api/v2/issues lines, as a real stack writes them, is read as the /api/v1 lines are: each line names the call by its route	#6606
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	a replayed probe whose lines are all /api/v2/issues lines, as a real stack writes them, is read as the /api/v1 lines are: each line names the call by its route	#7045
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	each stand-in a look calls runs in the shell that calls it, and not in a process of its own
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	exit 1 comes before exit 3: a form whose held lines already hold 21 over 200 ms fails while its other lines are missing and a stopped form owes a new probe
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	the negative control: before the deploy, BEFORE_DEPLOY=1 probes the fleet that does not carry the head without the wait and fails the page of 50; after it, the replay sends nothing and reads the same
+packages/dispatch/e2e/__tests__/priority-list-production.test.ts	the p90 of 200 reads is the 180th in order: 20 reads over 200 ms leave a form at most 200 ms, and 21 put it over
+packages/dispatch/e2e/__tests__/psql-session.test.ts	runs a call that overlaps another on a second connection
+packages/dispatch/e2e/__tests__/pull-request-lane.test.ts	every stubbed row carries the tag, so none of them is left off the pull-request lane
+packages/dispatch/e2e/__tests__/pull-request-lane.test.ts	the full lane includes every row of the pull-request lane it replaces
+packages/dispatch/e2e/__tests__/pull-request-lane.test.ts	the pull-request lane stays inside its budget, and inside its real-stack share
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	Playwright runs every driver
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	every driver names a rendered row of the reading list
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	the listing reads the reading specs
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	the references lane runs every reading spec
+packages/dispatch/e2e/__tests__/reading-walk.test.ts	the rendered surface %s has one driver
+packages/dispatch/e2e/__tests__/real-models.test.ts	with the real models and no model settings run-server.sh starts nothing and names each missing setting	#3924
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	`a key=value ${name} that holds a password key is refused before psql runs, naming the variable and none of its value`
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	`a refusal writes no password to stderr: ${shape}`
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a key=value DATABASE_URL with no password reaches psql as it is
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a password that hides a dbname= keyword is refused for the shared database the server names
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a postgres:// DATABASE_URL reaches psql without its password, which psql gets in PGPASSWORD alone
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a refusal of a string no reader can parse names the reason and none of the string
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a refusal writes no password to stderr: a password of letters, with a percent escape in its query that reaches the shared database
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a scratch database on the shared server is let through to the start
+packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a start that fails prints the instance's log without the hand-over message
+packages/dispatch/e2e/__tests__/report-gate.test.ts	%s	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	%s	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`${input} chooses ${mode}`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`a planted test.setTimeout(300_000) in a row titled by an identifier fails the gate (${ earlierTree ? "earlier tree" : "directory" })`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`one title of four that one call builds renamed at the head: its old key ${ mode === "this tree" ? "fails the gate" : "is passed over" } (${mode})`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`rows passed over are counted and listed without failure (${ earlierTree ? "earlier tree" : "directory" })`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`this tree's report refuses an unresolved passing row ${hasCommit ? "with" : "without"} gitCommit metadata`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a base with no list runs no comparison and says so; a head with no list is refused	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a directory holding report.json and report-html/ is one report (single mode)	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a key added to either allow-list fails only-shrink, including a same-size swap	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a key removed from a list, with the row fixed, passes	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a row of the head's own report that resolves is never passed over	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a row resolves to its call through the listing after a line is inserted above it	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	a row with no passing result is judged by no rule	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	an unmarked row of 2 s or more that the slow-row allow-list names passes	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	directory mode takes the slowest passing result across reports and reads no record	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	inventory plant: removing a fixture file from the listing names all its keys	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	record over a directory writes every row's slowest passing result, not failed attempts	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", "short", "listing")	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", { atOnce: ["listing", "listing"] })	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	the CLI writes the verdict and errors to the runner summary and exits 2 for usage	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	the record names each run it read	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	the rows read are counted per job tag, including both sign-in rows and a tag across files	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: a report-only override marks this tree, earlier reads ignore it, and a last failure uses source	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: this tree's real report decides conditional, computed-member and serial retry timeouts	#7142
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > A's and B's ports join the collision check in two-process mode only
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > every harness importer refuses a value other than 1, 2 or unset, naming those
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > run-server.sh refuses it too, and two processes without one cookie key
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > run-server.sh runs DISPATCH_E2E_SERVER_BIN, when set, as it runs the one it builds
+packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	round-robin proxy > relays a websocket to its pinned process both ways, and logs it
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	`the job tag changes no project's listing (${name})`	#7142
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	a project that repeats another's rows in its configuration is caught
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	a report tag other than the three is refused at load	#7142
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	no row runs twice in one configuration, and every project has a configuration and rows
+packages/dispatch/e2e/__tests__/row-configurations.test.ts	the bus project runs the rows of the bus files, and no other project runs one
+packages/dispatch/e2e/__tests__/row-limits-polling.test.ts	a polling row in a file of its own is read under the short bound and refused nothing
+packages/dispatch/e2e/__tests__/row-map.test.ts	a fresh generation of the row map refuses nothing
+packages/dispatch/e2e/__tests__/row-map.test.ts	a row with a note carries it in the map, and is not called unchanged
+packages/dispatch/e2e/__tests__/second-global-setup.test.ts	a second globalSetup starts a Postgres of its own rather than reading the first's
+packages/dispatch/e2e/__tests__/shard-split.test.ts	`the ${legs} legs of ${name} hold each of its rows once, each leg the rows the placement gives it`
+packages/dispatch/e2e/__tests__/shard-split.test.ts	a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread
+packages/dispatch/e2e/__tests__/shard-split.test.ts	no leg of the shard job holds a row of the bus project or of a bus file
+packages/dispatch/e2e/__tests__/shard-split.test.ts	the reporter keys each row as the listing does, inside a describe with no title and with a newline in its title too
+packages/dispatch/e2e/__tests__/signal-ignores.test.ts	where the mask can be read > a process started ignoring SIGHUP and SIGQUIT reads both as ignored and arms no listener for them
+packages/dispatch/e2e/__tests__/signal-ignores.test.ts	where the mask can be read > a process started ignoring SIGINT arms no SIGINT listener
+packages/dispatch/e2e/__tests__/signal-ignores.test.ts	where the mask can be read > a process started ignoring nothing reads nothing as ignored and arms every listener
+packages/dispatch/e2e/__tests__/signal-ignores.test.ts	where the mask cannot be read, every signal is unknown and only SIGINT and SIGTERM are armed
+packages/dispatch/e2e/__tests__/stub-web-server.test.ts	a run of the stubbed layer is given the static file server
+packages/dispatch/e2e/__tests__/stub-web-server.test.ts	a run that selects no stub project is given no web server to start
+packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts	each budget of the repeat workflow is exactly its rule over the measurement beside it
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a file whose rows did not all run every time is a failure that belongs to no row
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a junit file with no testcase is refused as a failure that belongs to no row
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a missing junit file is refused as a failure that belongs to no row
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a non-zero exit of Bun with no failing testcase is a failure that belongs to no row
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a row that fails on every run is named 3 of 3, with a command that runs the file once
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a row that fails only on its reruns is named with its count, the seed and its command
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a row that throws an error with no message is reported with the error and the line that threw it
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a row whose name holds &, < and a double quote is reported by its real name
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	a stop names each file a worker was in, with its run and the row it was in, and passes over a finished file
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	an --out that names a file is refused as a bad command line, and the file is left as it was
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	every seed the tool accepts, Bun accepts, and the tool refuses the first one past them
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	past GitHub's 10 errors a step, the failure outside any test comes first and the last error counts the rows left out
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit( "short", "short", "short", "short", "short", "short", "short", "short", "short", "short", "short", "short", "short" )
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("short")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("short")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("short", "short", "short")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	rowLimit("stoppedLeg")
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	the annotation of a row escapes the newline and the percent sign of its message
+packages/dispatch/e2e/__tests__/unit-repeat.test.ts	the report gives the machine's memory from its readings, and says when there were none
+packages/dispatch/e2e/__tests__/visual-run-order.test.ts	the command bar's project is the last project the visual run takes	#3924
+packages/dispatch/e2e/__tests__/visual-run-order.test.ts	the visual run has one worker, so no command bar row runs beside a page row	#3924
+packages/dispatch/e2e/__tests__/visual-run.test.ts	--output given as two words names its directory too, and an absolute one is printed as given
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a Ctrl-C to a running run stops its stack and exits 130, with an --output that starts with a dash too
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a SIGTERM to a running run stops its stack and exits 143
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a directory given with a trailing slash is named with one slash before the dot
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a directory with a backslash in it is printed as written
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a failed run names Playwright's own results directory
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a failed run whose stderr is closed still exits with the container's status and stops its stack
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a failed run whose stderr reader has gone exits with the container's status and stops its stack
+packages/dispatch/e2e/__tests__/visual-run.test.ts	a run that passed says nothing of a failure, on either stream
+packages/dispatch/e2e/__tests__/visual-run.test.ts	an --output that another option takes as its value names no directory, as Playwright reads it
+packages/dispatch/e2e/__tests__/visual-run.test.ts	an empty --output in either form and an --output after -- leave Playwright's own directory named
+packages/dispatch/e2e/__tests__/visual-run.test.ts	no line of a failed run says shots exist, as when Playwright refuses its arguments and runs no row
+packages/dispatch/e2e/__tests__/visual-run.test.ts	the last --output names the directory, as Playwright reads the last one
+packages/dispatch/e2e/__tests__/visual-run.test.ts	the options visual-run.sh reads a value after are the pinned Playwright's
+packages/dispatch/e2e/__tests__/visual-run.test.ts	the visual container receives the job tag and blob reporter settings	#7142
+packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx	a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out
+packages/dispatch/web/src/features/issue/useIssueDrafts.exploration.test.ts	`every sequence of one to five events keeps ${invariant}: ${statement}`
+packages/dispatch/web/src/features/issue/useIssueDrafts.exploration.test.ts	the sweep judges every sequence of one to five events once: 186,538

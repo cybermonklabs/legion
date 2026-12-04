@@ -1,0 +1,15 @@
+// Planted waits for row F-1 of e2e/__tests__/census.test.ts, kept in a `.txt` file, which no
+// census rule reads. F-1's report, fixtures/census/biome-plugin.json, is what the pinned Biome
+// printed for this text copied to a scratch `x.e2e.ts`; the row reads the report with the
+// census's reader and this text, as the census reads the original of each copy it hands Biome.
+import { test } from "@playwright/test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+test("waits four ways", async ({ page }) => {
+  await page.waitForTimeout(500);
+  await Bun.sleep(100);
+  await sleep(20);
+  await new Promise((resolve) =>
+    setTimeout(resolve, 50)
+  );
+});
