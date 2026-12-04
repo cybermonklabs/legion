@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The fault rig of the download-retry, download-retry-images, download-retry-images-apk and
-# download-retry-images-worker jobs of ci-job-download-retry.yaml (the Envoy, held-port and two
-# browser runs in the second, Envoy's and held-port's alpinelinux.org runs as two matrix legs in
-# the third, and the worker image's six runs as one matrix in the fourth): it starts
+# download-retry-images-worker jobs of ci-job-download-retry.yaml (the Envoy, held-port, `browser`
+# and `browser-apt` runs in the second, Envoy's and held-port's alpinelinux.org runs as one matrix
+# in the third, and the worker image's runs as one matrix in the fourth): it starts
 # .github/scripts/ci-fault-proxy.py in front of one step, reads the proxy's log after that step,
 # and prints and checks what the retry did (dispatch://INFRA-1545, T7). Five verbs:
 #

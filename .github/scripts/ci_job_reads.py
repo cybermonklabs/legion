@@ -2990,9 +2990,9 @@ PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
 # and gated by an input of its own (dispatch://INFRA-1545, T7; the gates below say why each declares
 # the machinery alone). download-retry runs each real site under .github/scripts/ci-fault-proxy.py,
 # and download-retry-images, download-retry-images-apk and download-retry-images-worker build the
-# four Dockerfiles under the same fault: the Envoy, held-port and two browser runs in the first,
-# Envoy's and held-port's alpinelinux.org runs in the second as two matrix legs, and the worker
-# image in the third as six matrix legs.
+# four Dockerfiles under the same fault: the Envoy, held-port, `browser` and `browser-apt` runs in
+# the first, Envoy's and held-port's alpinelinux.org runs in the second as the legs of its matrix,
+# and the worker image in the third once for each leg of its matrix.
 RETRY_FILE = job_file(RETRY_JOB)
 RETRY_SITE_READS = reads(
     *ci_retry(f"{at(RETRY_JOB, RETRY_GO_STEP)} and every other faulted site written as a run: step "

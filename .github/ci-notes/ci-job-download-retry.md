@@ -102,13 +102,13 @@ images jobs as the third term above says:
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
-(twice) and worker builds would come to 1400 + 16449 + 4417 + 3514 + 2213 + 2213 = 30206 s, and
+and worker builds would come to 1400 + 16449 + 4417 + 3514 + 2213 + 2213 = 30206 s, and
 with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
 to 34856 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
-build runs in a job of its own, download-retry-images-worker, six times: the six runs of its
-matrix are six runner jobs, so its one key bounds one run, at 200 + 30 + 16449 = 16679 s, the
-30 s being its step that fetches the history the worker build's contract stamp is read from, and
-16679 + 4650 = 21329 s, 356 minutes. The Envoy, held-port and two browser runs stay in
+build runs in a job of its own, download-retry-images-worker, once for each leg of its matrix:
+each leg is a runner job of its own, so its one key bounds one leg, at 200 + 30 + 16449 = 16679 s,
+the 30 s being its step that fetches the history the worker build's contract stamp is read from,
+and 16679 + 4650 = 21329 s, 356 minutes. The Envoy, held-port and browser runs stay in
 download-retry-images, at 1400 + 4417 + 3514 + 2213 + 2213 = 13757 s and 13757 + 3150 = 16907 s,
 282 minutes; 3150 s is the longest single ladder of the three Dockerfiles that job builds. Its
 300 s base-pull allowance holds the browser image's two bases too (the Playwright copy among them,
@@ -117,7 +117,7 @@ run 43987988192, and the browser image's whole cold build, which fetches those b
 BuildKit, took 71 s at most. Adding the two `alpinelinux.org` runs (`envoy-apk` at 4417 s and
 `heldport-apk` at 3514 s) to download-retry-images would reach
 13757 + 4417 + 3514 + 3150 = 24838 s, 414 minutes, above the 360-minute limit too, so they run in
-a 2-leg matrix job of their own, download-retry-images-apk: `envoy-apk` costs
+a matrix job of their own, download-retry-images-apk: `envoy-apk` costs
 300 + 200 + 4417 = 4917 s and `heldport-apk` costs 300 + 900 + 200 + 3514 = 4914 s, so with the
 same 3150 s longest ladder its key is 4917 + 3150 = 8067 s, 135 minutes. Each key is the whole
 minute strictly above its sum: 16907 s is 281.78 minutes, 8067 s is 134.45 and 21329 s is 355.48.
@@ -147,13 +147,13 @@ the four took 1024, 362, 213 and 192 s under a window per host.
 ## The worker image's job of its own
 
 download-retry-images-worker builds the worker image under the same recovering fault as
-download-retry-images, in a job of its own and six times: each of the six runs of its matrix is
-a runner job of its own, shown as download-retry-images-worker and -worker-2 to -worker-6 (`run`).
+download-retry-images, in a job of its own and once for each leg of its matrix: each leg is a
+runner job of its own, shown as download-retry-images-worker, -worker-2 and so on (`run`).
 The section above says why one job cannot hold this build with the others (dispatch://INFRA-1545,
 round 63). The rig, the coalesced outages, the price each report holds the build to and what each
 run faults are download-retry-images', and the `# why:` above the report step names the key. THE
-SIX WORKER RUNS below says which hosts each run lists and why run 1 lists every host, and THE
-STATED LIMIT says which RUN lines no run faults.
+WORKER RUNS below says which hosts each run lists and why run 1 lists every host, and THE STATED
+LIMIT says which RUN lines no run faults.
 
 It pulls no base image in a step of its own: BuildKit pulls the worker Dockerfile's FROM images
 inside the build, as worker-image.yaml's own build does, through the daemon's own configuration
@@ -176,7 +176,7 @@ blobless clone of this repository.
 ## The apk runs in a job of their own
 
 download-retry-images-apk builds the Envoy and held-port images with `--hosts alpinelinux.org`
-alone, as two legs of one matrix (`envoy-apk` and `heldport-apk`, shown as
+alone, as the legs of one matrix (`envoy-apk` and `heldport-apk`, shown as
 download-retry-images-envoy-apk and download-retry-images-heldport-apk). Each leg is a runner job
 of its own: `envoy-apk` builds packages/envoy/docker/Dockerfile with G = 190 s and report budget
 4417 s, and `heldport-apk` builds the smoke image unproxied and then builds
@@ -218,7 +218,7 @@ the next outage. Each arm's G:
   138666740472 (at e3e586f3), and 110 s is 108.5 s rounded up;
 - the held-port image, 290 = 80 + 210 s: its `go mod download`'s fifth attempt ran from about
   172.5 s to 373.5 s, about 201 s, in job 138666740472, which 210 s rounds up;
-- the browser image, both runs, 380 = 80 + 300 s: two of its `apt-get install` attempts ran to
+- the browser image, every run, 380 = 80 + 300 s: two of its `apt-get install` attempts ran to
   their 300 s bound in job 136575882603, a whole 10 s already;
 - the worker image, every run, 230 = 80 + 150 s: the go-modules stage's `go mod download`'s
   attempt 4 ran from 78.1 s to 224.3 s, 146.2 s, in job 138666740482 (at e3e586f3), which 150 s
@@ -268,7 +268,7 @@ what each arm faults, not a price: the budgets count retried calls.
   138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
   #6697 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
   launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
-  runs 2 to 6 the clusters THE SIX WORKER RUNS names.
+  the later runs the clusters THE WORKER RUNS names.
 - The Envoy image, 25 hosts: dl-cdn.alpinelinux.org (faulted alone in `envoy-apk`);
   registry.npmjs.org; deb.debian.org; proxy.golang.org, sum.golang.org, golang.org and
   google.golang.org; storage.googleapis.com; github.com, which its proxy passed ten requests to in
@@ -351,14 +351,14 @@ need no key. Neither call reads a setting or an environment value that turns the
 a refresh that fails is logged as the warning "background model refresh failed" and fails
 nothing.
 
-THE BROWSER'S TWO RUNS. Its one RUN line makes three retried calls: the signing key's download
+THE BROWSER'S RUNS. Its one RUN line makes three retried calls: the signing key's download
 from www.postgresql.org, `apt-get update` and `apt-get install`. In run 1 the signing key's host
 is the first listed host reached, at 5.4 s in job 138409597173, so it opens outage 1, which ends at
 65.4 s. The apt hosts are first reached at 76.4 s, about 11 s after that, inside G, so they are
 passed on and run 1 drives only the key. Run 2, the `browser-apt` arm, lists the apt hosts alone,
 so `apt-get update` opens an outage of its own and the apt calls are driven.
 
-THE SIX WORKER RUNS. The worker image is built six times, once for each run of the matrix of
+THE WORKER RUNS. The worker image is built once for each run of the matrix of
 download-retry-images-worker, each run a job of its own. A stage runs its RUN lines in order, and
 the RUN that meets an outage retries through it, so only a run's first outage lands where an
 unfaulted build reaches the host: every fault before a RUN moves the start of each RUN after it,
@@ -433,11 +433,10 @@ window per host faulted each Envoy host from its own first request: the Envoy im
 `go mod download` failed three attempts, go's fall-through lines at 9.1, 19.2 and 39.3 s into the
 step, and passed on the fourth, done at 84.9 s.
 
-The sixth is the runtime stage's check that every binary runs, which this note's count missed until
-review round 40 found it. Its `mise --version` runs on empty cache and data directories, and mise
-then asks https://mise.jdx.dev/VERSION for a newer release (`show_latest` in mise's
-src/cli/version.rs at v2026.8.12), and jdx.dev is in run 1's `--hosts`. In job 139124852335 of run
-45590427437, the runtime stage's `mise --version` printed
+The sixth is the runtime stage's check that every binary runs. Its `mise --version` runs on empty
+cache and data directories, and mise then asks https://mise.jdx.dev/VERSION for a newer release
+(`show_latest` in mise's src/cli/version.rs at v2026.8.12), and jdx.dev is in run 1's `--hosts`.
+In job 139124852335 of run 45590427437, the runtime stage's `mise --version` printed
 `mise WARN  mise version 2026.11.14 available` 1.7 s into its RUN, the tools stage's own
 `mise --version` printed the same, and the proxy saw two requests to mise.jdx.dev, the first at
 134.0 s, `not faulted: after outage 1, within 230 s`. Run 45690695366 at f59ee06091f2 shows the
@@ -463,11 +462,11 @@ those hosts were first reached at 366.4 s and 395.6 s, within 230 s of its end, 
 faulted. The runtime stage's retried corepack calls, on registry.npmjs.org, met no fault in either
 run. A run that faults the catalog's hosts alone drives no retry, so the report's attempt check
 refuses it: the build log holds no attempt line and no `curl: (N)` line at all
-(`.github/scripts/download-retry-proof.sh#report`). Until INFRA-1310's architect's ruling at
-05:59Z on 2026-11-25, a sixth worker run listed those seven hosts alone. In job 138996340757 of
-run 45551940814 it faulted all seven, 8 requests in all, in one outage from 246.5 s to 306.5 s.
-The build reached its last stage, and the report failed on the attempt check alone. That ruling
-removed the run and keeps the seven hosts in run 1's `--hosts`.
+(`.github/scripts/download-retry-proof.sh#report`). A worker run that lists those seven hosts
+alone faults them and fails the attempt check: in job 138996340757 of run 45551940814 it faulted
+all seven, 8 requests in all, in one outage from 246.5 s to 306.5 s, and the build reached its
+last stage while the report failed on the attempt check alone. So no run lists them alone, and
+run 1's `--hosts` keeps them (INFRA-1310's architect's ruling at 05:59Z on 2026-11-25).
 registry.yarnpkg.com stays in run 1's `--hosts` by INFRA-1310's architect's ruling at 04:17Z
 although no run reaches it: neither by-host list of job 138666740482 names it. And if a real
 attempt runs longer than measured, a recovering call can meet a fresh outage, and the last-attempt
@@ -580,8 +579,8 @@ site that apt passes on its own path.
 
 Each report uses `continue-on-error: true` so a failed report does not skip later arms.
 GitHub Actions includes only steps with an `id` in the `steps` context. Each report has an
-ID of the form `report-<arm>`, where `<arm>` is its proxy name, except for the two legs of
-download-retry-images-apk (which share `report-apk`) and the six legs of
+ID of the form `report-<arm>`, where `<arm>` is its proxy name, except for the legs of
+download-retry-images-apk (which share `report-apk`) and the legs of
 download-retry-images-worker (which share `report-worker`), each naming its proxy by the matrix's
 `run`. The verdict checks all steps with that prefix. It reads `outcome`, the result
 before `continue-on-error` changes a failed report's `conclusion` to `success`.

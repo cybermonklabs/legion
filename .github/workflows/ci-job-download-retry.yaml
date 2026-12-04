@@ -3,9 +3,9 @@ name: CI job download-retry
 # The four jobs of `.github/workflows/ci.yaml#download-retry`, in a file of their own:
 # `download-retry`, which proves the retries of the workflows' own sites, and
 # `download-retry-images`, `download-retry-images-apk` and `download-retry-images-worker`, which
-# prove the inline retries of the four Dockerfiles (the worker image in the third as six matrix
-# legs, the Envoy and held-port images' `apk add` lines in the second as two matrix legs, and the
-# Envoy, held-port and two browser runs in the first). ci.yaml's job of the same id calls this file
+# prove the inline retries of the four Dockerfiles (the worker image in each leg of the third's
+# matrix, the Envoy and held-port images' `apk add` lines in the second's legs, and the Envoy,
+# held-port and browser runs in the first). ci.yaml's job of the same id calls this file
 # and keeps `needs: changes` and the `if:` on `download_retry` (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
 # Each lane runs behind an input of its own (download_retry_sites, download_retry_images); the three
 # images jobs are one lane and read the one input. The two lanes share one ci.yaml job because
@@ -665,9 +665,10 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The recovering fault inside the Envoy, held-port and browser (twice) Dockerfiles;
-  # download-retry-images-apk below faults Envoy's and held-port's `apk add` lines, and
-  # download-retry-images-worker builds the worker image six times.
+  # The recovering fault inside the Envoy, held-port and browser Dockerfiles (the browser's in its
+  # `browser` and `browser-apt` runs); download-retry-images-apk below faults Envoy's and
+  # held-port's `apk add` lines, and download-retry-images-worker builds the worker image once for
+  # each leg of its matrix.
   # why: .github/ci-budgets.md#the-download-retry-images-jobs-rig
   # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
@@ -856,8 +857,8 @@ jobs:
           job-status: ${{ job.status }}
 
   # The Envoy and held-port images' `apk add --no-cache git` RUN lines, faulted on alpinelinux.org
-  # alone as two matrix legs so neither run shifts outage 1 onto go-licenses or go mod download in
-  # download-retry-images.
+  # alone, each in a leg of the matrix below, so neither run shifts outage 1 onto go-licenses or
+  # go mod download in download-retry-images.
   # why: .github/ci-notes/ci-job-download-retry.md#the-apk-runs-in-a-job-of-their-own
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # Larger leg (envoy-apk): 300 + 200 + 4417 = 4917 s (heldport-apk: 300 + 900 + 200 + 3514 = 4914 s);
@@ -957,7 +958,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The worker image's build under the same recovering fault, in a job of its own and six times.
+  # The worker image's build under the same recovering fault, in a job of its own, once for each
+  # leg of its matrix.
   # why: .github/ci-notes/ci-job-download-retry.md#the-worker-images-job-of-its-own
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # One run: 200 (rig) + 30 (blobless fetch) + 16449 (report budget) = 16679 s; slowest retried

@@ -4947,8 +4947,8 @@ downloads read: the Retries note of .github/ci-budgets.md says why.
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
 
-The filter of the download-retry-images lane, the download-retry-images job, the two legs of the
-download-retry-images-apk job's matrix and the six legs of the download-retry-images-worker job's
+The filter of the download-retry-images lane, the download-retry-images job, the legs of the
+download-retry-images-apk job's matrix and the legs of the download-retry-images-worker job's
 matrix, of .github/workflows/ci-job-download-retry.yaml:
 the four Dockerfiles whose network RUN lines carry the inline retry, the fault and the rig, and
 the lane's own file. Not what the builds compile: worker-image, envoy-smoke and browser-image
@@ -4993,10 +4993,11 @@ the two lanes. The download-retry lane proves the retries against the two faults
 a host that refuses and then serves and one that stalls; its rig is .github/ci-budgets.md, "The
 download-retry job's rig". The download-retry-images lane puts the same recovering fault inside
 the four Dockerfiles whose network RUN lines carry the inline retry, in three jobs that read its one
-input: download-retry-images builds the Envoy and held-port images and the browser image twice,
-download-retry-images-apk builds the Envoy and held-port images on alpinelinux.org alone as the two
-legs of one matrix, and download-retry-images-worker builds the worker image six times as the six
-legs of one matrix, each leg a runner job of its own, since the builds together would run past the
+input: download-retry-images builds the Envoy and held-port images and the browser image in its
+`browser` and `browser-apt` runs, download-retry-images-apk builds the Envoy and held-port images
+on alpinelinux.org alone as the legs of one matrix (`envoy-apk` and `heldport-apk`), and
+download-retry-images-worker builds the worker image once for each leg of its matrix, each leg a
+runner job of its own, since the builds together would run past the
 360 minutes a hosted runner gives a job; its rig is .github/ci-budgets.md, "The
 download-retry-images job's rig". Each lane's
 steps, and the budget they add up to, are in the called file, and each lane is gated there on an
