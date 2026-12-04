@@ -215,11 +215,9 @@ type DeliveryRunJob struct {
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
 }
 
-// DeployedStatus is a population pull request's deploy state: "not_tracked" for a PR outside the
-// configured deploy repository (nothing is watching it -- never "waiting", which would inflate a
-// count that should only ever shrink to zero as deploys catch up); "deployed" once a qualifying
-// apply exists; "waiting" otherwise. A branded type (not a bare string), matching the contract's
-// own closed union (`packages/contracts/src/dispatch-api.ts`'s `DeployedStatus` literal type).
+// DeployedStatus is a population pull request's deploy state. The API sends it as the
+// deployed_status string. It is "not_tracked" outside the configured deploy repository.
+// In that repository, it is "deployed" when a qualifying apply exists, and "waiting" otherwise.
 type DeployedStatus string
 
 const (
@@ -229,8 +227,9 @@ const (
 )
 
 // DeliveryRunJobView is one job of a DeliveryRunView, the shape `GET /api/v1/delivery/timeline`
-// and `GET /api/v2/delivery/timeline`, one row in both versions, answer in a run's failed_jobs and
-// root_failing_job -- mirrors packages/contracts/src/dispatch-api.ts's DeliveryRunJob exactly.
+// and `GET /api/v2/delivery/timeline` use for a run's failed_jobs and root_failing_job.
+// The contracts package generates DeliveryRunJob from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type DeliveryRunJobView struct {
 	Name        string     `json:"name"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -240,8 +239,9 @@ type DeliveryRunJobView struct {
 // `GET /api/v2/delivery/timeline` -- LEGION-294's facts plus what the server derives at read time
 // from the stored facts: DeployedStatus, the linked issue's title, the priority it resolves to and
 // its effective components (the nearest ancestor's attachment in its own project), each as the
-// issue read resolves it, and (on DeliveryRunView) RootFailingJob. Mirrors
-// packages/contracts/src/dispatch-api.ts's DeliveryPR exactly. ParentAgent is the Parent agent of
+// issue read resolves it, and (on DeliveryRunView) RootFailingJob.
+// The contracts package generates DeliveryPR from this Go type
+// (packages/contracts/scripts/gen-api.ts). ParentAgent is the Parent agent of
 // the first of Sessions: its session group's `group:<id>`, else that session's title or id
 // (ParentAgents, parent_agent.go).
 type DeliveryPRView struct {
@@ -293,8 +293,9 @@ type DeliveryShippedPRView struct {
 
 // DeliveryRunView is one deploy run on `GET /api/v1/delivery/timeline` and
 // `GET /api/v2/delivery/timeline`: a production deploy (Production succeeded; sized by PRs) and/or
-// a pipeline failure (FailedJobs, RootFailingJob, or a failed Production). Mirrors
-// packages/contracts/src/dispatch-api.ts's DeliveryRun exactly.
+// a pipeline failure (FailedJobs, RootFailingJob, or a failed Production).
+// The contracts package generates DeliveryRun from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 // FailedJobs is in compareRunJobs' order (by start, a job that never started last, then by name in
 // byte order), and RootFailingJob is the earliest-finishing failed job that isn't a summary/guard
 // job, falling back to the earliest failed job overall, ties by name. PRs

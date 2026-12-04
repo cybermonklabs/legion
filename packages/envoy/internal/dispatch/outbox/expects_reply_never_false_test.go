@@ -28,7 +28,7 @@ import (
 // It reads two things:
 //
 //   - every event type the outbox can build an envelope for, taken from the contract's own
-//     DispatchEvent union (packages/contracts/src/dispatch-api.ts), so a type added there is
+//     DispatchEvent union (packages/contracts/src/dispatch-api-events.ts), so a type added there is
 //     covered here without an edit. Each is built as an issue's event and as a document's, the
 //     two owners envelope() has, marshalled as the bus marshals it, and refused if the field is
 //     present as anything but "optional" or "required".

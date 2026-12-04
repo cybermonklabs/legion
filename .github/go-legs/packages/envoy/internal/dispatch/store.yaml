@@ -85,6 +85,7 @@
   - TestMigrationSetRefusesANewMigrationNumberedAfterTheShippedSet  # 0.5 s
   - TestMigrationStampsThePullRequestsAlreadyShipped  # 2.4 s
   - TestNoMigrationWritesAKeywordVersion  # 4.7 s
+  - TestOperatingLimitsMatchesEachOwningConstant  # 0.0 s
   - TestOpenRefusesAConnectionStringThatSetsThePoolSize  # 0.0 s
   - TestPartsKeepEveryStatementInOrderWithinTheBound  # 0.0 s
   - TestPeopleTableRefusesAnEmailThatIsNotLowercase  # 4.5 s
@@ -123,7 +124,6 @@
   - TestTheDefaultAssigneeBackfillFillsEveryProject  # 8.5 s
   - TestTheDeployerTakesTheMigrationKeyThisPackageDefines  # 0.0 s
   - TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents  # 7.2 s
-  - TestTheDocumentsStateTheCountsThisPackageHolds  # 0.5 s
   - TestTheEmbeddedMigrationsPassEveryCheckLoadMakes  # 0.4 s
   - TestTheFillStoresTheTitleTheEventsReadAnswered  # 0.6 s
   - TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead  # 13.9 s
@@ -141,6 +141,7 @@
   - TestTheOwnerLockGateRacesAnEarlierBuildArrivingWritingAndLeaving  # 45.7 s
   - TestTheOwnerLockModesRaceEachOtherAndTheEarlierBuildsWriter  # 50.9 s
   - TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0  # 5.2 s
+  - TestThePoolRowsSumToConnectionsPerProcess  # 0.0 s
   - TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches  # 4.5 s
   - TestTheRefsFormsDrainReadsItsIndexInOrder  # 4.5 s
   - TestTheRefsFormsSeedOwesTextStoredBeforeIt  # 5.5 s

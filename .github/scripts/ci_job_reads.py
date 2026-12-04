@@ -2780,6 +2780,15 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
+DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route or a setting leaves the server README alone"
+DISPATCH_README_GUARD_SCRIPT = "\n".join([
+    f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard',
+    '"$RUNNER_TEMP/dispatch-readme-guard" --base "$base"',
+])
+OPERATING_LIMITS_LINK_STEP = "Check that envoy-dispatch links every package that declares an operating limit"
+OPERATING_LIMITS_LINK_SCRIPT = ".github/scripts/check-operating-limits-linked.sh"
+OPERATING_LIMITS_LINK_GO = f"if ! dependencies=$(go -C {ENVOY} list -deps ./cmd/dispatch); then"
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"
 FOLD_CHECK_STEP = "Check every changelog fragment renders"
@@ -2872,9 +2881,11 @@ GUIDE_LAYOUT_READS = reads(
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("docs/site/src/content/docs/dispatch/server/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the Dispatch server guide pages keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#DISPATCH_GUIDES`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
+    ("packages/envoy/cmd/dispatch/README/database-migrations.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )
 
 # docs-pages.yaml builds and publishes main's site in a workflow of its own (its header says why),

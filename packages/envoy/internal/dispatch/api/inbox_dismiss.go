@@ -272,15 +272,14 @@ type inboxDismissRequest struct {
 	inboxThreadFilters
 }
 
-// inboxDismissSeenReply is one of those objects for a Reply row and inboxDismissSeenAgent one
-// for an Agent row, the two shapes the contract spells (InboxDismissSeenReply and
-// InboxDismissSeenAgent, packages/contracts/src/dispatch-api.ts). A Reply row carries version
-// alone: user_threads.version as GET /api/v1/me/replies answered it, which is what the mark is
-// written under (inboxDismissMarkThreads). An Agent row has no user_threads row, so it carries
-// the two things the page drew of its thread instead: newest_reply, the newest session reply it
-// showed (the row's reply.id, which every Agent row has), and unread_replies, the ids it drew as
-// unread (unread_reply_ids), which may be empty - the two inboxDismissCheckAgentRoots holds the
-// thread to.
+// inboxDismissSeenReply and inboxDismissSeenAgent carry what the page saw in each row.
+// packages/contracts/src/dispatch-api-inbox.ts defines InboxDismissSeenReply and
+// InboxDismissSeenAgent.
+// A Reply row carries only the version that GET /api/v1/me/replies returns as
+// user_threads.version. inboxDismissMarkThreads writes the mark under that version.
+// An Agent row carries no user_threads version. It carries newest_reply (the displayed reply.id)
+// and unread_replies (the displayed unread_reply_ids, which may be empty).
+// inboxDismissCheckAgentRoots checks both fields against the thread.
 //
 // A row's entry is read in its own kind's shape and no other, and a member that shape does not
 // declare is ignored there (readInboxDismissSeenEntry), so an entry of the other kind is refused
@@ -457,7 +456,8 @@ const (
 // a reply: entry that is not that row's own version; an agent: entry that is not the two things
 // the page drew of its thread; and an id that is not a uuid. The other two - seen_replies on a
 // restore, and with the filtered form - belong to the handler, which knows the direction and the
-// form (dismissInbox). Those seven are the seven cmd/dispatch/README.md lists.
+// form (dismissInbox). See the POST /api/v1/me/inbox/dismiss description in
+// route_api_v1_me_inbox_dismiss+post.go for the seven 400 INVALID_QUERY refusals.
 func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
 	drawn, err := inboxDismissSeenByRow(rows, seen)
 	if err != nil {

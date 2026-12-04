@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -20,7 +21,36 @@ var _ = declareRoute(routeDecl{
 		"An architect further above, a holder of another role of the parent and the parent's claim holder do not qualify as the parent's architect. "+
 		"Without the p0 scope or either exception, Dispatch returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 before the near-copy check and writes nothing. A parent that does not exist, or one of a private project that the credential does not name, gets the normal parent refusal. "+
 		"A create with no priority needs no p0 scope if it has no parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported answers that issue and sets no priority. "+
-		"advances is the priorities the new issue advances, a list of priority ids: more than %d of them, counted before duplicates are removed, an id no priority carries, and one whose priority is gone are each 400 ADVANCES_INPUT, and the create writes nothing; a create carries no advances_revision and is never refused for one, since the new issue holds no relation yet. With DISPATCH_PARENT_STATUS_RULE on, a parent that the new issue would leave out of line with its children (a done parent) is 409 PARENT_STATUS_CONFLICT {code, error, issues: [{key, title, status, relation}]}, issues naming each issue that holds the rule. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome found, none or not_made with the reason in missing), how it searched (search, search_note), the three items most like the new issue, one per owner, with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches), or the likely duplicate an unforced create was told (likely_duplicate).", contracts.IssueTitleMax, contracts.MaxIssueAdvances),
+		"advances is the priorities the new issue advances, a list of priority ids: more than %d of them, counted before duplicates are removed, an id no priority carries, and one whose priority is gone are each 400 ADVANCES_INPUT, and the create writes nothing; a create carries no advances_revision and is never refused for one, since the new issue holds no relation yet. With DISPATCH_PARENT_STATUS_RULE on, a parent that the new issue would leave out of line with its children (a done parent) is 409 PARENT_STATUS_CONFLICT {code, error, issues: [{key, title, status, relation}]}, issues naming each issue that holds the rule. When Legion runs the new issue, because it or an issue of its own project above it carries the label legion, a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A create under a parent of another project is judged as a root of the new issue's own project, which this check does not judge. After the write commits, a related-item check searches the project by meaning and by its rarest words and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome found, none or not_made with the reason in missing), how it searched (search, search_note), the three items most like the new issue, one per owner, with each ask item's answer state, words to search with by hand (search_query), and under force the near copies forced past (title_matches), or the likely duplicate an unforced create was told (likely_duplicate)."+
+		" Create an issue and its primary document. If spec is missing or blank, version 1 of the primary "+
+		"document is empty. repo sets the issue’s own repository, independent of the project’s default. A "+
+		"repo value that is not owner/name returns 400 INVALID_ISSUE. POST /api/v2/issues uses the same "+
+		"due_date rules. An invalid due_date returns 400 DUE_DATE_INPUT without creating an issue. parent can "+
+		"name an issue in another project. A missing parent returns 400 PARENT_INPUT. A chain more than %d "+
+		"links deep returns 409 PARENT_INPUT. The check counts links across projects. A project-scoped "+
+		"credential gets the same 400 PARENT_INPUT for a parent in a private project it does not name as for "+
+		"a missing parent. A parent in another project does not pass down its repository, components, "+
+		"architecture owner, legion label or assignee. Those inheritance rules stop at the project boundary. "+
+		"In the absence of an explicit or inherited repository, resolved_repo uses the issue’s project "+
+		"default. Without an explicit assignee or a caller acting for a person, a cross-project child uses "+
+		"its own project’s default assignee. Dispatch measures the trimmed title in UTF-16 units before the "+
+		"duplicate check. A possible duplicate of an open issue in the project returns 409 POSSIBLE_DUPLICATE "+
+		"with candidates. The check excludes ancestors and does not refuse a forced create. Dispatch returns "+
+		"the refusal only after it confirms the near_copy_checks row. If it cannot confirm the row, the check "+
+		"does not refuse the create and advice.suggestions.near_copy_check reports the candidate. A GitHub "+
+		"import skips the duplicate check. A missing project on an import returns project is required when "+
+		"external is set and writes nothing. A forced create records the candidates it bypassed in "+
+		"forced.past on issue.created. An ask block must contain one or more paragraphs, optionally followed "+
+		"by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above %[4]s "+
+		"weighted elements returns 413 CAP_EXCEEDED with the line where it exceeds the limit. The stored "+
+		"Markdown must fit within %[5]d MiB and %[4]s weighted elements. If it does not, the route returns 413 "+
+		"CAP_EXCEEDED. A check block that does not satisfy its ci_check rules returns 400 INVALID_CI_CHECK. "+
+		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
+		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
+		"an import.",
+		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
+		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
+	),
 	Handler:   (*server).createIssue,
 	Successor: successorIs(http.MethodPost, "/issues"),
 	// The issue create is the one write of a project's own objects whose project its address

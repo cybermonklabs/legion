@@ -433,14 +433,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: The six guides, the migration guide, every docs/rollbacks/*.md file, and every Dispatch server guide page
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The six guides, the migration guide, every docs/rollbacks/*.md file, and every Dispatch server
+guide page that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the
+test itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
+filter names them too, since a job's `if:` tests one changes output and that step runs in no job
+the tooling_checks filter did not select. No other step of the job reads one of them, so the
+step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -1127,11 +1127,11 @@ The Envoy client's job (envoy-client).
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
-packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
-files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
-(such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
-the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
-files `check-ci-filters.sh`'s rule 15 holds the job to.
+packages/envoy).
+The hand-held `packages/envoy/**` read leaves out Markdown and Go test files.
+The job still selects Markdown that other reads name, such as the store's search corpus in a `//ci:reads` line.
+It also selects files that its steps' scripts and rule 15 of `check-ci-filters.sh` name.
+No Go test in the shared race job reads `packages/envoy/cmd/dispatch/README.md`.
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
 every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
 `internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
@@ -3467,6 +3467,23 @@ Postgres service: nothing here opens a database. It restores go-envoy rather tha
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
+
+### Why envoy-go-build checks operating limit declarations
+
+An operating limit enters the reference only if `envoy-dispatch` imports the package that declares it, directly or through another package.
+The build job compares Git's list of tracked `operating_limits.go` files with `go list -deps ./cmd/dispatch`.
+It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
+
+### Why envoy-go-build guards the Dispatch server README
+
+The Dispatch server README links to the generated settings and API references instead of copying their lists.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+Otherwise, README edits are allowed.
+
+The guard uses the same base commit as the migration check.
+If the README is unchanged, the guard exits without building either server.
+If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 

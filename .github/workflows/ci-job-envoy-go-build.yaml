@@ -212,6 +212,9 @@ jobs:
       - name: Build envoy services
         run: go build ./cmd/dispatch ./cmd/listener
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-checks-operating-limit-declarations
+      - name: Check that envoy-dispatch links every package that declares an operating limit
+        run: .github/scripts/check-operating-limits-linked.sh
       # A migration a database may already have run must keep its identity, or accept what such a
       # database records of it, its first identity, the base's text and every identity and text the
       # base's replaces lines name, in `-- replaces:` lines that begin with the base's, in their
@@ -245,6 +248,15 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
           "$RUNNER_TEMP/edited-migrations" --base "$base"
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
+      - name: Check that a pull request that adds a route or a setting leaves the server README alone
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+          "$RUNNER_TEMP/dispatch-readme-guard" --base "$base"
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the

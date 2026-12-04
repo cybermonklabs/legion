@@ -18,6 +18,9 @@ import (
 // KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
 const KeptRoleWindow = time.Hour
 
+// MaxRoleKeeps is the most times Dispatch can keep a copy for one role, including its first keep.
+const MaxRoleKeeps = 3
+
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
 // (internal/dispatch/outbox, readKeptExpiries). It lies under KeptTopicPrefix, so the stream

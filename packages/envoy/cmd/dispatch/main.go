@@ -1,5 +1,3 @@
-// Command dispatch serves the Dispatch dashboard and API, signs people in through a Cognito
-// sign-in pool or with Google directly, and reads GitHub for the web app as the GitHub App.
 package main
 
 import (
@@ -62,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
@@ -251,7 +250,7 @@ type bootConfig struct {
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
-	// processes, zero for processes.HeartbeatInterval's five seconds; only
+	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
@@ -2948,11 +2947,15 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 // every answer the process writes.
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
-	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("/", handler)
+	mountDispatchHandlers(mux, handler, registry, database, natsClient, publisher, fileStore, commit, announcer, issuers, reads)
 	return refuseContentSniffing(mux)
+}
+
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) {
+	healthzPath.Handle(mux, healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
+	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	metricsPath.Handle(mux, registry.Handler())
+	routerPath.Handle(mux, handler)
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -3232,7 +3235,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
 // ships a type migration takes no process of the previous build out of service. Nothing
 // here waits on the shared pool, and each probe bounds its own wait
-// (store.healthProbeTimeout, files.healthTimeout), which records why a probe that answers late is
+// (store.healthProbeTimeout, files.HealthTimeout), which records why a probe that answers late is
 // as bad as one that never answers. The database and file-store probes run side by side: each
 // takes up to two seconds, and one after the other they would take four, past the three-second
 // prober (the compose healthcheck and the deploy script). A probe that fails while the database is

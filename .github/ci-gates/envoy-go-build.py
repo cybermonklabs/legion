@@ -14,6 +14,8 @@ PMDOC_DIFF_STEP = "Compare pmdoc's reading with the browser editor's"
 GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     step_run("envoy-go-build", "Build envoy services", "go build ./cmd/dispatch ./cmd/listener", ENVOY,
              ["./cmd/dispatch", "./cmd/listener"], mode="build"),
+    script_run(OPERATING_LIMITS_LINK_SCRIPT, OPERATING_LIMITS_LINK_GO,
+               at("envoy-go-build", OPERATING_LIMITS_LINK_STEP), ENVOY, ["./cmd/dispatch"], mode="build"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`
     # names them in, which keeps them out of envoy-go's unit legs.
@@ -44,6 +46,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
          "go build of ./internal/pgmigrate/cmd/edited-migrations, whose binary the step then runs to "
          "compare each store's migrations with the base's", {"mode": "build"}),
     ]),
+    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY, DISPATCH_README_GUARD_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch-readme-guard"], "go build of the README guard", {"mode": "build"}),
+        (ENVOY, ["./cmd/dispatch"], "the guard builds the base and head servers if the README changed",
+         {"mode": "build"}),
+    ]),
     # One linux build of the listener per architecture the loop reads from the target list.
     pinned_step("envoy-go-build", PACK_STEP, ENVOY, PACK_SCRIPT, [
         (ENVOY, ["./cmd/listener"], f"GOOS=linux GOARCH={arch} go build ./cmd/listener",
@@ -68,6 +75,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     darwin_vet("envoy-go-build", ENVOY_DARWIN_VET, ENVOY),
 ], reads=reads(
     (f"{ENVOY}/**", f"{at('envoy-go-build', 'Check Go formatting')}: gofmt -l . in packages/envoy reads every .go file under it, infra included"),
+    (OPERATING_LIMITS_LINK_SCRIPT, f"{at('envoy-go-build', OPERATING_LIMITS_LINK_STEP)} runs this script"),
+    (f"{ENVOY}/**/operating_limits.go",
+     f"{at('envoy-go-build', OPERATING_LIMITS_LINK_STEP)} reads Git's list of tracked operating limit declarations"),
     ("packages/contracts/scripts/gen-go.ts", f"{at('envoy-go-build', 'Check Go contracts are generated from the shared schema')} (packages/contracts/package.json check:go)"),
     ("packages/contracts/scripts/gen-go-tools.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchTools` imports renderDispatchTools, whose output --check compares"),
     ("packages/contracts/scripts/gen-go-dispatch-frame.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchema`, `packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchemaGo` and `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts` import the Dispatch frame renderers, whose outputs --check compares"),
@@ -138,6 +148,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: "
      "edited-migrations-base.sh fetches the base through it"),
+    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} runs it for the base it compares with"),
+    (f"{ENVOY}/cmd/dispatch/README.md",
+     f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} compares this path with the base before building either server"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the
     # envoy_go_build filter names .dispatch whole too.

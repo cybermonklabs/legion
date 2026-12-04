@@ -4,8 +4,9 @@
 -- Each dashboard build records when a server process of it last left the registry, so Dispatch can
 -- tell how long ago the fleet last served a build other than the one it serves now: a live socket
 -- of a page of another build is closed as retired only an hour after that (api.retiredBuild,
--- `GET /ws/live`). The registry keeps no row of a process that has gone -
--- Deregister deletes it, and the prune deletes the row of a process gone without one once its
+-- packages/envoy/internal/dispatch/api/doc.go, `GET /ws/live`, retired dashboard builds). The
+-- registry keeps no row of a process that has gone - Deregister deletes it, and the prune deletes
+-- the row of a process gone without one once its
 -- heartbeat is ten minutes old (processes.PruneAge) - so without this a rollout stopped halfway and
 -- undone leaves no trace of the build it took back.
 --
