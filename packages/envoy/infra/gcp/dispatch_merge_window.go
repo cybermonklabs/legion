@@ -57,14 +57,13 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 //
 // Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the question sets
 // mergewindow.Needed asked at 08:00Z on 2026-12-03 (14,960 questions of cybermonklabs/legion,
-// 8,871 of theorem-labs/agent-infra), asked 64 to a request and 4 requests at once, as the
-// evaluator asks them, in gVisor pods whose CPU request equals the limit. A base on a worker that
-// held the base one merge before took, at 8 CPU, 122 s and 294 s for legion and 365 s for
-// agent-infra, past the evaluator's 5-minute askTimeout; at 12 CPU 115 s and 143 s for legion and
-// 262 s and 269 s for agent-infra, while a new worker took up to 552 s; at 16 CPU 85 s and 96 s for
-// legion and 232 s and 240 s for agent-infra, and a new worker at most 294 s. Two runs of one set
-// at one size differ by up to 2.4 times, so the size is the one whose slowest run of each
-// repository meets 300 s, new workers included. Memory stays 2 GiB for each CPU.
+// 8,871 of the deployment repository), asked 64 to a request and 4 requests at once, as the
+// evaluator asks them, in gVisor pods whose CPU request equals the limit, each with a maintenance
+// pass inside the base. A base on a worker that held the base one merge before took, at 8 CPU,
+// 154 s and 176 s for legion and 315 s and 474 s for the deployment repository, past the
+// evaluator's 5-minute askTimeout; at 16 CPU 77 s and 86 s for legion and 220 s and 227 s for the
+// deployment repository. A new worker took at most 336 s at 16 CPU, so it needs at most two
+// passes for one base. Memory stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
