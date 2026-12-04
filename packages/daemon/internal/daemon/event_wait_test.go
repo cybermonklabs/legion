@@ -318,7 +318,8 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 	return token, machine
 }
 
-// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20), and the waits
+// R6: each wait of an event of the daemon's own that the plan lists (E5 to E20, with E19 to E19d
+// covering a notice behind an earlier notice's finish, refused finish and delete), and the waits
 // main's reviewer rules added after the plan (E21 and E22, reviewerAtRecordedHead; E23,
 // deliverHeld's hold of a reviewer in a pod below the contract floor), makes its row wait for that
 // event's key on the capped backoff, and the event makes the row due at once, at its first outbox
@@ -350,6 +351,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E19 a notice waits behind an earlier notice to its architect", eventWaitEarlierNotice},
 		{"E19b three notices behind a held one drain in three runs once it ends", eventWaitEarlierNotices},
 		{"E19c a notice behind an earlier notice the listener refuses for itself runs at that end", eventWaitEarlierNoticeRefused},
+		{"E19d a notice behind an earlier notice to its architect runs when that earlier notice is deleted", eventWaitEarlierNoticeDeleted},
 		{"E20 a suspend waits for the turn its suspension is held for", eventWaitSuspendHeld},
 		{"E21 a held message to a reviewer waits for its relaunch at the record's head", eventWaitReviewerAtAnotherHead},
 		{"E22 a held message to a reviewer waits for its machine's lock", eventWaitReviewerMachineBusy},
@@ -996,6 +998,73 @@ func eventWaitEarlierNoticeRefused(t *testing.T) {
 	}
 	if keys := publisher.keys(); len(keys) != 2 || keys[0] != record.OutboxKey(earlier.id) || keys[1] != record.OutboxKey(later.id) {
 		t.Fatalf("the listener was handed %v, want the earlier notice's refused publish, then the later notice's", keys)
+	}
+}
+
+// E19d: E19's wait, a notice behind an earlier notice to its architect, ends also when another
+// transaction deletes that earlier notice (projectRecords.droppedNotices): DropOutboxRows deletes
+// it, or DropCatchUps deletes the earlier catch-up. The delete makes the waiting notice due at
+// once, at step 0, and its next outbox run publishes it.
+func eventWaitEarlierNoticeDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		earlier func(h *eventWaitHarness) *eventWaitRow
+		drop    func(ctx context.Context, tx pgx.Tx, records projectRecords, id int64, h *eventWaitHarness) error
+	}{
+		{name: "DropOutboxRows deletes the earlier notice",
+			earlier: func(h *eventWaitHarness) *eventWaitRow {
+				return h.queue("LEGION-208", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, h.clock.Now())
+			},
+			drop: func(ctx context.Context, tx pgx.Tx, records projectRecords, id int64, h *eventWaitHarness) error {
+				_, err := records.DropOutboxRows(ctx, tx, []int64{id}, h.clock.Now())
+				return err
+			}},
+		{name: "DropCatchUps deletes the earlier catch-up",
+			earlier: func(h *eventWaitHarness) *eventWaitRow {
+				id := pacedCatchUp(h.t, h.pool, h.records, "LEGION-208", 1, h.clock.Now(), h.clock.Now())
+				return &eventWaitRow{t: h.t, runner: h.runner, pool: h.pool, clock: h.clock, w: h.w, id: id}
+			},
+			drop: func(ctx context.Context, tx pgx.Tx, records projectRecords, _ int64, h *eventWaitHarness) error {
+				_, err := records.DropCatchUps(ctx, tx, "LEGION-208", h.clock.Now())
+				return err
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newEventWaitHarness(t, "LEGION-208")
+			h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+			readyOutboxClaim(t, h.sup, "LEGION-208", claim.RoleArchitect)
+			earlier := tc.earlier(h)
+			if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, claimed, err := h.records.ClaimRow(ctx, tx, earlier.id, h.clock.Now(), time.Hour)
+				if err == nil && !claimed {
+					t.Fatal("the earlier notice could not be claimed")
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("claim the earlier notice: %v", err)
+			}
+			later := h.queue("LEGION-208", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, h.clock.Now())
+			later.waitsOnToTheCap(record.WaitForRow(earlier.id))
+			deleter := projectRecords{Store: h.records, project: "LEGION", log: h.runner.log}
+			later.dueAtItsEvent(func() {
+				if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return tc.drop(ctx, tx, deleter, earlier.id, h)
+				}); err != nil {
+					t.Fatalf("delete the earlier notice: %v", err)
+				}
+				if got := earlier.state(); got.queued {
+					t.Fatalf("the earlier notice row %d is still queued after its delete", earlier.id)
+				}
+			})
+			if got := later.state(); got.queued {
+				t.Fatalf("notice row %d still waits for %q after its run at its event, want it published", later.id, got.key)
+			}
+			publisher := h.runner.notices.(*outboxPublisher)
+			if keys := publisher.keys(); len(keys) != 1 || keys[0] != record.OutboxKey(later.id) {
+				t.Fatalf("the listener was handed %v, want only the waiting notice %s", keys, record.OutboxKey(later.id))
+			}
+		})
 	}
 }
 
