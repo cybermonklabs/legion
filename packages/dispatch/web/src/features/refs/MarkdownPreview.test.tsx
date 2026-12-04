@@ -4,9 +4,10 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
-import { snippetSource } from "../../__tests__/display-trees";
+import { displayTree, snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
+import { readDocumentCounts } from "../doc/document-counters";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -95,6 +96,19 @@ const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 afterEach(() => {
   restoreParseWorker();
   cleanup();
+});
+
+test("a preview given a tree draws the tree's text, not its markdown", async () => {
+  const markdown = "Use the east entrance.";
+  const treeText = "Use the west entrance.";
+  const { preview, view } = renderPreview({ lines: 2, markdown, tree: displayTree(treeText) });
+  try {
+    await waitFor(() => expect(preview()).toHaveTextContent(treeText));
+    expect(preview()).not.toHaveTextContent(markdown);
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a hit inside bold or code text is marked inside the formatting, with no syntax left", async () => {

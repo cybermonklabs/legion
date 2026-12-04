@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -19,6 +20,7 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { readDocumentCounts } from "../doc/document-counters";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -996,6 +998,93 @@ function summaryWithSpec(): IssueReferenceSummary {
     title: "Design decision",
   };
 }
+
+function openHoverCard(linkName: string): HTMLElement {
+  jest.useFakeTimers();
+  try {
+    fireEvent.pointerOver(screen.getByRole("link", { name: linkName }), { pointerType: "mouse" });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    return screen.getByRole("tooltip");
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+test("a document's hover card draws the text from its server tree", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const markdown = "Restart the worker.";
+  const treeText = "Drain the queue first.";
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown,
+    markdown_tree: displayTree(treeText),
+    token: "sha256:design",
+    version: null,
+    unsettled: true,
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/issues/CORE-1/artifacts/design-md"
+        {...referenceTriggerProps({ key: "CORE-1", kind: "artifact", slug: "design-md" })}
+      >
+        the design
+      </Link>
+    </Harness>
+  );
+  try {
+    const card = openHoverCard("the design");
+    await waitFor(() => expect(card).toHaveTextContent(treeText));
+    expect(card).not.toHaveTextContent(markdown);
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a block's hover card draws the block's text tree", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
+  const markdown = "Ship it on Monday.";
+  const treeText = "Hold it until the review.";
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: {
+      ...graphNodeFields(),
+      block_id: "p1",
+      document: "dispatch://CORE-1/spec",
+      id: "CORE-1/spec#p1",
+      issue_key: "CORE-1",
+      kind: "block",
+      project: "CORE",
+      ref: "dispatch://CORE-1/spec#b-p1",
+      text: markdown,
+      text_tree: displayTree(treeText),
+    },
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/issues/CORE-1/spec#b-p1"
+        {...referenceTriggerProps({ block: { id: "p1" }, key: "CORE-1", kind: "spec" })}
+      >
+        the block
+      </Link>
+    </Harness>
+  );
+  try {
+    const card = openHoverCard("the block");
+    await waitFor(() => expect(card).toHaveTextContent(treeText));
+    expect(card).not.toHaveTextContent(markdown);
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
 
 function pinnedRead(pin: Omit<BlockPin, "ref" | "version">): GraphReferences {
   return {

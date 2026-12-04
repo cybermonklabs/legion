@@ -17,6 +17,7 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
 } from "../../api/types";
+import { readDocumentCounts } from "../doc/document-counters";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
 
@@ -147,6 +148,30 @@ test("Unfurl reads the immutable document version named by a reference", async (
     getArtifactVersion.mockRestore();
     getArtifactText.mockRestore();
     getIssue.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a document's reference card draws its description from the server tree", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
+  const markdown = "Run the migration now.";
+  const treeText = "Wait for the backup.";
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown,
+    markdown_tree: displayTree(treeText),
+    token: "sha256:design",
+    version: null,
+    unsettled: true,
+  });
+  const view = renderUnfurl("dispatch://CORE-1/artifact/design");
+  try {
+    const card = await within(view.container).findByRole("link", { name: /design\.md/ });
+    await waitFor(() => expect(card).toHaveTextContent(treeText));
+    expect(card).not.toHaveTextContent(markdown);
+    expect(readDocumentCounts()).toEqual({ sockets: 0, ydocs: 0, editors: 0 });
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
     getIssueSummary.mockRestore();
   }
 });
