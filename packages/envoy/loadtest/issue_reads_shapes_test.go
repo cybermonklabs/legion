@@ -516,18 +516,6 @@ func artifactFactsSignatures(f seedArtifactFacts) censusArtifactFacts {
 	return c
 }
 
-// authorsSignatureOf is the signature of a version's authors: nil for nil (JSON null).
-func authorsSignatureOf(authors []actor) authorsSignature {
-	if authors == nil {
-		return nil
-	}
-	s := make(authorsSignature, len(authors))
-	for i, a := range authors {
-		s[i] = actorSignature(a)
-	}
-	return s
-}
-
 // splitCensus writes the census's lines into two files, the first holding its first two thirds and
 // the second its last two thirds, so every line of the middle third is in both.
 func splitCensus(t *testing.T, path string) []string {
@@ -636,7 +624,7 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 		Files: []writesFileVersion{{Artifact: "file-2", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: 40, GzipBytes: 30}},
 	}
 	marked := cloneShapes(t, shapes)
-	if _, err := markTextTargets(marked, writes); err != nil {
+	if _, err := markTextTargets(marked, writes, newPlaceholders(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if !marked[0].Artifacts[0].TextTarget || marked[0].OpenAsks != 1 || marked[0].Artifacts[1].Reads[0].GzipBytes != 30 {
@@ -644,7 +632,7 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 	}
 	empty := cloneShapes(t, shapes)
 	emptyWrites := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 5}}}}
-	if _, err := markTextTargets(empty, emptyWrites); err != nil || empty[0].Artifacts[0].TextTarget {
+	if _, err := markTextTargets(empty, emptyWrites, newPlaceholders(nil)); err != nil || empty[0].Artifacts[0].TextTarget {
 		t.Errorf("an empty document marked %v, %v; want no text target and no error", empty[0].Artifacts[0].TextTarget, err)
 	}
 	for _, refused := range []struct {
@@ -658,7 +646,7 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 		var changed writesFile
 		_ = json.Unmarshal(raw, &changed)
 		refused.change(&changed)
-		if _, err := markTextTargets(cloneShapes(t, shapes), changed); err == nil {
+		if _, err := markTextTargets(cloneShapes(t, shapes), changed, newPlaceholders(nil)); err == nil {
 			t.Errorf("writes.json naming %s is taken", refused.why)
 		}
 	}
@@ -702,7 +690,7 @@ func TestTheCapturedVersionsAreServedReadsOfTheirArtifacts(t *testing.T) {
 		},
 	}
 	marked := cloneShapes(t, shapes)
-	adjustments, err := markTextTargets(marked, writes)
+	adjustments, err := markTextTargets(marked, writes, newPlaceholders(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,13 +735,217 @@ func TestTheCapturedVersionsAreServedReadsOfTheirArtifacts(t *testing.T) {
 		var changed writesFile
 		_ = json.Unmarshal(raw, &changed)
 		refused.change(&changed)
-		_, err := markTextTargets(cloneShapes(t, shapes), changed)
+		_, err := markTextTargets(cloneShapes(t, shapes), changed, newPlaceholders(nil))
 		if err == nil {
 			t.Errorf("writes.json naming %s is taken", refused.why)
 			continue
 		}
 		t.Logf("negative control, %s: %v", refused.why, err)
 	}
+}
+
+// ownFactsOf is a read's own facts as writes.json gives them, its authors their signature; ok is
+// false for a read with none.
+func ownFactsOf(r seedRead) (writesVersionFacts, bool) {
+	if !r.ownFacts() || r.Summary == nil || r.Named == nil {
+		return writesVersionFacts{}, false
+	}
+	f := writesVersionFacts{Summary: *r.Summary, Named: *r.Named, StoredMime: r.StoredMime}
+	if r.Authors != nil {
+		f.Authors = authorsSignatureOf(*r.Authors)
+	}
+	return f, true
+}
+
+// groupsOf is an artifact's authors groups as counts by their signature, each signature its JSON.
+func groupsOf(t *testing.T, f *seedArtifactFacts) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, g := range f.Authors {
+		raw, err := json.Marshal(authorsSignatureOf(g.Authors))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[string(raw)] += g.N
+	}
+	return out
+}
+
+// TestTheCapturedVersionsTakeTheirOwnFacts holds markTextTargets to the own facts writes.json
+// records of a version the census never read (captureUnreadVersions; the facts contract,
+// dispatch://INFRA-7290/artifact/facts-contract-md §5, Versions): the served read the shapes make
+// of it carries them, its authors materialised of their signature, and they are taken out of its
+// artifact's facts as a census read's are, its authors out of the group of their signature, its
+// summary and name out of the counts, and a file's mime out of the group of its mime; so the writes'
+// dealing (plannedAuthors, plannedSummary) gives the version its own facts and the others the
+// groups left. Its negative controls: a version whose authors' signature no group holds keeps its
+// facts, the groups unchanged, and one of an artifact whose census gives no facts takes none, each
+// an adjustment.
+func TestTheCapturedVersionsTakeTheirOwnFacts(t *testing.T) {
+	t.Parallel()
+	session := signature{"kind": "session", "id": "string"}
+	user := signature{"kind": "user", "id": "string"}
+	agent := signature{"kind": "session", "id": "string", "origin": map[string]any{"host": "string"}}
+	ph := newPlaceholders(nil)
+	next := func() int { return ph.next("actor") }
+	group := func(n int, s ...signature) seedAuthorsGroup {
+		return seedAuthorsGroup{N: n, Authors: materialiseAuthors(authorsSignature(s), next)}
+	}
+	jsonMime := "application/json"
+	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 5, Bytes: 500,
+			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{group(3, session), group(2, user)}, versionFacts: versionFacts{Summaries: 4, Named: 4}}},
+		{Name: "file-2", Filename: "file-2.json", Kind: "file", Versions: 2, Bytes: 100, Mime: jsonMime, Source: "object",
+			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{group(2, agent)}, versionFacts: versionFacts{Mimes: []mimeGroup{{N: 2, Mime: &jsonMime}}}}},
+		{Name: "doc-3", Filename: "doc-3.md", Kind: "doc", Versions: 2, Bytes: 200},
+	}}}
+	userNamed := writesVersionFacts{Authors: authorsSignature{user}, Named: true}
+	agentSummarised := writesVersionFacts{Authors: authorsSignature{agent}, Summary: true, Named: true}
+	fileFacts := writesVersionFacts{Authors: authorsSignature{agent}, StoredMime: &jsonMime}
+	writes := writesFile{
+		Versions: []writesVersion{
+			{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 2, Bytes: 100, Facts: &userNamed},
+			{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 3, Bytes: 100, Facts: &agentSummarised},
+			{Artifact: "doc-3", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: 100, Facts: &writesVersionFacts{Authors: authorsSignature{session}, Summary: true}},
+		},
+		Files: []writesFileVersion{{Artifact: "file-2", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: 50, Mime: jsonMime, Facts: &fileFacts}},
+	}
+	marked := cloneShapes(t, shapes)
+	adjustments, err := markTextTargets(marked, writes, ph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, file, bare := marked[0].Artifacts[0], marked[0].Artifacts[1], marked[0].Artifacts[2]
+	for _, want := range []struct {
+		a     seedArtifact
+		at    int
+		facts writesVersionFacts
+	}{{doc, 0, userNamed}, {doc, 1, agentSummarised}, {file, 0, fileFacts}} {
+		r := want.a.Reads[want.at]
+		if got, ok := ownFactsOf(r); !ok || !r.Served || !reflect.DeepEqual(got, want.facts) {
+			t.Errorf("%s's read of version %d carries the own facts %+v (%t), served %t; want %+v, served", want.a.Name, r.Number, got, ok, r.Served, want.facts)
+		}
+	}
+	userJSON, sessionJSON, agentJSON := `[{"id":"string","kind":"user"}]`, `[{"id":"string","kind":"session"}]`, `[{"id":"string","kind":"session","origin":{"host":"string"}}]`
+	if got, want := groupsOf(t, doc.Facts), map[string]int{sessionJSON: 3, userJSON: 1}; !maps.Equal(got, want) || doc.Facts.Summaries != 3 || doc.Facts.Named != 2 {
+		t.Errorf("doc-1's facts are the groups %v, %d summaries and %d named; want %v, 3 and 2", got, doc.Facts.Summaries, doc.Facts.Named, want)
+	}
+	if got, want := groupsOf(t, file.Facts), map[string]int{agentJSON: 1}; !maps.Equal(got, want) || len(file.Facts.Mimes) != 1 || file.Facts.Mimes[0].N != 1 {
+		t.Errorf("file-2's facts are the groups %v and the mimes %+v; want %v and one of json", got, file.Facts.Mimes, want)
+	}
+	if authors, planned := plannedAuthors(doc, 2); !planned || !reflect.DeepEqual(authorsSignatureOf(authors), authorsSignature{user}) {
+		t.Errorf("the writes plan version 2 of doc-1 the authors %v; want its own, a user", authors)
+	}
+	if authors, planned := plannedAuthors(doc, 4); !planned || !reflect.DeepEqual(authorsSignatureOf(authors), authorsSignature{session}) {
+		t.Errorf("the writes plan version 4 of doc-1 the authors %v; want the first group's, a session", authors)
+	}
+	if summary, named, planned := plannedSummary(doc, 2); !planned || summary != nil || !named {
+		t.Errorf("the writes plan version 2 of doc-1 the summary %v and the name %t; want none and the name, its own", summary, named)
+	}
+	if _, ok := ownFactsOf(bare.Reads[0]); ok {
+		t.Errorf("doc-3, whose census gives no facts, reads %+v; want no own facts", bare.Reads[0])
+	}
+	want := map[string]int{"a read's authors in no authors group of its artifact's facts": 1,
+		"a version's own facts the capture read, of an artifact whose census gives no facts (left out)": 1}
+	if !maps.Equal(adjustments, want) {
+		t.Errorf("adjusted %v, want %v", adjustments, want)
+	}
+	t.Logf("negative controls, a signature no group holds and an artifact without facts: %v", adjustments)
+}
+
+// TestTheListedVersionsTakeTheirOwnFacts holds markTextTargets to the own facts production's v2
+// version list answered of each version it listed (listed_versions, captureListedVersions): a
+// version no read names takes a read the seed does not serve, of the representation and the size
+// the seed would give it (unreadVersion: a document's Markdown in its row, an equal share of the
+// bytes the reads leave, the remainder to the lowest numbers), carrying them; and they are taken out
+// of its artifact's facts as a census read's are, so the dealing gives the versions no read names
+// the groups left. Its negative controls: a version whose read has own facts keeps them; a version
+// past the artifact's newest, a text target's newest that no read names (the writes upload it, at a
+// size of their own), and an artifact whose census gives no facts take no read, each of those
+// three an adjustment.
+func TestTheListedVersionsTakeTheirOwnFacts(t *testing.T) {
+	t.Parallel()
+	session := signature{"kind": "session", "id": "string"}
+	user := signature{"kind": "user", "id": "string"}
+	ph := newPlaceholders(nil)
+	next := func() int { return ph.next("actor") }
+	group := func(n int, s ...signature) seedAuthorsGroup {
+		return seedAuthorsGroup{N: n, Authors: materialiseAuthors(authorsSignature(s), next)}
+	}
+	yes := true
+	ownAuthors := materialiseAuthors(authorsSignature{session}, next)
+	census4 := seedRead{Number: 4, Representation: "markdown", Mime: "text/markdown", Bytes: 100, Source: "row", Served: true,
+		Authors: &ownAuthors, Summary: &yes, Named: &yes}
+	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 4, Bytes: 401, Reads: []seedRead{census4},
+			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{group(2, session), group(1, session, user)}, versionFacts: versionFacts{Summaries: 2, Named: 2}}},
+		{Name: "file-2", Filename: "file-2.bin", Kind: "file", Versions: 1, Bytes: 10},
+		{Name: "doc-3", Filename: "doc-3.md", Kind: "doc", Versions: 2, Bytes: 200,
+			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{group(2, session)}, versionFacts: versionFacts{Summaries: 2, Named: 2}}},
+	}}}
+	pair := writesVersionFacts{Authors: authorsSignature{session, user}}
+	summarised := writesVersionFacts{Authors: authorsSignature{session}, Summary: true, Named: true}
+	listed := func(artifact string, number int, f writesVersionFacts) writesListedVersion {
+		return writesListedVersion{Artifact: artifact, OwnerKind: "issue", Owner: "PRJA-1", Number: number, Facts: f}
+	}
+	writes := writesFile{
+		Documents: []writesDocument{{Artifact: "doc-3", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 2, Bytes: 50}}},
+		Listed: []writesListedVersion{
+			listed("doc-1", 2, pair), listed("doc-1", 3, summarised), listed("doc-1", 4, writesVersionFacts{Authors: authorsSignature{user}}),
+			listed("doc-1", 5, summarised), listed("file-2", 1, summarised), listed("doc-3", 1, summarised), listed("doc-3", 2, summarised),
+		}}
+	marked := cloneShapes(t, shapes)
+	adjustments, err := markTextTargets(marked, writes, ph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := marked[0].Artifacts[0]
+	if len(doc.Reads) != 3 {
+		t.Fatalf("doc-1 reads %+v; want versions 2, 3 and 4", doc.Reads)
+	}
+	census4Facts, _ := ownFactsOf(census4)
+	var read int64
+	for at, want := range []struct {
+		number int
+		bytes  int64
+		served bool
+		facts  writesVersionFacts
+	}{{2, 100, false, pair}, {3, 100, false, summarised}, {4, 100, true, census4Facts}} {
+		r := doc.Reads[at]
+		read += r.Bytes
+		got, ok := ownFactsOf(r)
+		if r.Number != want.number || r.Bytes != want.bytes || r.Served != want.served || r.Representation != "markdown" || r.Source != "row" ||
+			!ok || !reflect.DeepEqual(got, want.facts) {
+			t.Errorf("doc-1's read %d is %+v with the own facts %+v; want version %d of %d bytes, served %t, in its row, with %+v",
+				at, r, got, want.number, want.bytes, want.served, want.facts)
+		}
+	}
+	if doc.Bytes-read != 101 {
+		t.Errorf("doc-1 leaves its unread version %d bytes; want 101, the share and the remainder the seed gave it", doc.Bytes-read)
+	}
+	sessionJSON := `[{"id":"string","kind":"session"}]`
+	if got, want := groupsOf(t, doc.Facts), map[string]int{sessionJSON: 1}; !maps.Equal(got, want) || doc.Facts.Summaries != 1 || doc.Facts.Named != 1 {
+		t.Errorf("doc-1's facts are the groups %v, %d summaries and %d named; want %v, 1 and 1", got, doc.Facts.Summaries, doc.Facts.Named, want)
+	}
+	if authors, planned := plannedAuthors(doc, 1); !planned || !reflect.DeepEqual(authorsSignatureOf(authors), authorsSignature{session}) {
+		t.Errorf("the writes plan version 1 of doc-1 the authors %v; want the group left, a session", authors)
+	}
+	if summary, _, planned := plannedSummary(doc, 1); !planned || summary == nil {
+		t.Errorf("the writes plan version 1 of doc-1 no summary; want the one the facts leave")
+	}
+	if file := marked[0].Artifacts[1]; len(file.Reads) != 0 {
+		t.Errorf("file-2, whose census gives no facts, reads %+v; want none", file.Reads)
+	}
+	if text := marked[0].Artifacts[2]; !text.TextTarget || len(text.Reads) != 1 || text.Reads[0].Number != 1 || text.Reads[0].Bytes != 100 {
+		t.Errorf("doc-3, a text target, reads %+v; want version 1 alone, of 100 bytes, its newest the writes upload", text.Reads)
+	}
+	want := map[string]int{"a listed version outside its artifact's history (production wrote it after the census)": 1,
+		"a version's own facts the capture read, of an artifact whose census gives no facts (left out)": 1,
+		"a listed version the writes upload that no read names (left to the groups)":                    1}
+	if !maps.Equal(adjustments, want) {
+		t.Errorf("adjusted %v, want %v", adjustments, want)
+	}
+	t.Logf("negative controls, a version past the newest, an artifact without facts and a text target's newest: %v", adjustments)
 }
 
 // TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState holds markTextTargets, for an issue shape
@@ -797,7 +989,7 @@ func TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState(t *testing.T) {
 		shapes := cloneShapes(t, []seedShape{shape})
 		writes := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Asks: row.asks,
 			Newest: writesText{Number: 5, Bytes: 40, Blocks: []writesBlock{{Type: "ask", Bytes: 10}, {Type: "paragraph", Bytes: 10}, {Type: "ask", Bytes: 10}, {Type: "ask", Bytes: 10}}}}}}
-		adjustments, err := markTextTargets(shapes, writes)
+		adjustments, err := markTextTargets(shapes, writes, newPlaceholders(nil))
 		if err != nil {
 			t.Fatal(err)
 		}

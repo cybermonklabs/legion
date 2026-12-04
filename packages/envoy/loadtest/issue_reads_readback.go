@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,9 @@ import (
 // census for it as for any; the read-back prints the count and share of the moved targets and
 // fails where more than movedCap percent of the skeleton targets moved, a census/capture mismatch
 // rather than live changes (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
+// A coverage target whose requirement texts production edited between the skeleton capture and the
+// writes capture is moved too, and lists apart only the differences of the fields the two captures
+// show changed (coverageMoved, dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf).
 
 // readbackRun is one read-back: the stack, the shapes, writes.json, the targets and the
 // differences found.
@@ -512,8 +516,9 @@ func (r *readbackRun) checkLists(ctx context.Context) error {
 	return nil
 }
 
-// movedCensus holds the census's live fields (from shapes.json) and the text targets writes.json
-// saw production write past the census's newest, indexed for movedCensus.moved.
+// movedCensus holds the census's live fields (from shapes.json), the text targets writes.json
+// saw production write past the census's newest, and writes.json's coverage targets, indexed for
+// movedCensus.moved.
 type movedCensus struct {
 	issues    map[string]*seedShape
 	owned     map[string][]*seedArtifact
@@ -523,6 +528,7 @@ type movedCensus struct {
 	byFile    map[artifactRef]artifactRef
 	uploaded  map[string]map[string]int
 	movedText map[artifactRef]bool
+	coverage  map[string]writesCoverage
 }
 
 // newMovedCensus indexes shapes and writes for movedCensus.moved. The artifact lists per issue
@@ -538,6 +544,7 @@ func newMovedCensus(shapes []seedShape, writes writesFile) *movedCensus {
 		byFile:    map[artifactRef]artifactRef{},
 		uploaded:  uploadedAsks(writes),
 		movedText: map[artifactRef]bool{},
+		coverage:  map[string]writesCoverage{},
 	}
 	for s := range shapes {
 		if shapes[s].Key != "" {
@@ -574,12 +581,16 @@ func newMovedCensus(shapes []seedShape, writes writesFile) *movedCensus {
 			c.movedText[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = true
 		}
 	}
+	for _, cov := range writes.Coverage {
+		c.coverage[cov.Issue] = cov
+	}
 	return c
 }
 
-// moved reports each live field on which production's captured answer of e differs from the
-// census, decided from e's production skeleton, shapes.json and writes.json alone (never the
-// stack against production):
+// moved is what production's captured answer of e moved since the census, decided from e's
+// production skeleton, shapes.json and writes.json alone (never the stack against production):
+// each live field on which it differs, and the paths whose differences that lists apart (every
+// path's but for a coverage target). The live fields:
 //
 //   - a document's version count ($.versions, $.version_count, $.total on /versions), newest
 //     version (a text target writes.json records production wrote past the census's newest), or
@@ -594,22 +605,27 @@ func newMovedCensus(shapes []seedShape, writes writesFile) *movedCensus {
 //     ($.labels);
 //   - an issue's claim holder's state ($.claim, $.claim.actor.kind, and on reads with claim
 //     liveness $.holder_state, $.last_seen and $.takeable_at against the census's holder state);
-//   - a project list's count of artifacts and their version counts and approval states.
+//   - a project list's count of artifacts and their version counts and approval states;
+//   - a coverage target's requirement texts, which production edited between the skeleton capture
+//     and the writes capture (coverageMoved).
 //
 // A target whose answer is not a 2xx production JSON skeleton, or whose answer holds none of its
-// variant's live fields (recorded misses, downloads, version-number reads, coverage, steps,
-// census-built session lists), is never moved.
+// variant's live fields (recorded misses, downloads, version-number reads, steps, census-built
+// session lists, a coverage target writes.json holds no capture of), is never moved.
 //
 // Carries dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394.
-func (c *movedCensus) moved(e skeletonEntry) []string {
+func (c *movedCensus) moved(e skeletonEntry) movement {
 	if e.From == "census" || e.From == "status" || e.Skeleton.Partial ||
 		e.Skeleton.Status < http.StatusOK || e.Skeleton.Status >= http.StatusMultipleChoices ||
 		len(e.Skeleton.Nodes) == 0 {
-		return nil
+		return movement{}
 	}
 	var reasons []string
 	switch e.TargetKind {
 	case targetIssue:
+		if e.Route == coverageRoute {
+			return c.coverageMoved(e)
+		}
 		if shape := c.issues[e.Target.Issue]; shape != nil {
 			c.issueMoved(e, shape, &reasons)
 		}
@@ -622,7 +638,74 @@ func (c *movedCensus) moved(e skeletonEntry) []string {
 			}
 		}
 	}
-	return reasons
+	return movement{reasons: reasons}
+}
+
+// coverageRoute is the route of an issue's coverage (v1-issue-coverage).
+const coverageRoute = "/api/v1/issues/{key}/coverage"
+
+// coverageMoved marks a coverage target moved where production edited its spec's requirements
+// between the two captures: the multiset of its requirements' text lengths in e's skeleton (the
+// skeleton capture's answer) differs from writes.json's text_bytes of the issue (the writes
+// capture's answer, read later). This compares two readings of production with each other, never
+// the stack: the writes write the later one, and the stack's answer can match the earlier one in
+// nothing the edit changed. The mark covers only the fields the two readings show changed
+// (dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf): the requirements' texts
+// ($.requirements[].text); the number of requirements ($.requirements) only where the two readings
+// differ on it too; and the gaps the checks and the plan tasks serving them leave
+// ($.requirements[].gaps, $.gaps: a requirement no check serves has one gap, and in an issue with a
+// plan one no plan task serves another, the answer's only trace of those numbers) only where the
+// two readings differ on them too. So a difference of the stack's on any other field, or on those
+// where the two readings agree, still fails, and the count checks still hold the stack to the
+// shapes. A target writes.json holds no coverage of is never moved. It extends
+// dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394, and counts toward its cap.
+func (c *movedCensus) coverageMoved(e skeletonEntry) movement {
+	cov, held := c.coverage[e.Target.Issue]
+	if !held {
+		return movement{}
+	}
+	nodes := e.Skeleton.Nodes
+	texts, gaps := map[string]int{}, map[string]int{}
+	total := 0
+	for _, r := range cov.Requirements {
+		texts["text["+strconv.Itoa(r.TextBytes)+"]"]++
+		n := 0
+		if r.Checks == 0 {
+			n++
+		}
+		if cov.HasPlan && r.PlanTasks == 0 {
+			n++
+		}
+		gaps["array["+strconv.Itoa(n)+"]"]++
+		total += n
+	}
+	if len(cov.Requirements) == 0 {
+		// The one gap of an issue whose spec holds no requirement (noRequirementsGap).
+		total = 1
+	}
+	if maps.Equal(nodes["$.requirements[].text"], texts) {
+		return movement{}
+	}
+	m := movement{paths: []string{"$.requirements[].text"}}
+	for _, field := range []struct {
+		path string
+		want map[string]int
+	}{
+		{"$.requirements[].text", texts},
+		{"$.requirements", arrayFact(len(cov.Requirements))},
+		{"$.requirements[].gaps", gaps},
+		{"$.gaps", arrayFact(total)},
+	} {
+		got := nodes[field.path]
+		if maps.Equal(got, field.want) {
+			continue
+		}
+		m.reasons = append(m.reasons, fmt.Sprintf("%s: production at the skeleton capture %s, at the writes capture %s", field.path, factsText(got), factsText(field.want)))
+		if !slices.Contains(m.paths, field.path) {
+			m.paths = append(m.paths, field.path)
+		}
+	}
+	return m
 }
 
 func (c *movedCensus) resolveArtifact(kind string, t readTarget) (artifactRef, *seedArtifact, bool) {

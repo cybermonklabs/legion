@@ -114,8 +114,10 @@ type seedRead struct {
 	Served         bool   `json:"served,omitempty"`
 	GzipBytes      int64  `json:"gzip_bytes,omitempty"`
 	// Authors, Summary, Named and StoredMime are the version's own facts where the census read
-	// them: then authors (null where the stored authors is no array), summary and named are all
-	// given, and stored_mime where the mime column is not null. A read without them gives none.
+	// them, or the writes capture did (markTextTargets): then authors (null where the stored authors
+	// is no array), summary and named are all given, and stored_mime where the mime column is not
+	// null. A read without them gives none. A read the seed does not serve may be there for its own
+	// facts alone, of the size and representation the seed gives its version (takeListedFacts).
 	Authors    *[]actor `json:"authors,omitempty"`
 	Summary    *bool    `json:"summary,omitempty"`
 	Named      *bool    `json:"named,omitempty"`
@@ -485,13 +487,7 @@ type shapesBuild struct {
 // buildShapes is the shape file of census, its names taken from ph.
 func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[string]int) {
 	b := &shapesBuild{census: census, ph: ph, placed: map[string]bool{}, adjustments: map[string]int{}}
-	owned := map[string][]string{}
-	for _, id := range census.order {
-		known := census.artifacts[id]
-		if known.row.OwnerKind == "issue" && census.issueKeys[known.row.Owner] {
-			owned[known.row.Owner] = append(owned[known.row.Owner], id)
-		}
-	}
+	owned := census.ownedArtifacts()
 	for _, line := range census.issues {
 		b.shapes = append(b.shapes, b.issueShape(line, owned[line.Key]))
 	}
@@ -511,6 +507,73 @@ func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[strin
 		}
 	}
 	return b.shapes, b.adjustments
+}
+
+// ownedArtifacts is the ids of the artifacts the census names one by one that an issue line of it
+// owns, by the issue's key, in census order.
+func (c *shapesCensus) ownedArtifacts() map[string][]string {
+	owned := map[string][]string{}
+	for _, id := range c.order {
+		known := c.artifacts[id]
+		if known.row.OwnerKind == "issue" && c.issueKeys[known.row.Owner] {
+			owned[known.row.Owner] = append(owned[known.row.Owner], id)
+		}
+	}
+	return owned
+}
+
+// knowMadeArtifacts adds to the census each artifact the shapes make of an issue line's counts
+// (restArtifacts) that took an entry of the line's facts naming a production id the census does
+// not know and the map holds (as restArtifacts records it), as the census would know it: of its
+// kind, owned by the issue, primary where its shape's is, of its shape's versions and newest, and
+// read nowhere. So the writes capture resolves the id as it resolves a known artifact's
+// (placeholderOf, captureNames): a v2 list's include=text form that lists the issue's primary
+// document the builder made names that id. The shapes are built on a copy of ph, which stays as
+// issue-reads-shapes wrote it. It answers how many it added.
+func (c *shapesCensus) knowMadeArtifacts(ph *placeholders) int {
+	b := &shapesBuild{census: c, ph: ph.clone(), placed: map[string]bool{}, adjustments: map[string]int{}}
+	owned := c.ownedArtifacts()
+	var found []*knownArtifact
+	for _, line := range c.issues {
+		ids := map[string]string{}
+		for _, e := range factsArtifacts(line) {
+			if held, ok := ph.Artifacts[e.ID]; ok && c.artifacts[e.ID] == nil {
+				ids[held.Name] = e.ID
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		for _, a := range b.issueShape(line, owned[line.Key]).Artifacts {
+			if id, made := ids[a.Name]; made {
+				found = append(found, &knownArtifact{row: censusArtifactRow{ID: id, Kind: a.Kind, Primary: a.Primary,
+					OwnerKind: "issue", Owner: line.Key, CreatedAt: a.CreatedAt, Versions: a.Versions, Newest: a.newest(), Bytes: a.Bytes},
+					where: "made of the census's issue line " + line.Key, reads: map[int]seedRead{}, readFacts: map[int]censusReadFacts{}})
+			}
+		}
+	}
+	for _, known := range found {
+		c.artifacts[known.row.ID] = known
+	}
+	return len(found)
+}
+
+// factsArtifacts is the artifacts an issue line's facts name, none for a line without facts.
+func factsArtifacts(line shapesCensusLine) []censusIssueArtifact {
+	if line.Facts == nil {
+		return nil
+	}
+	return line.Facts.Artifacts
+}
+
+// clone is a copy of p whose maps are its own, so a build on it (knowMadeArtifacts) leaves p as it
+// is.
+func (p *placeholders) clone() *placeholders {
+	c := *p
+	c.Projects, c.Issues, c.Sessions, c.Refs = maps.Clone(p.Projects), maps.Clone(p.Issues), maps.Clone(p.Sessions), maps.Clone(p.Refs)
+	c.Blocks, c.Addresses, c.UserAgents = maps.Clone(p.Blocks), maps.Clone(p.Addresses), maps.Clone(p.UserAgents)
+	c.Artifacts, c.Identities, c.Next = maps.Clone(p.Artifacts), maps.Clone(p.Identities), maps.Clone(p.Next)
+	return &c
 }
 
 // adjust counts one adjustment of kind.
@@ -599,10 +662,7 @@ func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShap
 	sort.SliceStable(known, func(i, j int) bool {
 		return artifactOrder(b.census.artifacts[known[i]].row, b.census.artifacts[known[j]].row)
 	})
-	var entries []censusIssueArtifact
-	if line.Facts != nil {
-		entries = line.Facts.Artifacts
-	}
+	entries := factsArtifacts(line)
 	entryOf := make(map[string]int, len(entries))
 	for at, e := range entries {
 		entryOf[e.ID] = at
@@ -762,35 +822,155 @@ func (b *shapesBuild) netReads(facts censusArtifactFacts, reads []seedRead, own 
 		} else if facts.Authors[at].N--; facts.Authors[at].N <= 0 {
 			facts.Authors = slices.Delete(facts.Authors, at, at+1)
 		}
-		for _, count := range []struct {
-			holds bool
-			n     *int
-			what  string
-		}{
-			{f.summary, &facts.Summaries, "summary"},
-			{f.named, &facts.Named, "name"},
-			{r.Representation == "markdown" && f.storedMime != nil, &facts.MarkdownMimes, "Markdown mime"},
-		} {
-			switch {
-			case !count.holds:
-			case *count.n > 0:
-				*count.n--
-			default:
-				b.adjust("a read's " + count.what + " beyond its artifact's facts")
-			}
-		}
-		if r.Representation != "bytes" {
-			continue
-		}
-		if at := slices.IndexFunc(facts.Mimes, func(g mimeGroup) bool {
-			return (g.Mime == nil) == (f.storedMime == nil) && (g.Mime == nil || *g.Mime == *f.storedMime)
-		}); at < 0 {
-			b.adjust("a read's mime in no mime group of its artifact's facts")
-		} else if facts.Mimes[at].N--; facts.Mimes[at].N <= 0 {
-			facts.Mimes = slices.Delete(facts.Mimes, at, at+1)
-		}
+		facts.netRead(r.Representation, f, b.adjust)
 	}
 	return facts
+}
+
+// netRead takes one read's own facts out of v's counts, as netReads does: its summary and its name
+// out of the counts, and its mime out of the Markdown versions' count or the group of its mime
+// among the versions stored as bytes, which it deletes where none is left. A read the counts hold
+// no room for is an adjustment.
+func (v *versionFacts) netRead(representation string, own censusReadFacts, adjust func(kind string)) {
+	for _, count := range []struct {
+		holds bool
+		n     *int
+		what  string
+	}{
+		{own.summary, &v.Summaries, "summary"},
+		{own.named, &v.Named, "name"},
+		{representation == "markdown" && own.storedMime != nil, &v.MarkdownMimes, "Markdown mime"},
+	} {
+		switch {
+		case !count.holds:
+		case *count.n > 0:
+			*count.n--
+		default:
+			adjust("a read's " + count.what + " beyond its artifact's facts")
+		}
+	}
+	if representation != "bytes" {
+		return
+	}
+	if at := slices.IndexFunc(v.Mimes, func(g mimeGroup) bool {
+		return (g.Mime == nil) == (own.storedMime == nil) && (g.Mime == nil || *g.Mime == *own.storedMime)
+	}); at < 0 {
+		adjust("a read's mime in no mime group of its artifact's facts")
+	} else if v.Mimes[at].N--; v.Mimes[at].N <= 0 {
+		v.Mimes = slices.Delete(v.Mimes, at, at+1)
+	}
+}
+
+// takeOwnFacts makes f, a version's own facts the writes capture read (writes.json), the own facts
+// of r, a read of a, its authors materialised and numbered by next, and takes them out of a's facts
+// as netReads takes a census read's (the facts contract,
+// dispatch://INFRA-7290/artifact/facts-contract-md §5, Versions): its authors out of the group of
+// their signature, the rest out of the counts (netRead). So the seed writes r's version with them,
+// and deals a's facts over the versions no read names. An artifact whose census gives no facts
+// takes none, an adjustment: the seed writes its versions as it writes them without facts.
+func takeOwnFacts(a *seedArtifact, r *seedRead, f writesVersionFacts, next func() int, adjust func(kind string)) {
+	if a.Facts == nil {
+		adjust("a version's own facts the capture read, of an artifact whose census gives no facts (left out)")
+		return
+	}
+	authors := materialiseAuthors(f.Authors, next)
+	summary, named := f.Summary, f.Named
+	r.Authors, r.Summary, r.Named, r.StoredMime = &authors, &summary, &named, f.StoredMime
+	facts := a.Facts
+	if at := slices.IndexFunc(facts.Authors, func(g seedAuthorsGroup) bool { return reflect.DeepEqual(authorsSignatureOf(g.Authors), f.Authors) }); at < 0 {
+		adjust("a read's authors in no authors group of its artifact's facts")
+	} else if facts.Authors[at].N--; facts.Authors[at].N <= 0 {
+		facts.Authors = slices.Delete(facts.Authors, at, at+1)
+	}
+	// The groups may be the census's own (a made artifact's facts are its entry's, materialised).
+	facts.Mimes = slices.Clone(facts.Mimes)
+	facts.netRead(r.Representation, censusReadFacts{authors: f.Authors, summary: f.Summary, named: f.Named, storedMime: f.StoredMime}, adjust)
+}
+
+// authorsSignatureOf is the signature of a version's authors as the shapes hold them: each actor's
+// signature, nil for nil (JSON null).
+func authorsSignatureOf(authors []actor) authorsSignature {
+	if authors == nil {
+		return nil
+	}
+	s := make(authorsSignature, len(authors))
+	for i, a := range authors {
+		s[i] = actorSignature(a)
+	}
+	return s
+}
+
+// takeListedFacts makes l's facts, those production's v2 version list answered of one version of
+// a (captureListedVersions), that version's own facts (takeOwnFacts): the facts of the read that
+// names it where that read has none of its own (one that has keeps them), else of a read the seed
+// does not serve, of the representation and the size the seed gives that version where no read
+// names it (unreadVersion): the version's size and representation are the census's. So the seed
+// writes the versions of production's page with production's facts where the dealing rule would
+// have guessed which versions hold a summary or which authors. A version outside a's history
+// (production wrote it after the census) is an adjustment, as is a text target's newest that no
+// read names: the seed writes no row of it, the writes upload it at a size of their own, which a
+// read of the census's size would contradict (the read-back's checkText), and the writes' plan
+// deals it the groups.
+func takeListedFacts(a *seedArtifact, l writesListedVersion, next func() int, adjust func(kind string)) {
+	newest := a.newest()
+	if l.Number > newest || l.Number < newest-a.Versions+1 {
+		adjust("a listed version outside its artifact's history (production wrote it after the census)")
+		return
+	}
+	if at := slices.IndexFunc(a.Reads, func(r seedRead) bool { return r.Number == l.Number }); at >= 0 {
+		if !a.Reads[at].ownFacts() {
+			takeOwnFacts(a, &a.Reads[at], l.Facts, next, adjust)
+		}
+		return
+	}
+	if a.TextTarget && l.Number == newest {
+		adjust("a listed version the writes upload that no read names (left to the groups)")
+		return
+	}
+	r := unreadVersion(*a, l.Number)
+	takeOwnFacts(a, &r, l.Facts, next, adjust)
+	if !r.ownFacts() {
+		return
+	}
+	a.Reads = append(a.Reads, r)
+	slices.SortFunc(a.Reads, func(x, y seedRead) int { return cmp.Compare(x.Number, y.Number) })
+}
+
+// unreadVersion is version number of a, which no read of a names, as seed-issue-shape writes it
+// (its plannedVersions): stored as a's kind stores a version (a document's Markdown in its row,
+// else bytes of a's mime from a's source), of an equal share of the bytes a's reads leave its other
+// versions, the remainder going a byte each to the lowest numbers among them; not served.
+func unreadVersion(a seedArtifact, number int) seedRead {
+	first := a.newest() - a.Versions + 1
+	var read int64
+	place := number - first + 1
+	for _, r := range a.Reads {
+		read += r.Bytes
+		if r.Number < number {
+			place--
+		}
+	}
+	r := seedRead{Number: number, Representation: "markdown", Mime: "text/markdown", Source: "row"}
+	if a.Kind != "doc" {
+		r.Representation, r.Mime, r.Source = "bytes", cmp.Or(a.Mime, fillerMime(a.Kind)), cmp.Or(a.Source, "object")
+	}
+	if rest := int64(a.Versions - len(a.Reads)); rest > 0 {
+		left := a.Bytes - read
+		r.Bytes = left / rest
+		if int64(place) <= left%rest {
+			r.Bytes++
+		}
+	}
+	return r
+}
+
+// fillerMime is the mime seed-issue-shape gives a version stored as bytes of an artifact of kind
+// that names none (its defaultMime).
+func fillerMime(kind string) string {
+	if kind == "image" {
+		return "image/png"
+	}
+	return "application/octet-stream"
 }
 
 // restArtifacts is the artifacts an issue line's counts leave beside the known ones: of each
@@ -801,7 +981,12 @@ func (b *shapesBuild) netReads(facts censusArtifactFacts, reads []seedRead, own 
 // issue's primary document where no known one is. Each made artifact takes, in order, the facts
 // and the role of the artifacts of its kind the line's facts name that no known one took (left),
 // a made primary document the primary's first; one left over, or a made artifact none describes
-// where the line gives facts, is an adjustment.
+// where the line gives facts, is an adjustment. A made artifact that takes an entry naming a
+// production id the census does not know takes the placeholder the map holds of that id, and
+// where it holds none one of its own the map then holds of that id, as a known artifact's id is
+// held (placeholders.artifact): the writes capture reads production's lists, which name the
+// artifact by that id, and resolves it through the map (knowMadeArtifacts), and the shapes built
+// again of the same census and map name it alike. A census without facts maps nothing new.
 func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact, left []censusIssueArtifact) []seedArtifact {
 	const leftOver = "an artifact the issue's facts name that no artifact of its shape takes"
 	var rest []seedArtifact
@@ -888,30 +1073,31 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact,
 			dealt[count-1] += spread
 		}
 		for index, n := range dealt {
-			number := b.ph.next("artifact")
-			ph := placeholderArtifact(number, kind.name, restFilename(kind.name))
-			a := seedArtifact{Name: ph.Name, Filename: ph.Filename, Kind: kind.name, Versions: n, CreatedAt: line.CreatedAt}
+			a := seedArtifact{Kind: kind.name, Versions: n, CreatedAt: line.CreatedAt}
 			if versions > 0 {
 				a.Bytes = bytes * int64(n) / int64(versions)
 			}
 			if kind.name == "doc" && index == 0 && !primary && n > 0 {
 				a.Primary, primary = true, true
 			}
+			var e *censusIssueArtifact
 			if len(described) > 0 {
 				at := 0
 				if a.Primary {
 					at = max(slices.IndexFunc(described, func(e censusIssueArtifact) bool { return e.Primary }), 0)
 				}
-				e := described[at]
-				if e.Facts != nil {
-					a.Facts = materialiseArtifactFacts(*e.Facts, b.actorNumber)
-				}
-				if e.Role != nil {
-					a.Role = *e.Role
-				}
-				described = slices.Delete(described, at, at+1)
+				taken := described[at]
+				e, described = &taken, slices.Delete(described, at, at+1)
 			} else if line.Facts != nil {
 				b.adjust("a made artifact that no artifact of the issue's facts describes")
+			}
+			ph := b.madePlaceholder(kind.name, e)
+			a.Name, a.Filename = ph.Name, ph.Filename
+			if e != nil && e.Facts != nil {
+				a.Facts = materialiseArtifactFacts(*e.Facts, b.actorNumber)
+			}
+			if e != nil && e.Role != nil {
+				a.Role = *e.Role
 			}
 			rest = append(rest, a)
 		}
@@ -920,6 +1106,22 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact,
 		}
 	}
 	return rest
+}
+
+// madePlaceholder is the placeholder of a made artifact of kind that takes e, the entry of its
+// issue line's facts it takes (nil for none): the map's of e's production id where it holds one,
+// else one of its own, which the map then holds of that id; and one of its own the map does not
+// hold where e names no id or one the census knows, the artifact of another shape.
+func (b *shapesBuild) madePlaceholder(kind string, e *censusIssueArtifact) artifactPlaceholder {
+	if e == nil || e.ID == "" || b.census.artifacts[e.ID] != nil {
+		return placeholderArtifact(b.ph.next("artifact"), kind, restFilename(kind))
+	}
+	if held, ok := b.ph.Artifacts[e.ID]; ok {
+		return held
+	}
+	ph := placeholderArtifact(b.ph.next("artifact"), kind, restFilename(kind))
+	b.ph.Artifacts[e.ID] = ph
+	return ph
 }
 
 // restFilename is the production filename a made artifact of kind takes its extension from.
@@ -947,9 +1149,13 @@ func meanTimes(mean *float64, versions int) int64 {
 // history as knownArtifact places a census read (withinHistory, settleReads, each disagreement an
 // adjustment), so the seed writes it at its size, the writes give a Markdown one its structure
 // (writeVersions) and the read-back holds its download to that size
-// (dispatch://INFRA-7290/artifact/facts-contract-md §6). A document writes.json names at a newest
-// other than the shape's is refused, as is a version it records that no shape holds, and a version
-// no read names at or past the newest version the writes upload.
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6), and with the own facts the capture read
+// of it (takeOwnFacts), which the census never read. Each version a v2 version list of production's
+// lists (listed_versions, captureListedVersions) takes the facts the list answered of it as its own
+// (takeListedFacts). Each own fact's authors are materialised numbered by ph, as buildShapes
+// numbers a census read's. A document writes.json names at a newest other than the shape's is
+// refused, as is a version it records that no shape holds, and a version no read names at or past
+// the newest version the writes upload.
 //
 // An issue document's newest version holding ask blocks makes an ask of each when the writes
 // upload it (docs' createAskBlock), which the writes then set to the state captured of the ask
@@ -957,7 +1163,7 @@ func meanTimes(mean *float64, versions int) int64 {
 // facts it seeds those asks fewer (takeBlockAsks); where it has none, as many open asks fewer, as
 // far as its open count goes, every ask block counted open. adjustments counts each ask block
 // beyond what the shape holds.
-func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, error) {
+func markTextTargets(shapes []seedShape, writes writesFile, ph *placeholders) (map[string]int, error) {
 	adjustments := map[string]int{}
 	at := shapeArtifacts(shapes)
 	primary := map[string]*seedArtifact{}
@@ -1014,6 +1220,7 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 		}
 	}
 	adjust := func(kind string) { adjustments[kind]++ }
+	next := func() int { return ph.next("actor") }
 	for _, v := range writes.Versions {
 		artifact := at[artifactRef{v.OwnerKind, v.Owner, v.Artifact}]
 		if artifact == nil {
@@ -1024,7 +1231,7 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 		}
 		// As the census reads a Markdown version (census.sql's version_reads): text/markdown, in its row.
 		if err := addCapturedRead(artifact, seedRead{Number: v.Number, Representation: "markdown", Mime: "text/markdown",
-			Bytes: int64(v.Bytes), Source: "row", Served: true}, adjust); err != nil {
+			Bytes: int64(v.Bytes), Source: "row", Served: true}, v.Facts, next, adjust); err != nil {
 			return nil, err
 		}
 	}
@@ -1042,23 +1249,35 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 		}
 		// Production's answer does not say where it keeps the bytes: where the artifact's other versions are.
 		if err := addCapturedRead(artifact, seedRead{Number: f.Number, Representation: "bytes", Mime: f.Mime, Bytes: f.Bytes,
-			Source: cmp.Or(artifact.Source, "object"), Served: true, GzipBytes: f.GzipBytes}, adjust); err != nil {
+			Source: cmp.Or(artifact.Source, "object"), Served: true, GzipBytes: f.GzipBytes}, f.Facts, next, adjust); err != nil {
 			return nil, err
 		}
+	}
+	for _, l := range writes.Listed {
+		artifact := at[artifactRef{l.OwnerKind, l.Owner, l.Artifact}]
+		if artifact == nil {
+			return nil, fmt.Errorf("writes.json lists version %d of %s of %s %s, which no shape holds", l.Number, l.Artifact, l.OwnerKind, l.Owner)
+		}
+		takeListedFacts(artifact, l, next, adjust)
 	}
 	return adjustments, nil
 }
 
 // addCapturedRead makes r, a version the writes capture read that no read of the census names, a
 // read of a, placed within its history as knownArtifact places a census read (withinHistory, then
-// settleReads), its reads in order of number. A version at or past the newest of a text target is
-// refused: the seed writes no row of it, and the writes upload that newest's text of their own.
-func addCapturedRead(a *seedArtifact, r seedRead, adjust func(kind string)) error {
+// settleReads), its reads in order of number, and facts, where the capture read them, its own
+// (takeOwnFacts, its authors numbered by next). A version at or past the newest of a text target
+// is refused: the seed writes no row of it, and the writes upload that newest's text of their own.
+func addCapturedRead(a *seedArtifact, r seedRead, facts *writesVersionFacts, next func() int, adjust func(kind string)) error {
 	if a.TextTarget && r.Number >= a.newest() {
 		return fmt.Errorf("writes.json records version %d of %s, at or past version %d, the newest the writes upload", r.Number, a.Name, a.newest())
 	}
 	a.Newest = a.newest()
-	a.Reads = append(a.Reads, withinHistory(a, r, adjust))
+	r = withinHistory(a, r, adjust)
+	if facts != nil {
+		takeOwnFacts(a, &r, *facts, next, adjust)
+	}
+	a.Reads = append(a.Reads, r)
 	slices.SortFunc(a.Reads, func(x, y seedRead) int { return cmp.Compare(x.Number, y.Number) })
 	settleReads(a, adjust)
 	return nil
@@ -1114,7 +1333,7 @@ func runIssueReadsShapes(args []string) error {
 	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each, every target named twice read once")
 	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder, read where it exists (the rates' map) and written back; never committed")
 	shapesOut := fs.String("shapes-out", "", "the shape file seed-issue-shape seeds (ISSUE_SHAPE_FILE)")
-	textTargets := fs.String("text-targets", "", "writes.json (loadgen issue-reads-capture-writes): the documents whose newest version the run writes through the API, the gzip size of each served JSON file version, and each version the workload targets that the census never read, a served read at its captured size")
+	textTargets := fs.String("text-targets", "", "writes.json (loadgen issue-reads-capture-writes): the documents whose newest version the run writes through the API, the gzip size of each served JSON file version, each version the workload targets that the census never read, a served read at its captured size with its own facts, and the own facts of each version production's v2 version lists list")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1141,7 +1360,7 @@ func runIssueReadsShapes(args []string) error {
 		if err := readJSONFile(*textTargets, &writes); err != nil {
 			return err
 		}
-		marked, err := markTextTargets(shapes, writes)
+		marked, err := markTextTargets(shapes, writes, ph)
 		if err != nil {
 			return err
 		}

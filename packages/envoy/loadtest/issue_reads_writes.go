@@ -30,13 +30,17 @@ import (
 // target's requirements and what serves them, and each steps target's tasks and step rows. Versions
 // and files also hold each version a version route of the workload targets that the census holds
 // no read of (captureUnreadVersions), which issue-reads-shapes makes a served read of its artifact
-// at its size (markTextTargets).
+// at its size (markTextTargets), with its own facts where the capture read them (facts). Listed
+// holds each version a v2 version list of production's lists in a form of skeletons.json's
+// (captureListedVersions), by its number and its own facts alone, which issue-reads-shapes makes
+// that version's own facts (markTextTargets).
 type writesFile struct {
-	Documents []writesDocument    `json:"documents"`
-	Versions  []writesVersion     `json:"versions,omitempty"`
-	Files     []writesFileVersion `json:"files,omitempty"`
-	Coverage  []writesCoverage    `json:"coverage"`
-	Steps     []writesSteps       `json:"steps"`
+	Documents []writesDocument      `json:"documents"`
+	Versions  []writesVersion       `json:"versions,omitempty"`
+	Files     []writesFileVersion   `json:"files,omitempty"`
+	Listed    []writesListedVersion `json:"listed_versions,omitempty"`
+	Coverage  []writesCoverage      `json:"coverage"`
+	Steps     []writesSteps         `json:"steps"`
 }
 
 // writesDocument is one text target: its newest version's number, size and structure, the
@@ -99,29 +103,55 @@ type writesLive struct {
 }
 
 // writesVersion is one served Markdown version other than a text target's newest: its number,
-// size and structure.
+// size and structure, and, a version the census holds no read of (captureUnreadVersions), its own
+// facts as production's answer of it gives them (none for any other).
 type writesVersion struct {
-	Artifact  string        `json:"artifact"`
-	OwnerKind string        `json:"owner_kind"`
-	Owner     string        `json:"owner"`
-	Number    int           `json:"number"`
-	Bytes     int           `json:"bytes"`
-	Blocks    []writesBlock `json:"blocks"`
+	Artifact  string              `json:"artifact"`
+	OwnerKind string              `json:"owner_kind"`
+	Owner     string              `json:"owner"`
+	Number    int                 `json:"number"`
+	Bytes     int                 `json:"bytes"`
+	Blocks    []writesBlock       `json:"blocks"`
+	Facts     *writesVersionFacts `json:"facts,omitempty"`
 }
 
 // writesFileVersion is one served version stored as bytes: its size, its media type as production
 // serves it, and a JSON one's gzip size, production's bytes gzipped as the server's compression
 // gzips an answer (gzipLength), 0 for any other. The capture records each JSON one a line of the
 // census targets, and each one of any type a version route of the workload targets that the census
-// holds no read of, whose size and media type the shapes take (markTextTargets).
+// holds no read of, whose size and media type the shapes take (markTextTargets), with its own facts
+// where its artifact's v1 read lists them.
 type writesFileVersion struct {
-	Artifact  string `json:"artifact"`
-	OwnerKind string `json:"owner_kind"`
-	Owner     string `json:"owner"`
-	Number    int    `json:"number"`
-	Bytes     int64  `json:"bytes"`
-	Mime      string `json:"mime,omitempty"`
-	GzipBytes int64  `json:"gzip_bytes"`
+	Artifact  string              `json:"artifact"`
+	OwnerKind string              `json:"owner_kind"`
+	Owner     string              `json:"owner"`
+	Number    int                 `json:"number"`
+	Bytes     int64               `json:"bytes"`
+	Mime      string              `json:"mime,omitempty"`
+	GzipBytes int64               `json:"gzip_bytes"`
+	Facts     *writesVersionFacts `json:"facts,omitempty"`
+}
+
+// writesListedVersion is one version a v2 version list of production's lists: its artifact, its
+// number and its own facts.
+type writesListedVersion struct {
+	Artifact  string             `json:"artifact"`
+	OwnerKind string             `json:"owner_kind"`
+	Owner     string             `json:"owner"`
+	Number    int                `json:"number"`
+	Facts     writesVersionFacts `json:"facts"`
+}
+
+// writesVersionFacts is one version's own facts as production answers them (the facts contract,
+// dispatch://INFRA-7290/artifact/facts-contract-md §3, version_reads): its authors' signature
+// (actorSignature of each author; null where its authors is no array), whether it has a summary,
+// whether it is named, and its stored mime column where that is not null. A signature holds keys,
+// JSON types and kind's value alone, never a name of production's.
+type writesVersionFacts struct {
+	Authors    authorsSignature `json:"authors"`
+	Summary    bool             `json:"summary"`
+	Named      bool             `json:"named"`
+	StoredMime *string          `json:"stored_mime,omitempty"`
 }
 
 // writesCoverage is production's GET /api/v1/issues/{key}/coverage of one issue, reduced to

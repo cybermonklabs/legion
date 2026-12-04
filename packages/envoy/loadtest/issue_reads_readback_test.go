@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -336,7 +338,7 @@ func TestTheReadbackKeepsCountAndFileSourceChecksOnAMovedTarget(t *testing.T) {
 		Target:   readTarget{Issue: "PRJA-1"},
 		Skeleton: testSkeletonOf(t, `{"key":"PRJA-1","artifacts":[{},{},{}],"children":[],"open_asks":[],"labels":[],"claim":null}`, 0),
 	}
-	if len(census.moved(movedDoc)) == 0 || len(census.moved(movedIssue)) == 0 {
+	if len(census.moved(movedDoc).reasons) == 0 || len(census.moved(movedIssue).reasons) == 0 {
 		t.Fatalf("expected moved marks for doc-1 (%v) and PRJA-1 (%v)", census.moved(movedDoc), census.moved(movedIssue))
 	}
 
@@ -690,12 +692,128 @@ func TestMovedCensusLiveFields(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := census.moved(tc.entry)
+			got := census.moved(tc.entry).reasons
 			switch {
 			case tc.wantMoved == "" && len(got) > 0:
 				t.Errorf("marked moved %q, want unmoved", got)
 			case tc.wantMoved != "" && (len(got) == 0 || !strings.Contains(strings.Join(got, "; "), tc.wantMoved)):
 				t.Errorf("moved = %q, want one containing %q", got, tc.wantMoved)
+			}
+		})
+	}
+}
+
+// coverageRequirement is one requirement of a coverage answer a test makes: its text's length and
+// the checks and plan tasks serving it.
+type coverageRequirement struct{ text, checks, planTasks int }
+
+// coverageAnswer is the JSON of a coverage answer with a plan of requirements, its gaps as the
+// server gives them (issueCoverage: a requirement no check serves one, and with a plan one no plan
+// task serves another).
+func coverageAnswer(t *testing.T, requirements ...coverageRequirement) string {
+	t.Helper()
+	type requirement struct {
+		BlockID   string   `json:"block_id"`
+		Ref       string   `json:"ref"`
+		Text      string   `json:"text"`
+		Checks    int      `json:"checks"`
+		PlanTasks int      `json:"plan_tasks"`
+		Gaps      []string `json:"gaps"`
+	}
+	answer := struct {
+		Issue        string        `json:"issue"`
+		SpecArtifact string        `json:"spec_artifact_id"`
+		HasPlan      bool          `json:"has_plan"`
+		Requirements []requirement `json:"requirements"`
+		Gaps         []string      `json:"gaps"`
+	}{Issue: "PRJA-1", SpecArtifact: "spec", HasPlan: true, Requirements: []requirement{}, Gaps: []string{}}
+	for i, r := range requirements {
+		row := requirement{BlockID: "r" + strconv.Itoa(i), Ref: "dispatch://PRJA-1/spec#b-r" + strconv.Itoa(i), Text: strings.Repeat("w", r.text),
+			Checks: r.checks, PlanTasks: r.planTasks, Gaps: []string{}}
+		if r.checks == 0 {
+			row.Gaps = append(row.Gaps, "no check")
+		}
+		if r.planTasks == 0 {
+			row.Gaps = append(row.Gaps, "no plan task")
+		}
+		for _, gap := range row.Gaps {
+			answer.Gaps = append(answer.Gaps, row.BlockID+" "+gap)
+		}
+		answer.Requirements = append(answer.Requirements, row)
+	}
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// TestTheReadbackListsACoverageTargetsEditedTextsAlone holds the coverage mark
+// (movedCensus.coverageMoved, dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394
+// as dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf extends it) and the
+// skeleton comparison to a coverage target: where the skeleton capture's requirement text lengths
+// differ from writes.json's (two readings of production), the target is marked moved and the
+// stack's difference of the texts is listed apart, as are its differences in the number of
+// requirements or in their gaps where the two readings differ on those too. Its negative controls:
+// texts the two readings agree on are no mark, so the stack's difference of them fails; and with the
+// texts moved, a difference of the stack's in the number of requirements or in their gaps that the
+// two readings agree on still fails (text moved, count off: fails).
+func TestTheReadbackListsACoverageTargetsEditedTextsAlone(t *testing.T) {
+	t.Parallel()
+	type req = coverageRequirement
+	for _, row := range []struct {
+		name                    string
+		skeleton, writes, stack []req
+		moved                   bool
+		listed, failing         []string
+	}{
+		{"text moved: listed", []req{{282, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}},
+			true, []string{"$.requirements[].text"}, nil},
+		{"negative control, texts the readings agree on: fails", []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{702, 1, 1}, {567, 1, 1}},
+			false, nil, []string{"$.requirements[].text"}},
+		{"negative control, text moved, count off: fails", []req{{282, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}, {100, 1, 1}},
+			true, nil, []string{"$.requirements"}},
+		{"text and count moved: listed", []req{{282, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}},
+			true, []string{"$.requirements"}, nil},
+		{"negative control, text moved, gaps off: fails", []req{{282, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 0, 1}, {567, 1, 1}},
+			true, []string{"$.requirements[].text"}, []string{"$.gaps", "$.requirements[].gaps"}},
+		{"text and gaps moved: listed", []req{{282, 0, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}}, []req{{701, 1, 1}, {567, 1, 1}},
+			true, []string{"$.gaps", "$.requirements[].gaps", "$.requirements[].text"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := skeletonEntry{Variant: "v1-issue-coverage", Route: coverageRoute, Path: coverageRoute, TargetKind: targetIssue,
+				Credential: credentialAgent, Target: readTarget{Issue: "PRJA-1"}, ExpectedStatus: http.StatusOK, From: "production",
+				Skeleton: testSkeletonOf(t, coverageAnswer(t, row.skeleton...), 0)}
+			stack := coverageAnswer(t, row.stack...)
+			get := func(_ context.Context, _ string, _ who) (int, http.Header, []byte, error) {
+				return http.StatusOK, http.Header{"Content-Type": {"application/json"}}, []byte(stack), nil
+			}
+			captured := writesCoverage{Issue: "PRJA-1", HasPlan: true}
+			for _, r := range row.writes {
+				captured.Requirements = append(captured.Requirements, writesRequirement{Checks: r.checks, PlanTasks: r.planTasks, TextBytes: r.text})
+			}
+			census := newMovedCensus([]seedShape{{Key: "PRJA-1"}}, writesFile{Coverage: []writesCoverage{captured}})
+			compared, err := compareStackSkeletons(context.Background(), get, []skeletonEntry{entry}, issueReadsTargets{}, nil, census.moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := entry.Variant + " " + targetText(entry.Target) + " "
+			paths := func(lines []string) []string {
+				var out []string
+				for _, l := range lines {
+					if path, _, ok := strings.Cut(strings.TrimPrefix(l, name), ": "); ok && !strings.Contains(path, "moved since the census") {
+						out = append(out, path)
+					}
+				}
+				slices.Sort(out)
+				return out
+			}
+			if moved := compared.movedTargets == 1; moved != row.moved || !slices.Equal(paths(compared.moved), row.listed) || !slices.Equal(paths(compared.differences), row.failing) {
+				t.Fatalf("moved %t, listed %q, failing %q; want moved %t, listed the paths %q and failing %q",
+					moved, compared.moved, compared.differences, row.moved, row.listed, row.failing)
+			}
+			if len(row.failing) > 0 {
+				t.Logf("%s: %q", row.name, compared.differences)
 			}
 		})
 	}

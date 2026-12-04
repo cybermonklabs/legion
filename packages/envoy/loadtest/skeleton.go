@@ -41,9 +41,10 @@ import (
 // most 5 reads a second) into skeletons.json, a run input of placeholders and skeletons alone;
 // loadgen issue-reads-skeleton compare, and loadgen issue-reads-readback after its counts, read
 // the same targets on the stack and print each difference by target and JSON path. The
-// differences of a target production moved between the census and the capture (movedCensus.moved)
-// are listed apart and fail nothing, unless more than movedCap percent of the targets moved
-// (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
+// differences of a target production moved between the census and the capture (movedCensus.moved),
+// at the fields its mark covers, are listed apart and fail nothing, unless more than movedCap
+// percent of the targets moved (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394,
+// dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf).
 
 // answerSkeleton is one answer's skeleton.
 type answerSkeleton struct {
@@ -508,10 +509,30 @@ func stackNewest(e skeletonEntry, targets issueReadsTargets) int {
 // stackGetter reads one path of the stack under a credential.
 type stackGetter func(ctx context.Context, path string, as who) (int, http.Header, []byte, error)
 
-// movedMark is each live field on which production's answer of an entry's target differs from
-// the census (movedCensus.moved): none for a target production did not move between the census
-// and the capture.
-type movedMark func(e skeletonEntry) []string
+// movedMark is what production's answer of an entry's target moved since the census
+// (movedCensus.moved): none for a target production did not move between the census and the
+// capture.
+type movedMark func(e skeletonEntry) movement
+
+// movement is what a movedMark finds of an entry: each live field on which production's answer
+// differs from the census (reasons, none for an entry production did not move), and the JSON paths
+// whose differences that movement lists apart (paths), every path's where it names none. A mark
+// names paths where it moves only some fields of the answer: the others' differences still fail
+// (dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf).
+type movement struct {
+	reasons []string
+	paths   []string
+}
+
+// lists says m lists a difference (compareSkeletons', its path first) apart: it moves the entry, and
+// names no path or the difference's.
+func (m movement) lists(difference string) bool {
+	if len(m.reasons) == 0 {
+		return false
+	}
+	path, _, _ := strings.Cut(difference, ": ")
+	return len(m.paths) == 0 || slices.Contains(m.paths, path)
+}
 
 // movedCap is the share of the skeleton targets, in percent, that may be marked moved: more points
 // to a census/capture mismatch rather than live changes between the census and the capture, and
@@ -521,8 +542,9 @@ const movedCap = 10
 
 // skeletonComparison is the skeleton comparison of every entry: each difference, each key listed
 // by which the two builds' schemas differ, and each target marked moved (movedMark), whose
-// differences fail nothing: moved holds, for each, a line naming the live fields production moved
-// and then a line for each of its differences, of which there are movedDifferences.
+// differences at the paths its mark covers fail nothing: moved holds, for each, a line naming the
+// live fields production moved and then a line for each of those differences, of which there are
+// movedDifferences.
 type skeletonComparison struct {
 	entries          int
 	differences      []string
@@ -557,9 +579,9 @@ func (c skeletonComparison) movedShareError() error {
 
 // compareStackSkeletons reads each entry's target on the stack and compares its skeleton with
 // production's: each difference and each listed key, by variant, target and JSON path. An entry
-// mark marks moved (none where mark is nil) has its skeleton's differences in moved instead, after
-// a line naming what production moved; a read of it that fails, or answers no skeleton, is a
-// difference still.
+// mark marks moved (none where mark is nil) has its skeleton's differences at the paths the mark
+// covers (movement.lists) in moved instead, after a line naming what production moved; any other
+// difference of it, and a read of it that fails or answers no skeleton, is a difference still.
 func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skeletonEntry, targets issueReadsTargets, differs schemaDiffers, mark movedMark) (skeletonComparison, error) {
 	c := skeletonComparison{entries: len(entries)}
 	for _, e := range entries {
@@ -567,13 +589,13 @@ func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skele
 		if e.Query != "" {
 			name += " ?" + e.Query
 		}
-		var movement []string
+		var moved movement
 		if mark != nil {
-			movement = mark(e)
+			moved = mark(e)
 		}
-		if len(movement) > 0 {
+		if len(moved.reasons) > 0 {
 			c.movedTargets++
-			c.moved = append(c.moved, name+" moved since the census: "+strings.Join(movement, "; "))
+			c.moved = append(c.moved, name+" moved since the census: "+strings.Join(moved.reasons, "; "))
 		}
 		path, _, ferr := fillPath(e.Path, e.TargetKind, e.Target, targets)
 		if ferr != nil {
@@ -603,7 +625,7 @@ func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skele
 		stack.drop(e.Dropped)
 		d, l := compareSkeletons(e.Route, e.Skeleton, stack, differs)
 		for _, x := range d {
-			if len(movement) > 0 {
+			if moved.lists(x) {
 				c.moved = append(c.moved, name+" "+x)
 				c.movedDifferences++
 			} else {

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -290,13 +292,17 @@ func TestTheCaptureMakesEachListedDocumentATextTarget(t *testing.T) {
 // once, by its artifact's id, though two routes target it; a Markdown one is recorded in versions
 // with its size and structure, and one production serves as a file (its Content-Disposition, a
 // document's JSON version as much as an image's) in files with its size, its media type and, a
-// JSON one's, its gzip size; and the shapes of the census make each a served read of its artifact
-// at that size. Its negative controls: a version the census read, a recorded miss's target, a
-// route that reads no version, and the newest version and past it of a text target and of a
-// coverage target's spec are not read (the stub refuses them); a target that resolves to no
-// artifact and a version production answers 404 are left out and counted; and a version
-// production answers 500 fails the capture, naming its placeholder and never its id. None of
-// production's words or ids enters writes.json.
+// JSON one's, its gzip size; each with its own facts (its authors' signature, whether it has a
+// summary and a name, its mime column), a Markdown one's from its answer and a file's from its
+// artifact's v1 read, read once for the artifact; and the shapes of the census make each a served
+// read of its artifact at that size. Its negative controls: a version the census read, a recorded
+// miss's target, a route that reads no version, and the newest version and past it of a text
+// target and of a coverage target's spec are not read (the stub refuses them); a target that
+// resolves to no artifact and a version production answers 404 are left out and counted, as are
+// the facts of a file version its artifact's v1 read does not list; the census gives no facts, so
+// the shapes give no read the captured facts, each counted; and a version production answers 500
+// fails the capture, naming its placeholder and never its id. None of production's words or ids
+// enters writes.json.
 func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -321,15 +327,25 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 		switch r.URL.RequestURI() {
 		case version(projectDoc, 4), version(textTarget, 2):
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"markdown": markdown, "number": 4, "size": len(markdown)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"markdown": markdown, "number": 4, "size": len(markdown),
+				"named": true, "summary": "Production's summary", "mime": "text/markdown",
+				"authors": []any{map[string]any{"kind": "session", "id": "production-session", "origin": map[string]any{"host": "production-host", "pane": "%3"}}}})
 		case version(jsonDoc, 2):
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Disposition", `attachment; filename="production.json"`)
 			fmt.Fprint(w, jsonBody)
+		case "/api/v1/artifacts/" + jsonDoc:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"`+jsonDoc+`","versions":[{"number":1,"named":true,"summary":"Production's first","authors":null},
+				{"number":2,"named":false,"summary":null,"authors":[{"kind":"user","id":"someone@production"}],"mime":"application/json"}]}`)
 		case version(image, 1):
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Disposition", `attachment; filename="production.png"`)
 			fmt.Fprint(w, pngBody)
+		case "/api/v1/artifacts/" + image:
+			// A v1 read that lists no version 1 (the negative control of a file version's facts).
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"`+image+`","versions":[]}`)
 		case version(gone, 9):
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 		default:
@@ -401,20 +417,25 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantReads := map[string]int{version(projectDoc, 4): 1, version(jsonDoc, 2): 1, version(textTarget, 2): 1, version(image, 1): 1, version(gone, 9): 1}
-	if captured != 4 || c.reads != 5 || !maps.Equal(reads, wantReads) {
+	wantReads := map[string]int{version(projectDoc, 4): 1, version(jsonDoc, 2): 1, version(textTarget, 2): 1, version(image, 1): 1, version(gone, 9): 1,
+		"/api/v1/artifacts/" + jsonDoc: 1, "/api/v1/artifacts/" + image: 1}
+	if captured != 4 || c.reads != 7 || !maps.Equal(reads, wantReads) {
 		t.Fatalf("the capture recorded %d versions in %d reads of production, %v; want 4 in the reads %v", captured, c.reads, reads, wantReads)
 	}
 	blocks, err := documentStructure(markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
+	markdownMime, jsonMime := "text/markdown", "application/json"
+	markdownFacts := &writesVersionFacts{Summary: true, Named: true, StoredMime: &markdownMime,
+		Authors: authorsSignature{{"kind": "session", "id": "string", "origin": map[string]any{"host": "string", "pane": "string"}}}}
 	wantVersions := []writesVersion{
-		{Artifact: "doc-1", OwnerKind: "project", Owner: "PRJA", Number: 4, Bytes: len(markdown), Blocks: blocks},
-		{Artifact: "doc-5", OwnerKind: "issue", Owner: "PRJA-1", Number: 2, Bytes: len(markdown), Blocks: blocks},
+		{Artifact: "doc-1", OwnerKind: "project", Owner: "PRJA", Number: 4, Bytes: len(markdown), Blocks: blocks, Facts: markdownFacts},
+		{Artifact: "doc-5", OwnerKind: "issue", Owner: "PRJA-1", Number: 2, Bytes: len(markdown), Blocks: blocks, Facts: markdownFacts},
 	}
 	wantFiles := []writesFileVersion{
-		{Artifact: "doc-2", OwnerKind: "project", Owner: "PRJA", Number: 2, Bytes: int64(len(jsonBody)), Mime: "application/json", GzipBytes: gzipLength([]byte(jsonBody))},
+		{Artifact: "doc-2", OwnerKind: "project", Owner: "PRJA", Number: 2, Bytes: int64(len(jsonBody)), Mime: "application/json", GzipBytes: gzipLength([]byte(jsonBody)),
+			Facts: &writesVersionFacts{Authors: authorsSignature{{"kind": "user", "id": "string"}}, StoredMime: &jsonMime}},
 		{Artifact: "file-3", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: int64(len(pngBody)), Mime: "image/png"},
 	}
 	if !reflect.DeepEqual(writes.Versions, wantVersions) || !reflect.DeepEqual(writes.Files, wantFiles) {
@@ -424,6 +445,7 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 		"a version a version route of the workload targets that resolves to no artifact of the census":                                                      1,
 		"a version a version route of the workload targets that production answers 404 (gone)":                                                              1,
 		"a version a version route of the workload targets at or past the newest version the writes upload (a text target's or a coverage target's spec's)": 3,
+		"a version served as a file that its artifact's v1 read lists no facts of (left to its artifact's groups)":                                          1,
 	} {
 		if c.skipped[why] != want {
 			t.Errorf("the capture left out %d of %q, want %d", c.skipped[why], why, want)
@@ -442,7 +464,7 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 
 	// The shapes of the census take each recorded version as a served read of its artifact.
 	shapes, _ := buildShapes(census, ph)
-	adjustments, err := markTextTargets(shapes, writes)
+	adjustments, err := markTextTargets(shapes, writes, ph)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,8 +486,10 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 	if !reflect.DeepEqual(got, wantShapeReads) {
 		t.Errorf("the shapes read %+v; want %+v", got, wantShapeReads)
 	}
-	// file-3's one version is read now, so its bytes are that version's.
-	if want := map[string]int{"bytes not the sum of every version read": 1}; !maps.Equal(adjustments, want) {
+	// file-3's one version is read now, so its bytes are that version's; the census gives no facts,
+	// so no read takes the three versions' captured facts.
+	if want := map[string]int{"bytes not the sum of every version read": 1,
+		"a version's own facts the capture read, of an artifact whose census gives no facts (left out)": 3}; !maps.Equal(adjustments, want) {
 		t.Errorf("the shapes of the capture are adjusted %v, want %v", adjustments, want)
 	}
 
@@ -543,4 +567,250 @@ func TestTheCaptureMarksATextTargetPastTheCensusMoved(t *testing.T) {
 		t.Errorf("negative control: unmoved document marshaled moved field: %s", rawSame)
 	}
 	t.Logf("negative control (unmoved text target at census newest 4): Moved=%t json=%s", gotSame.Moved, rawSame)
+}
+
+// TestAMadeArtifactsProductionIDResolvesThroughTheMap holds the shapes and the capture to the
+// artifact the builder makes of an issue line's counts (restArtifacts) that takes the entry of the
+// line's facts naming a production id the census does not know: the map holds that id at the made
+// artifact's placeholder, as it holds a known artifact's; the shapes built again of the same census
+// and that map name it alike and take no new number; the capture, given the census and the map,
+// knows it (knowMadeArtifacts, leaving the map as it is) of its shape's versions, so a v2 list's
+// include=text form naming the id captures it as a text target at its shape's newest, which the
+// shapes take. Its negative control is the census without facts: the map holds no such id, and the
+// capture leaves the listed document out, counted as one the census does not know.
+func TestAMadeArtifactsProductionIDResolvesThroughTheMap(t *testing.T) {
+	t.Parallel()
+	const made = "3a3a3a3a-0000-4000-8000-00000000003a"
+	line := `{"part":"issue","key":"ZZTOP-418","found":true,"created_at":"2026-11-01T00:00:00Z",
+		"documents":{"count":1,"versions":4,"markdown_versions":4,"mean_markdown_version_bytes":100,"bytes_versions":0},
+		"files":{"count":0,"versions":0},"images":{"count":0,"versions":0},"largest_versions":[4],
+		"facts":{"status":"todo","created_by":null,"claim":null,"children":[],"asks":[],"artifacts":[{"id":"` + made + `","kind":"doc","primary":true,"role":null,
+		"facts":{"created_by":null,"authors":[{"n":4,"sig":[{"kind":"session","id":"string"}]}],"summaries":4,"markdown_mimes":0,"named":4,"mimes":[],"approval":null}}]}}`
+	dir := t.TempDir()
+	withFacts, bare := filepath.Join(dir, "facts.jsonl"), filepath.Join(dir, "bare.jsonl")
+	compact := strings.Join(strings.Fields(line), "")
+	bareLine := compact[:strings.Index(compact, `,"facts":`)] + "}"
+	for path, text := range map[string]string{withFacts: compact, bare: bareLine} {
+		if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// build is issue-reads-shapes: the census's shapes, of a map read from mapJSON where given.
+	build := func(path string, mapJSON []byte) ([]seedShape, *shapesCensus, *placeholders) {
+		t.Helper()
+		census, placeholderCensus, err := readShapesCensus([]string{path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ph := &placeholders{}
+		if mapJSON != nil {
+			if err := json.Unmarshal(mapJSON, ph); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ph.init(placeholderCensus)
+		shapes, _ := buildShapes(census, ph)
+		return shapes, census, ph
+	}
+	primaryOf := func(shapes []seedShape) seedArtifact {
+		t.Helper()
+		for _, a := range shapes[0].Artifacts {
+			if a.Primary {
+				return a
+			}
+		}
+		t.Fatalf("the shapes %+v hold no primary document", shapes)
+		return seedArtifact{}
+	}
+	first, _, ph := build(withFacts, nil)
+	madeDoc := primaryOf(first)
+	if held, ok := ph.Artifacts[made]; !ok || held.Name != madeDoc.Name || madeDoc.Versions != 4 || madeDoc.Facts == nil {
+		t.Fatalf("the map holds %+v of the made document's id, and the shapes make %+v; want the made primary's placeholder, of 4 versions and facts", ph.Artifacts[made], madeDoc)
+	}
+	mapJSON, err := json.Marshal(ph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _, againPh := build(withFacts, mapJSON)
+	if got := primaryOf(again); got.Name != madeDoc.Name || againPh.Next["artifact"] != ph.Next["artifact"] {
+		t.Errorf("the shapes built again of the map name the made document %s and take the artifact number %d; want %s and %d", got.Name, againPh.Next["artifact"], madeDoc.Name, ph.Next["artifact"])
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/issues/ZZTOP-418/artifacts":
+			fmt.Fprintf(w, `{"items":[{"id":%q,"kind":"doc","markdown":"Production's words."}],"total":1}`, made)
+		case "/api/v1/artifacts/" + made + "/versions/4":
+			fmt.Fprint(w, `{"markdown":"Production's newest words.\n"}`)
+		case "/api/v1/artifacts/" + made + "/text":
+			fmt.Fprint(w, `{"markdown":"Production's newest words.\n","unsettled":false,"version":4,"asks":[]}`)
+		default:
+			http.Error(w, `{"code":"INTERNAL"}`, http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	// capture is issue-reads-capture-writes' read of the include=text list, of the census and the map.
+	capture := func(path string, mapJSON []byte) (writesFile, *captureRun, int, int) {
+		t.Helper()
+		census, placeholderCensus, err := readShapesCensus([]string{path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		capturePh := &placeholders{}
+		if err := json.Unmarshal(mapJSON, capturePh); err != nil {
+			t.Fatal(err)
+		}
+		capturePh.init(placeholderCensus)
+		known := census.knowMadeArtifacts(capturePh)
+		if raw, _ := json.Marshal(capturePh); string(raw) != string(mapJSON) {
+			t.Errorf("knowing the made artifacts changed the map:\n%s\nwant\n%s", raw, mapJSON)
+		}
+		c := &captureRun{base: srv.URL, token: "token", client: srv.Client(), pace: time.NewTicker(time.Millisecond), ph: capturePh, skipped: map[string]int{}}
+		t.Cleanup(c.pace.Stop)
+		reads := listTextReads(skeletonsFile{Entries: []skeletonEntry{{Variant: "v2-issue-artifacts", Route: "/api/v2/issues/{key}/artifacts",
+			Path: "/api/v2/issues/{key}/artifacts", Query: "include=text&limit=20", TargetKind: targetOwnerList,
+			Target: readTarget{OwnerKind: "issue", Owner: capturePh.Issues["ZZTOP-418"]}}}})
+		writes := writesFile{}
+		captured, err := c.captureListedDocuments(context.Background(), census, newCaptureNames(capturePh, census), reads, &writes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return writes, c, known, captured
+	}
+	writes, _, known, captured := capture(withFacts, mapJSON)
+	if known != 1 || captured != 1 || writes.Documents[0].Artifact != madeDoc.Name || writes.Documents[0].Owner != ph.Issues["ZZTOP-418"] ||
+		writes.Documents[0].Newest.Number != 4 || writes.Documents[0].Live.Matches != "newest" {
+		t.Fatalf("the capture knows %d made artifacts and captures %d documents, %+v; want the made document %s of %s at its newest 4", known, captured, writes.Documents, madeDoc.Name, ph.Issues["ZZTOP-418"])
+	}
+	if _, err := markTextTargets(again, writes, againPh); err != nil || !primaryOf(again).TextTarget {
+		t.Errorf("the shapes take the captured made document %v as a text target: %v; want it taken", primaryOf(again), err)
+	}
+	if raw, _ := json.Marshal(writes); strings.Contains(string(raw), made) || strings.Contains(string(raw), "ZZTOP") || strings.Contains(string(raw), "roduction") {
+		t.Errorf("writes.json holds production's names or words:\n%s", raw)
+	}
+
+	_, _, barePh := build(bare, nil)
+	if _, held := barePh.Artifacts[made]; held {
+		t.Errorf("the census without facts maps the made document's id: %+v", barePh.Artifacts)
+	}
+	bareJSON, err := json.Marshal(barePh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, c, known, captured := capture(bare, bareJSON)
+	if why := "a document a v2 list's include=text form names that the census does not know"; known != 0 || captured != 0 || len(writes.Documents) != 0 || c.skipped[why] != 1 {
+		t.Fatalf("the capture of the census without facts knows %d made artifacts and captures %+v, leaving out %v; want none, the listed document left out as unknown", known, writes.Documents, c.skipped)
+	}
+	t.Logf("negative control, the census without facts: the map holds no made id, and the capture leaves out %v", c.skipped)
+}
+
+// TestTheCaptureRecordsEachListedVersionsOwnFacts holds captureListedVersions to production's v2
+// version lists, against a stub of production: each target of the variant's skeletons.json entries
+// and of the workload's weights is read once in each form the entries name (a workload target in
+// the entries' forms too), and each version the lists list is recorded once, by its artifact's
+// placeholders and its number, with its authors' signature (null for null), whether it has a
+// summary and a name, and its mime column, none of production's words or names. Its negative
+// controls: another variant's entry is not read (the stub refuses it), a target that resolves to
+// no artifact and a list production answers 404 are left out and counted, and a list production
+// answers 500 fails the capture, naming the placeholder and never the id.
+func TestTheCaptureRecordsEachListedVersionsOwnFacts(t *testing.T) {
+	t.Parallel()
+	const (
+		listed  = "4a4a4a4a-0000-4000-8000-00000000004a"
+		project = "4b4b4b4b-0000-4000-8000-00000000004b"
+		gone    = "4c4c4c4c-0000-4000-8000-00000000004c"
+		refused = "4d4d4d4d-0000-4000-8000-00000000004d"
+	)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads[r.URL.RequestURI()]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v2/artifacts/" + listed + "/versions":
+			fmt.Fprint(w, `{"items":[
+				{"number":58,"named":true,"summary":"Production's summary","authors":[{"kind":"session","id":"session-of-production","origin":{"host":"production-host"}}]},
+				{"number":59,"named":false,"summary":null,"authors":[{"kind":"session","id":"one"},{"kind":"user","id":"someone@production"}]},
+				{"number":60,"named":true,"summary":"Words","authors":null,"mime":"text/markdown"}],"total":60}`)
+		case "/api/v2/artifacts/" + project + "/versions":
+			fmt.Fprint(w, `{"items":[{"number":1,"named":true,"summary":"Production's","authors":[]}],"total":1}`)
+		case "/api/v2/artifacts/" + gone + "/versions":
+			http.Error(w, `{"code":"ARTIFACT_NOT_FOUND"}`, http.StatusNotFound)
+		default:
+			http.Error(w, `{"code":"INTERNAL"}`, http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	census := newShapesCensus()
+	for _, a := range []struct{ id, ownerKind, owner string }{
+		{listed, "issue", "ZZTOP-418"}, {project, "project", "ZZTOP"}, {gone, "project", "ZZTOP"}, {refused, "project", "ZZTOP"},
+	} {
+		census.know(censusArtifactRow{ID: a.id, Kind: "doc", OwnerKind: a.ownerKind, Owner: a.owner, Versions: 60, Newest: 60}, "test")
+	}
+	ph := &placeholders{Issues: map[string]string{"ZZTOP-418": "PRJA-1"}, Projects: map[string]string{"ZZTOP": "PRJA"}, Sessions: map[string]string{},
+		Artifacts: map[string]artifactPlaceholder{listed: {Name: "doc-1", Filename: "doc-1.md"}, project: {Name: "doc-2", Filename: "doc-2.md"},
+			gone: {Name: "doc-3", Filename: "doc-3.md"}, refused: {Name: "doc-4", Filename: "doc-4.md"}}}
+	const route = "/api/v2/artifacts/{id}/versions"
+	entry := func(variant, query, artifact string) skeletonEntry {
+		return skeletonEntry{Variant: variant, Route: route, Path: route, Query: query, ProductionQuery: query, TargetKind: targetArtifact,
+			Target: readTarget{Artifact: artifact}}
+	}
+	other := entry("v2-artifact", "", "doc-1")
+	other.Route, other.Path = "/api/v2/artifacts/{id}", "/api/v2/artifacts/{id}"
+	entries := []skeletonEntry{entry(versionListVariant, "", "doc-1"), entry(versionListVariant, "limit=2", "doc-1"), entry(versionListVariant, "", "doc-1"), other}
+	workload := workloadVariant{Name: versionListVariant, Route: route, Path: route, TargetKind: targetArtifact, ExpectedStatus: http.StatusOK}
+	for _, artifact := range []string{"doc-1", "doc-2", "doc-3", "doc-99"} {
+		workload.Weights = append(workload.Weights, targetWeight{Target: readTarget{Artifact: artifact}, Weight: 1})
+	}
+	c := &captureRun{base: srv.URL, token: "token", client: srv.Client(), pace: time.NewTicker(time.Millisecond), ph: ph, skipped: map[string]int{}}
+	defer c.pace.Stop()
+	writes := writesFile{}
+	recorded, err := c.captureListedVersions(context.Background(), newCaptureNames(ph, census), entries, []workloadVariant{workload}, &writes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := func(id string) string { return "/api/v2/artifacts/" + id + "/versions" }
+	wantReads := map[string]int{versions(listed): 1, versions(listed) + "?limit=2": 1, versions(project): 1, versions(project) + "?limit=2": 1,
+		versions(gone): 1, versions(gone) + "?limit=2": 1}
+	if recorded != 4 || !maps.Equal(reads, wantReads) {
+		t.Fatalf("the capture recorded %d versions in the reads %v; want 4 in the reads %v", recorded, reads, wantReads)
+	}
+	markdownMime := "text/markdown"
+	wantListed := []writesListedVersion{
+		{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 58, Facts: writesVersionFacts{Summary: true, Named: true,
+			Authors: authorsSignature{{"kind": "session", "id": "string", "origin": map[string]any{"host": "string"}}}}},
+		{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 59, Facts: writesVersionFacts{
+			Authors: authorsSignature{{"kind": "session", "id": "string"}, {"kind": "user", "id": "string"}}}},
+		{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 60, Facts: writesVersionFacts{Summary: true, Named: true, StoredMime: &markdownMime}},
+		{Artifact: "doc-2", OwnerKind: "project", Owner: "PRJA", Number: 1, Facts: writesVersionFacts{Summary: true, Named: true, Authors: authorsSignature{}}},
+	}
+	if !reflect.DeepEqual(writes.Listed, wantListed) {
+		t.Errorf("writes.json lists %+v; want %+v", writes.Listed, wantListed)
+	}
+	for why, want := range map[string]int{
+		"a version list target that resolves to no artifact of the census": 2,
+		"a version list production answers 404 (gone)":                     2,
+	} {
+		if c.skipped[why] != want {
+			t.Errorf("the capture left out %d of %q, want %d", c.skipped[why], why, want)
+		}
+	}
+	t.Logf("negative control, the lists left out: %v", c.skipped)
+	raw, err := json.Marshal(writes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, production := range []string{"roduction", "ZZTOP", "someone", "Words", listed, project} {
+		if strings.Contains(string(raw), production) {
+			t.Errorf("writes.json holds production's %q:\n%s", production, raw)
+		}
+	}
+	refusing := &captureRun{base: srv.URL, token: "token", client: srv.Client(), pace: time.NewTicker(time.Millisecond), ph: ph, skipped: map[string]int{}}
+	defer refusing.pace.Stop()
+	_, err = refusing.captureListedVersions(context.Background(), newCaptureNames(ph, census), []skeletonEntry{entry(versionListVariant, "", "doc-4")}, nil, &writesFile{})
+	if err == nil || !strings.Contains(err.Error(), "doc-4") || strings.Contains(err.Error(), refused) {
+		t.Fatalf("the capture of a list production answers 500 = %v, want a failure naming doc-4 and not its id", err)
+	}
+	t.Logf("negative control, a list production answers 500: %v", err)
 }

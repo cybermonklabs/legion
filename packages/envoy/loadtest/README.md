@@ -3244,9 +3244,10 @@ mkdir -p "$LOADTEST_ROOT/issue-reads"
   [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] -map-out "$LOADTEST_ROOT/issue-reads/map.json" \
   -shapes-out "$LOADTEST_ROOT/issue-reads/shapes.json" [-text-targets "$LOADTEST_ROOT/issue-reads/writes.json"]
 # What production answers for the writes, read with the pod's own Dispatch credential (DISPATCH_URL,
-# DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures and placeholders alone. Each
-# document the v2 issue and project lists of skeletons.json list in an include=text form is a text
-# target too, so skeletons.json is captured first.
+# DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures, signatures and placeholders
+# alone. Each document the v2 issue and project lists of skeletons.json list in an include=text form
+# is a text target too, and each version list of skeletons.json's (and of the workload's) has its
+# versions' own facts read, so skeletons.json is captured first.
 "$LOADTEST_ROOT/bin/loadgen" issue-reads-capture-writes -census "$LOADTEST_ROOT/issue-reads/census.jsonl" \
   -map "$LOADTEST_ROOT/issue-reads/map.json" -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
   -out "$LOADTEST_ROOT/issue-reads/writes.json" [-workload loadtest/issue-reads-workload.json]
@@ -3371,21 +3372,33 @@ targets and the coverage targets' specs and sets each served JSON file's gzip si
 `issue-reads-readback`. The census's reads disagree where a page was read after an issue's line
 (an artifact with a version more, say): `issue-reads-shapes` keeps each artifact the census names
 one by one as it names it, makes the issue's other artifacts of what its counts leave, and prints
-each kind of adjustment with its count. A version a line targets is served: the seed writes a file
-version's bytes in full and the writes give a Markdown version its structure. A version the
-workload's version routes target that the census never read is read by the capture and served the
-same way. `writes.json` holds, beside the contract's `documents`, `coverage` and `steps`, the
+each kind of adjustment with its count. A made artifact that takes an entry of the issue line's
+facts naming a production id the census does not know takes that id's placeholder in the map (one
+of its own the map then holds, where it holds none), as a known artifact does, so the capture
+resolves a v2 list's item of that id (the issue's primary document, say) and the shapes built again
+name it alike; a census without facts maps nothing new. A version a line targets is served: the
+seed writes a file version's bytes in full and the writes give a Markdown version its structure. A
+version the workload's version routes target that the census never read is read by the capture and
+served the same way, with its own facts (its authors' signature, whether it has a summary and a
+name, its mime column: a Markdown version's answer holds them, a file's comes from its artifact's
+v1 read). `writes.json` holds, beside the contract's `documents`, `coverage` and `steps`, the
 structure of every other served Markdown version (`versions`) and the size, media type and gzip
-size of every other served file version (`files`), and for a live text that is no newest version
-its size and structure (`live.bytes`, `live.blocks`).
+size of every other served file version (`files`), each of those the census never read with its
+own facts (`facts`), the own facts of each version production's v2 version lists list
+(`listed_versions`), and for a live text that is no newest version its size and structure
+(`live.bytes`, `live.blocks`).
 
 Beside its counts the census reads every fact production's answers hold that the read-back
 compares (dispatch://INFRA-7290/artifact/facts-contract-md): an issue's own columns, its roster
 holders, its ancestors, children and asks, and each document's creator, its versions' authors,
 summaries and mimes, and its approval. An actor is read as its signature (its keys, its JSON
 types and its kind), so the census names nothing; the shapes carry an actor made of each
-signature, and the seed writes each fact as rows. A census without facts builds the shapes it
-built before.
+signature, and the seed writes each fact as rows. The census gives a document's versions' facts as
+counts over all its versions, so which versions of a v2 version list's page hold a summary, or two
+authors, would be the dealing rule's guess: the shapes make the facts `writes.json` gives of a
+version its own (a read the seed does not serve, of the size and representation the seed gives
+that version, where no read names it), taken out of the counts, so the seed writes them. A census
+without facts builds the shapes it built before.
 
 `issue-reads-writes` uploads each text target's newest version, text of its structure that
 renders to its size, and writes each coverage target's spec and serving blocks (on its first
@@ -3405,7 +3418,12 @@ file), and then compares the skeletons, as `issue-reads-skeleton compare` does. 
 production moved between the census and the capture—decided from production's skeleton,
 `shapes.json` and `writes.json` alone—have their skeleton differences listed apart (`MOVED`)
 while their census count and file-source checks still fail on mismatch
-(`dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394`). The read-back prints the
+(`dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394`). A coverage target is moved
+where its requirement text lengths in `skeletons.json` differ from `writes.json`'s `text_bytes`,
+two readings of production, never the stack: it lists apart only the differences of the texts, and
+of the number of requirements or their gaps where the two readings differ on those too; any other
+difference of it still fails
+(`dispatch://INFRA-7290/comment/982b759f-916c-4b20-9971-9aa86add9fdf`). The read-back prints the
 count and share of moved targets and fails before the clock if more than 10% of the skeleton
 targets moved.
 
