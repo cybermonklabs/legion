@@ -2358,8 +2358,8 @@ def by_name_job(path: Path) -> str:
 # holds the answers of the reads it times, their shape under each plan (the statements, the round
 # trips and the event probes) and each form's buffers on the generic plan against the plan for its
 # values, and prints their times, which c-both-forms' step, outside CI, holds to the bound, and the
-# other three hold answers, walks and buffer ratios. So they stay in that run's
-# rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
+# other three hold answers, walks and buffer ratios. So they stay in that run's rows that hold no
+# bound on the wall clock, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
 # reads each statement's database time from pg_stat_statements and stops where the server does not
 # preload it, and the four are checks whose server is a Postgres of the image CI pins started with
 # shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A

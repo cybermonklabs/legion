@@ -206,7 +206,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The rows that measure time, on a runner nothing else loads, beside the legs.
+  # The rows that a load on the runner can fail, on a runner nothing else loads, beside the legs.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone)
@@ -263,7 +263,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # No sampler: nothing but the rows that measure time may load this runner.
+      # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -306,7 +306,7 @@ jobs:
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-pglisten.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestTheListenerReplacesAHalfOpenConnection)$' ./internal/pglisten/
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-loadtest.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestSamplerHeapReadDelaysNoSample)$' ./loadtest/
         working-directory: packages/envoy
-      # The plain run's rows the race build cannot make that measure time
+      # The plain run's rows the race build cannot make that a load on the runner can fail
       # (ci_job_reads.py's RACE_IMPOSSIBLE_ALONE_*).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
       - name: Test the xid window rows, the API's issue-list bound and the auth service's storm, alone

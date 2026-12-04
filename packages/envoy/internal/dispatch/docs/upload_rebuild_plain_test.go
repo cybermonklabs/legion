@@ -37,9 +37,9 @@ import (
 // the upload's version stands at the rebuilt head, and the replaced history's client is stored as
 // retired, outside the document.
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items, and run with this file's other tests, no race
-	// detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job,
-	// 2026-11-28).
+	// Not parallel: it holds a history of a million items, and run with the other tests of
+	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
+	// the race detector (a build Job, 2026-11-28).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()

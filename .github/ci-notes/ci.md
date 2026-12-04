@@ -3519,13 +3519,15 @@ to one area's code can run that area's legs:
   and the rest of the module. The step kept go test's four `-p` slots: a leg is slot-bound as the
   one step was, so more slots on one runner would add load where more runners add none.
 - envoy-go's other steps, which ran one after another before the unit step and after it, each on a
-  runner of its own beside the legs: envoy-go-alone, the rows that measure time; envoy-go-race-impossible,
-  the rest of the plain run the race build cannot make (the bus's allocation count, the priorities
-  read's four tests over its corpus of production's counts and the documents package's memory
-  bounds and render storms), the four (`PG_STAT_STATEMENTS_TESTS`) on a second Postgres that
-  preloads pg_stat_statements, started by the job on port 5433 for them; envoy-go-skips, the skip
-  counter's own test, the store-form count and the two vets; and envoy-go-natslive, the
-  container-backed matrix, the integration suite and the callout check.
+  runner of its own beside the legs: envoy-go-alone, the rows that a load on the runner can fail;
+  envoy-go-race-impossible, the rest of the plain run the race build cannot make (the bus's
+  allocation count, the priorities read's four tests over its corpus of production's counts, the
+  API's two counts of the work of the walks of the list of terms and its 1 MB bound on the read
+  route's judgment, and the documents package's memory bounds, render storms, upload past the
+  decode cap and settlement past ygo's default queue), the four (`PG_STAT_STATEMENTS_TESTS`) on a
+  second Postgres that preloads pg_stat_statements, started by the job on port 5433 for them;
+  envoy-go-skips, the skip counter's own test, the store-form count and the two vets; and
+  envoy-go-natslive, the container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
@@ -3547,7 +3549,7 @@ texts and the legs' `-skip` are both built from:
   package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
   its package's own `-run`, built from that list, so a row added there and missing from the step
   fails the ci-filters job naming the step;
-- the rows of the plain run the race build cannot make that measure time
+- the rows of the plain run the race build cannot make that a load on the runner can fail
   (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
   window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
   from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
@@ -3878,9 +3880,10 @@ package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
 race leg lists (`unlisted` would otherwise run it plain); and the one other plain run it keeps
 of them is the step named "Test what the race build cannot run at all or at full size"
-(envoy-go-race-impossible) and, for the rows that measure time, the step "Test the xid window
-rows, the API's issue-list bound and the auth service's storm, alone" (envoy-go-alone), which
-run the handful of assertions the detector makes impossible or shrinks and nothing else.
+(envoy-go-race-impossible) and, for the rows that a load on the runner can fail, the step "Test
+the xid window rows, the API's issue-list bound and the auth service's storm, alone"
+(envoy-go-alone), which run the handful of assertions the detector makes impossible or shrinks
+and nothing else.
 
 The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
 the registry store, the session cache, kvwatch, natscred, the NATS auth service, the sign-in
@@ -3955,10 +3958,11 @@ is gone.
 The package's TestMain count of the services its tests left alive, which that job ran with -v
 to print, prints here too, since -json streams the binary's own output (`docs: 1286 services
 built, 0 still alive` in job 137289139255), and fails the run as it did there. What the race
-build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory
-bounds and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
-race build cannot run at all or at full size", and the xid window tests, whose gap bound only a
-plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
+build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory bounds,
+the upload past the decode cap, the settlement that stamps more blocks than ygo's default queue
+and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the race build
+cannot run at all or at full size", and the xid window tests, whose gap bound only a plain build
+judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own

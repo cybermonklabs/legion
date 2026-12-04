@@ -27,10 +27,11 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
       for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
 ], exact=[
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
-    # each selecting that package's own tests with -run: the rows that measure no time here, and
-    # those that do alone, in envoy-go-alone. A package's tests that run on the Postgres the step
-    # before this one starts (PG_STAT_STATEMENTS_TESTS) are a go test of their own, as
-    # race_impossible_script writes them, so a package all of whose rows run there has only that one.
+    # each selecting that package's own tests with -run: the rows that hold no bound on the wall
+    # clock here, and those that a load on the runner can fail alone, in envoy-go-alone. A package's
+    # tests that run on the Postgres the step before this one starts (PG_STAT_STATEMENTS_TESTS) are a
+    # go test of their own, as race_impossible_script writes them, so a package all of whose rows run
+    # there has only that one.
     pinned_step(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY, RACE_IMPOSSIBLE_SCRIPT, [
         (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {})
         for under, names in RACE_IMPOSSIBLE_PACKAGES.items() if names - pg_stat_statements_packages().get(under, set())
