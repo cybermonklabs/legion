@@ -73,6 +73,40 @@ const (
 	keysTable   = "issue_continuation_keys"
 	// continuationProjectName is the name of the list of one project (newContinuationProjectList).
 	continuationProjectName = "project"
+	// quietFirstReads is how many reads in a row, quietEvery apart, must see no backend of the
+	// database Dispatch serves active but the run's own before the first timed request (quietGate).
+	// In negative-control-1 three of Dispatch's own loops were still catching up on the seed
+	// through every timed phase: a legion-facts feed read ran 413 times in 15 minutes at p50 1.7 s
+	// (one every 2.2 s, each longer than the gap between two reads, so each is seen), the
+	// task-progress drift reconcile 2,295 times at p50 177 ms (one every 0.4 s) and a session-title
+	// read 414 times at p50 354 ms (one every 2.2 s). A read sees a statement of d seconds that
+	// starts at a random moment with a chance of about d in 1 s, so 30 reads over 29 s miss each of
+	// the reconcile's 74 statements with a chance of about 0.82^74, 6 in 10 million, and each of the
+	// title read's 13 with about 0.65^13, 3 in 1,000: a loop that issues a statement of a few
+	// hundred milliseconds every few seconds is seen. A loop that wakes less often than every 30 s
+	// can fall between the reads; the wait before each later phase is there for it.
+	quietFirstReads = 30
+	// quietLaterReads is how many reads in a row must see none before each later timed phase: a
+	// loop that woke mid-run and is still at work, as the feed read was, is seen at once, and a
+	// quiet database costs the phase 4 s, so it starts well inside the life of the continuations it
+	// reads.
+	quietLaterReads = 5
+	// quietEvery is the time between two reads of the quiet gate.
+	quietEvery = time.Second
+	// quietSayEvery is the least time between two lines of one wait that say it still waits.
+	quietSayEvery = time.Minute
+	// defaultQuietWait is -quiet-wait's default, the bound of all the run's waits for a quiet
+	// database together: 45 minutes. render_mode of job/continuation-run.sh estimates the run at
+	// about 2 h with a seed of about 40 minutes inside its 4-hour deadline; with the seed's 4,372 s
+	// measured in negative-control-1 (73 minutes) that is about 2 h 35 min, and 45 minutes of
+	// waiting brings it to about 3 h 20 min, 40 minutes inside the deadline. A database still busy
+	// after 45 minutes of a run that does nothing else is not settling: the run ends there.
+	defaultQuietWait = 45 * time.Minute
+	// continuationPhaseReserve is how long before its continuation expires a timed phase must
+	// start (continuationLatestStart): 200 requests within the read limits (p99 at most 1 s) take
+	// about 200 s at most, and 5 minutes leaves half of that again, so a phase started in time ends
+	// inside the continuation's life.
+	continuationPhaseReserve = 5 * time.Minute
 )
 
 // continuationList is one list the cost run times: GET /api/v2/issues, whose name is "issues", or
@@ -316,12 +350,56 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 }
 
 // continuationTimed is what the timed phases of one list read of it: its total and the pages of
-// its walk, and the readings of pg_stat_wal before and after its first pages (zero where the
-// phases read none).
+// its walk, the readings of pg_stat_wal before and after its first pages (zero where the phases
+// read none), and the phases whose continuations were made again because the database went quiet
+// too late in their life.
 type continuationTimed struct {
-	Total int           `json:"total"`
-	Pages int           `json:"pages"`
-	WAL   [2]walReading `json:"wal"`
+	Total   int           `json:"total"`
+	Pages   int           `json:"pages"`
+	WAL     [2]walReading `json:"wal"`
+	Renewed []string      `json:"renewed,omitempty"`
+}
+
+// continuationMade is one continuation a first page made: when its request was sent, and the
+// target of its second page.
+type continuationMade struct {
+	at     time.Time
+	second string
+}
+
+// firstPages sends continuationRequests first pages of list with continuation=true as form, and
+// answers the continuations they made; a run of them that made none is an error.
+func (c *continuationClient) firstPages(ctx context.Context, list continuationList, form string) ([]continuationMade, error) {
+	var made []continuationMade
+	for range continuationRequests {
+		at := time.Now()
+		page, err := c.get(ctx, list.firstTarget(), form)
+		if err != nil {
+			return nil, err
+		}
+		if page.Status == http.StatusOK && page.Next != "" {
+			made = append(made, continuationMade{at: at, second: page.Next})
+		}
+	}
+	if len(made) == 0 {
+		return nil, fmt.Errorf("no first page of %s (%s) answered 200 with a rel=\"next\" link", list.Path, form)
+	}
+	return made, nil
+}
+
+// continuationLatestStart is the latest a timed phase that reads a continuation made at made may
+// start and still end inside its life: continuationPhaseReserve before it expires.
+func continuationLatestStart(made time.Time) time.Time {
+	return made.Add(continuation.Life - continuationPhaseReserve)
+}
+
+// quietAt waits through quiet before phase, where it is set, and answers when the database was
+// found quiet; where it is not set, now.
+func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) (time.Time, error), phase string) (time.Time, error) {
+	if quiet == nil {
+		return time.Now(), nil
+	}
+	return quiet(ctx, phase)
 }
 
 // timeContinuationList runs the timed phases of list, one request at a time (README.md, "The
@@ -329,41 +407,51 @@ type continuationTimed struct {
 // first-<list>), the second pages their links name (second-<list>), a walk of a new continuation
 // to its last page (walk-<list>, outside the six groups), and that last page's link sent
 // continuationRequests times (last-<list>), each later page inside the life of the continuation
-// it reads, which the run refuses to cross. wal, where set, reads pg_stat_wal before the first
-// pages and after them (after set), and timed.WAL holds the two readings. A first page that answers
-// other than 200 with a link leaves no second page, and the judge counts its group short.
-func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error)) (continuationTimed, error) {
+// it reads, which the run refuses to cross. quiet, where set, waits before each of the three
+// timed phases until the database is quiet (continuationCost.quiet) and answers when it found it
+// so. Where that is past the latest start of the continuations a phase reads
+// (continuationLatestStart), they are made again outside the six groups, continuationRequests
+// first pages (fresh-first-<list>) for the second pages or a new walk for the last pages, and the
+// database waited for again, so no phase reads an expired list; timed.Renewed names each phase
+// they were made again for. wal, where set, reads pg_stat_wal before the first pages, once the
+// database is quiet, and after them (after set), and timed.WAL holds the two readings. A first
+// page that answers other than 200 with a link leaves no second page, and the judge counts its
+// group short.
+func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error),
+	quiet func(ctx context.Context, phase string) (time.Time, error)) (continuationTimed, error) {
 	var timed continuationTimed
-	first := list.firstTarget()
+	if _, err := quietAt(ctx, quiet, "first-"+list.Name); err != nil {
+		return timed, err
+	}
 	if wal != nil {
 		var err error
 		if timed.WAL[0], err = wal(ctx, "before-first-"+list.Name, false); err != nil {
 			return timed, err
 		}
 	}
-	type made struct {
-		at     time.Time
-		second string
-	}
-	var continuations []made
-	for range continuationRequests {
-		at := time.Now()
-		page, err := c.get(ctx, first, "first-"+list.Name)
-		if err != nil {
-			return timed, err
-		}
-		if page.Status == http.StatusOK && page.Next != "" {
-			continuations = append(continuations, made{at: at, second: page.Next})
-		}
+	continuations, err := c.firstPages(ctx, list, "first-"+list.Name)
+	if err != nil {
+		return timed, err
 	}
 	if wal != nil {
-		var err error
 		if timed.WAL[1], err = wal(ctx, "after-first-"+list.Name, true); err != nil {
 			return timed, err
 		}
 	}
-	if len(continuations) == 0 {
-		return timed, fmt.Errorf("no first page of %s answered 200 with a rel=\"next\" link", list.Path)
+	for {
+		at, err := quietAt(ctx, quiet, "second-"+list.Name)
+		if err != nil {
+			return timed, err
+		}
+		if at.Before(continuationLatestStart(continuations[0].at)) {
+			break
+		}
+		timed.Renewed = append(timed.Renewed, "second-"+list.Name)
+		fmt.Printf("continuation-cost: the database went quiet %s after the first continuation second-%s reads was made, past its latest start of %s: %d continuations are made again (fresh-first-%s)\n",
+			at.Sub(continuations[0].at).Round(time.Second), list.Name, continuation.Life-continuationPhaseReserve, continuationRequests, list.Name)
+		if continuations, err = c.firstPages(ctx, list, "fresh-first-"+list.Name); err != nil {
+			return timed, err
+		}
 	}
 	for _, m := range continuations {
 		if time.Since(m.at) >= continuation.Life {
@@ -373,16 +461,29 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 			return timed, err
 		}
 	}
-	walkedAt := time.Now()
-	walk, err := c.walk(ctx, first, "walk-"+list.Name)
-	if err != nil {
-		return timed, err
-	}
-	if walk.Last == "" {
-		return timed, fmt.Errorf("%s fits one page of %d issues, so it has no later page to time", list.Path, continuationLimit)
-	}
-	if len(walk.Keys) != walk.Total {
-		return timed, fmt.Errorf("the walk of %s read %d keys of a total of %d", list.Path, len(walk.Keys), walk.Total)
+	var walk continuationWalk
+	var walkedAt time.Time
+	for {
+		walkedAt = time.Now()
+		if walk, err = c.walk(ctx, list.firstTarget(), "walk-"+list.Name); err != nil {
+			return timed, err
+		}
+		if walk.Last == "" {
+			return timed, fmt.Errorf("%s fits one page of %d issues, so it has no later page to time", list.Path, continuationLimit)
+		}
+		if len(walk.Keys) != walk.Total {
+			return timed, fmt.Errorf("the walk of %s read %d keys of a total of %d", list.Path, len(walk.Keys), walk.Total)
+		}
+		at, err := quietAt(ctx, quiet, "last-"+list.Name)
+		if err != nil {
+			return timed, err
+		}
+		if at.Before(continuationLatestStart(walkedAt)) {
+			break
+		}
+		timed.Renewed = append(timed.Renewed, "last-"+list.Name)
+		fmt.Printf("continuation-cost: the database went quiet %s after the walk last-%s reads was made, past its latest start of %s: the list is walked again\n",
+			at.Sub(walkedAt).Round(time.Second), list.Name, continuation.Life-continuationPhaseReserve)
 	}
 	timed.Total, timed.Pages = walk.Total, walk.Pages
 	for range continuationRequests {
@@ -717,6 +818,26 @@ const (
 		 where c.id = $1`
 	// continuationProjectCountsStatement counts the issues of each project of $1.
 	continuationProjectCountsStatement = `select project_key, count(*) from issues where project_key = any($1::text[]) group by project_key`
+	// continuationActiveStatement reads the backends of the database the run is connected to that
+	// are active (state 'active' in pg_stat_activity), its own apart (pg_backend_pid()): each
+	// statement they run and how many run it. A statement is cut before its first quote or dollar
+	// quote, so no literal it holds is read (Dispatch sends its values as parameters, which the
+	// text names $1 and the like and never holds), its whitespace folded to one space, to its first
+	// 80 characters; a backend that runs none is named by its backend_type. It needs no privilege
+	// beyond the database owner's, the role the counters read with: every role reads
+	// pg_stat_activity, and the state and statement of each backend of its own role, which
+	// Dispatch's are on the stack and on INFRA-7159's copy alike, since Dispatch and the run connect
+	// as the same role there. A backend of another role shows no state to a role without
+	// pg_read_all_stats (the stack's superuser holds it; the copy's owner may not, so an autovacuum
+	// worker there can go unseen), and is not counted.
+	continuationActiveStatement = `
+		select statement, count(*)::int
+		  from (select coalesce(nullif(left(btrim(regexp_replace(regexp_replace(query, '(''|\$[A-Za-z_]*\$).*$', '…'), '\s+', ' ', 'g')), 80), ''),
+		                        '(' || coalesce(backend_type, 'backend') || ')') as statement
+		          from pg_stat_activity
+		         where datname = current_database() and pid <> pg_backend_pid() and state = 'active') a
+		 group by statement
+		 order by statement`
 )
 
 // continuationDB is the cost run's one session on the database the server serves.
@@ -763,6 +884,30 @@ func (d continuationDB) boundary(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("read the maintenance pass's boundary: %w", err)
 	}
 	return boundary, nil
+}
+
+// active reads continuationActiveStatement: each statement a backend of the database but the
+// run's own is running, "<its first 80 characters>", or "<...> (n backends)" where several run
+// it; none on a quiet database.
+func (d continuationDB) active(ctx context.Context) ([]string, error) {
+	rows, err := d.conn.Query(ctx, continuationActiveStatement)
+	if err != nil {
+		return nil, fmt.Errorf("read the active backends in pg_stat_activity: %w", err)
+	}
+	defer rows.Close()
+	var active []string
+	for rows.Next() {
+		var statement string
+		var backends int
+		if err := rows.Scan(&statement, &backends); err != nil {
+			return nil, fmt.Errorf("read the active backends in pg_stat_activity: %w", err)
+		}
+		if backends > 1 {
+			statement = fmt.Sprintf("%s (%d backends)", statement, backends)
+		}
+		active = append(active, statement)
+	}
+	return active, rows.Err()
 }
 
 // wal reads pg_stat_wal after pg_stat_clear_snapshot(), labelled at.
@@ -1215,26 +1360,157 @@ func runContinuationJudge(args []string) error {
 	return nil
 }
 
+// ---- the quiet gate ----------------------------------------------------------------------------
+
+// quietWait is one wait of the quiet gate, as summary.json and report.md hold it: the timed phase
+// it came before, how many quiet reads in a row it waited for, when it started, how long it took
+// and over how many reads, whether the database went quiet, and the last statements it saw active
+// (each one's first 80 characters, continuationActiveStatement) with when it read them.
+type quietWait struct {
+	Phase        string     `json:"phase"`
+	Window       int        `json:"quiet_reads_needed"`
+	Started      time.Time  `json:"started"`
+	Seconds      float64    `json:"seconds"`
+	Reads        int        `json:"reads"`
+	Quiet        bool       `json:"quiet"`
+	LastActive   []string   `json:"last_active,omitempty"`
+	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
+}
+
+// lastSeen names the last statements the wait saw active and when it read them, "none" where it
+// saw none.
+func (w quietWait) lastSeen() string {
+	if w.LastActiveAt == nil {
+		return "none"
+	}
+	return quotedStatements(w.LastActive) + " at " + w.LastActiveAt.Format(time.RFC3339)
+}
+
+// stillActive says what a wait that reached the bound with quiet reads in a row last saw: the
+// statements its last read saw active, or, where its last reads were quiet but fewer than it waits
+// for, the last it saw before them.
+func (w quietWait) stillActive(quiet int) string {
+	switch {
+	case w.LastActiveAt == nil:
+		return fmt.Sprintf("though no read saw a statement active: its %d quiet reads are short of the %d it waits for", quiet, w.Window)
+	case quiet == 0:
+		return "still active at its last read: " + quotedStatements(w.LastActive)
+	}
+	return fmt.Sprintf("its last %d reads quiet, short of the %d it waits for; the last active statements it saw: %s", quiet, w.Window, w.lastSeen())
+}
+
+// quotedStatements is statements, each in backquotes, "none" for none.
+func quotedStatements(statements []string) string {
+	if len(statements) == 0 {
+		return "none"
+	}
+	return "`" + strings.Join(statements, "`, `") + "`"
+}
+
+// quietGate holds each timed phase of the cost run until the database Dispatch serves is quiet.
+// After the reset, Dispatch's own loops can still be catching up on the seed, and a phase timed
+// beside them measures them too, not a server at rest with the same data (negative-control-1 of
+// dispatch://INFRA-7641). seed-finish waits for the outbox and the block-index backfill alone, and
+// the box-level gate (loadgen box-busy) reads the whole node's /proc/stat, which the Job's node
+// shares with other pods, so the gate reads the database's own backends. read answers the
+// statements active in them but the run's own (continuationDB.active); now and sleep are the
+// clock it waits on; out takes its lines. bound is the most the run's waits take together
+// (-quiet-wait), waited what they have taken so far, and waits each wait made.
+type quietGate struct {
+	read   func(ctx context.Context) ([]string, error)
+	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration) bool
+	out    io.Writer
+	bound  time.Duration
+	waited time.Duration
+	waits  []quietWait
+}
+
+// wait waits before phase until quietFirstReads reads in a row, quietEvery apart, see no backend
+// of the database active but the run's own, for the run's first wait, or quietLaterReads for each
+// later one; a read that sees one starts the count again. It answers when it found the database
+// quiet, and records the wait in waits, quiet or not. Once the run's waits together reach bound
+// with the database not yet quiet, it ends with an error that is no verdict (a harness failure)
+// and names the phase, the bound and the statements it last saw active, so no phase is timed on a
+// busy database. It says that it waits at its first read and at most once each quietSayEvery
+// after, and says so once more when the database is quiet.
+func (g *quietGate) wait(ctx context.Context, phase string) (time.Time, error) {
+	window := quietLaterReads
+	if len(g.waits) == 0 {
+		window = quietFirstReads
+	}
+	start := g.now()
+	w := quietWait{Phase: phase, Window: window, Started: start.UTC()}
+	var said time.Time
+	for quiet := 0; ; {
+		active, err := g.read(ctx)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("before %s: %w", phase, err)
+		}
+		at := g.now()
+		took := at.Sub(start)
+		w.Reads++
+		w.Seconds = took.Round(100 * time.Millisecond).Seconds()
+		if len(active) > 0 {
+			quiet = 0
+			seen := at.UTC()
+			w.LastActive, w.LastActiveAt = active, &seen
+		} else {
+			quiet++
+		}
+		if quiet == window {
+			w.Quiet = true
+			g.record(w, took)
+			fmt.Fprintf(g.out, "continuation-cost: before %s: the database is quiet: %d reads in a row saw no other backend active, after %s and %d reads; the last active statements it saw: %s\n",
+				phase, window, seconds(took), w.Reads, w.lastSeen())
+			return at, nil
+		}
+		if w.Reads == 1 || !at.Before(said.Add(quietSayEvery)) {
+			said = at
+			fmt.Fprintf(g.out, "continuation-cost: before %s: waiting until %d reads in a row, %s apart, see no other backend of the database active: %s waited of the run's %s, %d quiet reads in a row; active now: %s\n",
+				phase, window, quietEvery, seconds(g.waited+took), seconds(g.bound), quiet, quotedStatements(active))
+		}
+		if g.waited+took >= g.bound {
+			g.record(w, took)
+			return time.Time{}, fmt.Errorf("before %s the database Dispatch serves did not go quiet: the run's waits together reached -quiet-wait's %s, this one %d reads over %s, %s",
+				phase, seconds(g.bound), w.Reads, seconds(took), w.stillActive(quiet))
+		}
+		if !g.sleep(ctx, quietEvery) {
+			return time.Time{}, ctx.Err()
+		}
+	}
+}
+
+// record keeps w and adds the time it took to what the run's waits have taken.
+func (g *quietGate) record(w quietWait, took time.Duration) {
+	g.waits = append(g.waits, w)
+	g.waited += took
+}
+
 // ---- continuation-cost ---------------------------------------------------------------------------
 
-// continuationCostSummary is summary.json: the run's inputs, the preflight's counts, each list's
-// figures, the sizes, and the judge's verdict once it ran. It is written again as each phase ends.
+// continuationCostSummary is summary.json: the run's inputs, the preflight's counts, the bound of
+// the waits for a quiet database and each wait, each list's figures, the sizes, and the judge's
+// verdict once it ran. It is written again as each phase ends and after each wait.
 type continuationCostSummary struct {
-	Phase       string                     `json:"phase"`
-	Started     time.Time                  `json:"started"`
-	BaseURL     string                     `json:"base_url"`
-	Caller      string                     `json:"caller"`
-	ExpectTotal int                        `json:"expect_total,omitempty"`
-	Projects    []continuationProjectCount `json:"projects"`
-	Lists       []continuationListSummary  `json:"lists"`
-	Largest     *continuationSize          `json:"largest_continuation,omitempty"`
-	SizePeak    *continuationSizes         `json:"tables_size_at_peak,omitempty"`
-	Judge       *continuationVerdict       `json:"judge,omitempty"`
+	Phase                 string                     `json:"phase"`
+	Started               time.Time                  `json:"started"`
+	BaseURL               string                     `json:"base_url"`
+	Caller                string                     `json:"caller"`
+	ExpectTotal           int                        `json:"expect_total,omitempty"`
+	Projects              []continuationProjectCount `json:"projects"`
+	QuietWaitBoundSeconds int64                      `json:"quiet_wait_bound_s"`
+	QuietWaits            []quietWait                `json:"quiet_waits,omitempty"`
+	Lists                 []continuationListSummary  `json:"lists"`
+	Largest               *continuationSize          `json:"largest_continuation,omitempty"`
+	SizePeak              *continuationSizes         `json:"tables_size_at_peak,omitempty"`
+	Judge                 *continuationVerdict       `json:"judge,omitempty"`
 }
 
 // continuationListSummary is one list's figures: its SQL count and the first page's total, its
-// walk, the place and chunk of its last page, the WAL bytes of its first pages, and what its
-// second and last pages read of the continuation.
+// walk, the place and chunk of its last page, the WAL bytes of its first pages, the timed phases
+// whose continuations were made again (continuationTimed.Renewed), and what its second and last
+// pages read of the continuation.
 type continuationListSummary struct {
 	continuationList
 	SQLTotal        int           `json:"sql_total"`
@@ -1244,6 +1520,7 @@ type continuationListSummary struct {
 	LastChunk       int           `json:"last_page_chunk"`
 	WAL             []walReading  `json:"wal,omitempty"`
 	WALFirstPages   int64         `json:"wal_bytes_first_pages,omitempty"`
+	Renewed         []string      `json:"renewed,omitempty"`
 	Reads           *pageReadPair `json:"reads,omitempty"`
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
 }
@@ -1254,11 +1531,13 @@ type pageReadPair struct {
 	Last   pageRead `json:"last"`
 }
 
-// continuationCost is one cost run: its client, its session on the database, where it writes, and
-// what it has read so far; summary holds its inputs, the measured caller among them.
+// continuationCost is one cost run: its client, its session on the database, the gate that holds
+// each timed phase until the database is quiet, where it writes, and what it has read so far;
+// summary holds its inputs, the measured caller among them.
 type continuationCost struct {
 	client  *continuationClient
 	db      continuationDB
+	gate    *quietGate
 	out     string
 	log     string
 	project string
@@ -1480,6 +1759,18 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 	return pageRead{}, again, fmt.Errorf("the window %s was measured %d times and none measured its request: %s", name, continuationTries, strings.Join(again, "; "))
 }
 
+// quiet waits through the run's gate before phase (quietGate.wait), then writes summary.json and
+// report.md with the wait, one that reached the bound among them, and answers when it found the
+// database quiet.
+func (r *continuationCost) quiet(ctx context.Context, phase string) (time.Time, error) {
+	at, err := r.gate.wait(ctx, phase)
+	r.summary.QuietWaits = r.gate.waits
+	if werr := r.writeSummary("quiet-" + phase); err == nil {
+		err = werr
+	}
+	return at, err
+}
+
 // writeSummary writes summary.json and report.md as the run stands after phase.
 func (r *continuationCost) writeSummary(phase string) error {
 	r.summary.Phase = phase
@@ -1493,13 +1784,34 @@ func (r *continuationCost) writeSummary(phase string) error {
 	return r.writeOut("report.md", r.writeReport)
 }
 
-// writeReport writes report.md: the run's inputs and data, each list's figures, the sizes, and the
-// judge's verdict once it ran.
+// writeReport writes report.md: the run's inputs and data, its waits for a quiet database, each
+// list's figures, the sizes, and the judge's verdict once it ran.
 func (r *continuationCost) writeReport(w io.Writer) error {
 	var b strings.Builder
 	s := r.summary
 	fmt.Fprintf(&b, "# The continuation cost run (dispatch://INFRA-7641), phase %s\n\n", s.Phase)
 	fmt.Fprintf(&b, "Dispatch at %s, read as %s's personal agent token, one request at a time, limit %d; started %s.\n\n", s.BaseURL, s.Caller, continuationLimit, s.Started.Format(time.RFC3339))
+	if len(s.QuietWaits) > 0 {
+		fmt.Fprintf(&b, "Each timed phase started once no backend of the database but the run's own was active in `pg_stat_activity` at reads %s apart, %d in a row before the first timed request and %d before each later phase; the run's waits together are bounded by %d s (-quiet-wait):\n\n",
+			quietEvery, quietFirstReads, quietLaterReads, s.QuietWaitBoundSeconds)
+		b.WriteString("| before | started | waited s | reads | quiet reads needed | outcome | the last active statements it saw (first 80 characters) |\n| --- | --- | ---: | ---: | ---: | --- | --- |\n")
+		for _, w := range s.QuietWaits {
+			outcome := "not quiet"
+			if w.Quiet {
+				outcome = "quiet"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %.1f | %d | %d | %s | %s |\n", w.Phase, w.Started.Format(time.RFC3339), w.Seconds, w.Reads, w.Window, outcome,
+				strings.ReplaceAll(w.lastSeen(), "|", `\|`))
+		}
+		var renewed []string
+		for _, l := range s.Lists {
+			renewed = append(renewed, l.Renewed...)
+		}
+		if len(renewed) > 0 {
+			fmt.Fprintf(&b, "\nThe database went quiet too late in the life of the continuations these phases read, so they were made again before the phase was timed: %s.\n", strings.Join(renewed, ", "))
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("| list | SQL count | first page's total | last page's place | its chunk | pages walked | WAL bytes of the 200 first pages |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, l := range s.Lists {
 		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %d | %d |\n", l.Path, l.SQLTotal, l.FirstTotal, l.LastPlace, l.LastChunk, l.Pages, l.WALFirstPages)
@@ -1547,13 +1859,14 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	r.client.afterEach = r.readSizes
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
-		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL)
+		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet)
 		if err != nil {
 			return err
 		}
 		list.Pages = timed.Pages
 		list.WAL = timed.WAL[:]
 		list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
+		list.Renewed = timed.Renewed
 		if timed.Total != list.FirstTotal {
 			return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
 		}
@@ -1641,9 +1954,11 @@ func readRequiredCredentials(creds ...credentialFile) error {
 }
 
 // runContinuationCost is `loadgen continuation-cost` (README.md, "The continuation cost run in a
-// Job"): the preflight, the timed phases of the largest list and then of the project's list, the
-// measurements of each, and the judge over the server's access log. It exits non-zero on a failed
-// verdict, after it printed the verdict's last line, and on any harness failure, with no such line.
+// Job"): the preflight, the timed phases of the largest list and then of the project's list, each
+// held until the database is quiet (quietGate), the measurements of each, and the judge over the
+// server's access log. It exits non-zero on a failed verdict, after it printed the verdict's last
+// line, and on any harness failure, a database that did not go quiet within -quiet-wait among
+// them, with no such line.
 func runContinuationCost(args []string) error {
 	fs := flag.NewFlagSet("continuation-cost", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback: the stack's, or the Job's own server's")
@@ -1654,6 +1969,7 @@ func runContinuationCost(args []string) error {
 	expectTotal := fs.Int("expect-total", 0, "with a value, the first page's total of GET /api/v2/issues must be exactly it (the seed's corpus) before any timing")
 	logPath := fs.String("log", "", "Dispatch's access log, which the judge reads once the timed phases are done")
 	out := fs.String("out", "", "the directory of summary.json, report.md, table-counters.tsv, pg-stat-wal.tsv and sizes.tsv")
+	quietWait := fs.Duration("quiet-wait", defaultQuietWait, "the most the run waits, over all its waits together, for the database to be quiet before its timed phases; a database still busy after it ends the run with no timing")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -1662,6 +1978,9 @@ func runContinuationCost(args []string) error {
 	}
 	if *caller == "" || *logPath == "" || *out == "" {
 		return errors.New("continuation-cost takes -url, -pg-file, -token-file, -caller, -log and -out")
+	}
+	if *quietWait < quietFirstReads*quietEvery {
+		return fmt.Errorf("-quiet-wait %s is shorter than the first wait's %d reads %s apart", *quietWait, quietFirstReads, quietEvery)
 	}
 	baseURL, err := loopbackBase(*base)
 	if err != nil {
@@ -1683,10 +2002,15 @@ func runContinuationCost(args []string) error {
 		return errors.New("connect to the Postgres -pg-file names: the URL or the server refused it")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	db := continuationDB{conn: conn}
 	cost := &continuationCost{
-		client: newContinuationClient(baseURL, token), db: continuationDB{conn: conn}, out: *out, log: *logPath,
-		project: *project,
-		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, ExpectTotal: *expectTotal},
+		client: newContinuationClient(baseURL, token), db: db, out: *out, log: *logPath, project: *project,
+		gate: &quietGate{
+			read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
+			sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
+		},
+		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, ExpectTotal: *expectTotal,
+			QuietWaitBoundSeconds: int64(*quietWait / time.Second)},
 	}
 	if err := cost.run(ctx, *expectTotal); err != nil {
 		return err

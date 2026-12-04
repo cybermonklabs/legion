@@ -21,10 +21,14 @@
 #                     person-0's personal agent token from seed-tokens: its preflight (the first
 #                     page's total of GET /api/v2/issues?limit=250 exactly CONTINUATION_ISSUES and of
 #                     GET /api/v2/projects/P01/issues?limit=250 exactly P01's count by SQL, before any
-#                     timing), its timed phases, its measurements of the server's own executions and
-#                     its judge over Dispatch's access log, into cost/ (summary.json, report.md,
-#                     table-counters.tsv, pg-stat-wal.tsv, sizes.tsv), which reaches the bucket
-#                     within a minute of each write.
+#                     timing), its wait until the database Dispatch serves is quiet (no other backend
+#                     active in pg_stat_activity at 30 reads in a row 1 s apart before the first
+#                     timed request, 5 before each later timed phase; all its waits together within
+#                     -quiet-wait, 45 minutes by default, past which it ends with no verdict and the
+#                     mode with 4), its timed phases, its measurements of the server's own
+#                     executions and its judge over Dispatch's access log, into cost/ (summary.json,
+#                     report.md, table-counters.tsv, pg-stat-wal.tsv, sizes.tsv), which reaches the
+#                     bucket within a minute of each write.
 #   negative-control  the same as cost without the built-server test, after `git apply` of
 #                     job/continuation-negative-control.patch onto the cloned head before anything
 #                     is built: a later page reads its key rows from chunk 0 (a prefix read). The
@@ -69,8 +73,9 @@
 # verdict that failed, which the negative control's growth verdict must; a test that failed) or 4
 # when the harness could not run it, which it reads from the text its tools print as well as from
 # their status (a build or a seed that did not say it was done, a patch that does not apply, a
-# preflight that refused the data, a window measured three times in vain, a named test that
-# reported SKIP or no verdict). The manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed
+# preflight that refused the data, a database that did not go quiet within continuation-cost's
+# -quiet-wait, a window measured three times in vain, a named test that reported SKIP or no
+# verdict). The manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed
 # pod (any other status, a signal's among them) runs again from the start. It writes each result
 # to CONTINUATION_BUCKET/CONTINUATION_RUN/ as it is made, with the pod's own Google identity
 # (gcloud storage cp, and gcloud storage rsync of cost/ each minute while continuation-cost runs),
@@ -147,16 +152,15 @@ render_mode() {
     cost | negative-control)
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
-      # deadline: [placeholder] about 2 h estimated: the builds (envoy-dispatch, the listener,
-      # loadgen, nats-server; about 10 min in INFRA-7548's load runs); the seed of 178,440 issues
-      # by SQL, [measured] 3 min for ProductionAt(35004) in the issue pod
-      # (TestTheProductionAtProfileScalesEveryProjectOfProduction) and about 18 min for Scale(75580)
-      # in INFRA-7548's run v1-same-1, so about 40 min at that run's rate, with seed-finish's vacuum
-      # analyze; for cost the base server's build and the built-server test (about 50 s once
-      # compiled in the issue pod); the reset's copy of the template; the timed phases: 400 first
-      # pages, each writing up to 714 key rows, at up to about 1 s, 400 later pages and two walks of
-      # up to 714 pages per list; and four windows of up to three tries, each up to a minute's wait
-      # for a pass and 22 s or more of settled readings. 4 h is twice that, under the class's
+      # deadline: about 3 h 20 min at most: the builds (envoy-dispatch, the listener, loadgen,
+      # nats-server; about 10 min in INFRA-7548's load runs); the seed of 178,440 issues by SQL with
+      # seed-finish's vacuum analyze, [measured] 4,372 s in run negative-control-1; for cost the base
+      # server's build and the built-server test (about 50 s once compiled in the issue pod); the
+      # reset's copy of the template; continuation-cost's waits for a quiet database, at most
+      # -quiet-wait (45 min) in all; the timed phases: 400 first pages, each writing up to 714 key
+      # rows, [measured] at up to about 1.8 s in negative-control-1, 400 later pages and two walks
+      # of up to 714 pages per list; and four windows of up to three tries, each up to a minute's
+      # wait for a pass and 22 s or more of settled readings. 4 h holds that, under the class's
       # 43,200 s.
       # cpu: a timed run, whose CPU request equals its limit (references/timing.md), as INFRA-7548's
       # load mode, whose 16 it takes: Postgres, NATS, the listener, Dispatch and loadgen share the

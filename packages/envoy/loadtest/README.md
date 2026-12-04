@@ -3767,9 +3767,9 @@ script's header describes in full:
   prints the script's header.
 
 `loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
-<login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]` refuses a
-Dispatch that is not on this machine's loopback, since each first page it sends writes a
-continuation. As the caller, one request at a time, at `limit=250`:
+<login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]
+[-quiet-wait <duration>]` refuses a Dispatch that is not on this machine's loopback, since each
+first page it sends writes a continuation. As the caller, one request at a time, at `limit=250`:
 
 1. The preflight, before any timing: the projects the caller sees and their issues, by SQL under the
    caller's access (`access.VisibleProjectsSQL`), and the caller's first page of
@@ -3777,15 +3777,46 @@ continuation. As the caller, one request at a time, at `limit=250`:
    project's list being `-project` or the largest project the caller sees. It stops unless each
    first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
    equals it (the seed's 178,440 with `-project P01`).
-2. For the largest list and then the project's list: 200 first pages with `continuation=true`
+2. The quiet gate, before the first timed request: the run waits until the database Dispatch
+   serves is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but
+   the run's own `active` in `pg_stat_activity`; a read that sees one starts the count again.
+   After the reset Dispatch's own loops can still be catching up on the seed, and a phase timed
+   beside them measures them too: in `negative-control-1`, from 07:08:38Z to 07:23:38Z, through
+   every timed phase, a legion-facts feed read ran 413 times at p50 1.7 s, the task-progress drift
+   reconcile 2,295 times at p50 177 ms and a session-title read 414 times at p50 354 ms.
+   `seed-finish` waits for the outbox and the block-index backfill alone, and `loadgen box-busy`
+   reads the whole node's `/proc/stat`, which the Job's node shares with other pods, so the gate
+   reads the database itself, on the counters' connection and with their role, the database's
+   owner, which sees the state and the statement of each backend of its own role (Dispatch's,
+   which connects as the same role on the stack and on the copy). 30 reads over 29 s see a loop
+   that issues a statement of a few hundred milliseconds every few seconds (`quietFirstReads` in
+   `continuation.go` says why). Each statement is read as its first 80 characters, cut before its
+   first quote or dollar quote, so no literal is read, and Dispatch sends its values as
+   parameters, which the text names `$1` and the like (`continuationActiveStatement`). The run
+   says it waits at its first read and at most once a minute after. All the run's waits together
+   are bounded by `-quiet-wait`, default 45 minutes, which with the seed's measured 4,372 s keeps
+   the run inside the Job's 4-hour deadline (`defaultQuietWait`); a database still busy when they
+   reach it ends the run with no verdict, a harness failure (`continuation-run.sh` ends with 4),
+   naming the statements still active, so no phase is timed on a busy database. `summary.json`
+   (`quiet_waits`, `quiet_wait_bound_s`) and `report.md` name each wait: the phase it came before,
+   when it started, how long it took, its reads, and the last active statements it saw with when.
+3. For the largest list and then the project's list: 200 first pages with `continuation=true`
    (User-Agent `loadgen-continuation/first-<list>`), the 200 second pages their links name
    (`second-<list>`), a walk of a new continuation to its last page (`walk-<list>`), and that last
    page's link 200 times (`last-<list>`), each later page inside its continuation's 15 minutes,
-   which the client refuses to cross. Each later page is sent to its link's target as it is; no
-   token is read, printed or logged (the User-Agent names the form). `pg_stat_wal`'s `wal_bytes` is
-   read before and after the first pages, the second read once the server's backends have flushed
-   (11 s), and `pg_total_relation_size` of both tables after each 50 requests (`sizes.tsv`).
-3. Outside every timed sample, the reads of the server's own executions: for one second page and one
+   which the client refuses to cross. Each timed phase after the first starts only once the gate
+   passes again with 5 quiet reads in a row, so a loop that wakes mid-run is waited for. A phase
+   must start at least 5 minutes before the continuation it reads expires (200 requests within the
+   read limits take about 200 s at most); where the database goes quiet later than that, the run
+   makes the continuations again outside the six groups, 200 first pages (`fresh-first-<list>`)
+   for the second pages or a new walk for the last pages, and waits for a quiet database again, so
+   no phase times an expired list; `summary.json` names each such phase under its list's
+   `renewed`. Each later page is sent to its link's target as it is; no token is read, printed or
+   logged (the User-Agent names the form). `pg_stat_wal`'s `wal_bytes` is read before the first
+   pages, once the database is quiet, and after them, the second read once the server's backends
+   have flushed (11 s), and `pg_total_relation_size` of both tables after each 50 requests
+   (`sizes.tsv`).
+4. Outside every timed sample, the reads of the server's own executions: for one second page and one
    last page of a new continuation of that list (`measure-walk-<list>`, then
    `measure-second-<list>` and `measure-last-<list>`), each in a window that opens when the
    `boundary` of the maintenance lease's `duty_passes` row (`suggestion-outcomes/60000000000`)
@@ -3800,10 +3831,10 @@ continuation. As the caller, one request at a time, at `limit=250`:
    each); every reading is in `table-counters.tsv`. After the largest list's timed phases it reads
    the largest continuation's size with its header and every column of its key rows, its keys
    alone, its key rows and its largest key row.
-4. The judge, `loadgen continuation-judge` in the same process, over the access log.
+5. The judge, `loadgen continuation-judge` in the same process, over the access log.
 
-It writes `summary.json` and `report.md` as each phase ends, prints the judge's verdict, and exits
-non-zero on a failed one. The judge alone:
+It writes `summary.json` and `report.md` as each phase ends and after each wait for a quiet
+database, prints the judge's verdict, and exits non-zero on a failed one. The judge alone:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]

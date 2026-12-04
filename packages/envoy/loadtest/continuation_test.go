@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
@@ -39,8 +42,8 @@ func readContinuationFixture(t *testing.T, name string) []byte {
 // with continuation=true answers its first limit keys and a Link rel="next" whose target holds a
 // page_token, beside another Link value, and each target it issued answers the next part of its
 // list. It records the most requests in flight at once, each Authorization header, each request's
-// form (its User-Agent after loadgen-continuation/) and each request that named no target it
-// issued.
+// form (its User-Agent after loadgen-continuation/), the continuation each page of a form made or
+// read, in order, and each request that named no target it issued.
 type fakeContinuationLists struct {
 	totals map[string]int
 
@@ -49,13 +52,14 @@ type fakeContinuationLists struct {
 	maxInFlight int32
 	bearers     map[string]int
 	forms       map[string]int
+	ids         map[string][]int
 	issued      map[string]bool
 	strangers   []string
 	made        int
 }
 
 func newFakeContinuationLists(totals map[string]int) *fakeContinuationLists {
-	return &fakeContinuationLists{totals: totals, bearers: map[string]int{}, forms: map[string]int{}, issued: map[string]bool{}}
+	return &fakeContinuationLists{totals: totals, bearers: map[string]int{}, forms: map[string]int{}, ids: map[string][]int{}, issued: map[string]bool{}}
 }
 
 func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +69,8 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 	defer f.mu.Unlock()
 	f.maxInFlight = max(f.maxInFlight, now)
 	f.bearers[r.Header.Get("Authorization")]++
-	f.forms[strings.TrimPrefix(r.Header.Get("User-Agent"), continuationAgent)]++
+	form := strings.TrimPrefix(r.Header.Get("User-Agent"), continuationAgent)
+	f.forms[form]++
 	total, ok := f.totals[r.URL.Path]
 	query := r.URL.Query()
 	if !ok || query.Get("limit") != "250" {
@@ -91,6 +96,7 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 		http.Error(w, "no such target", http.StatusBadRequest)
 		return
 	}
+	f.ids[form] = append(f.ids[form], id)
 	end := min(place+250, total)
 	items := make([]map[string]string, 0, end-place)
 	for n := place; n < end; n++ {
@@ -122,7 +128,7 @@ func TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller(t *testing.T) {
 	client := newContinuationClient(server.URL, "test-bearer-not-a-secret")
 	ctx := context.Background()
 	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
-		timed, err := timeContinuationList(ctx, client, list, nil)
+		timed, err := timeContinuationList(ctx, client, list, nil, nil)
 		if err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
 		}
@@ -685,5 +691,208 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	lastLine := report.String()[strings.LastIndex(strings.TrimSpace(report.String()), "\n")+1:]
 	if verdict.Passed || !strings.HasPrefix(lastLine, "continuation-judge: FAIL") || !strings.Contains(report.String(), "11 key rows") {
 		t.Errorf("a run whose groups pass and whose last page reads the prefix judges as:\n%s\nwant a failed verdict that names the growth", report.String())
+	}
+}
+
+// scriptedQuietGate is a quiet gate over a fake reader and a fake clock that starts at start: each
+// read answers the next entry of reads, the statements it saw active (none for a quiet read), and
+// the last entry again once they run out; each sleep moves the clock on and returns at once. Its
+// lines go to out.
+func scriptedQuietGate(start time.Time, bound time.Duration, reads [][]string, out io.Writer) *quietGate {
+	clock, n := start, 0
+	return &quietGate{
+		read: func(context.Context) ([]string, error) {
+			r := reads[min(n, len(reads)-1)]
+			n++
+			return r, nil
+		},
+		now:   func() time.Time { return clock },
+		sleep: func(_ context.Context, d time.Duration) bool { clock = clock.Add(d); return true },
+		out:   out,
+		bound: bound,
+	}
+}
+
+// scriptReads is n reads that each see the statements active, or n quiet reads where it names none.
+func scriptReads(n int, active ...string) [][]string {
+	reads := make([][]string, n)
+	for i := range reads {
+		reads[i] = active
+	}
+	return reads
+}
+
+// linesNaming is the lines of out that name phase.
+func linesNaming(out, phase string) []string {
+	var named []string
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, phase) {
+			named = append(named, strings.TrimSpace(line))
+		}
+	}
+	return named
+}
+
+// TestTheContinuationCostWaitsForAQuietDatabase holds the cost run's quiet gate (quietGate) over a
+// fake reader of the database's active backends and a fake clock: the first wait, before the
+// first timed request, ends at the 30th consecutive read that sees no backend active, a read that
+// sees one restarting the count, and records when it started, how long it took and the last
+// active statements it saw; a later wait ends at the 5th consecutive quiet read; while it waits it
+// says so at most once a minute; a database still busy once the run's waits together reach the
+// bound ends the wait with an error that is no verdict (the harness failure continuation-run.sh
+// maps to 4), naming the phase, the bound and the statements still active; and summary.json and
+// report.md name every wait.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 6169ec24,
+// whose cost run times its phases without reading pg_stat_activity, so the test does not compile
+// at either.
+func TestTheContinuationCostWaitsForAQuietDatabase(t *testing.T) {
+	const (
+		feed  = "with written as materialized (select s.session_id, s.issue_key from session_issues"
+		drift = "select i.key from issues i where i.tasks_version is distinct from"
+	)
+	start := time.Date(2026, 12, 4, 7, 8, 38, 0, time.UTC)
+	// Three minutes of the feed read, ten quiet reads, one read of the drift reconcile (the 191st,
+	// 190 s in), then quiet: the 30th quiet read after it is the 221st, 220 s in.
+	busyThenQuiet := slices.Concat(scriptReads(180, feed), scriptReads(10), scriptReads(1, drift), scriptReads(30))
+	var said bytes.Buffer
+	gate := scriptedQuietGate(start, defaultQuietWait, slices.Concat(busyThenQuiet, scriptReads(5)), &said)
+	ctx := context.Background()
+	at, err := gate.wait(ctx, "first-issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, lastActive := gate.waits[0], start.Add(190*time.Second)
+	if want := start.Add(220 * time.Second); !at.Equal(want) || first.Phase != "first-issues" || first.Window != 30 || first.Reads != 221 ||
+		first.Seconds != 220 || !first.Quiet || !first.Started.Equal(start) || !slices.Equal(first.LastActive, []string{drift}) ||
+		first.LastActiveAt == nil || !first.LastActiveAt.Equal(lastActive) {
+		t.Errorf("the first wait went quiet at %s as %+v, want at %s after 221 reads, 30 of them quiet in a row once the drift reconcile's read at %s restarted the count",
+			at, first, want, lastActive)
+	}
+	at, err = gate.wait(ctx, "second-issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if later := gate.waits[1]; !at.Equal(start.Add(224*time.Second)) || later.Window != 5 || later.Reads != 5 || later.Seconds != 4 || !later.Quiet || later.LastActive != nil {
+		t.Errorf("a later wait on a quiet database went quiet at %s as %+v, want at its 5th read, 4 s after it started", at, later)
+	}
+	lines := linesNaming(said.String(), "first-issues")
+	if len(lines) < 2 || len(lines) > 1+220/60+1 || !strings.Contains(lines[0], feed) || !strings.Contains(lines[len(lines)-1], drift) {
+		t.Errorf("the first wait of 220 s said:\n%s\nwant a line as it starts naming the feed read, at most one a minute after it, and a last line naming the drift reconcile",
+			strings.Join(lines, "\n"))
+	}
+
+	var bounded bytes.Buffer
+	busy := scriptedQuietGate(start, 10*time.Minute, slices.Concat(busyThenQuiet, scriptReads(1, feed, drift)), &bounded)
+	if _, err := busy.wait(ctx, "first-issues"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = busy.wait(ctx, "second-issues")
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "second-issues") || !strings.Contains(err.Error(), "600 s") ||
+		!strings.Contains(err.Error(), feed) || !strings.Contains(err.Error(), drift) {
+		t.Errorf("a database still busy once the waits reach 600 s ends the wait with %v, want a harness failure, no verdict, naming the phase, the bound and the statements still active", err)
+	}
+	failed := busy.waits[1]
+	if failed.Quiet || failed.Reads != 381 || failed.Seconds != 380 || !slices.Equal(failed.LastActive, []string{feed, drift}) {
+		t.Errorf("the wait that reached the bound is recorded as %+v, want not quiet after 381 reads in the 380 s the first wait's 220 s left of 600 s", failed)
+	}
+	if lines := linesNaming(bounded.String(), "second-issues"); len(lines) == 0 || len(lines) > 1+380/60 {
+		t.Errorf("the wait of 380 s that reached the bound said:\n%s\nwant a line as it starts and at most one a minute after it", strings.Join(lines, "\n"))
+	}
+
+	cost := &continuationCost{out: t.TempDir(), summary: continuationCostSummary{Started: start, BaseURL: "http://127.0.0.1:8080", Caller: "person-0",
+		QuietWaitBoundSeconds: int64(defaultQuietWait / time.Second), QuietWaits: slices.Concat(gate.waits, busy.waits[1:])}}
+	if err := cost.writeSummary("quiet-second-issues"); err != nil {
+		t.Fatal(err)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if w := summary.QuietWaits; len(w) != 3 || w[0].Phase != "first-issues" || !w[0].Started.Equal(start) || w[0].Seconds != 220 ||
+		!slices.Equal(w[0].LastActive, []string{drift}) || w[1].Phase != "second-issues" || !w[1].Quiet || w[2].Quiet || !slices.Equal(w[2].LastActive, []string{feed, drift}) ||
+		summary.QuietWaitBoundSeconds != 2700 {
+		t.Errorf("summary.json holds the waits %+v under a bound of %d s, want the three waits as they were made under 2700 s", w, summary.QuietWaitBoundSeconds)
+	}
+	report := string(readCostOutput(t, cost, "report.md"))
+	for _, want := range []string{"| first-issues | " + start.Format(time.RFC3339) + " | 220.0 | 221 | 30 | quiet |", drift, lastActive.Format(time.RFC3339),
+		"| second-issues | " + start.Add(220*time.Second).Format(time.RFC3339) + " | 4.0 | 5 | 5 | quiet |", "| 380.0 | 381 | 5 | not quiet |", feed, "2700 s"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report.md names no %q:\n%s", want, report)
+		}
+	}
+}
+
+// readCostOutput reads the file name of the cost run's directory, failing the test on an error.
+func readCostOutput(t *testing.T, r *continuationCost, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(r.out, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife holds the timed phases
+// (timeContinuationList) to their quiet gate over the fake Dispatch of the two lists: each list's
+// first, second and last pages start only once the gate has answered for that phase, in that
+// order; where it answers that the database went quiet too late in the life of the continuations
+// the second pages read (continuationPhaseReserve or less before the first of them expires), 200
+// fresh continuations are made (fresh-first-<list>, outside the timed groups) and the gate waited
+// on again, and the second pages read those fresh continuations alone; where it does so for the
+// last pages, the list is walked again and the last pages read the new walk's continuation; each
+// list names the phases whose continuations were made again; and each timed group keeps exactly
+// 200 requests.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 6169ec24,
+// whose timed phases take no quiet gate, so the test does not compile at either.
+func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(t *testing.T) {
+	fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 600, "/api/v2/projects/P01/issues": 500})
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	client := newContinuationClient(server.URL, "test-bearer-not-a-secret")
+	var phases []string
+	late := map[string]bool{"second-issues": true, "last-project": true}
+	quiet := func(_ context.Context, phase string) (time.Time, error) {
+		phases = append(phases, phase)
+		if late[phase] {
+			late[phase] = false
+			// Quiet only once the continuations the phase reads have run their life.
+			return time.Now().Add(continuation.Life), nil
+		}
+		return time.Now(), nil
+	}
+	ctx := context.Background()
+	renewed := map[string][]string{}
+	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
+		timed, err := timeContinuationList(ctx, client, list, nil, quiet)
+		if err != nil {
+			t.Fatalf("the timed phases of %s: %v", list.Name, err)
+		}
+		renewed[list.Name] = timed.Renewed
+	}
+	if want := []string{"first-issues", "second-issues", "second-issues", "last-issues", "first-project", "second-project", "last-project", "last-project"}; !slices.Equal(phases, want) {
+		t.Errorf("the phases waited for a quiet database in the order %v, want %v", phases, want)
+	}
+	if !slices.Equal(renewed["issues"], []string{"second-issues"}) || !slices.Equal(renewed["project"], []string{"last-project"}) {
+		t.Errorf("the lists name the phases %v as renewed, want second-issues of issues and last-project of project", renewed)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	want := map[string]int{
+		"first-issues": 200, "fresh-first-issues": 200, "second-issues": 200, "walk-issues": 3, "last-issues": 200,
+		"first-project": 200, "second-project": 200, "walk-project": 4, "last-project": 200,
+	}
+	if !maps.Equal(fake.forms, want) {
+		t.Errorf("the requests by form are %v, want %v", fake.forms, want)
+	}
+	for _, id := range fake.ids["second-issues"] {
+		if !slices.Contains(fake.ids["fresh-first-issues"], id) {
+			t.Fatalf("a second page of issues read the continuation %d, which no fresh first page made (%v)", id, fake.ids["fresh-first-issues"])
+		}
+	}
+	walks := fake.ids["walk-project"]
+	if again := walks[len(walks)-1]; walks[0] == again || slices.ContainsFunc(fake.ids["last-project"], func(id int) bool { return id != again }) {
+		t.Errorf("the last pages of project read the continuations %v, want the second walk's %d alone (the walks read %v)", fake.ids["last-project"], again, walks)
 	}
 }
