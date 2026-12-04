@@ -418,6 +418,55 @@ Add a guide as a page in `docs/site/src/content/docs/dispatch/server/`, not to t
 
 - [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
+## Input errors
+
+[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md#input-errors)
+
+## Document errors
+
+[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md#document-errors)
+
+## Comment errors
+
+[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md#comment-errors)
+
+### The `merge-window` check run
+
+[The `merge-window` check run](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-merge-window-check-run)
+
+### Profiling
+
+[Profiling](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md#profiling)
+
+### Two builds at once
+
+[Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)
+
+### The Legion state intake
+
+[The Legion state intake](../../../../docs/site/src/content/docs/dispatch/server/background-loops.md#the-legion-state-intake)
+
+### Pre-deploy census
+
+[Pre-deploy census](README/database-migrations.md#pre-deploy-census)
+
+### The node and tuple store census
+
+[The node and tuple store census](README/database-migrations.md#the-node-and-tuple-store-census)
+
+### Backfilling the node and tuple store
+
+[Backfilling the node and tuple store](../../../../docs/site/src/content/docs/dispatch/server/backfills.md#backfilling-the-node-and-tuple-store)
+
+### The type migrations of the block schema
+
+[The type migrations of the block schema](README/database-migrations.md#the-type-migrations-of-the-block-schema)
+
+### The view over the store
+
+[The view over the store](README/database-migrations.md#the-view-over-the-store)
+
+
 ## Reads at a past time
 
 Read [Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md).
