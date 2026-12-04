@@ -345,7 +345,7 @@ var itemRowWriters = map[string]map[string]itemRowWriter{
 		},
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
+		"collisionsOn": {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
 		"nameWrite":    {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
 		"urlWrite":     {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
 	},
@@ -695,7 +695,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": itemRowNoOwnerLock,
+		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,
 		"urlWrite":     itemRowNoOwnerLock,
 	},
