@@ -81,15 +81,19 @@ const (
 	outcomeLateFrameUnsettled requestOutcome = "forward_unsettled"
 	outcomeForwardKeyConflict requestOutcome = "forward_key_conflict"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
-	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
-	// session, resolved a role, reported a wake or stored anything, so no other record holds the
-	// message. It is not outcomeAuthRateLimited, which is for checking a broker token rather
-	// than sending a message.
+	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read the
+	// session it sends to, resolved a role, reported a wake or stored anything (a request with no
+	// broker token may have had the registration of the session it acts as read, sessionNotBound),
+	// so no other record holds the message. It is not outcomeAuthRateLimited, which is for checking
+	// a broker token rather than sending a message.
 	outcomeSenderRateLimited requestOutcome = "sender_rate_limited"
-	// outcomeNotInProject belongs to the publish route of an edge listener alone: a topic that is
-	// no role subject of the token's projects, refused 403 topic_not_published (project_scope.go,
-	// edgePublishRefusal). A send to a session of another project is outcomeNoLiveSession, since
-	// it is answered as one.
+	// outcomeNotInProject is the publish route's of an edge listener: a topic that is no role
+	// subject of the token's projects, refused 403 topic_not_published (project_scope.go,
+	// edgePublishRefusal). At the edge a send to a session of another project is
+	// outcomeNoLiveSession, since it is answered as one. On every listener it is also the send
+	// route's 403 session_not_in_project for a send in a closing or private project's form whose
+	// target does not see that project (sendHandler, projectAnswer.seenBy), and its 403
+	// send_project_not_held for a send from a token held to one project that names another.
 	outcomeNotInProject requestOutcome = "not_in_project"
 	// outcomeEarlierAttemptInProcess is a send, a topic publish or a role send whose request
 	// ended while the stream was still storing an earlier publish or forward under the same
@@ -103,6 +107,16 @@ const (
 	// outcomeBusUnavailable: the bus was never asked, so an operator reading the record looks at the
 	// stream's subjects, a hub move's quiesce or an edit of them, not for an outage.
 	outcomeSubjectNotDeployed requestOutcome = "subject_not_deployed"
+	// outcomePrivateProjectsUnconfirmed is a publish of a topic that names a project, or a send
+	// that names a project or comes from a token held to one, answered 503
+	// private_projects_unconfirmed while the listener's view of envoy_private_projects answers
+	// that project unknown (refuseUnknown, private_projects.go); a send or publish on a broker
+	// token that names a person whose limitation the view cannot tell (apiAuth, apiauth.go); and a
+	// send or publish with no broker token that acts as a source_session whose registration lists a
+	// project the view answers unknown and none private (sessionRefusal.refuse, brokerauth.go). It
+	// is not outcomeBusUnavailable: the view, not the bus, decided the answer, and an operator
+	// reading the record looks at the view.
+	outcomePrivateProjectsUnconfirmed requestOutcome = "private_projects_unconfirmed"
 )
 
 const (

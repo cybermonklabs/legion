@@ -31,7 +31,7 @@ var (
 	ErrSlackChannelInput  = errors.New("a Slack channel is named by its id, such as C0123456789")
 	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
 	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
-	ErrSlackChannelShared = errors.New("a Slack channel belongs to one private project")
+	ErrSlackChannelShared = errors.New("a Slack channel belongs to one closing or private project")
 )
 
 // The bounds of an access list and of a group.
@@ -119,8 +119,10 @@ func (e *MemberOwns) Message(sees func(string) bool, listsGroups bool) string {
 }
 
 // SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
-// The transaction must see all projects, not only the acting admin's.
-func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, bool, error) {
+// The transaction must see all projects, not only the acting admin's. A change of a person's kind,
+// and a person registered limited, writes limited-members to bucket before the transaction
+// commits.
+func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email string, kind model.MemberKind) (model.Member, bool, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
 		return model.Member{}, false, err
@@ -171,7 +173,17 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, kind); err != nil {
 			return model.Member{}, false, fmt.Errorf("write a person's member kind: %w", err)
 		}
+		// One of the two kinds is the limited one, so every change of a kind changes
+		// limited-members. It is written before recordDowngradeLosses, which takes
+		// store.RecordReachedProjects' lock, the last advisory lock of the write.
+		if err := bucket.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
+			return model.Member{}, false, err
+		}
 		if err := recordDowngradeLosses(ctx, tx, login, kind, publicProjects); err != nil {
+			return model.Member{}, false, err
+		}
+	} else if kind == model.MemberRestricted {
+		if err := bucket.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
 			return model.Member{}, false, err
 		}
 	}
@@ -246,6 +258,8 @@ func lockDowngradeProjects(ctx context.Context, tx pgx.Tx, login string) ([]stri
 // person's approval lock without waiting (store.RecordMachineLoginRevocation) or refuses the write.
 // A group write locks the group name before locking the projects whose lists it changes.
 // Project list writes that name a group take those locks in the same order.
+// A write that writes the bucket envoy_private_projects takes the bucket's lock (bucketLockSQL)
+// after all of these and before store.RecordReachedProjects' locks, the last any of them takes.
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
@@ -492,7 +506,9 @@ func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) 
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
 // every session tied to them keeps it as a project it reached (store.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
-func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+// It writes to bucket, before the transaction commits, the project's key when the project is closing
+// or private, and limited-members when the old or the new owner is a limited member.
+func SetOwner(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	// The previous owner is read under the project's owner lock, the lock updateProject takes
 	// before the row, so it is the owner the write replaces.
 	if err := lockProject(ctx, tx, key); err != nil {
@@ -517,6 +533,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
+	if err := bucket.rewrite(ctx, tx, bucketChange{projects: []string{key}, people: []string{previous, login}}); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	if previous != "" {
 		if err := store.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
@@ -529,8 +548,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
 // boot's fill (store.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
-// project_access_changes record an operator's `envoy-dispatch project-owner` writes.
-func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) error {
+// project_access_changes record an operator's `envoy-dispatch project-owner` writes, and the same
+// writes to bucket.
+func GiveOwnerless(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, owner string, by model.Actor) error {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return err
 	}
@@ -542,7 +562,7 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 	if err != nil {
 		return fmt.Errorf("read whether project %s has an owner: %w", key, err)
 	}
-	_, _, err = SetOwner(ctx, tx, ev, key, owner, by)
+	_, _, err = SetOwner(ctx, tx, bucket, ev, key, owner, by)
 	return err
 }
 
@@ -553,20 +573,49 @@ func OwnerNotAllowed(login string) error {
 }
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
-// Either visibility clears the closing state: private completes it and public abandons it.
+// Either visibility clears the closing state: private completes it and public abandons it. Private
+// keeps the project's private_since, the time from which its messages are stored in the private
+// form (StartClosing), and takes the statement's time where it has none; public clears it.
 // Whether the deployment lets a project be private at all is the caller's to decide first. A
 // switch from public to private records the project as one each session whose stored listener
 // list names it reached, at the transaction's commit, through the projects table's trigger
 // (projectMadePrivateFunctionBody), so a switch made by an SQL statement alone records them too;
 // it does not withdraw what sessions read while the project was public.
-func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+//
+// It writes to bucket, before the transaction commits, the project's key on a switch to private,
+// and on a switch to public of a project that was closing or private records the key, which the
+// settle of the transaction deletes once it commits (WriteWithBucket).
+func SetVisibility(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
-	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null, closing_seen_at = null where key = $1`, visibility); err != nil {
+	// Whether the project was closing or private is read under its owner lock, which every write
+	// of its visibility and its closing state takes first.
+	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
+	closed, err := ProjectClosed(ctx, tx, key)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read whether project %s is closing or private: %w", key, err)
+	}
+	if err := updateProject(ctx, tx, key, `
+		update projects set visibility = $2, closing_since = null, closing_seen_at = null,
+			private_since = case when $2 = 'private' then coalesce(private_since, statement_timestamp()) end
+		where key = $1`, visibility); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	change := bucketChange{projects: []string{key}}
+	if visibility == model.ProjectPublic && closed {
+		change = bucketChange{left: key}
+	}
+	if err := bucket.rewrite(ctx, tx, change); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
 }
 
 // MaxSlackChannels is how many Slack channels a project names.
@@ -586,14 +635,15 @@ var slackChannel = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
 // lock wait, and two writes of one project are stamped in the order they wrote. The transaction's
 // now() would be its start, before those waits. The same list leaves the time.
 //
-// A Slack channel belongs to one private project. So every call takes the project's owner lock,
-// then the channel lock (lockSlackChannels), before it reads anything, and a private project's
-// write naming a channel another private project lists is refused with ErrSlackChannelShared,
-// which names that project only to a viewer who sees it (refuseSharedSlackChannel); a public
-// project's write is never refused for it. by is the person the write records, and viewer what
-// the request's own caller sees, as the API resolved it for the request, whom the
-// refusal is written for. It appends project.access_changed in tx.
-func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string, channels []string, by model.Actor, viewer *model.Viewer) (model.ProjectAccess, model.Event, error) {
+// A Slack channel belongs to one closing or private project. So every call takes the project's
+// owner lock, then the channel lock (lockSlackChannels), before it reads anything, and a closing or
+// private project's write naming a channel another closing or private project lists is refused with
+// ErrSlackChannelShared, which names that project only to a viewer who sees it
+// (refuseSharedSlackChannel); a public project's write is never refused for it. by is the person
+// the write records, and viewer what the request's own caller sees, as the API resolved it for the
+// request, whom the refusal is written for. It appends project.access_changed in tx, and writes the
+// key of a closing or private project to bucket before the transaction commits.
+func SetSlackChannels(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, channels []string, by model.Actor, viewer *model.Viewer) (model.ProjectAccess, model.Event, error) {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {
 		id := strings.TrimSpace(channel)
@@ -615,15 +665,14 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 	if err := lockSlackChannels(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var visibility string
-	err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, key).Scan(&visibility)
+	closed, err := ProjectClosed(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read the visibility of project %s: %w", key, err)
 	}
-	if visibility == model.ProjectPrivate {
+	if closed {
 		if err := refuseSharedSlackChannel(ctx, tx, key, named, viewer); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
@@ -639,7 +688,14 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 	`, named); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	return appendProjectChange(ctx, tx, ev, key, model.AccessSlackChannelsChanged, "", by)
+	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessSlackChannelsChanged, "", by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := bucket.rewrite(ctx, tx, bucketChange{projects: []string{key}}); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
 }
 
 // lockSlackChannels takes, for the rest of tx, the one lock every write of a project's Slack
@@ -654,15 +710,22 @@ func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// refuseSharedSlackChannel answers ErrSlackChannelShared when a private project other than key
-// lists one of channels, and nil when none does. Sound only under lockSlackChannels. The refusal
-// names that project only when viewer sees it (Sees, or All), the viewer the request resolved
-// before its transaction opened, so nothing is resolved here and no person's own sight stands in
-// for the credential's: an agent credential that lists no project sees only public ones, so it
-// never reads a private project's name here, whoever its person is. A nil viewer names nothing.
+// refuseSharedSlackChannel answers ErrSlackChannelShared when a closing or private project other
+// than key lists one of channels, and nil when none does. Sound only under lockSlackChannels. It
+// reads the projects as the owner (store.AsOwner): a request's transaction runs as dispatch_app
+// under its caller's viewer, whose row security hides each private project that viewer does not
+// see, and a channel such a project lists is just as taken. The refusal names that project only
+// when viewer sees it (Sees, or All), the viewer the request resolved before its transaction
+// opened, so nothing is resolved here and no person's own sight stands in for the credential's: an
+// agent credential that lists no project sees only public ones, so it never reads a private
+// project's name here, whoever its person is. A nil viewer names nothing.
 func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channels []string, viewer *model.Viewer) error {
-	channel, other, err := SharedSlackChannel(ctx, tx, key, channels)
-	if err != nil || channel == "" {
+	var channel, other string
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		channel, other, err = SharedSlackChannel(ctx, tx, key, channels)
+		return err
+	}); err != nil || channel == "" {
 		return err
 	}
 	refusal := slackChannelShared{channel: channel}
@@ -672,26 +735,29 @@ func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channe
 	return refusal
 }
 
-// slackChannelShared is ErrSlackChannelShared for one channel: naming other, the private project
-// that lists it, or, with other empty, no project, as a caller who does not see it reads it.
+// slackChannelShared is ErrSlackChannelShared for one channel: naming other, the closing or private
+// project that lists it, or, with other empty, no project, as a caller who does not see it reads it.
 type slackChannelShared struct{ channel, other string }
 
 func (refusal slackChannelShared) Error() string {
 	if refusal.other == "" {
-		return refusal.channel + " is listed by a private project you cannot see"
+		return refusal.channel + " is listed by a closing or private project you cannot see"
 	}
-	return refusal.channel + " is listed by " + refusal.other + ", a private project; " + ErrSlackChannelShared.Error()
+	return refusal.channel + " is listed by " + refusal.other + ", a closing or private project; " + ErrSlackChannelShared.Error()
 }
 
 func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 
-// SharedSlackChannel answers the first of channels, by id, that a private project other than key
-// lists, and that project, the first by key when several do; "" for both when none does.
+// SharedSlackChannel answers the first of channels, by id, that a closing or private project other
+// than key lists (ClosedToDeveloperBoxesSQL), and that project, the first by key when several do;
+// "" for both when none does. A closing project counts as private, since its key is in the bucket
+// envoy_private_projects, whose values name each channel once. It reads the projects q reads, so
+// q must read every project: refuseSharedSlackChannel runs it as the owner.
 func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []string) (channel, other string, err error) {
 	err = q.QueryRow(ctx, `
-		select key, c from projects, unnest(slack_channels) c
-		where visibility = 'private' and key <> $1 and c = any($2)
-		order by c, key limit 1
+		select p.key, c from projects p, unnest(p.slack_channels) c
+		where `+ClosedToDeveloperBoxesSQL("p")+` and p.key <> $1 and c = any($2)
+		order by c, p.key limit 1
 	`, key, channels).Scan(&other, &channel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
@@ -767,8 +833,9 @@ func principalOf(kind, principal string) (string, error) {
 }
 
 // AddPrincipal names a person or a group on project key's access list; a principal the list
-// names already stays as it was. A group must exist. It appends project.access_changed in tx.
-func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+// names already stays as it was. A group must exist. It appends project.access_changed in tx, and
+// writes to bucket before the transaction commits what listChange names.
+func AddPrincipal(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -816,18 +883,36 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 	if kind == PrincipalGroup {
 		change = model.AccessGroupAdded
 	}
-	return appendProjectChange(ctx, tx, ev, key, change, name, by)
+	access, event, err := appendProjectChange(ctx, tx, ev, key, change, name, by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := bucket.rewrite(ctx, tx, listChange(key, kind, name)); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
+}
+
+// listChange is what a change of project key's access list naming name, a principal of kind,
+// changes in the bucket: the project's key, where it is closing or private, and
+// limited-members, where name is a limited member or a group that has one.
+func listChange(key, kind, name string) bucketChange {
+	if kind == PrincipalGroup {
+		return bucketChange{projects: []string{key}, groups: []string{name}}
+	}
+	return bucketChange{projects: []string{key}, people: []string{name}}
 }
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
-// name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
-// through the principal - the person, or every member of a group, limited members among them
+// name leaves it as it was. It appends project.access_changed in tx, and writes to bucket before the
+// transaction commits what listChange names. Each person the list admitted through the principal -
+// the person, or every member of a group, limited members among them
 // (store.PersonSeesProjectSQL's group arm) - who no longer sees the project leaves it on every
 // session tied to them as a project it reached (store.RecordReachedProjects).
 // It also records revocations for limited members who lose access.
 // The caller must take group and preliminary approval locks with LockForAccessWrite and
 // LockGroupRemovalApprovals as applicable.
-func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+func RemovePrincipal(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -868,6 +953,9 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := bucket.rewrite(ctx, tx, listChange(key, kind, name)); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
@@ -1186,9 +1274,11 @@ func canonicalGroupMembers(members []string) ([]string, error) {
 // owner, is refused with ErrGroupsPerOwnerFull when that owner holds model.MaxGroupsPerOwner groups
 // already (roomForAGroup); a write that keeps the owner is not. Each member it takes out of the
 // group who no longer sees a project whose list names the group leaves that project on every
-// session tied to them as a project it reached (store.RecordReachedProjects).
+// session tied to them as a project it reached (store.RecordReachedProjects). It writes to bucket,
+// before the transaction commits, the key of each closing or private project whose list names the
+// group, and limited-members where a member before or after the write is a limited member.
 // A limited member who loses a project also gets a machine-login revocation.
-func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, []model.Event, error) {
+func PutGroup(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, []model.Event, error) {
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, nil, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
@@ -1293,6 +1383,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
 		return model.AccessGroup{}, nil, err
 	}
+	if err := bucket.rewrite(ctx, tx, bucketChange{projects: listing, people: append(gone, people...)}); err != nil {
+		return model.AccessGroup{}, nil, err
+	}
 	if err := store.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
 		return model.AccessGroup{}, nil, err
 	}
@@ -1336,9 +1429,10 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // member the group admitted to those projects, a limited member as a full one, who no longer sees
 // one leaves it on every session tied to them as a project it reached
 // (store.RecordReachedProjects); the members are read before the delete, which takes them with the
-// group.
-// A limited member who loses a project also gets a machine-login revocation.
-func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
+// group. It writes to bucket, before the transaction commits, the key of each closing or private
+// project the group was taken off, and limited-members where one of its members is a limited
+// member. A limited member who loses a project also gets a machine-login revocation.
+func DeleteGroup(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
@@ -1398,6 +1492,9 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, err
 	}
 	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
+		return nil, err
+	}
+	if err := bucket.rewrite(ctx, tx, bucketChange{projects: projects, people: admitted}); err != nil {
 		return nil, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {

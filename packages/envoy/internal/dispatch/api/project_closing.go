@@ -36,7 +36,10 @@ func lockClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // switchToPrivate is project key's switch to private by its owner by. It is called outside any
 // transaction, under the request's viewer. The first transaction starts the closing state if
 // needed and commits. A project that is already private and no longer closing is returned as is.
-// The second transaction records the closing state's visibility stamp if it has none.
+// The second transaction records the closing state's visibility stamp if it has none. The first
+// and final transactions end through access.WriteWithBucket: the first writes the project's key to
+// the bucket envoy_private_projects before it sets closing_since (access.StartClosing), and the
+// final transaction, the completed switch, keeps it.
 //
 // Only once the stamp is at least developerBoxSettle old does the switch ask the broker for the
 // count, with no transaction holding the project's lock. The count waits for stores that already
@@ -58,7 +61,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 	var current model.ProjectAccess
 	var committed []model.Event
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		if err := lockClosingForOwner(ctx, tx, key, by); err != nil {
 			return err
 		}
@@ -70,7 +73,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if current.ClosingSince != nil || current.Visibility == model.ProjectPrivate {
 			return nil
 		}
-		written, started, err := access.StartClosing(ctx, tx, s.deps.Events, key, by)
+		written, started, err := access.StartClosing(ctx, tx, bucket, s.deps.Events, key, by)
 		if err != nil {
 			return err
 		}
@@ -126,7 +129,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 
 	var private model.ProjectAccess
 	var completed model.Event
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		if err := lockClosingForOwner(ctx, tx, key, by); err != nil {
 			return err
 		}
@@ -137,7 +140,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if latest.ClosingSince == nil || !latest.ClosingSince.Equal(since) {
 			return errorf(apicode.DeveloperBoxTokensLive, "the switch to private completes only once no developer-box token lists the project: the closing state of %s changed while the secrets broker counted its tokens; switch again", key)
 		}
-		private, completed, err = access.SetVisibility(ctx, tx, s.deps.Events, key, model.ProjectPrivate, by)
+		private, completed, err = access.SetVisibility(ctx, tx, bucket, s.deps.Events, key, model.ProjectPrivate, by)
 		return err
 	})
 	if err != nil {
@@ -150,7 +153,8 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 // answerSwitchToPrivate runs the switch outside the project access write's own transaction
 // (putProjectAccessFrom, behind both versions' routes).
 // It publishes every committed event even if the switch fails. It answers with the project's
-// access on success and uses writeAccessError to answer a refusal or other error.
+// access on success and uses writeAccessError to answer a refusal or other error, the bucket's
+// refusals among them, as the access routes answer them.
 func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, key string, by model.Actor) {
 	ctx := r.Context()
 	current, committed, err := s.switchToPrivate(ctx, key, by)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
@@ -52,6 +53,14 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
+// A message on an issue of a closing or private project (privateProjectOf, read on the system
+// store) is published on that subject's private form instead,
+// private.<P>.notifications.agent.<session>, with the envelope's own
+// topic left the session's subject, as the listener's send that names the project stores it. Its
+// stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
+// subject it is published on), so a public project's copy goes under the id it went under before
+// and a repeat is the duplicate either way.
+//
 // The listener's delivery of that copy finds no record of the session, waits once for its agent
 // wait and then reports the agent wake, which brings a released Legion pod back. The session
 // reads the copy from its consumer when it registers again under its id, since that consumer
@@ -65,8 +74,8 @@ func (s *server) mayQueueForUnknownSession(
 // Dispatch could not judge has nothing queued on that read either, and its sender queues it
 // again on a take-over window of its own (retryQueueForUnknownSession).
 //
-// A publish that fails queues nothing: the attempt then settles failed with failure and the
-// publish's own error, so the person can retry it.
+// A publish that fails queues nothing, and neither does a read of the project's state that
+// fails: the attempt then settles failed with failure and the error, so the person can retry it.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
@@ -88,13 +97,18 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
-	duplicate, err := s.deps.AgentPublisher.PublishReportingDuplicateWithin(ctx, envelope)
+	private, err := s.privateProjectOf(ctx, pending.project)
+	if err != nil {
+		return sendOutcome{failure: queueFailure(failure, err)}
+	}
+	subject := contracts.InProjectForm(private, envelope.Topic)
+	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, bus.EnvelopeMsgID(envelope, subject))
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}
 	// A duplicate names an envelope JetStream discarded, so the attempt records none, as a send's
 	// does.
-	if duplicate {
+	if ack.Duplicate {
 		return sendOutcome{duplicate: true, queued: true}
 	}
 	return sendOutcome{envelopeID: &envelope.EventID, queued: true}
@@ -165,8 +179,15 @@ func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
 // already holds. It records in this process's memory alone, so a test reads it from the process
 // that queued the message.
 type AgentPublishRecorder struct {
-	mu        sync.Mutex
-	envelopes []contracts.Envelope
+	mu     sync.Mutex
+	copies []queuedCopy
+}
+
+// queuedCopy is one envelope a recorder holds and the subject it was published on, which is the
+// private form of the envelope's own topic for a message of a closing or private project.
+type queuedCopy struct {
+	subject  string
+	envelope contracts.Envelope
 }
 
 // NewAgentPublishRecorder returns a recorder that holds nothing yet.
@@ -174,29 +195,30 @@ func NewAgentPublishRecorder() *AgentPublishRecorder {
 	return &AgentPublishRecorder{}
 }
 
-// PublishReportingDuplicateWithin records envelope, or reports it a duplicate of one recorded on
-// the same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
-// whose ctx has ended sends nothing.
-func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+// PublishStoredAck records envelope on subject, or reports it a duplicate of one recorded on the
+// same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
+// whose ctx has ended sends nothing. The message id is the stream's to read, and the recorder
+// reads none.
+func (r *AgentPublishRecorder) PublishStoredAck(ctx context.Context, subject string, envelope contracts.Envelope, _ string) (bus.StoredAck, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return bus.StoredAck{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, stored := range r.envelopes {
-		if stored.Topic == envelope.Topic && stored.DedupeKey == envelope.DedupeKey {
-			return true, nil
+	for _, stored := range r.copies {
+		if stored.subject == subject && stored.envelope.DedupeKey == envelope.DedupeKey {
+			return bus.StoredAck{Duplicate: true}, nil
 		}
 	}
-	r.envelopes = append(r.envelopes, envelope)
-	return false, nil
+	r.copies = append(r.copies, queuedCopy{subject: subject, envelope: envelope})
+	return bus.StoredAck{}, nil
 }
 
-// Published answers every envelope recorded so far, oldest first.
-func (r *AgentPublishRecorder) Published() []contracts.Envelope {
+// recorded answers every copy recorded so far with the subject it was published on, oldest first.
+func (r *AgentPublishRecorder) recorded() []queuedCopy {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.envelopes)
+	return slices.Clone(r.copies)
 }
 
 // queuedMessages is the body GET /api/v1/messages/_test/queued and GET
@@ -231,11 +253,12 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}
-	stored := recorder.Published()
+	stored := recorder.recorded()
 	queued := make([]queuedMessage, len(stored))
-	for index, envelope := range stored {
+	for index, copied := range stored {
+		envelope := copied.envelope
 		queued[index] = queuedMessage{
-			Subject:        envelope.Topic,
+			Subject:        copied.subject,
 			DedupeKey:      envelope.DedupeKey,
 			EventID:        envelope.EventID,
 			Source:         envelope.Source,

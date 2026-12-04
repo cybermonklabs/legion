@@ -15,7 +15,7 @@ import (
 // countRecipientsOf is the publish route's count of a message on subject from lostLaneSender.
 func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 	t.Helper()
-	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender)
+	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.topicAnswer(subject))
 	return recipients
 }
 

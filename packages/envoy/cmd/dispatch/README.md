@@ -1832,7 +1832,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-six names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events` and `legion-state-private-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the eight callers of the four held durables' holds and for each of the two callers of the keyword fill's hold, thirty-six (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -2037,13 +2037,13 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 48 + 16 + 33 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 124 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 48 + 16 + 36 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 127 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens; it keeps 2 of them open while idle (`requestPoolMinConns`), within that count, so a hedged search's keyword read finds one open beside its meaning read. |
 | System (`systemPoolSize`) | 16 | The migrations, the background loops, settlements, the document service, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's statements before it has a viewer, its credential's (a personal token's read of its row and the update that records its use) and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
-| Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 36 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's two, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -2054,7 +2054,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 248, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 254, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2679,6 +2679,11 @@ That wait can outlive the usual shutdown reserve only while `Client.Close` waits
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.
+It also takes them from a second durable, `legion-state-private-events`, on `private.*.notifications.legion.*.state`, the private form a closing or private project's state message is stored in, under a hold and on a NATS connection of its own (`dispatch-legion-private-intake`).
+A message of either form is recorded for the project its payload names, as the other form's would be, and a project's starting point runs on the durable of the project's form as the database holds it: the private one for a private or closing project, the public one for every other.
+The private durable is a durable of its own because a second filter on `legion-state-events` would change that durable's create subject, which the NATS grant of an earlier Dispatch does not hold.
+A grant that refuses it is logged `dispatch delivery: the NATS user may not use this durable; its next attempt waits a minute` at WARN, at once and then at most once a minute, and the durable tries again a minute later, while `legion-state-events` keeps delivering and the start goes on.
+A whole read whose snapshot is older than what the project's cursor already holds, which a project whose messages ran on both durables for a moment around a switch of its form can make, records nothing but its start and leaves every reason the cursor owes owed, logged `legion intake: a whole read's snapshot is older than what the project's cursor already holds, so it is not recorded` at INFO.
 A daemon publishes one message for each transaction it committed that moved what Dispatch observes: an issue's phase, tree, slot, wait or step role, a role's claim, the admission block, or its boot.
 An issue's step role (`stepRole`) is the role of the deployment whose step the issue runs or is held from, so a move from one step of the deployment to another, which moves no phase, publishes a message that names the step role.
 Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and the intake applies no message of another store than the one its starting point read, and no message at all while no good whole read has given the project's cursor a store.
@@ -4775,9 +4780,12 @@ envoy-dispatch project-owner <KEY> <email>
 
 It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
-It exits 0 once the change commits;
+It exits 0 once the change commits, or when there is nothing to change;
 2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
-and 1 when the database cannot be opened or written.
+and 1 when the database or the bucket of closing and private projects cannot be opened or written.
+A change of a closing or private project, or one whose former or new owner is a limited member, also writes that bucket before it commits ("The bucket of closing and private projects", below).
+For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the NATS credential, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket; a client connecting by an nkey seed asks the hub for no bucket and refuses the write.
+With no NATS server configured such a write is refused, naming the bus, and with `DISPATCH_NATS_DISABLED=1` the command writes no bucket, as the server does.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
 Giving a project to the person who owns it already writes nothing, and the command says so.
 
@@ -4795,6 +4803,8 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+The boot may run before its bus connects: when the bucket does not take a closing or private project's grant, the boot leaves the project with no owner, logs `dispatch: project <KEY> is closing or private and the bucket envoy_private_projects did not take its owner, so it is left with none for the next boot` at ERROR, and refuses to serve, naming it, as above.
+Give such a project an owner with the command, which connects to the bus itself.
 
 ### Registering a member or changing their kind
 
@@ -4805,7 +4815,8 @@ envoy-dispatch member-kind <email> <full|limited>
 ```
 
 The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
-It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database or write failure.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
+A change of a member's kind, and an email registered limited, also writes the limited members to the bucket of closing and private projects before it commits, so the command reads and needs the server's bus settings as `project-owner` does, and with `DISPATCH_NATS_DISABLED=1` writes no bucket.
 To make an owner limited, first give each project and group the command names to another full member.
 An email that has never signed in can be pre-registered as either kind.
 Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
@@ -4815,6 +4826,34 @@ The admin member list includes pre-registered rows and answers `signed_in: false
 A full member can see public projects.
 A limited member can see only projects they own or whose access list names them directly or through a group.
 For either kind, a personal or broker token also needs each private project on its own list.
+
+### The bucket of closing and private projects
+
+Every Envoy listener reads which projects are closing or private, who sees each, and who is a limited member from the NATS key-value bucket `envoy_private_projects`, and holds a closing or private project's messages to the people who see it (`packages/envoy/deploy/README.md`, "Closing and private projects").
+Dispatch is its only writer (`internal/dispatch/access`).
+A project is closing or private while its `visibility` is `private` or its `closing_since` is set.
+The bucket holds one key for each such project, which names its Slack channels and the people who see it, and the key `limited-members`, which names each limited member with every project the person sees.
+A project's key also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form: Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key, a put into a recreated bucket among them.
+
+An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
+It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
+Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
+Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
+A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
+Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
+A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
+A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
+Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
+
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
+A run on a bucket that already equals the tables writes nothing.
+A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
+So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
+A Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`) makes no request for the bucket, logging `dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket envoy_private_projects` once at start: its reconcile reads the bucket as refused, writes nothing and makes no NATS request, and every write that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`.
+A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
+With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
 
@@ -7166,6 +7205,7 @@ Each item below names a path with its method and identity, then its purpose.
   `visibility: "private"` is `409 PRIVATE_PROJECTS_OFF` until the private-project switch ships.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler.
   A visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH and PUT.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed ("The bucket of closing and private projects").
 
 - `/api/v1/projects/{key}/access/people/{email}` and `/api/v2/projects/{key}/access/persons/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
@@ -7174,6 +7214,7 @@ Each item below names a path with its method and identity, then its purpose.
   An invalid email is `400 PROJECT_ACCESS_INPUT`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
   A direct removal that needs to record machine-login revocation can be refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/projects/{key}/access/groups/{name}` and `/api/v2/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
 
@@ -7181,6 +7222,7 @@ Each item below names a path with its method and identity, then its purpose.
   A member of a listed group can see the project, including a limited member.
   An invalid name is `400 PROJECT_ACCESS_INPUT`, a group that does not exist on PUT is `404 GROUP_NOT_FOUND`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
   A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/projects/{key}/access/tokens` and `/api/v2/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
 
@@ -7217,6 +7259,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
   A limited member who changes or deletes a group receives `403 FULL_MEMBER_REQUIRED`.
   A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
+  A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
 - `/api/v1/access/projects/{key}` and its successor `/api/v2/access-answers/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
 
@@ -7435,6 +7478,7 @@ Each item below names a path with its method and identity, then its purpose.
   It names groups for callers who can list them and counts the groups for other callers.
   Give each project and group to another full member before changing the member to limited.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+  A change of kind the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `PATCH` from a confirmed box sign-in's token.
     The refusal does not apply to `DELETE`.
@@ -7481,10 +7525,16 @@ Each item below names a path with its method and identity, then its purpose.
     An ordinary broker-issued token acting for its person without `approve` gets `["person"]`.
     A Dispatch sign-in's token gets the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`).
     A Legion daemon's own broker token gets `["legion-status"]`.
+    With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
+    The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
     The shared token, a service-account token and other broker-issued tokens get `[]`.
     For a read-only token, Dispatch appends `read` after the other scopes.
     With `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` permits the three Legion issue writes on `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST).
     The owning architect's status write does not require those scopes (see `/api/v1/issues/{key}` (PATCH), below).
+
+  Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
+  The `dispatch` command recognizes references at those origins regardless of its configured address.
+  On a failed call or absent `origins`, it recognizes only its configured address.
 
   Both shapes include the `origins` from `GET /auth/whoami` (`hostOrigins`), unless neither list is configured.
   The `dispatch` command recognizes references at those origins regardless of its configured address.
@@ -9428,6 +9478,14 @@ Each item below names a status and code, then its meaning.
 
   The member cannot become limited while they own projects or groups.
   The `projects` and `groups` fields list only the names the caller may see.
+
+- `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`
+
+  An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, the server connects by an nkey seed, the hub did not answer within 5 seconds, or the server's bus is not connected;
+  the value it would write is larger than the hub's max payload;
+  or a switch to private names a Slack channel that another closing or private project lists, which the message names only to a caller who sees that project, respectively.
+  The message of the first two is a fixed sentence that names no project.
+  The write is not made.
 
 - `400 QUERY_KEY_UNKNOWN`
 

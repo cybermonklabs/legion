@@ -15,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
 		Shape: routeShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, fullMemberRefusal, accessGroupOwnerRefusal, accessGroupMissingRefusal,
-			accessInputRefusal, databaseUnavailableRefusal, machineApprovalPendingRefusal},
+			accessInputRefusal, databaseUnavailableRefusal, machineApprovalPendingRefusal,
+			bucketUnavailableRefusal, bucketValueTooLargeRefusal},
 	}
 })

@@ -11,8 +11,8 @@
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// an HTTP body: the listener publishes it on the bus, where the notification stream retains it
+// for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -152,6 +152,12 @@ const CodeRoleNotKept = "role_not_kept"
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
 
+// CodePrivateProjectsUnconfirmed is the code of the listener's 503, with Retry-After, for a request
+// or a Slack event whose project its view of envoy_private_projects cannot yet tell public or
+// private, and for a request on a broker token whose person the view cannot yet tell limited or
+// not: the caller tries again once the view can tell.
+const CodePrivateProjectsUnconfirmed = "private_projects_unconfirmed"
+
 // ReadsHeader is the request header in which a client of the send and the publish routes names
 // the answers it reads beyond the whole envelope every client release reads, as a comma-separated
 // list of tokens; the listener reads it on those two routes alone. ReadsKeyTaken is the one token
@@ -171,7 +177,13 @@ const (
 // cover (ENVOY_EDGE_PROJECTS). Reason names the rule: token_not_admitted, topic_not_in_project,
 // repository_not_in_project, repositories_unknown, topic_not_published, role_not_in_project,
 // session_not_in_project, legion_registry_not_written or sender_not_session (a send or a publish
-// whose source is not agent or whose source_session is not the token's session). Refused is set
+// whose source is not agent or whose source_session is not the token's session). Every listener
+// also answers this body with session_token_required to a request with no broker token that acts
+// as a session whose registration lists a closing or private project, unless the request proves
+// Dispatch's own principal (ENVOY_DISPATCH_PRINCIPAL) or, on DELETE /v1/sessions/<session>, the
+// principal of a Legion daemon that serves the project (ENVOY_LEGION_DAEMON_PRINCIPALS). Where
+// the registration lists no such project and one the listener's view cannot yet tell, that
+// request gets the 503 of CodePrivateProjectsUnconfirmed instead. Refused is set
 // on a registration's 403 alone: every topic of the request the edge refused, each once, as the
 // request carried it and in its order, which a client drops before it registers the rest again;
 // nothing of such a registration is stored. Reason is repository_not_in_project when every
@@ -230,6 +242,16 @@ type SendRequest struct {
 	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
 	// no source session is, its RoleRefusal carrying Code CodeRoleNotKept. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
+	// Project names the project a send is for, when the sender knows it: Dispatch names the
+	// closing or private project of the event it delivers (a mention in a comment, a message on
+	// an issue), so the listener stores the message in that project's form,
+	// private.<P>.<S>, and keeps a role message under the same kept subject and id as Dispatch's
+	// outbox. It is a project key as Dispatch writes it (contracts.ProjectKeyPattern), and the
+	// listener refuses 400, naming the field, a send whose Project is any other name, such as the
+	// key in another case or in its private form, with nothing stored. The listener reads its
+	// absence as no project, and the message then takes the form of the project its topic or its
+	// sender's token names, if any. packages/envoy-client's send body does not write it.
+	Project string `json:"project,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
@@ -972,10 +994,14 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, for a
-// project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
-// ">"); that consumer is not built yet.
-// It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). A closing or private Dispatch project's hand-off is
+// stored on its private form, private.<P>.notifications.legion.<project>.agents.<session>
+// (contracts.PrivateSubject). The notification stream retains both forms under the Legion lane,
+// for a project's daemon to read through one durable consumer filtered to
+// LegionHandoffSubject(project, ">"); that consumer is not built yet. Every listener's durable
+// takes each hand-off and acknowledges it unread, relaying it to no session (cmd/listener's
+// isLegionHandoffSubject). It is legionAgentHandoffSubject in
+// packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }

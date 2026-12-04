@@ -39,33 +39,33 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 		held func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
 	}{
 		{"SetOwner", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := SetOwner(ctx, tx, ev, "PUB", carol, by)
+			_, _, err := SetOwner(ctx, tx, noBucket(), ev, "PUB", carol, by)
 			return err
 		}, writeProjectRow},
 		{"SetVisibility", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := SetVisibility(ctx, tx, ev, "PUB", model.ProjectPrivate, by)
+			_, _, err := SetVisibility(ctx, tx, noBucket(), ev, "PUB", model.ProjectPrivate, by)
 			return err
 		}, writeProjectRow},
 		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
+			_, _, err := SetSlackChannels(ctx, tx, noBucket(), ev, "PUB", []string{"C012345678"}, by, nil)
 			return err
 		}, writeProjectRow},
 		// The holder lists carol itself, so the write, reading the list after the lock, finds
 		// her listed and writes no second row.
 		{"AddPrincipal", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := AddPrincipal(ctx, tx, ev, "PUB", PrincipalPerson, carol, by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), ev, "PUB", PrincipalPerson, carol, by)
 			return err
 		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
-			_, _, err := AddPrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
 		// The holder takes carol off PRIV itself, so the write, reading the list after the lock,
 		// finds nothing to take off.
 		{"RemovePrincipal", "PRIV", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := RemovePrincipal(ctx, tx, ev, "PRIV", PrincipalPerson, carol, by)
+			_, _, err := RemovePrincipal(ctx, tx, noBucket(), ev, "PRIV", PrincipalPerson, carol, by)
 			return err
 		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
-			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
+			_, _, err := RemovePrincipal(ctx, tx, noBucket(), ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
 	} {

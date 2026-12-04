@@ -187,6 +187,9 @@ type AppContextOptions struct {
 	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
 	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
 	AgentPublisher api.AgentPublisher
+	// PrivateBucket is the bucket envoy_private_projects every access write writes: cmd/dispatch's,
+	// from its NATS client, or access.NoBucket with NATS disabled. See api.Deps.PrivateBucket.
+	PrivateBucket *access.Bucket
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
@@ -320,6 +323,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:           opts.BrokerTokens,
 		AgentStream:            opts.AgentStream,
 		AgentPublisher:         opts.AgentPublisher,
+		PrivateBucket:          opts.PrivateBucket,
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,

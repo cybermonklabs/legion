@@ -19,7 +19,9 @@ func TestMemberKindCommand(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1)`, member); err != nil {
 		t.Fatal(err)
 	}
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	// DISPATCH_NATS_DISABLED=1: this deployment serves no bus, so the command writes no bucket
+	// (commandBucket), as the server writes none.
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_NATS_DISABLED": "1"})
 	run := func(wantCode int, wantOutput string, args ...string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer

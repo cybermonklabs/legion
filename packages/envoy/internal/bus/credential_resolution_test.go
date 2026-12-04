@@ -15,7 +15,8 @@ import (
 // The credential every bus connection presents is the one its environment names: an nkey seed, by
 // file or by value with the file winning as it always has, or a service's platform token, by file
 // or as this VM's Google identity token. A service token beside any other credential is refused
-// naming both, since a process connects as one identity; none set is no credential.
+// naming both, since a process connects as one identity; none set is no credential. Only a seed
+// reads as the seed case (Client.ConnectsBySeed).
 func TestCredentialResolution(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -53,10 +54,11 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "an empty audience", env: map[string]string{ServiceGoogleAudienceEnvVar: " "}, refuses: []string{ServiceGoogleAudienceEnvVar}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			option, err := credential(func(name string) (string, bool) {
+			option, bySeed, err := credential(func(name string) (string, bool) {
 				value, set := row.env[name]
 				return value, set
 			})
+			require.Equal(t, row.nkey, bySeed, "the credential reads as a seed")
 			if len(row.refuses) > 0 {
 				require.Error(t, err)
 				for _, name := range row.refuses {

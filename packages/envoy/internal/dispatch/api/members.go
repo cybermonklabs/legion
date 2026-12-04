@@ -70,17 +70,13 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	var member model.Member
-	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		var err error
-		member, _, err = access.SetMemberKind(ctx, tx, r.PathValue("email"), kind)
-		return err
+	err = access.WriteWithBucket(ctx, s.begin, s.deps.PrivateBucket, func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			var err error
+			member, _, err = access.SetMemberKind(ctx, tx, bucket, r.PathValue("email"), kind)
+			return err
+		})
 	})
 	if errors.Is(err, access.ErrPrincipalInput) {
 		writeError(w, r, apicode.MemberInput, err.Error())
@@ -93,10 +89,6 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.writeAccessError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, member)

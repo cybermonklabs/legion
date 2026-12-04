@@ -100,7 +100,7 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets) and the
 // known-session bucket's purge (sinceMergeBase), each added to every set built on listenerGrant,
-// the one grant Dispatch gained (withLegionStateDurable), added to the Dispatch set alone, and
+// the two durables Dispatch gained (withLegionStateDurables), added to the Dispatch set alone, and
 // the Legion daemons' task bucket: the listener's two sets end their publish list with the
 // bucket's reads (listenerTaskBucketReads), while Host, Dispatch, the session's set and the
 // daemon's gain nothing of it. So every row compares the full list.
@@ -115,7 +115,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withPublish(withStateBuckets(t, base.Listener[id], id), listenerTaskBucketReads), natsgrant.Listener(id)},
 			"ListenerHost": {withPublish(withStateBuckets(t, base.ListenerHost[id], id), listenerTaskBucketReads), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
+			"Dispatch":     {withLegionStateDurables(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -125,16 +125,17 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "legion-state-private-events"), natsgrant.DispatchDurables())
 }
 
-// withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
+// withLegionStateDurables is dispatch, a Dispatch set of the merge-base fixture, with the grants
 // Dispatch gained after the merge base: the Legion state intake's durable legion-state-events
-// (dispatch://INFRA-3931), which DispatchDurables names after the two the fixture holds, so its
-// four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
-// listener state and last-seen buckets' subjects and the known-session purge are
-// withStateBuckets's and sinceMergeBase's.
-func withLegionStateDurable(t *testing.T, dispatch set) set {
+// and its private durable legion-state-private-events, which DispatchDurables names in that
+// order after the two the
+// fixture holds, so their four calls each follow delivery-jobs' in the publish list. Nothing else
+// of the set moves here: the listener state and last-seen buckets' subjects and the known-session
+// purge are withStateBuckets's and sinceMergeBase's.
+func withLegionStateDurables(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>")
 	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no delivery-jobs acknowledgement")
@@ -144,6 +145,10 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-private-events",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-private-events.>",
+			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-private-events",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-private-events.>",
 		),
 		Subscribe: dispatch.Subscribe,
 	}

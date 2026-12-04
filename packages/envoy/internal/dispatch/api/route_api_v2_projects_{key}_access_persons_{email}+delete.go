@@ -14,6 +14,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource:    "persons", Kind: kindItem, Key: "{email}",
 		Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: v2SettlesScope,
 		Shape:    routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Refusals: projectAccessWriteRefusals(accessInputRefusal, machineApprovalPendingRefusal),
+		Refusals: projectAccessWriteRefusals(accessInputRefusal, machineApprovalPendingRefusal, bucketUnavailableRefusal, bucketValueTooLargeRefusal),
 	}
 })

@@ -30,7 +30,7 @@ func TestMemberKindAnnouncesOnlyCommittedChanges(t *testing.T) {
 	}
 	write := func(tx pgx.Tx, kind model.MemberKind, wantChanged bool) error {
 		t.Helper()
-		_, changed, err := SetMemberKind(ctx, tx, email, kind)
+		_, changed, err := SetMemberKind(ctx, tx, noBucket(), email, kind)
 		if err == nil && changed != wantChanged {
 			t.Errorf("set kind %q: changed=%t, want %t", kind, changed, wantChanged)
 		}
@@ -96,14 +96,14 @@ func TestOwnerGrantAndMemberDowngradeSerialize(t *testing.T) {
 			}
 			grant := func(tx pgx.Tx) error {
 				if name == "group grant first" {
-					_, _, err := PutGroup(ctx, tx, broker, "new-crew", alice, nil, cookie(alice))
+					_, _, err := PutGroup(ctx, tx, noBucket(), broker, "new-crew", alice, nil, cookie(alice))
 					return err
 				}
-				_, _, err := SetOwner(ctx, tx, broker, "PRIV", alice, cookie(olga))
+				_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", alice, cookie(olga))
 				return err
 			}
 			downgrade := func(tx pgx.Tx) error {
-				_, _, err := SetMemberKind(ctx, tx, alice, model.MemberRestricted)
+				_, _, err := SetMemberKind(ctx, tx, noBucket(), alice, model.MemberRestricted)
 				return err
 			}
 			first, second := grant, downgrade
@@ -192,11 +192,11 @@ func TestLastGrantRemovalAndMemberDowngradeSerialize(t *testing.T) {
 					if _, err := LockForAccessWrite(ctx, tx, grant.project, group, removed); err != nil {
 						return err
 					}
-					_, _, err := RemovePrincipal(ctx, tx, broker, grant.project, grant.kind, grant.name, by)
+					_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, grant.project, grant.kind, grant.name, by)
 					return err
 				}
 				downgrade := func(tx pgx.Tx) error {
-					_, _, err := SetMemberKind(ctx, tx, grant.person, model.MemberRestricted)
+					_, _, err := SetMemberKind(ctx, tx, noBucket(), grant.person, model.MemberRestricted)
 					return err
 				}
 				first, second := remove, downgrade

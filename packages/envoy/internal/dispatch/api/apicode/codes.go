@@ -369,12 +369,18 @@ var (
 	PriorityInput = both("PRIORITY_INPUT", http.StatusBadRequest)
 	// PriorityNotFound answers a route addressed to an id no priority row carries: a write of
 	// it, and the read of its history.
-	PriorityNotFound     = both("PRIORITY_NOT_FOUND", http.StatusNotFound)
-	PrivateProjectsOff   = both("PRIVATE_PROJECTS_OFF", http.StatusConflict)
-	ProjectAccessInput   = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest)
-	ProjectExists        = both("PROJECT_EXISTS", http.StatusConflict)
-	ProjectNotFound      = both("PROJECT_NOT_FOUND", http.StatusNotFound)
-	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
+	PriorityNotFound = both("PRIORITY_NOT_FOUND", http.StatusNotFound)
+	// PrivateBucketUnavailable refuses an access write that must write the bucket
+	// envoy_private_projects while Dispatch cannot (access.ErrBucketUnavailable).
+	PrivateBucketUnavailable = both("PRIVATE_BUCKET_UNAVAILABLE", http.StatusServiceUnavailable)
+	// PrivateBucketValueTooLarge refuses an access write whose value of that bucket would exceed the
+	// hub's maximum payload (privatebucket.ErrValueTooLarge).
+	PrivateBucketValueTooLarge = both("PRIVATE_BUCKET_VALUE_TOO_LARGE", http.StatusUnprocessableEntity)
+	PrivateProjectsOff         = both("PRIVATE_PROJECTS_OFF", http.StatusConflict)
+	ProjectAccessInput         = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest)
+	ProjectExists              = both("PROJECT_EXISTS", http.StatusConflict)
+	ProjectNotFound            = both("PROJECT_NOT_FOUND", http.StatusNotFound)
+	ProjectOwnerRequired       = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
 	// ProjectScope refuses a write the caller's credential does not cover: an object of another
 	// project, or one the scope check could not resolve to the caller's own.
 	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden)
@@ -427,13 +433,16 @@ var (
 	SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
-	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
-	SnoozeInput     = both("SNOOZE_INPUT", http.StatusBadRequest)
-	SourceAccess    = both("SOURCE_ACCESS", http.StatusConflict)
-	SourceInput     = both("SOURCE_INPUT", http.StatusBadRequest)
-	SourceNotFound  = both("SOURCE_NOT_FOUND", http.StatusNotFound)
+	SessionScope = both("SESSION_SCOPE", http.StatusForbidden)
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	// SlackChannelShared refuses an access write, or a switch to private, that would have two closing
+	// or private projects name one Slack channel (access.ErrSlackChannelShared).
+	SlackChannelShared = both("SLACK_CHANNEL_SHARED", http.StatusConflict)
+	SlowWriteCutOff    = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
+	SnoozeInput        = both("SNOOZE_INPUT", http.StatusBadRequest)
+	SourceAccess       = both("SOURCE_ACCESS", http.StatusConflict)
+	SourceInput        = both("SOURCE_INPUT", http.StatusBadRequest)
+	SourceNotFound     = both("SOURCE_NOT_FOUND", http.StatusNotFound)
 	// SpecForm is an approval request or an approval whose document breaks the form of The Spec
 	// (spec_form.go), written whole with its findings (writeHandlerError).
 	SpecForm           = both("SPEC_FORM", http.StatusConflict)

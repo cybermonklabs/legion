@@ -32,7 +32,7 @@ func Answer(ctx context.Context, q Querier, key, person string) (model.AccessAns
 		select p.key, p.visibility, coalesce(p.owner, ''), coalesce(person.member_kind, 'none'),
 			case when $2 = '' then p.visibility = 'public'
 			else coalesce(`+store.PersonSeesProjectSQL("$2", "coalesce(person.member_kind, 'full')", "p")+`, false) end,
-			p.slack_channels, p.slack_channels_changed_at, `+closedToDeveloperBoxesSQL("p")+`
+			p.slack_channels, p.slack_channels_changed_at, `+ClosedToDeveloperBoxesSQL("p")+`
 		from projects p, person
 		where p.key = $1
 	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,

@@ -99,7 +99,7 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 	const role = "kept-writer"
 	subject := bus.KeptRoleSubject(role)
 	item := keptEnvelope(role, "kept-1")
-	msgID := bus.KeptMsgID(item.DedupeKey, role)
+	msgID := bus.KeptMsgID(item.DedupeKey, subject)
 
 	if err := client.PublishStoredAs(ctx, subject, item, msgID); err != nil {
 		t.Fatalf("first kept publish: %v", err)

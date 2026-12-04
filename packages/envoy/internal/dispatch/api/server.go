@@ -28,6 +28,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -89,10 +90,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
 // has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishStoredAck publishes item on subject, which differs from item.Topic for a message of a
+	// closing or private project (the private form of the session's subject), under msgID as its
+	// Nats-Msg-Id, and returns once the stream has acknowledged it, with whether the stream already
+	// held it (bus.StoredAck.Duplicate). ctx bounds the whole publish, and a publish whose ctx has
+	// ended sends nothing.
+	PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error)
 }
 
 // Deps are the API's application dependencies.
@@ -183,6 +186,11 @@ type Deps struct {
 	// the listener's registry nor its known-session store holds that session. Nil is a deployment
 	// with no NATS and no test hooks, where such a message settles failed instead.
 	AgentPublisher AgentPublisher
+	// PrivateBucket is the bucket envoy_private_projects as each access write writes it
+	// (access.WriteWithBucket): the server's bus client's, or access.NoBucket where the deployment
+	// has no NATS. Nil is NoBucket too, as access takes a nil *access.Bucket, which every test
+	// server of this package writes through unless a test gives one.
+	PrivateBucket *access.Bucket
 	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
@@ -431,6 +439,9 @@ type DepsInput struct {
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
 	AgentPublisher AgentPublisher
+	// PrivateBucket is the bucket each access write writes. See Deps.PrivateBucket; cmd/dispatch
+	// builds it from its NATS client, or passes access.NoBucket with NATS disabled.
+	PrivateBucket *access.Bucket
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
@@ -571,6 +582,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
 		AgentPublisher:         input.AgentPublisher,
+		PrivateBucket:          input.PrivateBucket,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,

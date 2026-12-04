@@ -14,6 +14,8 @@ var (
 	projectOwnerRefusal           = apicode.Refusal{Condition: apicode.ProjectAccessNotOwned, Code: apicode.ProjectOwnerRequired}
 	projectTokenMissingRefusal    = apicode.Refusal{Condition: apicode.ProjectTokenMissing, Code: apicode.ProjectTokenNotFound}
 	machineApprovalPendingRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
+	bucketUnavailableRefusal      = apicode.Refusal{Condition: apicode.PrivateBucketMissing, Code: apicode.PrivateBucketUnavailable}
+	bucketValueTooLargeRefusal    = apicode.Refusal{Condition: apicode.PrivateBucketValuePastPayload, Code: apicode.PrivateBucketValueTooLarge}
 )
 
 // projectAccessWriteRefusals are the refusals every write of a project's access can answer.

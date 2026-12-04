@@ -258,9 +258,9 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 			t.Fatalf("the delete that found no consumer: %v", err)
 		}
 		if start, ok := consumers.pendingStart(name); ok {
-			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start)
+			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start.seq)
 		}
-		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending, floor)
+		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending.seq, floor)
 		return floor
 	})
 }

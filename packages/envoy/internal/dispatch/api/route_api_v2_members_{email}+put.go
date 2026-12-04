@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: memberInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Member{}, Refusals: []routeAnswer{{Status: http.StatusConflict, Body: memberOwnsBody{}}}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, databaseUnavailableRefusal,
+			bucketUnavailableRefusal, bucketValueTooLargeRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput},
 			{Condition: apicode.MemberStillOwns, Code: apicode.MemberOwns}},
 	}

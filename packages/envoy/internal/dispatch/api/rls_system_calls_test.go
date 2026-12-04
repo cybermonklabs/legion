@@ -80,6 +80,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"access_answer.go server.accessAnswerQuery System#1":          {apiSystemWork, "the access answer's refusal while the system store is absent; it reads no row"},
 	"access_answer.go server.accessAnswerQuery System#2":          {apiSystemWork, "the same refusal while the system store's pool is absent"},
 	"access_answer.go server.accessAnswerQuery System#3":          {apiSystemWork, "the access answer of a verified service account (DISPATCH_ACCESS_ACCOUNTS), read on the system store for the person it names, not for its caller"},
+	"comment_delivery.go server.privateProjectOf System#1":        {apiSystemWork, "whether the project a send of Dispatch's names is closing or private, read at each send on the system store, which meets no policy"},
 	"event_stream_relay.go eventStreamRelay.startLocked System#1": {apiSystemWork, "the relay's Listener dial"},
 	"event_stream_relay.go eventStreamRelay.page System#1":        {apiSystemWork, "the relay's one page of the event log for every subscriber at once"},
 	"event_stream_relay.go eventStreamRelay.resetCursor System#1": {apiSystemWork, "the relay's reset read of the whole log's shape"},

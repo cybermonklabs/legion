@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
@@ -126,7 +127,11 @@ type sendOutcome struct {
 // route is the delivery's route as its row names it (a mention's target, a message's target),
 // whose role, for a route to a role, the send is marked with (routeRole, dispatchenvoy.SendInput.Role).
 // connectedOnly asks the listener to refuse a stopped target rather than store the message for
-// it (pendingMessageDelivery.connectedOnly).
+// it (pendingMessageDelivery.connectedOnly). project is the project of the comment's or message's
+// issue or document, "" for one of neither: the send names it when it is closing or private
+// (privateProjectOf, dispatchenvoy.SendInput.Project), so the listener stores the message in that
+// project's private form, and names none for a public one. A read of that which fails is the
+// send's failure, and nothing is sent.
 //
 // Every failure comes with a nil envelope. The dashboard reads a failed attempt row that carries
 // an envelope id as one its session answered with an error (rowAnsweredWithError in
@@ -160,7 +165,7 @@ type sendOutcome struct {
 // sends nothing and records why (frameUnreadFailure), which the next try reads again.
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool, project string,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
@@ -173,10 +178,14 @@ func (s *server) sendResolvedDelivery(
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
 	}
+	private, err := s.privateProjectOf(ctx, project)
+	if err != nil {
+		return sendOutcome{failure: err.Error()}
+	}
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, encoded, connectedOnly,
 	)
-	input.Role = role
+	input.Role, input.Project = role, private
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
@@ -209,6 +218,28 @@ func routeRole(route string) string {
 		return ""
 	}
 	return parsed.ID
+}
+
+// privateProjectOf is project when it is closing or private (access.ClosedToDeveloperBoxesSQL),
+// and "" for a public project, for one no row holds and for no project at all: the project a send
+// of Dispatch's names to the listener (dispatchenvoy.SendInput.Project), and whose private form a
+// message Dispatch queues itself takes (queueForUnknownSession). It is read on the system store,
+// which meets no policy, at each send, so a send made once the project's closing state has begun
+// names it.
+func (s *server) privateProjectOf(ctx context.Context, project string) (string, error) {
+	if project == "" {
+		return "", nil
+	}
+	private, err := access.ProjectClosed(ctx, s.deps.System.Pool, project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read whether project %s is closing or private: %w", project, err)
+	case !private:
+		return "", nil
+	}
+	return project, nil
 }
 
 // listenerSendInput is the listener send of one delivery to sessionID in mode delivery, carrying
@@ -922,7 +953,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, created.Project)
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {

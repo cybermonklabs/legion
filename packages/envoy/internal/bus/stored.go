@@ -237,10 +237,16 @@ type StoredKeptRoleCursor struct {
 // reader must take the zero cursor as a lane to be read from its first copy rather than as a
 // lane with nothing to read.
 //
+// The cursor is read in both forms (LastInEitherForm): KeptRoleCursorSubject and its private form
+// under any project, which a walk of a private project's lane writes, and the newer of the two,
+// by stream sequence, is the cursor. It reads
+// no project for role: the role's own form is the bucket's to say, which this package does not
+// read.
+//
 // Its errors are LastStoredMessage's, named with the role and wrapped, and a cursor body no read
 // can decode is one of them.
 func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
-	stored, err := c.LastStoredMessage(ctx, KeptRoleCursorSubject(role))
+	stored, err := LastInEitherForm(ctx, c, KeptRoleCursorSubject(role))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
 	}
@@ -252,6 +258,31 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
 	}
 	return read, nil
+}
+
+// eachHeldSubject makes one STREAM.INFO of the notification stream for each of filters, in order,
+// with that filter as its SubjectsFilter, and hands each every subject the answer names with how
+// many messages the stream holds on it: the state carries a subject only while a message is stored
+// on it, and nats.go pages each answer itself. Each STREAM.INFO waits under a watch of the
+// connection it went out on (RequestOnConnection), so one whose answer was lost with its
+// connection fails at the reconnect with ErrRequestLostWithConnection rather than at ctx's end. It
+// answers the stream's per-subject limit (MaxMsgsPerSubject) as the last answer names it, and the
+// first read's error as it is, for its caller to name.
+func (c *Client) eachHeldSubject(ctx context.Context, filters []string, each func(subject string, held uint64)) (int64, error) {
+	var maxPerSubject int64
+	for _, filter := range filters {
+		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
+		})
+		if err != nil {
+			return 0, err
+		}
+		for subject, held := range info.State.Subjects {
+			each(subject, held)
+		}
+		maxPerSubject = info.Config.MaxMsgsPerSubject
+	}
+	return maxPerSubject, nil
 }
 
 // storedMessage reads the full message for NextStoredMessage, LastStoredMessage,

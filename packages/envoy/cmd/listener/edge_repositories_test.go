@@ -1589,7 +1589,7 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	logs := &cmdtest.LockedBuffer{}
 	deps := &listenerDeps{registry: registry, repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
-		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs))}
+		newEdgeWithheldCounter(metrics.New()), logging.NewWithWriter("test", logs)), delivery: allPublicDelivery()}
 
 	registry.Disconnected()
 	clock.Advance(staleBound + time.Second)

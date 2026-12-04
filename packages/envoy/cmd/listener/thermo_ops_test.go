@@ -61,7 +61,7 @@ func TestThermoOpsListenerConfigAllowsExplicitWidening(t *testing.T) {
 func TestThermoOpsRoleSetRejectsUnregisteredSession(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{registry: registry, sessions: sessions}
+	state := &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(

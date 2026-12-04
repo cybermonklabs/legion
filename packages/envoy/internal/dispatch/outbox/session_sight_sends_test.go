@@ -70,7 +70,7 @@ func TestTheKeptCopysHandoverAsksTheHoldersSight(t *testing.T) {
 	handOver := func(deps Deps, kept contracts.Envelope) (int, error) {
 		publisher, lane := &recordingPublisher{}, leadingKeptLane{head: kept}
 		deps.Publisher, deps.KeptLanes = publisher, lane
-		err := handOverKeptCopy(ctx, withHeldRoles(deps), publisher, "reviewer", kept, time.Now(), newKeptHandovers())
+		err := (&roleForward{keptFor: "reviewer"}).handOverKeptCopy(ctx, withHeldRoles(deps), publisher, kept, time.Now(), newKeptHandovers())
 		return sentOn(publisher, kept.Topic), err
 	}
 	for _, visible := range []bool{false, true} {

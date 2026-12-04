@@ -22,16 +22,17 @@ func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
 	const original = "legion.notice.ISSUE-1.0123456789abcdef"
+	kept := bus.KeptRoleSubject(role)
 	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(original, 41)}
-	if got := takenFrameOriginal(copied, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original || got.EventID != copied.EventID {
+	if got := takenFrameOriginal(copied, takenFrameMsgID(original, kept, 41), kept); got.DedupeKey != original || got.EventID != copied.EventID {
 		t.Fatalf("the exception's envelope for a takeover copy = %+v, want the message's own key %q and the same event", got, original)
 	}
 
-	kept := contracts.Envelope{EventID: "evt-kept", Topic: contracts.RoleTopicPrefix + role, DedupeKey: original}
-	if got := takenFrameOriginal(kept, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original {
+	plain := contracts.Envelope{EventID: "evt-kept", Topic: contracts.RoleTopicPrefix + role, DedupeKey: original}
+	if got := takenFrameOriginal(plain, takenFrameMsgID(original, kept, 41), kept); got.DedupeKey != original {
 		t.Fatalf("control: a kept copy that is no takeover copy names %q, want its own key %q", got.DedupeKey, original)
 	}
-	if got := takenFrameOriginal(copied, "some-other-message-id", role); got.DedupeKey != copied.DedupeKey {
+	if got := takenFrameOriginal(copied, "some-other-message-id", kept); got.DedupeKey != copied.DedupeKey {
 		t.Fatalf("control: a copy whose message id names no frame names %q, want the copy's own key %q", got.DedupeKey, copied.DedupeKey)
 	}
 }

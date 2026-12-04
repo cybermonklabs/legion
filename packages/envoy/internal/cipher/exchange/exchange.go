@@ -1,12 +1,12 @@
 // Package exchange holds what the RFC 8693 token exchange decides with and every identity
 // provider shares: the claims a minted Dispatch access token carries — the session that is
 // writing, the person it acts for or the service it is, and its list of projects, either the one
-// its operator's entry names, the whole list a job's entry names, or the ones a trade acting as
-// its person asked for (a restricted member's machine login and Dispatch sign-in among them), or
-// none at all for a token that only reads — and, beside them, the principal the session name
-// belongs to; the entries an operator lists; the rules every entry and every trade share
-// (CheckGrant, Claims.Grant, EntryProjects, ResolveSession, ValidSession, ClaimString); and the
-// sentinels a refusal wraps.
+// its operator's entry names, the whole list a job's entry names, the ones a trade acting as its
+// person asked for (a restricted member's machine login and Dispatch sign-in among them), or none
+// at all for a token that only reads — and, beside them, the principal the session name belongs
+// to; the entries an operator lists; the rules every entry and every trade share (CheckGrant,
+// Claims.Grant, EntryProjects, ResolveSession, ValidSession, ClaimString); and the sentinels a
+// refusal wraps.
 //
 // It verifies no token, reads no configuration, takes no clock and makes no call. Each identity
 // provider (internal/cipher/identity/<kind>) decides its own subject tokens with these rules and
@@ -14,7 +14,7 @@
 // immutable, and it decides the one trade no provider verifies: a dev box session's machine
 // credential, which no entry lists, because the person is the approver the credential already
 // records (Machine). The token acts as that person; if Dispatch calls the approver a restricted
-// member, it lives at most RestrictedLifetime.
+// member, the token lives at most RestrictedLifetime.
 //
 // An entry of any provider that names a job list (JobProjects) names no person: the job's own
 // identity writes. Its token names that identity as its service — the account subject, the

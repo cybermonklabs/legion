@@ -45,6 +45,14 @@ var ownerReadRules = []ownerReadRule{
 		"internal/dispatch/api projectVisibility", "internal/dispatch/api ownerProject",
 	}},
 	{"the session ties written inside a request", []string{"internal/dispatch/access TieSession"}},
+	{"the private-projects bucket's values (envoy_private_projects) computed on an access write, settle or reconcile: each closing or private project's value and limited-members are read from every project, access list and person, hidden ones included, so a request's transaction running as dispatch_app under its caller's viewer still names every person who sees each closing or private project and every project each limited member sees", []string{
+		"internal/dispatch/access BucketWrite.rewrite",
+		"internal/dispatch/access Bucket.settle",
+		"internal/dispatch/access ReconcilePrivateBucket",
+	}},
+	{"the shared Slack channel refusal: reads every closing or private project's Slack channels as the owner so a channel listed by a project the caller's viewer hides is still refused, naming that project only where the caller's viewer sees it", []string{
+		"internal/dispatch/access refuseSharedSlackChannel",
+	}},
 	{"the reached projects written inside a request", []string{"internal/dispatch/store RecordReachedProjects"}},
 	{"a group write's sweep of every access list that names the group, hidden lists included", []string{"internal/dispatch/api server.writeAccessGroup"}},
 	{"a member kind change's read of every project the target member can lose", []string{"internal/dispatch/api server.putMember"}},
