@@ -7,7 +7,7 @@
 -- the old person-run subcommand did, so dropping it in the same release breaks no running build.
 --
 -- Dropping a table in the same release as the code that stopped using it is what
--- `internal/dispatch/store/`internal/dispatch/store/README.md` forbids for a table a serving
+-- `internal/dispatch/store/README.md` forbids for a table a serving
 -- build reads; this table was only for the person-run subcommand, so the drop broke no build
 -- serving through the roll.
 --

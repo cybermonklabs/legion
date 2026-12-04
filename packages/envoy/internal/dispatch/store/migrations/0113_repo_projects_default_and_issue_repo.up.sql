@@ -28,7 +28,7 @@
 -- Only this release's API holds the cap; nothing here does. An earlier release serving once this
 -- commits, left running or started again by a rollback, could build a chain past it again, so the
 -- earlier release stops before this one boots and a failed deploy recovers forward
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). A chain built anyway, or by
+-- (`internal/dispatch/store/README.md`). A chain built anyway, or by
 -- direct SQL, fails the reads of its issues (500) until it is repaired as that README says.
 --
 -- `0113` adds `repo_projects.is_default` and `issues.repo`. The current project default lives in
@@ -38,7 +38,7 @@
 -- `0113` was deployed with no server of the earlier release running. Do not start a release older
 -- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
 -- from `0114` onward: `0113` is applied in production, and releases whose migrations follow the
--- rolling-release rule in `internal/dispatch/store/`internal/dispatch/store/README.md` can roll.
+-- rolling-release rule in `internal/dispatch/store/README.md` can roll.
 -- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
 -- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 --

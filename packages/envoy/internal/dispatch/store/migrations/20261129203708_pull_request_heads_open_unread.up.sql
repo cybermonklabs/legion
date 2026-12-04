@@ -14,7 +14,7 @@
 --
 -- The release before this one reads every open row whose read is older than 4.5 minutes, an
 -- unread one included, and stamps what it reads, so it serves beside this one unchanged
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). A row it stamps while both run
+-- (`internal/dispatch/store/README.md`). A row it stamps while both run
 -- is a row read through GitHub, which is what this migration asks for.
 --
 -- One statement over the open rows, through pull_request_heads_open_stale, which is partial on

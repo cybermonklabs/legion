@@ -55,7 +55,7 @@
 --
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so the two builds roll together
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
 -- rolling back past it is an image rollback alone. While a release after this one rolls, the old
 -- build and the new one take the consumer's lease in turn and computed_build holds one build, so
 -- each pass reads the projects whole again under its own build until the older process stops

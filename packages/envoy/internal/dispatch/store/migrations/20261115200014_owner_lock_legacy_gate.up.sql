@@ -62,7 +62,7 @@
 -- The release before this one names its columns in every insert and select it makes on both
 -- tables, so the column is one it neither reads nor writes, and the triggers and the functions
 -- are run only by its inserts and by this build
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`, "Two builds at once"). Rolled
+-- (`internal/dispatch/store/README.md`, "Two builds at once"). Rolled
 -- back to that release, the column, the mark and the triggers stay: its publishes and
 -- registrations take the gate and stamp the mark, which nothing of that release reads, and no
 -- transaction of that release holds the gate, so they never wait.

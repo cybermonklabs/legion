@@ -21,7 +21,7 @@
 --
 -- Two new tables: the release before this one neither reads nor writes either, nothing existing
 -- is read, locked or rewritten, and no stored row can violate them, which is what a rolling
--- update requires of a migration (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- update requires of a migration (`internal/dispatch/store/README.md`).
 create table decision_keeps (
   artifact_id uuid not null references artifacts(id) on delete cascade,
   block_id text not null,          -- the decision's heading block

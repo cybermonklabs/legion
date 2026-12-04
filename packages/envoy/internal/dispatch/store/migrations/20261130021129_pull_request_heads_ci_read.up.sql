@@ -24,7 +24,7 @@
 --
 -- An added nullable column and an index: the release before this one neither reads nor writes the
 -- column and serves beside this one unchanged
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The column takes no default, so
+-- (`internal/dispatch/store/README.md`). The column takes no default, so
 -- the alter writes no row; the index is built in the runner's one transaction over the open rows
 -- alone. The census answers 0: the migration refuses no row.
 --

@@ -35,7 +35,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
 -- rolling back past it is an image rollback alone.
 --
 -- Since `20261128161114_check_results_no_role`, `POST /api/v1/issues/{key}/results` stores the role

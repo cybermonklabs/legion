@@ -30,7 +30,7 @@
 -- Neither table is partitioned. `create index concurrently` is reachable on a table past
 -- `pgmigrate.CensusTableLimit` through a `-- pgmigrate:non-transactional` migration, which the
 -- census exempts from the size limit by name (`pgmigrate/census.go`, `ConcurrentIndex`);
--- `store/`internal/dispatch/store/README.md` holds that route beside the shape it uses. A
+-- `internal/dispatch/store/README.md` holds that route beside the shape it uses. A
 -- range-partitioned log would prune nothing, because a current read out of a node constrains no
 -- `seq`, and PostgreSQL refuses a default partition on a hash-partitioned table.
 

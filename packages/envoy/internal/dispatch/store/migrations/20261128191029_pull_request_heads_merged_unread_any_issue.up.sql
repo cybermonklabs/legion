@@ -11,7 +11,7 @@
 -- the arm; this one leaves it partial on `state = 'merged' and checked_at is null`.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- contract rule asks of a drop (`internal/dispatch/store/README.md`).
 -- That release's unread term is `state = 'merged' and issue_key is null and checked_at is null`,
 -- which implies this predicate, so every row it wants is in the new index, with the test on
 -- issue_key left to the recheck. And an index decides a plan, never an answer: that release would

@@ -28,7 +28,7 @@
 -- Three new tables: nothing existing is read, locked or rewritten, and the release before this
 -- one never reads or writes them, so it serves beside this one unchanged while both run, and a
 -- rollback is an image rollback alone
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- Its census answers `0`. The preceding release still served its own pages from its image. An image
 -- rollback leaves these tables in place for the next release that uses them; that release's boot

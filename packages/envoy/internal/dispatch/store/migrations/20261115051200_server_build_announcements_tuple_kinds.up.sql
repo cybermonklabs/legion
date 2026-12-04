@@ -20,7 +20,7 @@
 -- server_build_announcements (one row per announced build) ACCESS EXCLUSIVE for milliseconds. The
 -- release before this one inserts naming `commit` alone and reads only `commit`, `seq`,
 -- `announced_at` and `published_at`, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`), and a row it inserts during a
+-- (`internal/dispatch/store/README.md`), and a row it inserts during a
 -- roll or after a rollback lists no kinds, which is true of it. Rolling back past this migration
 -- is an image rollback alone; the column left behind is read by nothing.
 --

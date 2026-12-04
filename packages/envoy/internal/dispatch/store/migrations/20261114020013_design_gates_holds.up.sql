@@ -22,7 +22,7 @@
 -- row for each registered step of each gated issue, tens and not millions. The release before
 -- this one neither reads nor writes the column and names its columns in its one insert
 -- (api/issue_design_gates.go), so it keeps taking publications against this schema while it still
--- serves (`internal/dispatch/store/`internal/dispatch/store/README.md`). Its identifier is the
+-- serves (`internal/dispatch/store/README.md`). Its identifier is the
 -- UTC moment it was written, as `migrationid` requires of every migration past the numbered
 -- series, which closed at 0161.
 alter table design_gates add column holds boolean;

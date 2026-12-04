@@ -23,7 +23,7 @@
 -- whose Deregister and prune delete the same rows, so a build of either release that leaves
 -- during the roll is stamped. That release names its columns in every statement on
 -- dashboard_builds and never reads this one, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, under
 -- dashboard_builds' ACCESS EXCLUSIVE for milliseconds; create trigger takes SHARE ROW EXCLUSIVE

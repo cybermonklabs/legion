@@ -31,7 +31,7 @@
 -- through their parent chain and their project's default again. That is the rollback cost of a
 -- contracting drop, as 0141_drop_broadcast_idempotency_keys and
 -- 20261110004829_drop_default_branch_commits each have one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- No `if exists`: 0113 adds both constraints unconditionally, so every database recording that
 -- version holds them, and `if exists` would pass over a schema that is not the one we think it

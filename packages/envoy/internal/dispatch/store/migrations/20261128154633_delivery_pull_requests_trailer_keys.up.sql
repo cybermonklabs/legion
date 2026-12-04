@@ -26,7 +26,7 @@
 -- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so its read
 -- stays an index scan. Replacing it leaves the release before this one working, which is what the
 -- expand-then-contract rule asks of a drop
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): that release's condition is
+-- (`internal/dispatch/store/README.md`): that release's condition is
 -- `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the
 -- new predicate, so every row it wants is in the new index, with the test on the title keys left
 -- to the recheck; and an index decides a plan, never an answer.

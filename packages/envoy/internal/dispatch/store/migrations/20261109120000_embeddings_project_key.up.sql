@@ -74,7 +74,7 @@
 -- pgmigrate.CensusTableLimit (1 GiB), which embeddings is far over wherever it holds a million
 -- 1,536-float vectors, unless the migration is exempt (pgmigrate/census.go, censusTable); a
 -- census that refuses fails the deploy
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The column and the index are
+-- (`internal/dispatch/store/README.md`). The column and the index are
 -- each exempt apart, which is why they are apart. ADD COLUMN of a nullable text with no default
 -- is a catalog-only ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a create function in
 -- plpgsql is catalog-only too (catalogOnlyFunction): it writes pg_proc and has the language's

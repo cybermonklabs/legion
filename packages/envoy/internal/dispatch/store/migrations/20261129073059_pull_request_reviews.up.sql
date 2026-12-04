@@ -27,7 +27,7 @@
 --
 -- A new table and function: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create table pull_request_reviews (
     repo text not null,
     number integer not null,

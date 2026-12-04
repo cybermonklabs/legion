@@ -29,11 +29,11 @@
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes it, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0. The
+-- (`internal/dispatch/store/README.md`) and the census answers 0. The
 -- foreign key holds issues in SHARE ROW EXCLUSIVE for the migration's short transaction, so an
 -- issue write waits behind it while a read does not. The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series, which closed at
--- 0161 (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- 0161 (`internal/dispatch/store/README.md`).
 create table design_gates (
   issue text not null references issues(key) on delete cascade,
   step text not null check (step in ('decisions', 'criteria', 'spec')),

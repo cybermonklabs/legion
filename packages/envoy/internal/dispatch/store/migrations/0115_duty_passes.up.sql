@@ -62,7 +62,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this
 -- one neither reads nor writes it, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) - the earlier build keeps taking
+-- (`internal/dispatch/store/README.md`) - the earlier build keeps taking
 -- the lease and running every pass, as it does today, while the newer one skips the periods it
 -- finds served.
 create table duty_passes (

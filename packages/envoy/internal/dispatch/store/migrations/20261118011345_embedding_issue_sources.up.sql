@@ -29,7 +29,7 @@
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0.
+-- (`internal/dispatch/store/README.md`) and the census answers 0.
 --
 -- A later migration that changes issue_embedding_text or issue_embedding_spec must empty this
 -- table in the same migration. A recorded source names the inputs, not the function that turned

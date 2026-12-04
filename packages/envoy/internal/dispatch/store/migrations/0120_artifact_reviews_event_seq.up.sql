@@ -11,7 +11,7 @@
 -- are two statements: an inline check is validated at once, which reads every row of the table
 -- under its ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and still refuses
 -- every row written or updated after it, which is the rule for a constraint a migration adds to a
--- table that already has rows (`internal/dispatch/store/`internal/dispatch/store/README.md`). No
+-- table that already has rows (`internal/dispatch/store/README.md`). No
 -- release validates it: every row below it carries no sequence at all.
 --
 -- `docs.QueueReview` and `docs.Ledger.QueueReview` record `artifact_reviews.event_seq` in the
@@ -31,7 +31,7 @@
 -- During the roll, and during any image rollback, a review written by the earlier release without
 -- `event_seq` would have ranked below even older sequenced reviews: an approval would read as the
 -- changes requested before it, or a changes request would be overridden by the approval before
--- it. The rolling rule in `internal/dispatch/store/`internal/dispatch/store/README.md` permits a
+-- it. The rolling rule in `internal/dispatch/store/README.md` permits a
 -- trigger. The `artifact_reviews_event_seq` constraint trigger runs at commit, after the event
 -- append; it gives an unsequenced review the sequence of the `artifact.*` event its own
 -- transaction appended for its type, document and version. The owner lock keeps those events

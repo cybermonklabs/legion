@@ -30,7 +30,7 @@
 -- `not null` included: every stored row reads as the default. The release before this one neither
 -- reads nor writes the column, and its insert names its columns (UpsertPullRequestHead), so the
 -- default serves every row it writes while it still serves
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- `attribution_rule` is not null and defaults to `0`. Before
 -- `20261129203708_pull_request_heads_open_unread`, the open rows came round on successive reconcile

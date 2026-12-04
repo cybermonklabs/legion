@@ -22,11 +22,11 @@
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0. The
+-- (`internal/dispatch/store/README.md`) and the census answers 0. The
 -- foreign key holds issues in SHARE ROW EXCLUSIVE for the short transaction of the migration, so
 -- an issue write waits behind it while a read does not. The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- `POST /api/v1/issues/{key}/results` stores the recording session's role on the recording issue,
 -- or no role when the session holds none or lacks proof in a project that requires it. The

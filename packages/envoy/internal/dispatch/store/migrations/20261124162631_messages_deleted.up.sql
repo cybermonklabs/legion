@@ -20,7 +20,7 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/`internal/dispatch/store/README.md`). So the build's time is downtime.
+-- (packages/envoy/infra/README.md). So the build's time is downtime.
 -- The build reads the heap of messages twice. On the measured copy the heap was 27 MB, and one
 -- read of it for this predicate took 0.03 s. Inserting a new message adds no index entry. A
 -- delete adds one and already changes the message's indexed search vector. This index does not

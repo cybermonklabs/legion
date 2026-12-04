@@ -32,7 +32,7 @@
 -- each of its scans reads all of events in a sequential scan (125 ms on 1,000,000 rows, against
 -- 3.4 ms through events_unpublished). It pays that while it serves beside this release in a
 -- rolling update, one more reason to deploy this release with `strategy: Recreate`
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- The three index keys are `(id)`, `(next_attempt_at, id)`, and `(coalesce(issue_key,
 -- artifact_id::text, project_key), id)`, respectively. None holds a published event.

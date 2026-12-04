@@ -6,7 +6,7 @@
 -- is a request_keys row, and no server of that release or any later one reads or writes this
 -- table. 0137 kept it so a deploy of that release could roll back to the one before; this drop
 -- ships in a later release, as the expand-then-contract rule in
--- `internal/dispatch/store/`internal/dispatch/store/README.md` requires, and ends that rollback
+-- `internal/dispatch/store/README.md` requires, and ends that rollback
 -- path.
 --
 -- Dropping it takes ACCESS EXCLUSIVE on broadcasts as well as on the table itself, since the

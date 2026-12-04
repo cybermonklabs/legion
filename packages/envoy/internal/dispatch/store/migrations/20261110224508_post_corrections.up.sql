@@ -79,7 +79,7 @@
 -- The release before this one names none of the new columns and none of the new tables in any
 -- statement, and every statement it sends to comments, to messages and to artifact_versions goes
 -- on working, so the deploy is a rolling one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 alter table comments add column deleted_at timestamptz, add column deleted_by jsonb;
 
 alter table messages add column edited_at timestamptz, add column deleted_at timestamptz, add column deleted_by jsonb;

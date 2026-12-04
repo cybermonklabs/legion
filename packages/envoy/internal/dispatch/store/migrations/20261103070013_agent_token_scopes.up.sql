@@ -12,7 +12,7 @@
 -- names four columns (`insert into agent_tokens (owner, name, token_hash, prefix)`,
 -- api/agent_tokens.go). A column with no default would refuse that insert, and the store's rule
 -- is that a migration must leave the release before it able to read and write the schema
--- (internal/dispatch/store/`internal/dispatch/store/README.md`). With the default here that
+-- (`internal/dispatch/store/README.md`). With the default here that
 -- release keeps minting tokens, each holding the whole set, which is exactly the authority its
 -- tokens have today.
 --
@@ -27,7 +27,7 @@
 -- new column alone, whose every existing row takes the default, so it refuses none either. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
 -- the numbered series, which closed at 0161
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 alter table agent_tokens
   add column scopes text[] not null default array['person','approve']
   check (scopes <@ array['person','approve']

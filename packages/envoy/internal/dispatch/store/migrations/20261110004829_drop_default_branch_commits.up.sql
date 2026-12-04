@@ -16,7 +16,7 @@
 -- that release answers every after_merge and default_branch check with one GitHub compare read on
 -- every results read, and two WARN lines with it. That is the rollback cost of a contracting
 -- drop, as 0141_drop_broadcast_idempotency_keys has one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- No `if exists`: 20261102122400 creates the table unconditionally, so every database recording
 -- that version holds it, and `if exists` would pass over a schema that is not the one we think

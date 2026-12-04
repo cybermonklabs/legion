@@ -41,7 +41,7 @@
 --
 -- Two new tables, nothing altered: the release before this one neither reads nor writes them, so
 -- it rolls beside this one and reads and writes this schema as it always did
--- (store/`internal/dispatch/store/README.md`). The census answers 0, no row of any existing table
+-- (`internal/dispatch/store/README.md`). The census answers 0, no row of any existing table
 -- being read, refused or rewritten, and rolling back past it is an image rollback alone.
 create table text_trees (
     sum bytea not null,

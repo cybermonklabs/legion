@@ -23,7 +23,7 @@
 --
 -- The column is nullable with no default: the release before this one neither reads nor writes it
 -- and goes on writing documents with no role, which this schema admits, so it rolls beside this
--- one (`internal/dispatch/store/`internal/dispatch/store/README.md`). The add and the backfill
+-- one (`internal/dispatch/store/README.md`). The add and the backfill
 -- each take artifacts' ACCESS EXCLUSIVE lock in this transaction, and the census answers 0.
 --
 -- `artifacts_issue_role` is the partial unique index. `20261105232931_artifact_decisions_role`

@@ -18,7 +18,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this
 -- one neither reads nor writes it, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- Each delivery intake holds one name per durable (`delivery.intakeHoldName`). While a take-over is
 -- pending its token is `<subject> start=<seq>`, from just before deleting the durable until
@@ -26,7 +26,7 @@
 -- `internal/dispatch/delivery/held_durable.go`).
 --
 -- Its census answers `0`. Its identifier is its UTC creation time, as for migrations added after
--- the numbered series closed (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- the numbered series closed (`internal/dispatch/store/README.md`).
 create table duty_holds (
     name text primary key,
     holder uuid not null,

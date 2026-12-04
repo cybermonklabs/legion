@@ -52,7 +52,7 @@
 -- queued behind the ALTER waits as long as it does.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). An event a process of that
+-- (`internal/dispatch/store/README.md`). An event a process of that
 -- release records keeps the values this release last wrote, or null, and a write that process's
 -- API makes moves the owner's last_seq past them as any write does, so a copy this release sends
 -- waits until this release records the event again: a copy waits longer while that release holds

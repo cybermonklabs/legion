@@ -18,7 +18,7 @@
 -- that holds `p0`, that reaches a server of that release gives the new token `p0` too, and the
 -- wider check takes it. No credential gets a scope its maker does not hold, and the window ends
 -- when the last server of that release stops
--- (internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- The column's default stays `array['person','approve']`, and this release's mint that names no
 -- scopes gives every scope its maker holds but `p0`. No row is backfilled and no row is rewritten,
@@ -28,7 +28,7 @@
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): both subcommands are
+-- (`internal/dispatch/store/README.md`): both subcommands are
 -- catalog-only (`drop constraint` without `cascade`, `add constraint … check … not valid`), so
 -- the statement takes ACCESS EXCLUSIVE on agent_tokens for the catalog write alone, under the
 -- runner's lock_timeout, and its hold does not grow with the table. The check still refuses every
@@ -36,7 +36,7 @@
 -- this file shows, and no release validates it: the check it replaces is narrower, so every row
 -- the table holds already satisfies the new one. Its identifier is the UTC moment it was written,
 -- as `migrationid` requires of every migration past the numbered series, which closed at 0161
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 alter table agent_tokens
     drop constraint agent_tokens_scopes_check,
     add constraint agent_tokens_scopes_check

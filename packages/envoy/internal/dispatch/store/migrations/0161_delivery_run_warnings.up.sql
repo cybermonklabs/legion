@@ -20,7 +20,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`), each of its processes logging
+-- (`internal/dispatch/store/README.md`), each of its processes logging
 -- its own warnings as before. The census answers 0, and rolling back past it is an image rollback
 -- alone.
 create table delivery_run_warnings (

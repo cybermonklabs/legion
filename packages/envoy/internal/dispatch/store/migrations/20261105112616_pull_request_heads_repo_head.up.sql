@@ -31,7 +31,7 @@
 --
 -- A pure addition: nothing existing is read, refused or rewritten, and the release before this
 -- one neither reads nor writes it — an index decides a plan, never an answer — so it rolls beside
--- this one (`internal/dispatch/store/`internal/dispatch/store/README.md`), and rolling back past
+-- this one (`internal/dispatch/store/README.md`), and rolling back past
 -- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
 -- builds, holding that table's writes — pull request events being recorded — for one read of a
 -- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not

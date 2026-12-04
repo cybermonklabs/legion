@@ -27,7 +27,7 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/`internal/dispatch/store/README.md`), so the old pod has stopped before
+-- (packages/envoy/infra/README.md), so the old pod has stopped before
 -- this build starts and the build's time is downtime. The build reads the rows 20261118011258's
 -- read, which took 7.5 to 10.6 s on a synthetic corpus of production's size on the builds Job
 -- scripts/coverage-scale.sh runs (8 CPUs, 16 GiB, 2026-11-18); this index stores dead and

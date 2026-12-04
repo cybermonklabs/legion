@@ -16,7 +16,7 @@
 -- to tell apart read the same: a project whose daemon gates nothing, and one whose daemon has not
 -- published yet. Neither holds a step a person must approve, so neither needs a null to say
 -- "unknown", and every reader is spared a null case it would answer the same way. It also keeps
--- the rolling-deploy rule (internal/dispatch/store/`internal/dispatch/store/README.md`): the
+-- the rolling-deploy rule (`internal/dispatch/store/README.md`): the
 -- release before this one inserts a project naming its own columns alone, and that row reads as
 -- gating nothing.
 --
@@ -30,7 +30,7 @@
 -- column alone, whose every existing row takes the default, so it refuses none either. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
 -- the numbered series, which closed at 0161
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 alter table projects
   add column gated_steps text[] not null default '{}'
   check (gated_steps <@ array['decisions', 'criteria', 'spec']);

@@ -17,6 +17,6 @@
 -- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
 -- release before this one names its columns in every insert and select it makes on the table, so
 -- it neither reads nor writes this one and its rows read 0, which is what a rolling update
--- requires of a migration (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- requires of a migration (`internal/dispatch/store/README.md`).
 alter table server_processes
   add column owner_lock_protocol integer not null default 0;

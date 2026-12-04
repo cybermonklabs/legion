@@ -31,7 +31,7 @@
 -- rule is a sequential scan whatever is indexed, since it takes every merged row there is.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- contract rule asks of a drop (`internal/dispatch/store/README.md`).
 -- That release's arm is `state = 'merged' and issue_key is null and (checked_at is null or
 -- attribution_rule < 1)`: its unread rows are in pull_request_heads_merged_unread as this
 -- migration narrows it, and the rows an older rule judged are in pull_request_heads_merged_rule,

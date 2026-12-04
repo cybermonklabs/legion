@@ -32,7 +32,7 @@
 -- that release's document deletes working, a deleted document taking its row with it.
 --
 -- The release before this one neither reads nor writes the table, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). A settlement or a reopen by
+-- (`internal/dispatch/store/README.md`). A settlement or a reopen by
 -- that release leaves a row as it is: the next settlement of the document by this release deletes
 -- it or writes it again. Rolling back past this migration is an image rollback alone; the table
 -- left behind is read by nothing.

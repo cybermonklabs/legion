@@ -40,7 +40,7 @@
 --
 -- Three new tables and their indexes: nothing existing is read, locked or rewritten here, and the
 -- release before this one neither reads nor writes any of them, which is what a rolling update
--- requires of a migration (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- requires of a migration (`internal/dispatch/store/README.md`).
 --
 -- `readKeptExpiries` in `internal/dispatch/outbox/role_expiry_notices.go` consumes the notices;
 -- `keepExpiredCopiesAgain` in `internal/dispatch/outbox/role_expiry.go` handles the next keep.

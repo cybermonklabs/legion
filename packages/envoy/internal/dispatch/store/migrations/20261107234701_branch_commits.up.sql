@@ -25,7 +25,7 @@
 -- A new table rather than a branch column on default_branch_commits, whose primary key is (repo,
 -- sha). The release before this one writes `insert ... on conflict (repo, sha) do update` and
 -- reads `where repo = $1 and sha = $2`, and a Dispatch release rolls, so both builds run against
--- one schema (`internal/dispatch/store/`internal/dispatch/store/README.md`). Widening that key
+-- one schema (`internal/dispatch/store/README.md`). Widening that key
 -- would leave the old build's `on conflict` targeting no unique constraint, so every write of it
 -- would fail, and its single-row read could answer a non-default branch's yes as the default
 -- branch's. Nothing in this release reads or writes default_branch_commits, which is left exactly
@@ -37,7 +37,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
 -- rolling back past it is an image rollback alone.
 --
 -- The primary key is `(repo, branch, sha)`. The current comparison uses `branchBases` and

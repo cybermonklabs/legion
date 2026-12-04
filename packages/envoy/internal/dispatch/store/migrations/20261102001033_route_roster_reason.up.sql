@@ -26,7 +26,7 @@
 -- Three columns added to a table of at most one row, two with a constant default and one
 -- nullable: a catalog change that rewrites no row, under route_roster's ACCESS EXCLUSIVE lock for
 -- milliseconds. The release before this one keeps reading and writing the row, naming its own
--- columns alone (`internal/dispatch/store/`internal/dispatch/store/README.md`), so this rolls
+-- columns alone (`internal/dispatch/store/README.md`), so this rolls
 -- beside it. The census answers 0, and rolling back past it is an image rollback alone.
 alter table route_roster
     add column reason text not null default '',

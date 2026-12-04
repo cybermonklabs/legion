@@ -34,7 +34,7 @@
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- github_rate_limits (one row per scope, of which a deployment has a handful) ACCESS EXCLUSIVE
 -- for milliseconds. The release before this one neither reads nor writes the column, so the two
--- roll side by side (`internal/dispatch/store/`internal/dispatch/store/README.md`), with one
+-- roll side by side (`internal/dispatch/store/README.md`), with one
 -- thing to know: the old build's Strike counts every strike until a Clear and writes struck_at
 -- not at all, so on a row the new build has already struck it leaves the new build's time
 -- standing rather than nulling it. During a roll, and during a rollback to that build, the old

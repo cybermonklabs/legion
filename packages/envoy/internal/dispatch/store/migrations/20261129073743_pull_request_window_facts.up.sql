@@ -31,7 +31,7 @@
 --
 -- A new table and sequence: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create sequence merge_window_queue_requests;
 
 create table pull_request_window_facts (

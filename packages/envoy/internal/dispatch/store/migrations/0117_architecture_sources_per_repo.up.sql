@@ -21,7 +21,7 @@
 -- row lock, and the delete route removes them with the source), and the census counts those.
 --
 -- This is a stop-the-world migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): the earlier release's save
+-- (`internal/dispatch/store/README.md`): the earlier release's save
 -- upserts on (project_key), which no unique index covers once this commits, and its importer
 -- replaces every component of a project from one row. It is deployed with no server of the
 -- earlier release running, and a failed deploy recovers forward.

@@ -7,7 +7,7 @@
 -- refuses '', so it is widened to take it beside every role it took.
 --
 -- The statement widens what the schema allows and narrows nothing, which a rolling update
--- requires (`internal/dispatch/store/`internal/dispatch/store/README.md`): the release before
+-- requires (`internal/dispatch/store/README.md`): the release before
 -- this one writes only roles of a-z and -, which this check still takes, so the two builds run
 -- against it at once. The check is dropped without `cascade` and added back `not valid`, which
 -- records it for every row written from now on without reading a stored one: no stored row can

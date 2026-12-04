@@ -32,7 +32,7 @@
 -- write queued behind the ALTER waits as long as it does.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): a result that release records
+-- (`internal/dispatch/store/README.md`): a result that release records
 -- during the roll carries null and is compared as it compares every row. Rolling back past this
 -- migration is an image rollback alone; the column left behind is read by nothing.
 --

@@ -36,7 +36,7 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table, and the release before this one neither reads nor writes them, so this
--- rolls (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0.
+-- rolls (`internal/dispatch/store/README.md`) and the census answers 0.
 -- The identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.
 

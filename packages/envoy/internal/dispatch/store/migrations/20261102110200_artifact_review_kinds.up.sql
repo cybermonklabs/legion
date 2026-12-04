@@ -17,7 +17,7 @@
 -- stores such a default in the catalog), and its check admits that default, so the statement
 -- holds artifact_reviews' ACCESS EXCLUSIVE lock for the catalog change alone. The release before
 -- this one inserts reviews without naming the column and gets 'person', the only kind it writes,
--- so it rolls beside this one (`internal/dispatch/store/`internal/dispatch/store/README.md`). The
+-- so it rolls beside this one (`internal/dispatch/store/README.md`). The
 -- census answers 0.
 alter table artifact_reviews
     add column kind text not null default 'person'

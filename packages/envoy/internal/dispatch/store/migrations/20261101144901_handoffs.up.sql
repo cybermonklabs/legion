@@ -26,10 +26,10 @@
 --
 -- The rows go with their issue (on delete cascade). A new table that no earlier release names:
 -- nothing existing is read or rewritten, and the release before this one never names it, so it
--- rolls (`internal/dispatch/store/`internal/dispatch/store/README.md`) and its census answers 0.
+-- rolls (`internal/dispatch/store/README.md`) and its census answers 0.
 -- Its foreign key holds issues in SHARE ROW EXCLUSIVE only while the table is created. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
--- the numbered series (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- the numbered series (`internal/dispatch/store/README.md`).
 create table handoffs (
   id uuid primary key default gen_random_uuid(),
   issue_key text not null references issues(key) on delete cascade,

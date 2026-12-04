@@ -29,7 +29,7 @@
 -- A new table no earlier release names: nothing existing is read or rewritten, it takes no lock
 -- on any existing table (its ACCESS EXCLUSIVE is on itself, for the moment it is created), the
 -- release before this one never names it, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`), and its census answers 0. Its
+-- (`internal/dispatch/store/README.md`), and its census answers 0. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
 -- the numbered series.
 create table embedding_window_states (

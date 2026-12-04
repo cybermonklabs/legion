@@ -31,7 +31,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
 -- rolling back past it is an image rollback alone; by hand,
 -- 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that holds a
 -- read, whose results stay.

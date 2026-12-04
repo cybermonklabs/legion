@@ -21,7 +21,7 @@
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- events ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor writes
 -- the column (its batch read names the columns it takes), so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). While they do, the old build
+-- (`internal/dispatch/store/README.md`). While they do, the old build
 -- still records a refused destination in published_destinations, as it always has. No backfill
 -- moves those rows: a census that rewrites a row refuses the deploy
 -- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`). Rolling back past this

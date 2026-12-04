@@ -10,7 +10,7 @@
 -- wrote goes out without an urgency, as its first send did. The column and its check are two
 -- statements: an inline check is validated at once, which reads every row of the table under its
 -- ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and still refuses every row
--- written or updated after it (`internal/dispatch/store/`internal/dispatch/store/README.md`). No
+-- written or updated after it (`internal/dispatch/store/README.md`). No
 -- release validates it: every row below it carries no urgency at all.
 --
 -- An attempt a person's Retry opens records no urgency and sends none. The column writes the

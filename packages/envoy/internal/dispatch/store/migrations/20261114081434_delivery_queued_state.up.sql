@@ -8,7 +8,7 @@
 -- waits for that session instead of being thrown away.
 --
 -- Every statement widens what the schema allows and narrows nothing, which is what a rolling
--- update requires (`internal/dispatch/store/`internal/dispatch/store/README.md`): the release
+-- update requires (`internal/dispatch/store/README.md`): the release
 -- before this one writes only 'pending', 'sent' and 'failed' and never names the new column, all
 -- of which this schema still takes, so the old build and the new build run against it at once.
 --

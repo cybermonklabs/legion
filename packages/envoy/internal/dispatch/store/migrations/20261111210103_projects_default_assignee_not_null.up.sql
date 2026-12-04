@@ -42,9 +42,9 @@
 -- .census.sql beside this file, and `internal/dispatch/store/README.md`).
 --
 -- **Stop-the-world.** The narrowing ships with the fill in one release, which the expand-then-
--- contract rule (`internal/dispatch/store/`internal/dispatch/store/README.md`) otherwise splits
+-- contract rule (`internal/dispatch/store/README.md`) otherwise splits
 -- across two: the deployment runs one replica under a Kubernetes Deployment's `strategy:
--- Recreate` (packages/envoy/infra/`internal/dispatch/store/README.md`), so no server of the
+-- Recreate` (packages/envoy/infra/README.md), so no server of the
 -- earlier release serves while the migration runs, and the release that boots over it writes a
 -- default on every project it creates. A release older than this one started over the new schema
 -- again creates projects with no default, which this column now refuses (23502), so that create

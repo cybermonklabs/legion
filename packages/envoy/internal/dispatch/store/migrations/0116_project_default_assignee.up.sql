@@ -16,7 +16,7 @@
 -- A plain nullable add: it rewrites no row, refuses nothing, and its census answers 0. The ALTER
 -- takes ACCESS EXCLUSIVE on `projects` only for the catalog write, so no lock block and no
 -- refusal is needed and the rolling-deploy rule
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) is satisfied by the column being
+-- (`internal/dispatch/store/README.md`) is satisfied by the column being
 -- invisible to the release running now: an older server selects its own columns and writes rows
 -- whose default_assignee is null, which the chain reads as no default.
 alter table projects add column default_assignee text

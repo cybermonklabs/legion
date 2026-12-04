@@ -20,7 +20,7 @@
 -- no row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
 -- release before this one names its columns in every insert and select it makes on the table, so
 -- it neither reads nor writes these, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- Nothing else is read, locked or rewritten, and the census answers `0`.
 alter table server_processes

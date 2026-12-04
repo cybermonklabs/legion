@@ -40,7 +40,7 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/`internal/dispatch/store/README.md`), so the old pod has stopped before
+-- (packages/envoy/infra/README.md), so the old pod has stopped before
 -- this build starts and the build's time is downtime. TestCoverageStatementScale (embedqueue)
 -- drops both indexes and builds them again with these files' own statements at each scale it
 -- measures, and logs each build's time: in two runs of the builds Job scripts/coverage-scale.sh

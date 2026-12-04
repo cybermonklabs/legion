@@ -37,7 +37,7 @@
 -- production.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). While a process of that release
+-- (`internal/dispatch/store/README.md`). While a process of that release
 -- holds the resumption's lease, its pass arms every owed row and stamps none, as it does today.
 -- Rolling back past this migration is an image rollback alone; the column left behind is read by
 -- nothing.

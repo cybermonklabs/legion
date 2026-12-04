@@ -38,6 +38,6 @@
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 alter index issues_search set (fastupdate = off);
 select gin_clean_pending_list('issues_search');

@@ -11,7 +11,7 @@
 -- of this index is what 20261109120000's four measured plans were taken on. The pre-deploy census
 -- refuses that too: a migration touching a table over pgmigrate.CensusTableLimit (1 GiB) is
 -- refused unless it is exempt (pgmigrate/census.go, censusTable) and a census that refuses fails
--- the deploy (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- the deploy (`internal/dispatch/store/README.md`).
 --
 -- Apart, each half is exempt. ADD COLUMN of a nullable text with no default is a catalog-only
 -- ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a migration whose first line is
@@ -23,7 +23,7 @@
 -- over the table and a wait for every older snapshot between them.
 --
 -- The version is this file's own creation time, as every version added since the numbered set is
--- (store/`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and
+-- (`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and
 -- 20261110064913's label trigger rather than between them. Nothing of the fill reads this index:
 -- the cursor is a one-row table of its own, the label trigger reads the row being inserted, and
 -- the pass walks embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies

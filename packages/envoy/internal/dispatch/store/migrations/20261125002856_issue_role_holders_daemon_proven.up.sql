@@ -26,7 +26,7 @@
 -- and tries again up to pgmigrate.LockTimeoutAttempts times.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): a pair that release inserts
+-- (`internal/dispatch/store/README.md`): a pair that release inserts
 -- names its own columns alone and takes the default, unmarked, and a pair it keeps keeps its
 -- mark. The census answers 0. Rolling back past this migration is an image rollback alone; the
 -- column left behind is read by nothing.

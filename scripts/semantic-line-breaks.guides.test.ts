@@ -85,10 +85,7 @@ test("the guide files hold no raw HTML block, which the checker skips", () => {
   // the middle of a paragraph, as GitHub reads it: every line up to the next blank line is then raw
   // HTML, which R1 never reads and GitHub does not render as the paragraph's text.
   const found: string[] = [];
-  for (const file of [
-    ...GUIDES,
-    ...markdownFiles(DISPATCH_GUIDES),
-  ]) {
+  for (const file of [...GUIDES, ...markdownFiles(DISPATCH_GUIDES)]) {
     const tree = fromMarkdown(readFileSync(resolve(REPO_ROOT, file), "utf8"), {
       extensions: [gfm()],
       mdastExtensions: [gfmFromMarkdown()],

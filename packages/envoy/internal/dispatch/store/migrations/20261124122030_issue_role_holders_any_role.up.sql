@@ -12,7 +12,7 @@
 -- project's role and no issue's.
 --
 -- The check widens what the table takes and narrows nothing, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`): the release before this one
+-- (`internal/dispatch/store/README.md`): the release before this one
 -- writes only the six, each a name of the grammar, and reads a stored role as text, ordering a
 -- role it does not list last. It is dropped without `cascade` and added back `not valid`, which
 -- records the check for every row written from now on and reads no stored row: every stored row

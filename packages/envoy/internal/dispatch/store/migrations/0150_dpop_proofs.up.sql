@@ -24,7 +24,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this
 -- one neither reads nor writes it, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- Its census answers `0`.
 create table dpop_proofs (

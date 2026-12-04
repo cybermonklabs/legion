@@ -18,7 +18,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, its census answers 0, and the
 -- release before this one neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). Its identifier is the UTC
+-- (`internal/dispatch/store/README.md`). Its identifier is the UTC
 -- moment it was written, as `migrationid` requires of every migration past the numbered series,
 -- which closed at 0161.
 create table user_agent_pin (

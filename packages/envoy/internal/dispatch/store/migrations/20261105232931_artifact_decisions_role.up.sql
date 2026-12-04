@@ -13,7 +13,7 @@
 -- or null on every row it creates, each of which the wider check admits, and it reads the column
 -- without asking what values the column may hold. It is the next release that writes `decisions`,
 -- and by then every server runs with this check
--- (internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`).
 --
 -- No row is backfilled. A decisions document stored before the role existed keeps its null role:
 -- every reader of a role finds such a row by its slug as well (documentRolePredicate and
@@ -31,7 +31,7 @@
 -- so the hold grows with the table; every stored row satisfies the new check, since the one it
 -- replaces is narrower, so the scan refuses none. Its identifier is the UTC moment it was
 -- written, as `migrationid` requires of every migration past the numbered series, which closed at
--- 0161 (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- 0161 (`internal/dispatch/store/README.md`).
 alter table artifacts
     drop constraint artifacts_role_check,
     add constraint artifacts_role_check check (role is null or role in ('verification', 'plan', 'decisions'));

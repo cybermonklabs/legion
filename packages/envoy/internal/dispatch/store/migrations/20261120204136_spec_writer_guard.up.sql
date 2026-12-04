@@ -14,7 +14,7 @@
 -- /api/v1/projects/{key}/proven-sessions turns it on and DELETE on the same path, which needs a
 -- person, turns it off. It is off by default, so every project keeps the behaviour it has until
 -- that PUT. The release before this one inserts a project naming its own columns alone, and that
--- row reads as off (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- row reads as off (`internal/dispatch/store/README.md`).
 --
 -- project_role_holder_marks holds one row for each project whose role holders Dispatch has taken
 -- a publication of (PUT /api/v1/issues/{key}/role-holders). The check applies only to the issues

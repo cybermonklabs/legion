@@ -16,7 +16,7 @@
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
 -- reads nor writes it, so the two builds run over it together
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
 -- rolling back past it is an image rollback alone.
 --
 -- `delivery.ResolveSessionTitles` makes one `session_id = any($1)` read of `session_titles_pkey`

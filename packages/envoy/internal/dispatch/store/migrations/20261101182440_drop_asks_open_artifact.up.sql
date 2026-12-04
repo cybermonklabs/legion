@@ -15,7 +15,7 @@
 -- moment; it reads no row of the table and rewrites none.
 --
 -- The expand-then-contract rule for rolling releases is in
--- `internal/dispatch/store/`internal/dispatch/store/README.md`. This index drop's census answers
+-- `internal/dispatch/store/README.md`. This index drop's census answers
 -- `0` and still reports `asks`, the table it locks. Nothing needs rebuilding, and a rollback past
 -- it is an image rollback alone: no release depends on the dropped index.
 drop index asks_open_artifact;

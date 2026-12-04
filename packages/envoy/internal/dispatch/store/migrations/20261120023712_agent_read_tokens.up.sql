@@ -27,7 +27,7 @@
 -- newest first, as agent_tokens_owner_created_at serves it there.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0. The
+-- (`internal/dispatch/store/README.md`) and the census answers 0. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.
 create table agent_read_tokens (

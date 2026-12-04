@@ -8,7 +8,7 @@
 --
 -- Two indexes, nothing else: no row is read, refused or rewritten, and the release before this
 -- one neither reads nor depends on them, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`). Each build takes its table's
+-- (`internal/dispatch/store/README.md`). Each build takes its table's
 -- SHARE lock, which holds that table's writes - delivery attempts being recorded - for as long as
 -- the build reads the table once.
 --

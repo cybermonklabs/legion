@@ -140,7 +140,7 @@
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
--- builds roll together (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census
+-- builds roll together (`internal/dispatch/store/README.md`). The census
 -- answers 0, and rolling back past it is an image rollback alone.
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its

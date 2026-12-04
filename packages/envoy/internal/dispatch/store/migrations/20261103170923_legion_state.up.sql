@@ -51,7 +51,7 @@
 --
 -- Three new tables no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one never names them, so it rolls
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0. Each
+-- (`internal/dispatch/store/README.md`) and the census answers 0. Each
 -- foreign key holds projects in SHARE ROW EXCLUSIVE only while its table is created. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.

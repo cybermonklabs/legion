@@ -28,7 +28,7 @@
 --
 -- A new table and sequence: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/`internal/dispatch/store/README.md`); a link a process of that
+-- (`internal/dispatch/store/README.md`); a link a process of that
 -- release writes owes the window nothing, and the delivery reconcile reads that pull request's
 -- head row. The census answers 0.
 --

@@ -24,7 +24,7 @@
 -- that write alone. One statement adds all three, so a write of asks waits for one lock and not
 -- for three. The release before this one neither reads nor writes them and names its columns in
 -- every insert of an ask (api/asks.go), so it keeps opening and editing asks against this schema
--- while it still serves (`internal/dispatch/store/`internal/dispatch/store/README.md`).
+-- while it still serves (`internal/dispatch/store/README.md`).
 --
 -- asked_of_at is timestamptz, so the census's catalog-only exemption, which covers a nullable
 -- text column alone (internal/pgmigrate/exempt.go, catalogOnlyAlterTable), does not cover this
