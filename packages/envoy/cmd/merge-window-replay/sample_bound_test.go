@@ -703,6 +703,33 @@ func TestCLIErrors(t *testing.T) {
 	}
 }
 
+func TestReplayRefusesEmptyTarget(t *testing.T) {
+	t.Parallel()
+	fx := buildFixture(t)
+	needed := fx.needed
+	needed.Bases[len(needed.Bases)-1].Questions = nil
+	questionsPath := writeQuestionsGzip(t, needed)
+	for _, mode := range []string{"sample", "bound"} {
+		t.Run(mode, func(t *testing.T) {
+			outPath := filepath.Join(t.TempDir(), "result.json")
+			var stdout bytes.Buffer
+			err := run(t.Context(), []string{
+				mode,
+				"--repo", fx.repo,
+				"--git", fx.bareGit,
+				"--questions", questionsPath,
+				"--out", outPath,
+			}, slog.New(slog.DiscardHandler), &stdout)
+			if err == nil {
+				t.Fatalf("%s reported success without asking any target questions: %s", mode, stdout.String())
+			}
+			if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+				t.Fatalf("%s wrote a result for an empty target or could not check for it: stat error %v", mode, err)
+			}
+		})
+	}
+}
+
 func TestAnswersEqual(t *testing.T) {
 	t.Parallel()
 	q := conflicts.Question{
