@@ -1,8 +1,15 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  createApiClient,
+  NetworkError,
+  RequestTimeoutError,
+  type WriteMethod,
+} from "../../api/client";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   keyExpired,
   keySpent,
@@ -20,9 +27,16 @@ import {
 const MINTED_AT = 1_700_000_000_000;
 const V7_KEY = keyMinted(MINTED_AT);
 
-test("a key is spent once Dispatch's whole key lifetime has passed since it was minted", () => {
-  expect(keyExpired(V7_KEY, MINTED_AT + IDEMPOTENCY_KEY_TTL_MS)).toBe(true);
-  expect(keyExpired(V7_KEY, MINTED_AT + IDEMPOTENCY_KEY_TTL_MS - 1)).toBe(false);
+test("a key is spent once its injected lifetime has passed since it was minted", async () => {
+  const lifetimeMs = 71;
+  setPeriodForTests("idempotencyKeyTtl", lifetimeMs);
+  await onFakeClock(async () => {
+    jest.setSystemTime(MINTED_AT);
+    await jump(lifetimeMs - 2);
+    expect(keyExpired(V7_KEY, Date.now())).toBe(false);
+    await jump(0);
+    expect(keyExpired(V7_KEY, Date.now())).toBe(true);
+  });
 });
 
 // A key minted before this release holds no mint time, and calling it spent would mint a new key
@@ -91,18 +105,93 @@ test("a write under a key that has carried nothing makes its attempt a day later
 // that request may have reached Dispatch even where the attempt ended without an answer, so the
 // attempt after it is the one the spent key stops.
 test("a key spent before the write began carries its first attempt and stops the second", async () => {
-  let attempts = 0;
-  const refusal = await writeUnderKey(
-    (bounds) => {
-      attempts += 1;
-      bounds.sent?.({ body: { title: "A thing" }, method: "POST", path: "/api/v1/issues" });
-      return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-    },
-    keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),
-    { carried: null }
-  ).catch((error: unknown) => error);
-  expect(attempts).toBe(1);
-  expect(refusal).toBeInstanceOf(SendExpiredError);
+  await onFakeClock(async () => {
+    let attempts = 0;
+    const written = writeUnderKey(
+      (bounds) => {
+        attempts += 1;
+        bounds.sent?.({ body: { title: "A thing" }, method: "POST", path: "/api/v1/issues" });
+        return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      },
+      keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    await jump(MAX_BACKOFF_MS);
+    const refusal = await written;
+    expect(attempts).toBe(1);
+    expect(refusal).toBeInstanceOf(SendExpiredError);
+  });
+});
+
+test("a write retries at its injected first backoff and cap, not before", async () => {
+  const firstMs = 41;
+  const capMs = 67;
+  setPeriodForTests("firstBackoff", firstMs);
+  setPeriodForTests("maxBackoff", capMs);
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    await onFakeClock(async () => {
+      const attempts = jest
+        .fn()
+        .mockRejectedValueOnce(new NetworkError("write", new Error()))
+        .mockRejectedValueOnce(new NetworkError("write", new Error()))
+        .mockResolvedValue("saved");
+      const result = writeUnderKey(attempts, keyMinted(Date.now()), { carried: null });
+      await settle();
+      expect(attempts).toHaveBeenCalledTimes(1);
+      await jump(firstMs - 2);
+      expect(attempts).toHaveBeenCalledTimes(1);
+      await jump(0);
+      expect(attempts).toHaveBeenCalledTimes(2);
+      await jump(capMs - 2);
+      expect(attempts).toHaveBeenCalledTimes(2);
+      await jump(0);
+      expect(attempts).toHaveBeenCalledTimes(3);
+      expect(await result).toBe("saved");
+    });
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("one write attempt aborts at its injected deadline, not before", async () => {
+  const attemptMs = 63;
+  setPeriodForTests("keyedSendAttempt", attemptMs);
+  await onFakeClock(async () => {
+    let signal: AbortSignal | undefined;
+    const client = createApiClient((_input, init) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      const sent = init?.signal ?? undefined;
+      signal = sent;
+      sent?.addEventListener("abort", () => reject(sent.reason), { once: true });
+      return promise;
+    });
+    const stop = new AbortController();
+    let refusal: unknown;
+    const write = writeUnderKey(
+      (bounds) =>
+        client
+          .createIssue({ project: "CORE", title: "A write that went silent" }, bounds)
+          .catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          }),
+      keyMinted(Date.now()),
+      { carried: null, signal: stop.signal }
+    ).catch((error: unknown) => error);
+    try {
+      await jump(attemptMs - 2);
+      expect(signal?.aborted).toBe(false);
+      expect(refusal).toBeUndefined();
+      await jump(0);
+      expect(signal?.aborted).toBe(true);
+      expect(refusal).toBeInstanceOf(RequestTimeoutError);
+    } finally {
+      stop.abort();
+    }
+    expect(await write).toBeInstanceOf(SendStoppedError);
+  });
 });
 
 /** Whether the error a write ends with is Dispatch's verdict that it made nothing

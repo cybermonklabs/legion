@@ -19,6 +19,7 @@ import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
+import { setPeriodForTests } from "../lib/periods";
 import { quietConsoleError } from "./act-warnings";
 import { jump, onFakeClock, realClock, tick } from "./fake-clock";
 import {
@@ -156,6 +157,32 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   const user: AuthenticatedUser = { event_head: eventHead, kind: "user", login: "alice" };
   queryClient.setQueryData(["whoami"], user);
 }
+
+test("a batch of events refreshes once its injected window passes, not before", async () => {
+  const batchMs = 73;
+  setPeriodForTests("eventBatchWindow", batchMs);
+  await onFakeClock(async () => {
+    const client = newClient();
+    const queryKey = ["issue", "CORE-1"];
+    const queryFn = jest.fn(async () => ({ key: "CORE-1" }));
+    const stop = new QueryObserver(client, { queryFn, queryKey }).subscribe(() => {});
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+    try {
+      // Leave the query's own refresh spacing behind before sending another event.
+      await jump(1_100);
+      const { socket, sub } = openFeed("0", true);
+      receive(socket, eventFrame(sub, issueUpdated(1)), eventFrame(sub, issueUpdated(2)));
+      await jump(batchMs - 2);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await jump(0);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      hook.unmount();
+      stop();
+      liveSocketFor(client).close();
+    }
+  });
+});
 
 test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not GitHub", async () => {
   jest.useFakeTimers();

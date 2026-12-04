@@ -405,6 +405,26 @@ function clockDraftPills(): void {
   jest.useFakeTimers();
 }
 
+test("the draft's pills read the text once the injected pause passes, not before", async () => {
+  clockDraftPills();
+  const { view } = renderComposer();
+  try {
+    const field = screen.getByLabelText("Comment");
+    await userOnFakeClock().click(field);
+    fireEvent.change(field, { target: { value: "See CORE-2" } });
+    await jump(draftPillsMs - 2);
+    expect(summaryRead).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(0);
+    expect(summaryRead.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+    const pills = await screen.findByRole("region", { name: "References" });
+    await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
 /** CORE-2's bare pill and link, by the name its element carries. */
 const CORE_2 = { href: "/issues/CORE-2", name: "CORE-2, Todo, Warm the cache" };
 

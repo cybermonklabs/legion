@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, mock, spyOn, test } from "bun:test";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
@@ -16,6 +16,7 @@ import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-d
 
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
+import { realClock } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
@@ -2854,6 +2855,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
 // of the read, and only then: a run of it that pauses while the browser is offline, refused
 // nothing more, leaves the alert as it was.
 test("a refused read's alert is said again for a new refusal, and not when its run pauses offline with no new refusal", async () => {
+  jest.useFakeTimers();
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
   const { client, read, redraw, view } = drawBody(
     issueTree([statement("r1"), decisionNode("d1")]),
@@ -2890,6 +2892,7 @@ test("a refused read's alert is said again for a new refusal, and not when its r
     act(() => onlineManager.setOnline(true));
     await waitFor(() => expect(within(line).getByRole("alert")).not.toBe(first));
   } finally {
+    realClock();
     onlineManager.setOnline(true);
     view.unmount();
     read.mockRestore();

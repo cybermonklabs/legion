@@ -8,7 +8,10 @@ import {
   skipToken,
 } from "@tanstack/react-query";
 
+import { appQueryClient } from "../__tests__/app-query-client";
+import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { setPeriodForTests } from "../lib/periods";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
 import {
   askSignInAgain,
@@ -23,6 +26,30 @@ import {
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
+
+test("a query of the page's client is stale once its injected period passes, not before", async () => {
+  const staleMs = 71;
+  setPeriodForTests("queryStale", staleMs);
+  await onFakeClock(async () => {
+    const client = appQueryClient();
+    const queryFn = jest
+      .fn()
+      .mockResolvedValueOnce("first answer")
+      .mockResolvedValue("second answer");
+    const query = { queryFn, queryKey: ["freshness-probe"] };
+    try {
+      expect(await client.fetchQuery(query)).toBe("first answer");
+      await jump(staleMs - 2);
+      expect(await client.fetchQuery(query)).toBe("first answer");
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await jump(0);
+      expect(await client.fetchQuery(query)).toBe("second answer");
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      client.clear();
+    }
+  });
+});
 
 /**
  * A server for one read whose every request is answered by the test: `answer()` lands the oldest
@@ -1260,7 +1287,7 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and moves one millisecond at a time so rounding cannot hide the upper jitter boundary.
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
@@ -1288,9 +1315,9 @@ async function refusedReadStarts(
         queryKey: ["search", "navigation"],
       })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersByTime(1);
     }
     await settle();
   } finally {

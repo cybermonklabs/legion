@@ -1,21 +1,28 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { AskRead, DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
-import { RELATED_DEBOUNCE_MS } from "./related-timing";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+const debounceMs = 47;
+beforeEach(() => {
+  jest.useFakeTimers();
+  setPeriodForTests("relatedDebounce", debounceMs);
+});
+afterEach(realClock);
 
 const answer = { at: "2026-10-01T00:00:00Z", selected: [], text: null, user: "alice" };
 
@@ -81,6 +88,10 @@ test("lists each related item as a link named by its owner, with where an ask st
     search: "meaning_and_keywords",
   }));
   try {
+    await jump(debounceMs - 2);
+    expect(view.relatedItems).not.toHaveBeenCalled();
+    await jump(0);
+    expect(view.relatedItems).toHaveBeenCalledTimes(1);
     await screen.findByText("Related items (searched by meaning and keywords):");
     const links = screen.getAllByRole("link");
     expect(links).toHaveLength(3);
@@ -139,6 +150,7 @@ test("a #id in a related ask's chosen label resolves against the ask's own quest
     search: "keywords_only",
   }));
   try {
+    await jump(debounceMs);
     await screen.findByText("Related items (searched by keywords only):");
     await waitFor(() => expect(getReferenceQuestions).toHaveBeenCalledWith("ask", "ask-1"));
     await waitFor(() =>
@@ -163,6 +175,7 @@ test("a search that found nothing and a check that was never made read different
   }));
   let foundNothing: string | null;
   try {
+    await jump(debounceMs);
     foundNothing = (
       await screen.findByText("Related-item check searched (keywords only) and found nothing.")
     ).textContent;
@@ -177,6 +190,7 @@ test("a search that found nothing and a check that was never made read different
     search_query: "broadcast send order",
   }));
   try {
+    await jump(debounceMs);
     const sentence = await screen.findByText(/No related-item check was made/);
     expect(sentence.textContent).toBe(
       "No related-item check was made: the search timed out. Search Dispatch for “broadcast send order” before you rely on this being new."
@@ -192,6 +206,7 @@ test("a failed check says so and offers Retry", async () => {
     throw new Error("network down");
   });
   try {
+    await jump(debounceMs);
     await screen.findByText("Could not check for related items.");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   } finally {
@@ -200,26 +215,19 @@ test("a failed check says so and offers Retry", async () => {
 });
 
 test("a title below the floor and a dialog with no project ask nothing", async () => {
-  jest.useFakeTimers();
+  const short = renderRelated(async () => ({ outcome: "none", related: [] }), "CORE", "a");
   try {
-    const short = renderRelated(async () => ({ outcome: "none", related: [] }), "CORE", "a");
-    try {
-      // Past the debounce: the component waits that long before it asks at all.
-      await tick(RELATED_DEBOUNCE_MS + 200);
-      expect(short.relatedItems).toHaveBeenCalledTimes(0);
-    } finally {
-      short.unmount();
-    }
-
-    const noProject = renderRelated(async () => ({ outcome: "none", related: [] }), "");
-    try {
-      // Past the debounce: the component waits that long before it asks at all.
-      await tick(RELATED_DEBOUNCE_MS + 200);
-      expect(noProject.relatedItems).toHaveBeenCalledTimes(0);
-    } finally {
-      noProject.unmount();
-    }
+    await jump(debounceMs);
+    expect(short.relatedItems).toHaveBeenCalledTimes(0);
   } finally {
-    realClock();
+    short.unmount();
+  }
+
+  const noProject = renderRelated(async () => ({ outcome: "none", related: [] }), "");
+  try {
+    await jump(debounceMs);
+    expect(noProject.relatedItems).toHaveBeenCalledTimes(0);
+  } finally {
+    noProject.unmount();
   }
 });

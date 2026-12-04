@@ -10,6 +10,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { setPeriodForTests } from "../../lib/periods";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -118,24 +119,31 @@ test("Vite preload errors reload the page three times in five minutes, then not,
   }
 });
 
-test("a failure after the oldest recovery reload has left the five minutes reloads again", () => {
+test("a reload older than the injected window no longer counts against the budget", () => {
+  const windowMs = 211;
+  setPeriodForTests("chunkReloadWindow", windowMs);
   window.sessionStorage.clear();
   const start = 1_800_000_000_000;
-
+  let now = start;
+  const dateNow = spyOn(Date, "now").mockImplementation(() => now);
   try {
+    const spend = (at: number) => {
+      now = at;
+      return spendChunkReload(Date.now());
+    };
     expect([
-      spendChunkReload(start),
-      spendChunkReload(start + minute),
-      spendChunkReload(start + 2 * minute),
-      spendChunkReload(start + 5 * minute - 1),
+      spend(start),
+      spend(start + 17),
+      spend(start + 31),
+      spend(start + windowMs - 1),
     ]).toEqual([true, true, true, false]);
-    expect(storedChunkReloads()).toEqual([start, start + minute, start + 2 * minute]);
+    expect(storedChunkReloads()).toEqual([start, start + 17, start + 31]);
 
-    // Five minutes after the first reload it has left the window, and only the other two count.
-    expect(spendChunkReload(start + 5 * minute)).toBe(true);
-    expect(storedChunkReloads()).toEqual([start + minute, start + 2 * minute, start + 5 * minute]);
-    expect(spendChunkReload(start + 5 * minute + 1)).toBe(false);
+    expect(spend(start + windowMs)).toBe(true);
+    expect(storedChunkReloads()).toEqual([start + 17, start + 31, start + windowMs]);
+    expect(spend(start + windowMs + 1)).toBe(false);
   } finally {
+    dateNow.mockRestore();
     window.sessionStorage.clear();
   }
 });
@@ -905,7 +913,9 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
-test("waits one minute before checking for another deployment on focus", async () => {
+test("waits for the injected interval before checking for another deployment on focus", async () => {
+  const intervalMs = 233;
+  setPeriodForTests("versionCheckInterval", intervalMs);
   const currentScript = runningPage("/assets/index-current.js");
   let now = 100_000;
   const dateNow = spyOn(Date, "now").mockImplementation(() => now);
@@ -929,7 +939,10 @@ test("waits one minute before checking for another deployment on focus", async (
     fireEvent.focus(window);
     expect(fetch).toHaveBeenCalledTimes(1);
 
-    now += 60_000;
+    now += intervalMs - 1;
+    fireEvent.focus(window);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    now += 1;
     // The tab regaining focus is a window event: user-event has no form for it.
     fireEvent.focus(window);
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));

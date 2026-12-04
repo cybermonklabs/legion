@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import type { Agent } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { agentGroup } from "./agent-groups";
 
 const NOW = 1_762_000_000_000;
@@ -86,12 +88,23 @@ test("activity wins over silence: a session that acted a minute ago is active, u
   expect(agentGroup(agent, 0, 0, NOW)).toBe("active");
 });
 
-test("the two bounds are the ages themselves: two minutes is still active, ten still quiet", () => {
+test("the activity bound itself is still active", () => {
   const acted = session({ last_activity: minutesAgo(2), session_id: "two-minutes" });
-  const unseen = session({ last_seen: NOW - 10 * 60_000, session_id: "ten-minutes" });
 
   expect(agentGroup(acted, 0, 0, NOW)).toBe("active");
-  expect(agentGroup(unseen, 0, 0, NOW)).toBe("quiet");
+});
+
+test("a session becomes quiet at the injected age, not before", async () => {
+  const quietMs = 71;
+  setPeriodForTests("agentQuietAfter", quietMs);
+  await onFakeClock(async () => {
+    jest.setSystemTime(NOW);
+    const agent = session({ last_seen: NOW, session_id: "quiet" });
+    await jump(quietMs - 2);
+    expect(agentGroup(agent, 0, 0, Date.now())).toBe("idle");
+    await jump(0);
+    expect(agentGroup(agent, 0, 0, Date.now())).toBe("quiet");
+  });
 });
 
 test("an activity timestamp Dispatch did not write counts as no activity, never as a throw", () => {

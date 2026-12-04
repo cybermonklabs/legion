@@ -4202,7 +4202,8 @@ test("a refused pick puts back the priority a read's retry answered, not the old
       <CachedPriority reads={refusedOnce} />
     </>
   );
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const seen: string[] = [];
   const see = (step: string) => {
     const { detail, inbox, list } = shownPriorities();
@@ -4264,6 +4265,7 @@ test("a refused pick puts back the priority a read's retry answered, not the old
     focusManager.setFocused(undefined);
     view.unmount();
     patchIssue.mockRestore();
+    realClock();
   }
 });
 
@@ -4319,7 +4321,8 @@ test("a refused pick puts back the priority a retried read of the open issues an
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const seen: string[] = [];
   const see = (step: string) => {
     const open = screen.getByTestId("open-priority").textContent;
@@ -4401,6 +4404,7 @@ test("a refused pick puts back the priority a retried read of the open issues an
   } finally {
     focusManager.setFocused(undefined);
     board.unmount();
+    realClock();
     view.unmount();
     listIssues.mockRestore();
     patchIssue.mockRestore();

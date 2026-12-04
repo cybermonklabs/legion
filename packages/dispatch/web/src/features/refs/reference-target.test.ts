@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   focusManager,
   QueryClient,
@@ -12,6 +12,7 @@ import { createElement, type ReactNode } from "react";
 
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock } from "../../__tests__/fake-clock";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
@@ -196,6 +197,7 @@ test("a summary or block read that failed is fetched again when the window regai
 // the same body drawn again - read the answer that is there rather than ask again
 // (`REFERENCE_READ`). An event that invalidates the read still asks once more.
 test("a target Dispatch answers does not exist is asked once, however many references to it mount", async () => {
+  jest.useFakeTimers();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-404" })
   );
@@ -222,11 +224,15 @@ test("a target Dispatch answers does not exist is asked once, however many refer
       expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
     }
 
-    await act(() => queryClient.invalidateQueries({ queryKey }));
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey });
+    });
+    await waitFor(() => expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"));
     expect(getIssueSummary).toHaveBeenCalledTimes(2 * oneRun);
   } finally {
     for (const hook of mounted) hook.unmount();
     getIssueSummary.mockRestore();
+    realClock();
   }
 });
 
@@ -235,6 +241,7 @@ test("a target Dispatch answers does not exist is asked once, however many refer
 // fetch leaves the old data marked stale, which TanStack asks again on every mount
 // (`refetchOnMount`), and `REFERENCE_READ` asks it once.
 test("a target that has gone since it was read is asked once, however many references to it mount", async () => {
+  jest.useFakeTimers();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -276,6 +283,7 @@ test("a target that has gone since it was read is asked once, however many refer
   } finally {
     for (const hook of mounted) hook.unmount();
     getIssueSummary.mockRestore();
+    realClock();
   }
 });
 
@@ -283,6 +291,7 @@ test("a target that has gone since it was read is asked once, however many refer
 // that target that mounts asks it again, within the retry rule, and names the target once
 // Dispatch can answer.
 test("a read that failed in a way that can pass is asked again when a reference to it next mounts", async () => {
+  jest.useFakeTimers();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "try again" })
   );
@@ -315,6 +324,7 @@ test("a read that failed in a way that can pass is asked again when a reference 
   } finally {
     for (const hook of mounted) hook.unmount();
     getIssueSummary.mockRestore();
+    realClock();
   }
 });
 
@@ -700,6 +710,7 @@ function useCitation(route: DispatchReferenceRoute) {
 }
 
 test("a post's reference whose refetch fails after its edit and delete reads as edited, then deleted", async () => {
+  jest.useFakeTimers();
   let failing = false;
   const refuse = () => Promise.reject(new Error("the read failed"));
   const getComment = spyOn(api, "getComment").mockImplementation(() =>
@@ -756,7 +767,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     kind: "user",
     login: "alice",
   });
-  const feed = correctionFeed(queryClient);
+  const feed = correctionFeed(queryClient, { fakeClock: true });
   const hook = renderHook(
     () => {
       useEventFeed();
@@ -826,6 +837,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     hook.unmount();
     feed.restore();
     queryClient.clear();
+    realClock();
   }
 });
 

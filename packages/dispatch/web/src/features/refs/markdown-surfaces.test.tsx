@@ -16,7 +16,7 @@ import {
 } from "@assistant-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
@@ -24,7 +24,9 @@ import { Link, MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastSummary,
@@ -34,6 +36,7 @@ import type {
   IssueReferenceSummary,
   SearchResult,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
@@ -43,11 +46,11 @@ import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
 import { SearchPalette } from "../search/SearchPalette";
 import { searchAnswer } from "../search/search-fixture";
+import { KEYSTROKE_DEBOUNCE_MS } from "../search/useTieredSearch";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
-import { REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { Unfurl } from "./Unfurl";
 
@@ -424,6 +427,8 @@ test("the reference hover card renders a comment's body and an ask's question fo
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
   jest.useFakeTimers();
+  const openMs = 45;
+  setPeriodForTests("refPreviewOpen", openMs);
   const view = render(
     <Providers>
       <Link
@@ -441,9 +446,9 @@ test("the reference hover card renders a comment's body and an ask's question fo
     fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
       pointerType: "mouse",
     });
-    act(() => {
-      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
-    });
+    await jump(openMs - 2);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await jump(0);
     const card = screen.getByRole("tooltip");
     // The card is open; from here the queries settle on real microtasks and `waitFor` polls
     // real timers, so the fake clock goes back before anything waits on it.
@@ -453,6 +458,19 @@ test("the reference hover card renders a comment's body and an ask's question fo
     if (body === null) throw new Error("the hover card body is not a MarkdownPreview");
     expectFormatted(body);
     expectOneLine(body);
+
+    const closeMs = 61;
+    setPeriodForTests("refPreviewClose", closeMs);
+    await onFakeClock(async () => {
+      fireEvent.pointerOut(screen.getByRole("link", { name: "the comment" }), {
+        pointerType: "mouse",
+        relatedTarget: document.body,
+      });
+      await jump(closeMs - 2);
+      expect(screen.getByRole("tooltip")).toBe(card);
+      await jump(0);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
   } finally {
     view.unmount();
     getComment.mockRestore();
@@ -631,7 +649,10 @@ test("a search hit's snippet renders formatted with the matched words still high
   );
   try {
     await user.click(screen.getByRole("combobox", { name: "Search" }));
-    await user.paste("bold second");
+    await onFakeClock(async () => {
+      await userOnFakeClock().paste("bold second");
+      await jump(KEYSTROKE_DEBOUNCE_MS);
+    });
     const option = await screen.findByRole("option");
     await waitFor(() => expect(option.querySelector(CORE_1_DRAWN)).not.toBeNull());
     const body = option.querySelector<HTMLElement>("[data-markdown-preview]");
@@ -873,14 +894,13 @@ describe("a Dispatch picture on every surface", () => {
       </Providers>
     );
     try {
+      setPeriodForTests("refPreviewOpen", 45);
       // A hover-intent press under a held clock, with the pointer type the card reads: user-event
       // has no form for either.
       fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
         pointerType: "mouse",
       });
-      act(() => {
-        jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
-      });
+      await jump(45);
       const card = screen.getByRole("tooltip");
       jest.useRealTimers();
       const body = await waitFor(() => {
@@ -1014,7 +1034,10 @@ describe("a Dispatch picture on every surface", () => {
     );
     try {
       await user.click(screen.getByRole("combobox", { name: "Search" }));
-      await user.paste("layout");
+      await onFakeClock(async () => {
+        await userOnFakeClock().paste("layout");
+        await jump(KEYSTROKE_DEBOUNCE_MS);
+      });
       const option = await screen.findByRole("option");
       const body = option.querySelector<HTMLElement>("[data-markdown-preview]");
       if (body === null) throw new Error("the search snippet is not a MarkdownPreview");

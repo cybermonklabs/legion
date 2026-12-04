@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -14,6 +14,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
 import type { IssueStatus } from "../project/board-model";
@@ -2131,7 +2132,10 @@ test("IssuePage says what saving the parent again does after a save the reader s
 // status change from the issue's header, land in that order once Dispatch is back, even though the
 // move's answer is the slower of the two.
 test("a board move then a header status change land in press order after an outage", async () => {
-  const user = userEvent.setup();
+  const retryMs = 227;
+  setPeriodForTests("firstBackoff", retryMs);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { patchIssue, restore } = stubIssueApi();
   const { queryClient, unmount } = renderIssuePage();
   let up = false;
@@ -2177,6 +2181,7 @@ test("a board move then a header status change land in press order after an outa
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
+    await jump(retryMs);
     await act(async () => {
       await outstanding.promise;
     });
@@ -2190,5 +2195,6 @@ test("a board move then a header status change land in press order after an outa
     board.unmount();
     unmount();
     restore();
+    realClock();
   }
 });

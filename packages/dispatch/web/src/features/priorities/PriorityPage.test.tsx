@@ -26,6 +26,7 @@ import type {
   Priority,
   PriorityRow,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -338,8 +339,15 @@ test("the description is the documents' editor, with no action on a selection, a
   for (const name of ["Comment", "Suggest", "Ask"]) {
     expect(screen.queryByRole("button", { name })).toBeNull();
   }
-  writeAtEnd(handle, " More.", "More");
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  const saveMs = 41;
+  setPeriodForTests("saveAfter", saveMs);
+  await onFakeClock(async () => {
+    writeAtEnd(handle, " More.", "More");
+    await jump(saveMs - 2);
+    expect(patch).not.toHaveBeenCalled();
+    await jump(0);
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
   expect(patch.mock.calls[0]?.[0]).toBe("rocq-lean");
   expect(patch.mock.calls[0]?.[1]).toEqual({
     description: "# Rocq and Lean speed work restarted\n\nSpeedruns run again. **More**.\n",

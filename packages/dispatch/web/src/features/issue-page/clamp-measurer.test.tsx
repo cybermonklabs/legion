@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { CutWords } from "./CutWords";
 
@@ -189,33 +190,41 @@ test("many rows' words are measured in one batch a frame, every read before any 
   expect(frames, "the batch asked for another").toEqual([]);
 });
 
-// A frame reads for at most 50 ms. With each read taking 10 ms, a batch of 50 near rows goes on
-// over ten frames of five rows each; each frame reads all its rows before it draws any of them
-// cut, and each frame cuts the rows it read.
-test("a batch bigger than one slice goes on over the frames after it, each slice reading before it writes", () => {
-  const { cutWhenRead, frames, near, runFrame, view, words } = drawRows({ readMs: 10 });
-  act(() => {
-    for (const element of words.slice(0, NEAR)) near.show(element);
-  });
-  const slices: number[] = [];
-  while (frames.length > 0) {
-    const cutBefore = view.container.querySelectorAll("[data-node-more]").length;
-    runFrame();
-    const reads = cutWhenRead.at(-1) ?? [];
-    slices.push(reads.length);
-    expect(
-      reads.filter((cut) => cut !== cutBefore),
-      "a slice read after it had drawn a row cut"
-    ).toEqual([]);
-    expect(view.container.querySelectorAll("[data-node-more]")).toHaveLength(
-      cutBefore + reads.length
+// With 7 ms per read, a budget of 21 ms stops before the fourth read; one extra millisecond
+// lets it begin. Each frame reads all its rows before it draws any of them cut.
+test.each([
+  { readsPerSlice: 3, sliceMs: 21 },
+  { readsPerSlice: 4, sliceMs: 22 },
+])(
+  "each frame reads before it writes and ends when its $sliceMs ms budget is spent",
+  ({ readsPerSlice, sliceMs }) => {
+    setPeriodForTests("clampMeasureSlice", sliceMs);
+    const { cutWhenRead, frames, near, runFrame, view, words } = drawRows({ readMs: 7 });
+    act(() => {
+      for (const element of words.slice(0, NEAR)) near.show(element);
+    });
+    const slices: number[] = [];
+    while (frames.length > 0) {
+      const cutBefore = view.container.querySelectorAll("[data-node-more]").length;
+      runFrame();
+      const reads = cutWhenRead.at(-1) ?? [];
+      slices.push(reads.length);
+      expect(
+        reads.filter((cut) => cut !== cutBefore),
+        "a slice read after it had drawn a row cut"
+      ).toEqual([]);
+      expect(view.container.querySelectorAll("[data-node-more]")).toHaveLength(
+        cutBefore + reads.length
+      );
+      if (slices.length > NEAR) throw new Error("the batch never ended");
+    }
+    expect(slices, "the frame did not stop when it spent the injected budget").toEqual(
+      Array.from({ length: Math.ceil(NEAR / readsPerSlice) }, (_, slice) =>
+        Math.min(readsPerSlice, NEAR - slice * readsPerSlice)
+      )
     );
-    if (slices.length > NEAR) throw new Error("the batch never ended");
   }
-  expect(slices, "the batch was not cut into slices of 50 ms").toEqual(
-    Array.from({ length: NEAR / 5 }, () => 5)
-  );
-});
+);
 
 // A browser with no intersection observer says nothing of where a row stands as the page
 // scrolls, so every row is measured, however far down it is laid out.

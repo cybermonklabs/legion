@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
-import { act, fireEvent, type RenderResult, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -16,6 +16,7 @@ import type {
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
@@ -27,6 +28,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { type SliceYield, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { useTextReferences } from "./useTextReferences";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1508,6 +1511,57 @@ function paragraphBody(lead: string): string {
   return `${lead}\n\n${"x\n\n".repeat(paragraphs)}`;
 }
 
+test.each([
+  { piecesBeforeYield: 2, sliceMs: 14 },
+  { piecesBeforeYield: 3, sliceMs: 15 },
+])(
+  "off-page Markdown paint yields when its $sliceMs ms slice is spent",
+  async ({ piecesBeforeYield, sliceMs }) => {
+    const markdown = paragraphBody("A body that takes more than one slice to build");
+    const tree = displayTree(markdown);
+    setPeriodForTests("markdownPaintSlice", sliceMs);
+    await onFakeClock(async () => {
+      let now = 0;
+      const reading = spyOn(performance, "now").mockImplementation(() => now);
+      const finished = jest.fn();
+      const pieces: number[] = [];
+      function* paintInSlices(element: HTMLElement): Generator<SliceYield> {
+        for (let piece = 1; piece <= 4; piece += 1) {
+          now += 7;
+          pieces.push(piece);
+          yield undefined;
+        }
+        element.textContent = "Painted in slices.";
+        yield "page";
+      }
+      const paint = jest.fn();
+      function Surface() {
+        const root = useRef<HTMLDivElement>(null);
+        const references = useTextReferences(markdown);
+        useRenderedMarkdown(root, markdown, tree, paint, {
+          onRendered: finished,
+          paintInSlices,
+          references,
+        });
+        return <div ref={root} />;
+      }
+      const view = render(<Surface />);
+      try {
+        expect(pieces).toEqual([1, 2, 3].slice(0, piecesBeforeYield));
+        expect(finished).not.toHaveBeenCalled();
+        for (let task = 0; task < 3; task += 1) await jump(0);
+        expect(pieces).toEqual([1, 2, 3, 4]);
+        expect(paint).not.toHaveBeenCalled();
+        expect(finished).toHaveBeenCalledTimes(1);
+        expect(view.getByText("Painted in slices.")).toBeInTheDocument();
+      } finally {
+        view.unmount();
+        reading.mockRestore();
+      }
+    });
+  }
+);
+
 /** The body's own paragraphs, the lead one included. */
 function topParagraphs(container: HTMLElement): HTMLElement[] {
   return Array.from(markdownElement(container).querySelectorAll<HTMLElement>(":scope > p"));
@@ -2121,25 +2175,27 @@ describe("A long body parsed in the worker", () => {
   // Nothing answers this body. Cross the worker's deadline, then let the page format it.
   test("ends formatted on the page's own thread when the worker misses its deadline", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(workerDeadlineMs);
-    let view: RenderResult | undefined;
-    try {
-      await onFakeClock(async () => {
-        view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
-        await waitForPostedBody(worker);
-        await jump(workerDeadlineMs);
-      });
-      if (view === undefined) throw new Error("the long Markdown body did not mount");
+    setPeriodForTests("parseDeadline", workerDeadlineMs);
+    await onFakeClock(async () => {
+      const view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
       const { container } = view;
-      await waitFor(() => expect(topItems(container)).toHaveLength(longItems), {
-        interval: 250,
-      });
-      await waitFor(() => expect(pendingMark(container)).toBeNull());
-      expect(fallbackMark(container)).toBeNull();
-    } finally {
-      setParseDeadline();
-      view?.unmount();
-    }
+      try {
+        await waitForPostedBody(worker);
+        await jump(workerDeadlineMs - 2);
+        expect(worker.workers[0]?.terminated).toBe(false);
+        expect(pendingMark(container)).toBe("true");
+        await jump(0);
+        expect(worker.workers[0]?.terminated).toBe(true);
+
+        // The deadline queues the fallback's paint on this clock. Finish its tasks before
+        // putting the clock back, or whatever was not painted yet can never appear.
+        await waitFor(() => expect(topItems(container)).toHaveLength(longItems));
+        await waitFor(() => expect(pendingMark(container)).toBeNull());
+        expect(fallbackMark(container)).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
   });
 
   // The other end of the same deadline. An element keeps its place on the parse the worker is
