@@ -15,6 +15,9 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_LINT}, {DISPATCH_UI_RATCHETS}, test, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; {DISPATCH_UI_LINT} runs Biome and ESLint over it; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it"),
     ("tools/moves/registry/**", f"{DISPATCH_UI_RATCHETS}: its registry check lists the directories under it, with `git ls-files` at the head and `git ls-tree` at the base, and a directory the head adds lets an entry with no equal at the base pass"),
+    (EDITED_MIGRATIONS_BASE, f"{DISPATCH_UI_RATCHETS} runs it for the base it compares the head with, the first parent of the commit the run checked out"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{DISPATCH_UI_RATCHETS}: edited-migrations-base.sh fetches that base through it"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).

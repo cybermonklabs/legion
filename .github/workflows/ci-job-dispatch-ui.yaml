@@ -26,6 +26,16 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push the run tests
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The step
+          "Check the baselines only shrink" uses it as its base. A dispatch on main must name it;
+          a dispatch on another branch that names none compares with the branch's merge base with
+          main.
+        type: string
+        required: false
 
 # The `test` script of packages/dispatch/package.json is four `bun run`s joined by ` && `, and
 # these are their arguments, one text for both jobs: dispatch-ui runs the second and the third,
@@ -53,21 +63,32 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      # This step holds each lint baseline of packages/dispatch to the pull request's or the merge
-      # group's base: `bun run ratchets` runs each reader of web/scripts/ratchets/readers/ over the
-      # head and over a worktree of the base, prints each baseline's count of entries for each rule
-      # and owner at both, and fails where a count or an entry's size is larger at the head, where
-      # an entry has no equal at the base outside a move, or where a reader that read a list at the
-      # base reads nothing at the head. The checkout fetched the head alone, so the step fetches
-      # the base first. It is skipped where the event names no base, neither a pull request's nor
-      # a merge group's.
+      # This step holds each lint baseline of packages/dispatch to the commit this run's tree lands
+      # onto: `bun run ratchets` runs each reader of web/scripts/ratchets/readers/ over the head and
+      # over a worktree of that base, prints each baseline's count of entries for each rule and
+      # owner at both, and fails where a count or an entry's size is larger at the head, where an
+      # entry has no equal at the base outside a move, or where a reader that read a list at the
+      # base reads nothing at the head. Its base is the commit this run's tree lands onto, which
+      # .github/scripts/edited-migrations-base.sh fetches into the one-commit-deep checkout and
+      # prints: the first parent of the commit the run checked out on a pull request (its merge
+      # commit, which is main as GitHub merged the branch into it), a merge group (main, or the
+      # entry before it) and ci.yaml's scheduled run (main's tip); on a dispatch, the commit main
+      # pointed at before the push (migration-base, which main-bypass-check.yaml passes for a push
+      # the merge queue never tested), or a branch's merge base with main where it names none. A
+      # dispatch on main that names none fails here, since it names no base to compare with. A pull
+      # request's own `base.sha` is the commit the branch is based on, older whenever main has
+      # moved since, and against it main's own commits since then would count as the pull
+      # request's: a registry directory main added would let an entry with no equal pass, and a
+      # count main lowered could be raised back. git finds the repository from packages/dispatch,
+      # so the step runs the script from there. The assignment of the base is a line of its own, so
+      # under bash -e the script's exit, 2 included, is the step's.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Check the baselines only shrink
-        if: github.event.pull_request.base.sha || github.event.merge_group.base_sha
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE"
-          bun run ratchets -- --base "$BASE"
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          bun run ratchets -- --base "$base"
         working-directory: packages/dispatch
       - name: Typecheck proof editor
         run: bun run typecheck

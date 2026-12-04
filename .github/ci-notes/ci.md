@@ -1736,9 +1736,11 @@ own files.
 ## The commit main pointed at before the push the bypass check read
 
 The commit main pointed at before the push the bypass check read: envoy-go-build compares
-every migration it holds with this run's tree, the range the push landed. A dispatch on
-main without it fails that check, which cannot tell what the run lands. A dispatch on
-another branch without it compares with the branch's merge
+every migration it holds with this run's tree, the range the push landed, and dispatch-ui's
+step "Check the baselines only shrink" holds each lint baseline of packages/dispatch to it, so a
+push the queue never tested cannot raise a baseline that every later pull request then takes as
+its base. A dispatch on main without it fails both, which cannot tell what the run lands. A
+dispatch on another branch without it compares with the branch's merge
 base with main (.github/scripts/edited-migrations-base.sh).
 
 ## What a newer push cancels, and what is never cancelled
