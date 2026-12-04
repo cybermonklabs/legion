@@ -10,8 +10,10 @@
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
-// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), and
-// the routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go). This
+// build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), and every
+// version each build stored read back through the other, the versions of a database the previous
+// build alone migrated among them (twobuild_versions_test.go, on previousOnlyDatabase). This
 // file is the harness every twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
@@ -184,6 +186,28 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	return b
 }
 
+// newTwoBuildsOnThePreviousSchema is newTwoBuilds on a database the previous build alone migrated
+// (previousOnlyDatabase), at the previous build's schema: this tree's first process to start on it
+// runs this tree's migrations there, beside the previous build's process if one serves, as the
+// first process of a rollout does on production's database. It fails the test unless the previous
+// build booted on it first (requireEarlierBuildFirst).
+func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
+	t.Helper()
+	build := openPreviousBuild(t)
+	b := &twoBuilds{dispatchPair: newPairOn(t, previousOnlyDatabase(t, build)), build: build, binary: cmdtest.Build(t, "envoy-dispatch")}
+	requireEarlierBuildFirst(t, b)
+	return b
+}
+
+// previousOnlyDatabase is a database build alone migrated from empty, as the release before this
+// tree migrated production's (laneDatabase with build alone): it holds build's schema and none of
+// this tree's migrations that build lacks, so what build writes on it is what production holds
+// when this tree's first process starts.
+func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
+	t.Helper()
+	return laneDatabase(t, "the previous build alone after "+build.dir, build.path("envoy-dispatch"))
+}
+
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
 // envoy-dispatch: what each row of build and its owner lock probe run on.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
@@ -191,21 +215,22 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
 }
 
-// laneDatabase is the database a row's two builds share: a clone of a template made once per key
-// in the test binary, in production's order. The earlier build migrates the empty database, as the
-// release before this tree migrated production's, and the later one then migrates it forward, as a
-// rollout does (migrateInOrder), so the earlier build boots on what production would hold. A
-// database the later build migrated from empty, as storetest.Open's is for this tree, records the
-// later build's text of every migration as applied, which an earlier build that judges the applied
-// text refuses wherever the later one edits a migration it holds: the lane would be red for every
-// pull request that edits a shipped migration, its replaces line in place
+// laneDatabase is the database a row's builds share: a clone of a template made once per key in
+// the test binary, in production's order. The first of binaries, the earlier build, migrates the
+// empty database, as the release before this tree migrated production's, and each after it then
+// migrates it forward, as a rollout does (migrateInOrder), so the earlier build boots on what
+// production would hold. A database the later build migrated from empty, as storetest.Open's is
+// for this tree, records the later build's text of every migration as applied, which an earlier
+// build that judges the applied text refuses wherever the later one edits a migration it holds:
+// the lane would be red for every pull request that edits a shipped migration, its replaces line
+// in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
 // (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
-func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
+func laneDatabase(t *testing.T, key string, binaries ...string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrder(t, url, earlier, later)
+		migrateInOrder(t, url, binaries...)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
