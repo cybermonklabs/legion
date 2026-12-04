@@ -13,13 +13,26 @@
 #   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
 #          does, waits while that job is absent, and while it is queued or running through any
 #          number of reads with every other job ended, reads an earlier attempt's verdict only
-#          when nothing else re-ran, and fails a run that ends with no verdict; when `approval` is
-#          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
-#          to follow; and it fails when the caller never starts.
+#          when nothing else re-ran, and fails a run that ends with no verdict, counting no job
+#          that ci.yaml's CI_OK_EXEMPT names, nor a job of the workflow such a job calls, as open;
+#          when `approval` is skipped it concludes as the ci-ok of the run it follows, or fails
+#          when no run is left to follow; and it fails when the caller never starts, or when the
+#          ci.yaml it reads the exempt jobs from cannot be read.
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
 # the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
 # jobs a page at a time, and records each write it is sent.
+#
+# The hold's cases G1 to G7 read F6, the jobs of a real re-run attempt,
+# .github/scripts/testdata/large-pr-lanes/jobs-filter-latest-47333519318.json: run 47333519318 of
+# large-pr-lanes.yaml, attempt 2, read on 2026-12-04T15:24:17Z by
+# `GET repos/cybermonklabs/legion/actions/runs/47333519318/jobs?filter=latest&per_page=30&page=<n>`
+# page by page until the pages read held total_count (4 pages, 114 jobs), the read
+# `.github/scripts/large-pr-lanes.sh#read_jobs` makes, and trimmed to the five fields it keeps
+# with `jq '{jobs: [.[].jobs[] | {name, status, conclusion, run_attempt, html_url}]}'`. Every job
+# is listed under attempt 2, the jobs that attempt did not re-run among them, and
+# `approval / ci-ok` is queued. The cases run with the ci.yaml of this tree, whose CI_OK_EXEMPT
+# the hold reads.
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
 # CI runs it in ci.yaml's test job.
@@ -245,7 +258,8 @@ run_lead() {
   status=$?
   set -e
 }
-reads_made() { cat "$work/read-count-${1:-41}"; }
+# reads_made [<run>]: how many reads of that run's jobs the stand-in was sent, 0 for none.
+reads_made() { cat "$work/read-count-${1:-41}" 2>/dev/null || echo 0; }
 output() { tr '\n' ' ' < "$work/output"; }
 
 echo "case: lead with no earlier approval-time run at the head"
@@ -524,6 +538,108 @@ touch "$work/reads-41/fail.1" "$work/reads-41/fail.2" "$work/reads-41/fail.3"
 run_hold
 check "warns and reads again" "$(contains "$out" "::warning::GitHub refused run 41's jobs at every attempt gh-read.sh made")"
 check "then concludes" "$(is "$status" 0)"
+
+# f6_read <n> [<change>]: read <n> of this run, 41, is F6, the jobs of the header's re-run
+# attempt, with <change> applied, a jq filter over the list of jobs: put(<name>; <status>;
+# <conclusion>) sets a job's status and conclusion, adding it under attempt 2 where F6 lists no
+# job of that name, and drop(<name>) takes a job out.
+f6="$script_dir/testdata/large-pr-lanes/jobs-filter-latest-47333519318.json"
+f6_changes='
+  def put($name; $status; $conclusion):
+    if any(.[]; .name == $name)
+    then map(if .name == $name then .status = $status | .conclusion = $conclusion else . end)
+    else . + [{name: $name, status: $status, conclusion: $conclusion, run_attempt: 2,
+               html_url: "https://github.com/o/r/actions/runs/41/job/0"}]
+    end;
+  def drop($name): map(select(.name != $name));'
+f6_read() {
+  mkdir -p "$work/reads-41"
+  jq "$f6_changes {jobs: (.jobs | ${2:-.})}" "$f6" > "$work/reads-41/$1"
+}
+f6_verdict='^approval / ci-ok concluded success: https://github.com/cybermonklabs/legion/actions/runs/47333519318/job/145143651767$'
+no_verdict='no job of approval is open and approval / ci-ok has not concluded on attempt 2, 3 reads in a row'
+
+echo "case: G1 a re-run of the report alone, failed, concludes on the first read"
+# A re-run of approval / dispatch-browser-report alone lists approval / ci-ok as F6 lists each job
+# its attempt did not re-run: completed, under attempt 2's number.
+reset
+f6_read 1 'put("approval / ci-ok"; "completed"; "success")
+  | put("approval / dispatch-browser-report"; "completed"; "failure")'
+run_hold 2
+check "exits 0" "$(is "$status" 0)"
+check "on the first read" "$(is "$(reads_made)" 1)"
+check "names the verdict" "$(contains "$out" "$f6_verdict")"
+
+echo "case: G2 a re-run of the report alone, in_progress, concludes on the first read"
+reset
+f6_read 1 'put("approval / ci-ok"; "completed"; "success")
+  | put("approval / dispatch-browser-report"; "in_progress"; null)'
+run_hold 2
+check "exits 0" "$(is "$status" 0)"
+check "on the first read, without waiting for the report" "$(is "$(reads_made)" 1)"
+check "names the verdict" "$(contains "$out" "$f6_verdict")"
+
+echo "case: G3 no verdict while dispatch-browser-report is open fails on the third read"
+# Every other job of approval is completed, as F6 lists them, no verdict is listed, and the report
+# is open on every read. The sixth read lists approval / ci-ok cancelled, so a hold that reads on
+# while the report is open stops there, on its sixth read and that verdict, rather than at the
+# case's timeout.
+reset
+for n in 1 2 3 4 5; do
+  f6_read "$n" 'drop("approval / ci-ok") | put("approval / dispatch-browser-report"; "in_progress"; null)'
+done
+f6_read 6 'put("approval / ci-ok"; "completed"; "cancelled")
+  | put("approval / dispatch-browser-report"; "in_progress"; null)'
+run_hold 2
+check "fails" "$(is "$status" 1)"
+check "on its third read (it made $(reads_made))" "$(is "$(reads_made)" 3)"
+check "says why" "$(contains "$out" "$no_verdict")"
+
+echo "case: G4 control: F6 as captured waits for queued approval / ci-ok"
+# approval / ci-ok is queued in attempt 2, behind the two jobs that attempt re-ran.
+reset
+f6_read 1
+f6_read 2 'put("approval / ci-ok"; "completed"; "success")'
+run_hold 2
+check "exits 0" "$(is "$status" 0)"
+check "after two reads" "$(is "$(reads_made)" 2)"
+check "names the verdict" "$(contains "$out" "$f6_verdict")"
+
+echo "case: G5 no verdict while an exempt caller's job is open fails on the third read"
+# As G3, with a job of the workflow dispatch-references calls open in place of the report:
+# CI_OK_EXEMPT names dispatch-references, and its call skipped in F6.
+reset
+for n in 1 2 3 4 5; do
+  f6_read "$n" 'drop("approval / ci-ok") | put("approval / dispatch-references / shard (1)"; "in_progress"; null)'
+done
+f6_read 6 'put("approval / ci-ok"; "completed"; "cancelled")
+  | put("approval / dispatch-references / shard (1)"; "in_progress"; null)'
+run_hold 2
+check "fails" "$(is "$status" 1)"
+check "on its third read (it made $(reads_made))" "$(is "$(reads_made)" 3)"
+check "says why" "$(contains "$out" "$no_verdict")"
+
+echo "case: G6 control: no verdict while a judged browser leg is open still waits"
+# As G3, with approval / dispatch-browser / shard (1), a leg of a call ci-ok judges, open in place
+# of the report for three reads, and then completed beside the verdict.
+reset
+for n in 1 2 3; do
+  f6_read "$n" 'drop("approval / ci-ok") | put("approval / dispatch-browser / shard (1)"; "in_progress"; null)'
+done
+f6_read 4 'put("approval / dispatch-browser / shard (1)"; "completed"; "success")
+  | put("approval / ci-ok"; "completed"; "success")'
+run_hold 2
+check "exits 0" "$(is "$status" 0)"
+check "after the leg's three open reads and the verdict's" "$(is "$(reads_made)" 4)"
+check "names the verdict" "$(contains "$out" "$f6_verdict")"
+
+echo "case: G7 unreadable CI_OK_WORKFLOW fails before the first read, naming the file"
+reset
+f6_read 1 'put("approval / ci-ok"; "completed"; "success")'
+CI_OK_WORKFLOW="$work/no-such-ci.yaml" run_hold 2
+check "fails" "$(is "$status" 1)"
+check "before its first read of the run" "$(is "$(reads_made)" 0)"
+check "naming the file" "$(contains "$out" "$work/no-such-ci.yaml")"
 
 echo "case: an input the step did not set"
 reset

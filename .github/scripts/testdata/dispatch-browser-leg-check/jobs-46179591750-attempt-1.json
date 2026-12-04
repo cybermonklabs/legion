@@ -1,0 +1,1247 @@
+[
+  {
+    "total_count": 122,
+    "jobs": [
+      {
+        "id": 141085906624,
+        "name": "changes",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:10:27Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:08:28Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141085906904,
+        "name": "pr-title",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:10:33Z",
+        "completed_at": "2026-11-28T19:10:42Z",
+        "created_at": "2026-11-28T19:08:28Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141085908131,
+        "name": "cancel-started",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:08:28Z",
+        "completed_at": "2026-11-28T19:08:28Z",
+        "created_at": "2026-11-28T19:08:28Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086656301,
+        "name": "priority-conflicts",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:30Z",
+        "completed_at": "2026-11-28T19:15:36Z",
+        "created_at": "2026-11-28T19:11:07Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657007,
+        "name": "lint / private-names",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:39Z",
+        "completed_at": "2026-11-28T19:15:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657012,
+        "name": "tooling-checks / tooling-checks",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:25Z",
+        "completed_at": "2026-11-28T19:15:32Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657040,
+        "name": "typecheck / typecheck",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:40Z",
+        "completed_at": "2026-11-28T19:18:00Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657041,
+        "name": "lint / lint",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:31Z",
+        "completed_at": "2026-11-28T19:21:21Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657046,
+        "name": "daemon-go / daemon-go (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:17:24Z",
+        "completed_at": "2026-11-28T19:26:30Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657069,
+        "name": "daemon-go / daemon-go (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:43Z",
+        "completed_at": "2026-11-28T19:22:56Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657077,
+        "name": "daemon-go / daemon-go (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:17:03Z",
+        "completed_at": "2026-11-28T19:21:32Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657083,
+        "name": "daemon-go / daemon-go-race (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:18:01Z",
+        "completed_at": "2026-11-28T19:26:13Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657094,
+        "name": "private-names-port / private-names-port",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:24Z",
+        "completed_at": "2026-11-28T19:17:15Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657160,
+        "name": "daemon-go / daemon-go-race (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:18:13Z",
+        "completed_at": "2026-11-28T19:25:57Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657174,
+        "name": "daemon-go / daemon-go-race (leg 4)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:18:53Z",
+        "completed_at": "2026-11-28T19:22:51Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657255,
+        "name": "daemon-go / daemon-go-race (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:18:53Z",
+        "completed_at": "2026-11-28T19:28:28Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657296,
+        "name": "test / test",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:26Z",
+        "completed_at": "2026-11-28T19:16:19Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657319,
+        "name": "envoy-go-build / envoy-go-build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:09Z",
+        "completed_at": "2026-11-28T19:23:09Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657351,
+        "name": "docs / build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:11Z",
+        "completed_at": "2026-11-28T19:18:09Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657412,
+        "name": "dispatch-browser / multiprocess",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:11Z",
+        "completed_at": "2026-11-28T19:19:39Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657425,
+        "name": "plugin-pack / plugin-pack",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:33Z",
+        "completed_at": "2026-11-28T19:17:09Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657437,
+        "name": "dispatch-browser / visual",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:29Z",
+        "completed_at": "2026-11-28T19:20:04Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657473,
+        "name": "dispatch-browser / binaries",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:13Z",
+        "completed_at": "2026-11-28T19:17:11Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657508,
+        "name": "dispatch-browser / embedder",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:23Z",
+        "completed_at": "2026-11-28T19:19:15Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657558,
+        "name": "pi-legion / pi-legion",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:35Z",
+        "completed_at": "2026-11-28T19:26:13Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657597,
+        "name": "step-models-chain / step-models-chain",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:42Z",
+        "completed_at": "2026-11-28T19:19:16Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657671,
+        "name": "broker-client",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657705,
+        "name": "envoy-infra-build / envoy-infra-build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:47Z",
+        "completed_at": "2026-11-28T19:18:05Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657707,
+        "name": "dispatch-references",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657751,
+        "name": "sessions-script",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      }
+    ]
+  },
+  {
+    "total_count": 122,
+    "jobs": [
+      {
+        "id": 141086657773,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:57Z",
+        "completed_at": "2026-11-28T19:23:03Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657779,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:33Z",
+        "completed_at": "2026-11-28T19:24:33Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657802,
+        "name": "envoy-smoke / envoy-smoke",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:51Z",
+        "completed_at": "2026-11-28T19:23:29Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657803,
+        "name": "pi-legion-build",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657844,
+        "name": "envoy-refill / envoy-refill",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:41Z",
+        "completed_at": "2026-11-28T19:24:34Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657846,
+        "name": "pi-shared",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657856,
+        "name": "envoy-go-claim-model / envoy-go-claim-model",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:07Z",
+        "completed_at": "2026-11-28T19:20:34Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657889,
+        "name": "envoy-session-stall / envoy-session-stall",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:15Z",
+        "completed_at": "2026-11-28T19:20:56Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657905,
+        "name": "dispatch-browser-pr / embedder",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:40Z",
+        "completed_at": "2026-11-28T19:20:35Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657963,
+        "name": "ci-images",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657977,
+        "name": "dispatch-browser-pr / binaries",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:17:16Z",
+        "completed_at": "2026-11-28T19:18:16Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086657989,
+        "name": "envoy-go / envoy-go (alone)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:46Z",
+        "completed_at": "2026-11-28T19:26:31Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658002,
+        "name": "envoy-go-checks / envoy-go-checks",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:10Z",
+        "completed_at": "2026-11-28T19:23:14Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658003,
+        "name": "conflicts-script",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658004,
+        "name": "text-checks / text-checks",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:39Z",
+        "completed_at": "2026-11-28T19:19:26Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658019,
+        "name": "envoy-go / envoy-go (race-impossible)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:51Z",
+        "completed_at": "2026-11-28T19:22:18Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658020,
+        "name": "envoy-go / envoy-go (natslive)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:46Z",
+        "completed_at": "2026-11-28T19:19:00Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658021,
+        "name": "test-fixtures",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658041,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:48Z",
+        "completed_at": "2026-11-28T19:23:45Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658051,
+        "name": "envoy-go / envoy-go (skip counter)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:51Z",
+        "completed_at": "2026-11-28T19:21:14Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658075,
+        "name": "listener-server-change / listener-server-change",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:14:58Z",
+        "completed_at": "2026-11-28T19:18:30Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658085,
+        "name": "envoy-go / envoy-go (leg 4)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:07Z",
+        "completed_at": "2026-11-28T19:24:27Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658096,
+        "name": "envoy-go / envoy-go (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:19Z",
+        "completed_at": "2026-11-28T19:28:32Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658097,
+        "name": "envoy-infra-go / envoy-infra-go",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:44Z",
+        "completed_at": "2026-11-28T19:22:54Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658099,
+        "name": "envoy-go / envoy-go (leg 5)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:51Z",
+        "completed_at": "2026-11-28T19:21:33Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658100,
+        "name": "envoy-go / envoy-go (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:48Z",
+        "completed_at": "2026-11-28T19:29:36Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658105,
+        "name": "envoy-go / envoy-go (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:36Z",
+        "completed_at": "2026-11-28T19:24:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658108,
+        "name": "ci-filters / ci-filters",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:05Z",
+        "completed_at": "2026-11-28T19:16:27Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658131,
+        "name": "broker-multiprocess / broker-multiprocess",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:50Z",
+        "completed_at": "2026-11-28T19:18:51Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658140,
+        "name": "envoy-go-race-api / envoy-go-race-api (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:57Z",
+        "completed_at": "2026-11-28T19:25:13Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      }
+    ]
+  },
+  {
+    "total_count": 122,
+    "jobs": [
+      {
+        "id": 141086658143,
+        "name": "dispatch-two-builds / dispatch-two-builds",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:09Z",
+        "completed_at": "2026-11-28T19:22:43Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658147,
+        "name": "envoy-go-race-api / envoy-go-race-api (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:15Z",
+        "completed_at": "2026-11-28T19:28:48Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658149,
+        "name": "envoy-go-race-api / envoy-go-race-api (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:08Z",
+        "completed_at": "2026-11-28T19:26:47Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658164,
+        "name": "claude-envoy",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658182,
+        "name": "dispatch-multiprocess / dispatch-multiprocess",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:20Z",
+        "completed_at": "2026-11-28T19:20:44Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658198,
+        "name": "dispatch-memory / dispatch-memory",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:21Z",
+        "completed_at": "2026-11-28T19:23:40Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658209,
+        "name": "contracts",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658215,
+        "name": "envoy-go-race / envoy-go-race (leg 2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:12Z",
+        "completed_at": "2026-11-28T19:23:25Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658220,
+        "name": "envoy-e2e-local / envoy-e2e-local",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:43Z",
+        "completed_at": "2026-11-28T19:17:12Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658244,
+        "name": "envoy-go-race / envoy-go-race (leg 1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:11Z",
+        "completed_at": "2026-11-28T19:23:35Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658251,
+        "name": "envoy-go-race / envoy-go-race (leg 5)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:34Z",
+        "completed_at": "2026-11-28T19:22:36Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658282,
+        "name": "envoy-go-race / envoy-go-race (leg 6)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:17:04Z",
+        "completed_at": "2026-11-28T19:25:23Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658286,
+        "name": "envoy-go-race / envoy-go-race (leg 3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:11Z",
+        "completed_at": "2026-11-28T19:24:09Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658287,
+        "name": "envoy-go-race / envoy-go-race (leg 4)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:16:01Z",
+        "completed_at": "2026-11-28T19:25:23Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658331,
+        "name": "pi-legion / pi-legion-build",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658362,
+        "name": "dispatch-ui",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658475,
+        "name": "envoy-client",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658535,
+        "name": "pi-envoy",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658650,
+        "name": "airlock-lean",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658653,
+        "name": "plugin-pack / step-models-chain",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658680,
+        "name": "envoy-refill / envoy-e2e-local",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658690,
+        "name": "browser-image",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658697,
+        "name": "envoy-infra-build / envoy-infra-go",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658725,
+        "name": "tooling-checks / test",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:07Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658757,
+        "name": "worker-image / build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:15:45Z",
+        "completed_at": "2026-11-28T19:21:31Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658766,
+        "name": "proof-sdk-offline",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658768,
+        "name": "dispatch-browser-pr / multiprocess",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658842,
+        "name": "step-models-chain / plugin-pack",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086658919,
+        "name": "test / tooling-checks",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086659287,
+        "name": "tool-fallback",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      }
+    ]
+  },
+  {
+    "total_count": 122,
+    "jobs": [
+      {
+        "id": 141086659379,
+        "name": "dispatch-two-builds / dispatch-two-builds-same",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086659438,
+        "name": "tool-fallback-arm",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086659500,
+        "name": "envoy-infra-go / envoy-infra-build",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086659722,
+        "name": "dispatch-browser-pr / visual",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141086659840,
+        "name": "envoy-e2e-local / envoy-refill",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:11:08Z",
+        "completed_at": "2026-11-28T19:11:08Z",
+        "created_at": "2026-11-28T19:11:08Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309577,
+        "name": "dispatch-browser / alone (webkit-alone)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:21:01Z",
+        "completed_at": "2026-11-28T19:24:11Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309593,
+        "name": "dispatch-browser / alone (firefox-alone)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:21:51Z",
+        "completed_at": "2026-11-28T19:24:17Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309606,
+        "name": "dispatch-browser / alone (chromium-alone)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:20:45Z",
+        "completed_at": "2026-11-28T19:23:14Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309650,
+        "name": "dispatch-browser / shard (2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:20:58Z",
+        "completed_at": "2026-11-28T19:32:58Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309661,
+        "name": "dispatch-browser / shard (4)",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-11-28T19:22:02Z",
+        "completed_at": "2026-11-28T19:30:09Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309672,
+        "name": "dispatch-browser / shard (6)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:21:52Z",
+        "completed_at": "2026-11-28T19:34:15Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309694,
+        "name": "dispatch-browser / shard (3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:22:16Z",
+        "completed_at": "2026-11-28T19:33:50Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309719,
+        "name": "dispatch-browser / shard (5)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:22:34Z",
+        "completed_at": "2026-11-28T19:32:53Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088309768,
+        "name": "dispatch-browser / shard (1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:22:57Z",
+        "completed_at": "2026-11-28T19:34:31Z",
+        "created_at": "2026-11-28T19:17:11Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088572921,
+        "name": "docs / private-names",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:21:07Z",
+        "completed_at": "2026-11-28T19:21:14Z",
+        "created_at": "2026-11-28T19:18:09Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604624,
+        "name": "dispatch-browser-pr / shard (3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:24:16Z",
+        "completed_at": "2026-11-28T19:28:01Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604633,
+        "name": "dispatch-browser-pr / shard (4)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:24:01Z",
+        "completed_at": "2026-11-28T19:28:19Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604667,
+        "name": "dispatch-browser-pr / shard (1)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:24:23Z",
+        "completed_at": "2026-11-28T19:28:38Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604678,
+        "name": "dispatch-browser-pr / shard (5)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:24:55Z",
+        "completed_at": "2026-11-28T19:28:57Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604685,
+        "name": "dispatch-browser-pr / shard (6)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:24:35Z",
+        "completed_at": "2026-11-28T19:28:11Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088604686,
+        "name": "dispatch-browser-pr / shard (2)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:25:01Z",
+        "completed_at": "2026-11-28T19:29:07Z",
+        "created_at": "2026-11-28T19:18:16Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141088605811,
+        "name": "dispatch-browser-pr / alone",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:18:17Z",
+        "completed_at": "2026-11-28T19:18:16Z",
+        "created_at": "2026-11-28T19:18:17Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141089496698,
+        "name": "worker-image / attest",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-28T19:21:32Z",
+        "completed_at": "2026-11-28T19:21:31Z",
+        "created_at": "2026-11-28T19:21:32Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141090337381,
+        "name": "envoy-go-race-docs / envoy-go-race-docs",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:28:36Z",
+        "completed_at": "2026-11-28T19:28:42Z",
+        "created_at": "2026-11-28T19:24:33Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141090563643,
+        "name": "envoy-go-race / envoy-go-race",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:29:35Z",
+        "completed_at": "2026-11-28T19:29:42Z",
+        "created_at": "2026-11-28T19:25:23Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141090859824,
+        "name": "daemon-go / daemon-go",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:30:04Z",
+        "completed_at": "2026-11-28T19:30:09Z",
+        "created_at": "2026-11-28T19:26:30Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141091381003,
+        "name": "daemon-go / daemon-go-race",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:32:29Z",
+        "completed_at": "2026-11-28T19:32:35Z",
+        "created_at": "2026-11-28T19:28:29Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141091464714,
+        "name": "envoy-go-race-api / envoy-go-race-api",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:35:12Z",
+        "completed_at": "2026-11-28T19:35:17Z",
+        "created_at": "2026-11-28T19:28:48Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141091551005,
+        "name": "dispatch-browser-pr / merge",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:35:31Z",
+        "completed_at": "2026-11-28T19:36:18Z",
+        "created_at": "2026-11-28T19:29:07Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141091676260,
+        "name": "envoy-go / envoy-go",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-28T19:35:21Z",
+        "completed_at": "2026-11-28T19:35:26Z",
+        "created_at": "2026-11-28T19:29:36Z",
+        "run_attempt": 1
+      }
+    ]
+  },
+  {
+    "total_count": 122,
+    "jobs": [
+      {
+        "id": 141093077059,
+        "name": "dispatch-browser / merge",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-11-28T19:38:22Z",
+        "completed_at": "2026-11-28T19:39:05Z",
+        "created_at": "2026-11-28T19:34:31Z",
+        "run_attempt": 1
+      },
+      {
+        "id": 141094288877,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-11-28T19:40:32Z",
+        "completed_at": "2026-11-28T19:40:39Z",
+        "created_at": "2026-11-28T19:39:05Z",
+        "run_attempt": 1
+      }
+    ]
+  }
+]
