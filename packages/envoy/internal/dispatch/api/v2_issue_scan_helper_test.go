@@ -386,7 +386,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 			return issueScanStart
 		}
 		return issueScanUnclassified
-	case "candidates", "key_rows", "key_set", "matched", "changed_candidates":
+	case "candidates", "matched", "changed_candidates":
 		if indexName == "issues_pkey" || indexName == "issues_last_event_id" || indexName == "issues_project_last_event_id" {
 			return issueScanStart
 		}

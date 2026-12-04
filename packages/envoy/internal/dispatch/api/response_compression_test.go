@@ -16,7 +16,6 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
 
@@ -515,15 +514,7 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 		}))
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/PA-1/comments", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
-		func() {
-			defer func() { panicked = recover() }()
-			handler.ServeHTTP(sink, req)
-		}()
-		lines := accesslogtest.Lines(logged.String())
-		if len(lines) != 1 {
-			t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), logged.String())
-		}
-		return lines[0], panicked
+		return serveWith(t, handler, logged, sink, req)
 	}
 
 	t.Run("live context", func(t *testing.T) {
