@@ -1,5 +1,6 @@
 -- 20261130115613_dashboard_builds_last_live.up.sql
 -- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:d80fabf7c2ed0b06bb96e73abf0ec764cd7733d0c37f100aba4a46ad579df934
+-- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7
 --
 -- Each dashboard build records when a server process of it last left the registry, so Dispatch can
 -- tell how long ago the fleet last served a build other than the one it serves now: a live socket
