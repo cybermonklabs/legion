@@ -9,7 +9,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
+import { answeredAsk, firstAnswer, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
@@ -378,6 +378,65 @@ test("a settled ask draws its record, with its badge, inside the element its tes
     expect(within(record).getByRole("button", { name: "Change answer" })).toBeTruthy();
   } finally {
     answered.unmount();
+  }
+});
+
+// dispatch://INFRA-7682/spec#b-ask-source names the open ask's card (`AskHandOn`), which says who
+// must act now; a completed ask has nobody left to act, so its record stays as it was: who
+// answered, declined or resolved it, and no line of how its person was reached, nor a hand-on.
+test("a completed ask's card draws no source line and no hand-on", () => {
+  // Handed on by alice to bob, then answered by bob, declined by bob, or resolved by bob.
+  const handedOn = {
+    asked_of: "bob",
+    asked_of_at: "2026-10-08T00:30:00Z",
+    asked_of_by: "alice",
+    waiting_on_person: "bob",
+    waiting_on_source: "asked_of",
+  } as const;
+  const closedBy = (kind: "declined" | "resolved") =>
+    openAsk({
+      ...handedOn,
+      resolution: {
+        actor: { id: "bob", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind,
+        reason: "Not mine to answer.",
+      },
+      state: "resolved",
+    });
+  const completed: readonly (readonly [string, Ask, string])[] = [
+    [
+      "answered",
+      answeredAsk({ ...handedOn, answer: { ...firstAnswer, user: "bob" }, author: ASKER }),
+      "Answered by",
+    ],
+    ["declined", closedBy("declined"), "Declined"],
+    ["resolved", closedBy("resolved"), "Resolved"],
+  ];
+  for (const [state, ask, closed] of completed) {
+    const view = draw(<Body ask={ask} />);
+    try {
+      const record = within(view.container).getByTestId("ask-ask-1");
+      const text = record.textContent ?? "";
+      expect(text, `the ${state} record`).toContain(closed);
+      expect(text, `who closed the ${state} record`).toContain("bob");
+      for (const words of [
+        "Asked of",
+        "Named on the ask",
+        "Handed on by",
+        "handed on by",
+        "Handed back",
+        "Reached as",
+      ]) {
+        expect(text, `the ${state} record`).not.toContain(words);
+      }
+      expect(
+        within(record).queryByRole("combobox", { name: "Hand this question to" }),
+        `the ${state} record's hand-on`
+      ).toBe(null);
+    } finally {
+      view.unmount();
+    }
   }
 });
 

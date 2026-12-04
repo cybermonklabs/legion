@@ -37,12 +37,17 @@ type IssueFields = Pick<
   | "resolved_repo"
 >;
 
+/** Whom an Inbox row waits on and the step that gave that person, as one pair: the card and the
+ *  row draw the two together (`ask-body/ask-source.ts`), so each moves with the other. */
+type Waiting = Pick<InboxRow, "waiting_on_person" | "waiting_on_source">;
+
 /** How one field of an issue shows wherever the issue is drawn: the issue's own fields, and, for
- *  the assignee, the person each of its Inbox rows waits on as Dispatch last answered it, by ask
- *  id (`waiting`); without it, that person follows the rule `showOnInboxRow` keeps. */
+ *  the assignee, the person each of its Inbox rows waits on and the step that gave them as
+ *  Dispatch last answered them, by ask id (`waiting`); without it, the two follow the rule
+ *  `showOnInboxRow` keeps. */
 export interface Look {
   readonly fields: Partial<IssueFields>;
-  readonly waiting?: ReadonlyMap<string, string | undefined>;
+  readonly waiting?: ReadonlyMap<string, Waiting>;
 }
 
 /** A look of one field of one issue to put on every cache that draws it. */
@@ -144,9 +149,15 @@ export function issueAnswer(answer: unknown): IssueAnswer | undefined {
   return answer as IssueAnswer;
 }
 
-/** The person each of `rows`, the Inbox rows of one issue, waits on, by the row's id. */
-function waitingOf(rows: readonly InboxRow[]): ReadonlyMap<string, string | undefined> {
-  return new Map(rows.map((each) => [each.id, each.waiting_on_person]));
+/** The person each of `rows`, the Inbox rows of one issue, waits on, with the step that gave
+ *  them, by the row's id. */
+function waitingOf(rows: readonly InboxRow[]): ReadonlyMap<string, Waiting> {
+  return new Map(
+    rows.map(({ id, waiting_on_person, waiting_on_source }) => [
+      id,
+      { waiting_on_person, waiting_on_source },
+    ])
+  );
 }
 
 /** How `rows`, the Inbox rows of one issue, show the fields of the issue a pick changes: as the
@@ -261,15 +272,18 @@ function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields
 /** `row` with `showing` over it, where the row is of its issue: `row` itself where it shows it
  *  already. A priority shows on a row with the priority it resolves to, as the look carries them.
  *  A row is judged by the person it waits on, which Dispatch answers as
- *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: so a row whose ask nobody has handed on
- *  follows the assignee here, and one somebody handed to a person keeps that person whoever holds
- *  its issue. An unassign moves a row nobody handed on to its project's default assignee, taken
+ *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`, with the step that gave that person
+ *  (`waiting_on_source`), which moves with the person: so a row whose ask nobody has stored a
+ *  person on follows the assignee here, reached as the issue's assignee, and one somebody handed
+ *  to a person keeps that person and that step whoever holds its issue. An unassign moves a row
+ *  nobody stored a person on to its project's default assignee, reached as that default, taken
  *  from the defaults read the Settings page holds (`projectDefaultAssigneesQuery`, `fallback`)
- *  where the client has it; where it does not, the row keeps the person it waited on until the
- *  read again names the default. It never names nobody: every project names a default, so no row
- *  Dispatch answers does, and one written so would read as an ask no person waits on. A look that
- *  names the person a row waited on as Dispatch last answered it (`Look.waiting`) puts that person
- *  back. The Inbox draws no repository and no due date. */
+ *  where the client has it; where it does not, the row keeps the person it waited on and the
+ *  step that gave them until the read again names the default, so it never names the former
+ *  assignee as the project's default. It never names nobody: every project names a default, so
+ *  no row Dispatch answers does, and one written so would read as an ask no person waits on. A
+ *  look that names the person a row waited on and the step as Dispatch last answered them
+ *  (`Look.waiting`) puts both back. The Inbox draws no repository and no due date. */
 function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | undefined): InboxRow {
   if (row.issue_key !== showing.issueKey) return row;
   const { fields, waiting } = showing.look;
@@ -291,10 +305,18 @@ function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | unde
   const moved =
     row.issue.assignee === assignee ? row : { ...row, issue: { ...row.issue, assignee } };
   if (row.asked_of !== null && row.asked_of !== undefined) return moved;
-  const answered = waiting?.has(row.id) === true;
-  const person = answered ? waiting?.get(row.id) : (assignee ?? fallback);
-  if (!answered && person === undefined) return moved;
-  return moved.waiting_on_person === person ? moved : { ...moved, waiting_on_person: person };
+  const shown =
+    waiting?.get(row.id) ??
+    (assignee !== null
+      ? ({ waiting_on_person: assignee, waiting_on_source: "assignee" } satisfies Waiting)
+      : fallback === undefined
+        ? undefined
+        : ({ waiting_on_person: fallback, waiting_on_source: "default_assignee" } satisfies Waiting));
+  if (shown === undefined) return moved;
+  return moved.waiting_on_person === shown.waiting_on_person &&
+    moved.waiting_on_source === shown.waiting_on_source
+    ? moved
+    : { ...moved, ...shown };
 }
 
 /** `rows` with each changed by `change`: `rows` itself where none changes, copied from the first

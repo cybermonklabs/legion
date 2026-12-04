@@ -20,6 +20,7 @@ import {
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
+import { type AskSourceLine, askSourceLine } from "./ask-source";
 import { authored, type TextMarks } from "./ask-text";
 
 /**
@@ -41,10 +42,13 @@ import { authored, type TextMarks } from "./ask-text";
  * people list, under their own login: the named choice is a label, not the only way to pick
  * them, and the control's own value comes from the ask itself.
  *
- * Under it, where somebody has already handed the ask on, who did it and when
- * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
- * reader pressed it, as `AssignToMe` and `SnoozeControl` do - and, as those two do, it asks
- * the list drawing it to hold the ask while that write is live (pending or failed), because
+ * Beside it, how that person was reached (`askSourceLine`): named on the ask, handed on or handed
+ * back to the issue's assignee by a person (with who did it and when: `asked_of_by`,
+ * `asked_of_at`), or reached as the issue's assignee or the project's default assignee; from a
+ * server that names no step, who handed the ask on and when, as before that field. A refusal
+ * shows the server's reason with Retry where the reader pressed it, as `AssignToMe` and
+ * `SnoozeControl` do - and, as those two do, it asks the list drawing it to hold the ask while
+ * that write is live (pending or failed), because
  * the optimistic `waiting_on_person` takes the row out of the Inbox's own list the moment the
  * write starts (`isMine`, `inAssigneeFilter`): without the hold this card would be unmounted
  * before the server answered, and a refusal would put the row back with a fresh card that
@@ -97,8 +101,7 @@ export function AskHandOn({
     waitingOn === "" || waitingOn === assignee || logins.includes(waitingOn)
       ? logins
       : [waitingOn, ...logins];
-  const handedOnBy = ask.asked_of_by ?? "";
-  const handedOnAt = ask.asked_of_at ?? null;
+  const source = askSourceLine(ask);
   const tone = waitingOn === "" ? badgeLow : badgePrimary;
   // Inside `NoTooltips` each colour is one of the new issue page's: the line is its quiet words,
   // and the badge its label chip, or the quiet words on the same ground while `waitingOn` is
@@ -177,13 +180,13 @@ export function AskHandOn({
           ))}
         </select>
       </span>
-      {handedOnBy === "" || handedOnAt === null ? null : (
+      {source === null ? null : (
         <span
           className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
+          data-ask-source=""
           {...marks?.pageChrome}
         >
-          {`${ASK_HAND_ON_WORDS.handed_on_by} `}
-          {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
+          <AskSourceText line={source} marks={marks} />
         </span>
       )}
       {write.failed ? (
@@ -196,5 +199,29 @@ export function AskHandOn({
         </span>
       ) : null}
     </div>
+  );
+}
+
+/** The words of `line`, then the login of who handed the ask on or back and when, where it names
+ *  them: what the card draws after its badge, and the Inbox row after whom the ask is asked of.
+ *  A host that hands `marks` gets the login in the mark of a value. */
+export function AskSourceText({
+  line,
+  marks,
+}: {
+  line: AskSourceLine;
+  marks?: TextMarks;
+}): ReactNode {
+  return (
+    <>
+      {line.words}
+      {line.by === null ? null : <> {authored(marks, line.by)}</>}
+      {line.at === null ? null : (
+        <>
+          {" "}
+          <Timestamp at={line.at} />
+        </>
+      )}
+    </>
   );
 }

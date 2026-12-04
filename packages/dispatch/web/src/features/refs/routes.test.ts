@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { artifactVersionPath } from "../../api/client";
 import { agentsAddress } from "../agents/agent-search";
+import { FALLBACK_FILTER_VALUE } from "../inbox/sections";
 import {
   buildInboxPath,
   buildIssuePath,
@@ -1163,6 +1164,20 @@ test("inbox assignees fold case and spaces, drop duplicates, keep order, and kee
   // matches no row.
   expect(parseInboxSearch("?assignee=Nobody%40Example.com")).toEqual({
     assignees: ["nobody@example.com"],
+  });
+});
+
+// dispatch://INFRA-7682/spec#b-ask-source: the Assignee filter's value for the asks a fallback
+// reached rides in the address as one more repeated `?assignee=`, alone or beside a person.
+test("the fallback value goes through the address and back", () => {
+  expect(buildInboxPath({ assignees: [FALLBACK_FILTER_VALUE] })).toBe("/?assignee=fallback");
+  expect(parseInboxSearch("?assignee=fallback")).toEqual({ assignees: [FALLBACK_FILTER_VALUE] });
+  const route = { assignees: [FALLBACK_FILTER_VALUE, "ana@example.com"] };
+  const path = buildInboxPath(route);
+  expect(path).toBe("/?assignee=fallback&assignee=ana%40example.com");
+  expect(parseInboxSearch(path.slice(1))).toEqual(route);
+  expect(parseInboxSearch("?assignee=+Fallback+&assignee=fallback")).toEqual({
+    assignees: [FALLBACK_FILTER_VALUE],
   });
 });
 

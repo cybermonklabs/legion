@@ -56,30 +56,39 @@ export const FIXTURE_PROJECT_DEFAULT = "carol";
 /** Resolves a fixture row's `waiting_on_person` the way the server resolves it
  *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): whoever the ask was handed to, else
  *  the assignee of its issue, else `projectDefault`, the default assignee of the project the ask
- *  belongs to - its issue's, or for a question on a project document that document's. A row that
- *  names the field itself is left alone, so a test can say who waits on it outright. Every Inbox
- *  row a test builds goes through this, so no fixture waits on somebody the server would not
- *  name.
+ *  belongs to - its issue's, or for a question on a project document that document's. The step
+ *  that gave the person is the row's `waiting_on_source` (`asked_of`, `assignee`,
+ *  `default_assignee`), as the server names it beside the person; a row that names the source
+ *  itself keeps it. A row that names `waiting_on_person` itself is left alone, the source
+ *  included, so a test can say who waits on it outright. Every Inbox row a test builds goes
+ *  through this, so no fixture waits on somebody the server would not name.
  *
  *  Every project names a default, so this release's server resolves a person for every question.
  *  `projectDefault` is `null` only for a row a test wants resolved to nobody, which is what a
  *  server written before that rule answers and what the `unassigned` filter and "Assign to me"
- *  are written against: the field is then absent, as the server sends it.
+ *  are written against: the person and the source are then absent, as that server sends them.
  */
 export function withWaitingOnPerson(
   row: InboxRow,
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT
 ): InboxRow {
   if (row.waiting_on_person !== undefined) return row;
-  const person = row.asked_of ?? row.issue?.assignee ?? projectDefault;
-  return person === null ? row : { ...row, waiting_on_person: person };
+  const [person, source] =
+    row.asked_of != null
+      ? ([row.asked_of, "asked_of"] as const)
+      : row.issue?.assignee != null
+        ? ([row.issue.assignee, "assignee"] as const)
+        : ([projectDefault, "default_assignee"] as const);
+  if (person === null) return row;
+  return { ...row, waiting_on_person: person, waiting_on_source: row.waiting_on_source ?? source };
 }
 
-/** A single open ask on an issue, overridable per test. The person the row waits on is resolved
- *  as the server resolves it (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an
- *  override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it, and an issue nobody holds falls to `projectDefault` as the server's third step does;
- *  an override naming `waiting_on_person` itself wins. */
+/** A single open ask on an issue, overridable per test. The person the row waits on, and the step
+ *  that gave that person (`waiting_on_source`), are resolved as the server resolves them
+ *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an override that moves the
+ *  issue's assignee, or hands the ask to somebody, moves that person and that step with it, and an
+ *  issue nobody holds falls to `projectDefault` as the server's third step does; an override
+ *  naming `waiting_on_person` itself wins. */
 export function issueAsk(
   overrides: Partial<InboxRow> = {},
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT

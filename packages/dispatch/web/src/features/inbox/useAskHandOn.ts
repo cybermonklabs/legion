@@ -32,12 +32,16 @@ export interface AskHandOnWrite {
  * same shape as `useAskSnooze`, over `PUT /api/v1/asks/{id}/asked-of`.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
- * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
- * handed to the assignee of its own issue, since an empty field means the ask follows that
- * issue again; `asked_of_by`, the reader; and `asked_of_at`, now. The reader is taken from the
- * `/auth/whoami` read the shell already holds rather than read again: it is in the cache before
- * any card can be pressed, and a hand-on made without it leaves the pair unnamed until the
- * refetch answers.
+ * named either way, the step that gave that person (`waiting_on_source`), and the three stored
+ * fields behind them - `asked_of`, empty when the ask was handed to the assignee of its own
+ * issue, since an empty field means the ask follows that issue again, whose assignee is then the
+ * step (a hand-back), and the ask's own `asked_of` otherwise (a hand-on); `asked_of_by`, the
+ * reader; and `asked_of_at`, now. The card and the Inbox row draw the person with the step
+ * (`ask-body/ask-source.ts`), so the two move together and neither pairs the new person with the
+ * old step; a rollback puts back the row it copied, and the refetch the server's own pair. The
+ * reader is taken from the `/auth/whoami` read the shell already holds rather than read again:
+ * it is in the cache before any card can be pressed, and a hand-on made without it leaves the
+ * pair unnamed until the refetch answers.
  *
  * Each press carries the ask it hands on: `retry()` runs the newest render's `write` and
  * callbacks with the press's own values (`useKeyedWrite`), and a host may draw one card for one
@@ -64,20 +68,20 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
       const at = new Date().toISOString();
       queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
-        current?.map((row) =>
-          row.id === press.ask.id
-            ? {
-                ...row,
-                // Naming the assignee of the ask's own issue stores no person: the ask
-                // follows that issue again, and whom it waits on is the person named either
-                // way.
-                asked_of: press.askedOf === (row.issue?.assignee ?? null) ? null : press.askedOf,
-                asked_of_by: by,
-                asked_of_at: at,
-                waiting_on_person: press.askedOf,
-              }
-            : row
-        )
+        current?.map((row): InboxRow => {
+          if (row.id !== press.ask.id) return row;
+          // Naming the assignee of the ask's own issue stores no person: the ask follows that
+          // issue again, and whom it waits on is the person named either way.
+          const handedBack = press.askedOf === (row.issue?.assignee ?? null);
+          return {
+            ...row,
+            asked_of: handedBack ? null : press.askedOf,
+            asked_of_by: by,
+            asked_of_at: at,
+            waiting_on_person: press.askedOf,
+            waiting_on_source: handedBack ? "assignee" : "asked_of",
+          };
+        })
       );
       return previous;
     },

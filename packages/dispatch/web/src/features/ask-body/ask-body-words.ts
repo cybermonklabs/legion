@@ -140,7 +140,7 @@ export const ASK_FORM_WORDS = Object.freeze({
   your_answer: "Your answer",
 } as const);
 
-/** Who an open ask waits on, and the control that hands it on. */
+/** Who an open ask waits on, how that person was reached, and the control that hands it on. */
 export const ASK_HAND_ON_WORDS = Object.freeze({
   asked_of: "Asked of",
   asked_of_nobody: "Asked of nobody",
@@ -148,9 +148,20 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   assignee: "(the issue's assignee)",
   failed: "Could not hand this question on.",
   hand_to: "Hand this question to",
+  /** After the badge, where the server names no step that gave the person (an older Dispatch),
+   *  before the login of who handed the ask on: "handed on by ada". */
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
   nobody: "Nobody",
+  /** After the badge, how the person was reached (`ask-source.ts`). The two that name who handed
+   *  the ask on or back stand before that login: "Handed on by ada". */
+  source: Object.freeze({
+    assignee: "Reached as the issue's assignee",
+    default_assignee: "Reached as the project's default assignee",
+    handed_back_by: "Handed back to the issue's assignee by",
+    handed_on_by: "Handed on by",
+    named: "Named on the ask",
+  } as const),
 } as const);
 
 /** Decline to answer, and the dialog it opens. */

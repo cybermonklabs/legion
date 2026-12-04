@@ -3,6 +3,7 @@ import { act } from "@testing-library/react";
 
 import { renderAddress } from "../../__tests__/render-address";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
+import { FALLBACK_FILTER_VALUE } from "./sections";
 
 test("inbox agent filters round-trip through the query string and ignore unknown sections", () => {
   expect(buildInboxPath()).toBe("/");
@@ -57,6 +58,20 @@ test("inbox assignees fold case and spaces, drop duplicates, keep order, and kee
   // matches no row.
   expect(parseInboxSearch("?assignee=Nobody%40Example.com")).toEqual({
     assignees: ["nobody@example.com"],
+  });
+});
+
+// dispatch://INFRA-7682/spec#b-ask-source: the Assignee filter's value for the asks a fallback
+// reached rides in the address as one more repeated `?assignee=`, alone or beside a person.
+test("the fallback value goes through the address and back", () => {
+  expect(buildInboxPath({ assignees: [FALLBACK_FILTER_VALUE] })).toBe("/?assignee=fallback");
+  expect(parseInboxSearch("?assignee=fallback")).toEqual({ assignees: [FALLBACK_FILTER_VALUE] });
+  const route = { assignees: [FALLBACK_FILTER_VALUE, "ana@example.com"] };
+  const path = buildInboxPath(route);
+  expect(path).toBe("/?assignee=fallback&assignee=ana%40example.com");
+  expect(parseInboxSearch(path.slice(1))).toEqual(route);
+  expect(parseInboxSearch("?assignee=+Fallback+&assignee=fallback")).toEqual({
+    assignees: [FALLBACK_FILTER_VALUE],
   });
 });
 

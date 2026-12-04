@@ -5,6 +5,7 @@ import { agentRow, replyRow } from "../threads/replies-fixture";
 import { dimensionValue, filterCounts, group, inFieldFilter, sortRows } from "./grouping";
 import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
+import { FALLBACK_FILTER_VALUE } from "./sections";
 
 const viewer = "alice";
 const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };
@@ -177,4 +178,25 @@ test("a field's counts are taken under the other fields' filters, not its own", 
   // Only the P1 rows are counted, and both urgencies of them are, so neither reads 0.
   expect(counts.get("blocking")).toBe(1);
   expect(counts.get("low")).toBe(1);
+});
+
+// dispatch://INFRA-7682/spec#b-ask-source: the Assignee filter's value for the asks a fallback
+// reached counts on a path of its own, so a row a fallback reached counts under its person and
+// under that value, once each, and every other row under its person alone.
+test("a fallback row counts under its person and under the fallback value once each", () => {
+  const rows = [
+    ask({ id: "assignee" }),
+    ask({ id: "default", issue: { assignee: null, key: "CORE-1", title: "Fix the thing" } }),
+    ask({ asked_of: "bob", asked_of_by: "alice", id: "handed-on" }),
+    thread({ thread_id: "t1" }),
+  ];
+  const counts = filterCounts(rows, "assignee", () => true, viewer);
+  expect(Object.fromEntries(counts)).toEqual({
+    [FALLBACK_FILTER_VALUE]: 2,
+    alice: 2,
+    bob: 1,
+    carol: 1,
+  });
+  // The value is the Assignee field's alone.
+  expect(filterCounts(rows, "priority", () => true, viewer).has(FALLBACK_FILTER_VALUE)).toBe(false);
 });
