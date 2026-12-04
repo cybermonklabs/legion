@@ -6,6 +6,7 @@ import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
@@ -46,9 +47,11 @@ function readExpansion(storageKey: string): string[] {
  * 9–11): **Work** — its own issue rows, unfinished first by lifecycle status then newest
  * activity, the done ones behind `Show N done`; then **Code & definition** — the prose, the
  * repository whose architecture files define it (its source), `paths` in that repository,
- * `depends_on` as links to those components, and the `external` badge. History is not in this
- * slice. A row's chevron expands the issue's children in place; which rows are expanded is kept
- * in `sessionStorage` per project and component, and on mount with `?component=` set the
+ * what it depends on as links to those components, each with the edge's kind (build or runtime,
+ * none for an edge stored before the kinds), and the `external` badge. A Dispatch from before
+ * the kinds sends `depends_on` alone, and the list is read from it, with no kinds. History is not
+ * in this slice. A row's chevron expands the issue's children in place; which rows are expanded
+ * is kept in `sessionStorage` per project and component, and on mount with `?component=` set the
  * section scrolls into view once, so Back from an issue page lands where the reader left.
  */
 export function ComponentDetails({
@@ -82,8 +85,11 @@ export function ComponentDetails({
   const issues = component.issues ?? [];
   const { done, open } = splitWork(issues);
   const headingId = `component-details-${component.id}`;
-  const dependencies = (component.depends_on ?? []).map((id) => ({
+  const edges: readonly ArchitectureTreeDependency[] =
+    component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+  const dependencies = edges.map(({ id, kind }) => ({
     id,
+    kind,
     title: (tree.components ?? []).find((candidate) => candidate.id === id)?.title,
   }));
   return (
@@ -211,7 +217,10 @@ export function ComponentDetails({
           {dependencies.length === 0 ? (
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+            <ul
+              aria-label={`${component.title} depends on`}
+              className="flex flex-wrap gap-x-3 gap-y-1"
+            >
               {dependencies.map((dependency) => (
                 <li key={dependency.id}>
                   {dependency.title === undefined ? (
@@ -225,6 +234,9 @@ export function ComponentDetails({
                     >
                       {dependency.title}
                     </Link>
+                  )}
+                  {dependency.kind === null ? null : (
+                    <span className={`text-xs ${textMutedOnSurface}`}> {dependency.kind}</span>
                   )}
                 </li>
               ))}

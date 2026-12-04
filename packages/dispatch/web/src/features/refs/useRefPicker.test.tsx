@@ -85,6 +85,7 @@ const collaborators: IssueCollaborators = {
 const architecture = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,

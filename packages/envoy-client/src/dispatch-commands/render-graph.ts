@@ -71,6 +71,10 @@ function isItemKind(kind: GraphNode["kind"] | undefined): kind is ItemKind {
 
 /** One edge of a graph read, from the read node's side: an edge it writes (`out`) by its kind,
  *  one pointing at it (`in`) by the words of its kind from the read node's side (`inboundWords`).
+ *  A depends_on edge between components names its kind, build or runtime, right after the
+ *  relation's own name on either side (`depends_on (runtime)`, `depends_on (runtime) from`); an
+ *  edge Dispatch stored before the kinds, or sent by a Dispatch from before them, carries none and
+ *  reads as it always did.
  *  A part of an ask, or a block of a comment or message (a block node naming no document), shows
  *  as its item, then the block: `ask <item ref> block <part id>`, `comment <item ref> block <id>`.
  *  Where the row names a comment or message its author withdrew, the mark every read prints for a
@@ -81,7 +85,10 @@ function isItemKind(kind: GraphNode["kind"] | undefined): kind is ItemKind {
  *  they may not be the ones it first held. */
 export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
-  const words = direction === "out" ? edge.kind : inboundWords([edge.kind]);
+  const relation =
+    edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
+  const words =
+    direction === "out" ? relation : inboundWords([edge.kind]).replace(edge.kind, () => relation);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null

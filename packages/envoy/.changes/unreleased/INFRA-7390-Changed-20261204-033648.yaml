@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Each `depends_on` edge of an architecture note now names its kind, build (the component's code
+  imports the target's) or runtime (it reaches the target at run time: events, HTTP calls, a deploy
+  or a wire contract), in one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
+  `notes.Parse` and `architecture-check` refuse an edge with no kind, another kind or the old list
+  form, and name the note and the edge, so a source whose notes have no kinds is refused at import
+  and keeps its last good model with `last_error`. The importer stores the kind in
+  `component_depends.kind` (migration `20261204023035`), and a source whose stored edges have no
+  kind is read again at its next sync. The architecture tree keeps `depends_on` and adds
+  `dependencies`, each edge with its kind; each `depends_on` edge of the references read carries
+  `dependency_kind`, and the read takes `dependency_kind=build|runtime` to keep one kind.
+time: 2026-12-04T03:36:48Z
+custom:
+  Issue: INFRA-7390

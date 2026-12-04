@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
@@ -38,7 +38,7 @@ import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -144,6 +144,41 @@ function deferred<T>() {
 /** GET /api/v1/references for a node nothing cites and that cites nothing. */
 function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: never[] } {
   return { node: { kind, id: "node" }, edges: [] };
+}
+
+/** Each key path of a JSON answer with the JSON type at it, one `<path> <type>` string each,
+ *  sorted, as the shape files of main's answers are made from a captured answer: jq's
+ *  `[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type:
+ *  (getpath($p) | type)}] | unique`, every path, an array index read as `[]`. */
+function answerShape(answer: unknown): string[] {
+  const shape = new Set<string>();
+  const walk = (value: unknown, prefix: readonly string[]) => {
+    const children: [string, unknown][] = Array.isArray(value)
+      ? value.map((item) => ["[]", item])
+      : value !== null && typeof value === "object"
+        ? Object.entries(value)
+        : [];
+    for (const [key, child] of children) {
+      const keys = [...prefix, key];
+      const type = child === null ? "null" : Array.isArray(child) ? "array" : typeof child;
+      shape.add(`${keys.join(".")} ${type}`);
+      walk(child, keys);
+    }
+  };
+  walk(JSON.parse(JSON.stringify(answer)), []);
+  return [...shape].sort();
+}
+
+/** The shape of main's answer to one read (`answerShape`'s form): the file of that name under
+ *  packages/envoy/internal/dispatch/api/testdata/main-answer-shapes, made from Dispatch's own
+ *  answer at main, which the server's tests of the depends_on kinds hold its answers to. */
+function mainShape(read: string): string[] {
+  const file = new URL(
+    `../../../envoy/internal/dispatch/api/testdata/main-answer-shapes/${read}.shape.json`,
+    import.meta.url
+  );
+  const entries: { path: string; type: string }[] = JSON.parse(readFileSync(file, "utf8"));
+  return entries.map((entry) => `${entry.path} ${entry.type}`).sort();
 }
 
 /** A graph node as a fixture writes it: its kind and id, and whichever other fields the case
@@ -18162,6 +18197,74 @@ describe("executeDispatchTool", () => {
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
       expect(inboundWords(kinds)).toBe(words);
+    });
+
+    // A depends_on edge between components carries its kind (`dependency_kind`): build where the
+    // component's code imports the target's, runtime where it reaches the target only as it runs.
+    // Each end prints it after the relation's name, and an edge with none (a row Dispatch stored
+    // before the kinds) prints as it always did. The answers are Dispatch's references read of a
+    // component in neutral values; each one's key set is main's answer to the same read, the shape
+    // files under packages/envoy/internal/dispatch/api/testdata/main-answer-shapes, with
+    // `dependency_kind` beside each edge's kind and nothing else added, so the row reads what a
+    // server answers.
+    test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
+      const component = (id: string): GraphNode => ({
+        kind: "component",
+        id: `ACME/${id}`,
+        project: "ACME",
+        ref: `dispatch://ACME/component/${id}`,
+        made_by: [],
+        made_at: "2026-11-05T10:00:00Z",
+        changed_by: [],
+        changed_at: "2026-11-06T10:00:00Z",
+        parent: { kind: "component", id: "ACME/app", ref: "dispatch://ACME/component/app" },
+        parent_version: null,
+      });
+      // An edge's excerpt is the other component's title, as Dispatch answers it.
+      const edge = (
+        direction: "in" | "out",
+        id: string,
+        title: string,
+        dependencyKind?: "build" | "runtime"
+      ): GraphEdge => ({
+        kind: "depends_on",
+        ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
+        direction,
+        node: component(id),
+        excerpt: { text: title },
+        created_at: "2026-11-07T10:00:00Z",
+        source_seq: null,
+      });
+      const outgoing: GraphReferences = {
+        node: component("web"),
+        edges: [
+          edge("out", "contracts", "Contracts", "build"),
+          edge("out", "docs", "Docs"),
+          edge("out", "server", "Server", "runtime"),
+        ],
+      };
+      const incoming: GraphReferences = {
+        node: component("web"),
+        edges: [edge("in", "cli", "Command line", "runtime")],
+      };
+
+      for (const [answer, read] of [
+        [outgoing, "references-v1-from"],
+        [incoming, "references-v1-to"],
+      ] as const) {
+        expect(answerShape(answer), read).toEqual(
+          [...mainShape(read), "edges.[].dependency_kind string"].sort()
+        );
+      }
+      expect(graphSectionLines(incoming, outgoing)).toEqual([
+        "Node: component dispatch://ACME/component/web · made by nobody recorded at 2026-11-05T10:00:00Z · changed by nobody recorded at 2026-11-06T10:00:00Z · part of dispatch://ACME/component/app",
+        "Referenced by:",
+        "- depends_on (runtime) from component dispatch://ACME/component/cli (Command line · 2026-11-07T10:00:00Z)",
+        "Links:",
+        "- depends_on (build) component dispatch://ACME/component/contracts (Contracts · 2026-11-07T10:00:00Z)",
+        "- depends_on component dispatch://ACME/component/docs (Docs · 2026-11-07T10:00:00Z)",
+        "- depends_on (runtime) component dispatch://ACME/component/server (Server · 2026-11-07T10:00:00Z)",
+      ]);
     });
   });
 

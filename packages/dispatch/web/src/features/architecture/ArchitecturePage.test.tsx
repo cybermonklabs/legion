@@ -1,4 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,8 +11,8 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
+  ArchitectureComponentRead,
   ArchitectureTree,
-  ArchitectureTreeComponent,
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
@@ -25,9 +27,10 @@ beforeAll(async () => {
 });
 
 function component(
-  overrides: Partial<ArchitectureTreeComponent> & { id: string }
-): ArchitectureTreeComponent {
+  overrides: Partial<ArchitectureComponentRead> & { id: string }
+): ArchitectureComponentRead {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -96,6 +99,7 @@ function fixture(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
         total: 3,
       }),
       component({
+        dependencies: [{ id: "server", kind: "runtime" }],
         depends_on: ["server"],
         done: 1,
         id: "web",
@@ -346,6 +350,174 @@ test("the details list open work first by status then activity, fold the done is
       expect(screen.getByRole("heading", { level: 2, name: "Legion" })).toBeTruthy()
     );
     expect(within(screen.getByTestId("component-details")).getAllByText("in web")).toHaveLength(2);
+  } finally {
+    pane.restore();
+  }
+});
+
+/** Each key path of a JSON answer with the JSON type at it, one `<path> <type>` string each, as
+ *  the shape files of main's answers are made from a captured answer: jq's `[paths as $p | {path:
+ *  ($p | map(if type=="number" then "[]" else . end) | join(".")), type: (getpath($p) | type)}] |
+ *  unique`, every path, an array index read as `[]`. */
+function answerShape(answer: unknown): string[] {
+  const shape = new Set<string>();
+  const walk = (value: unknown, prefix: readonly string[]) => {
+    const children: [string, unknown][] = Array.isArray(value)
+      ? value.map((item) => ["[]", item])
+      : value !== null && typeof value === "object"
+        ? Object.entries(value)
+        : [];
+    for (const [key, child] of children) {
+      const keys = [...prefix, key];
+      const type = child === null ? "null" : Array.isArray(child) ? "array" : typeof child;
+      shape.add(`${keys.join(".")} ${type}`);
+      walk(child, keys);
+    }
+  };
+  walk(JSON.parse(JSON.stringify(answer)), []);
+  return [...shape].sort();
+}
+
+/** The keys one level under `prefix` (`""`, the top level) of a shape in `answerShape`'s form. */
+function keysUnder(shape: readonly string[], prefix: string): string[] {
+  const keys = new Set<string>();
+  for (const entry of shape) {
+    const at = entry.slice(0, entry.lastIndexOf(" "));
+    const rest =
+      prefix === "" ? at : at.startsWith(`${prefix}.`) ? at.slice(prefix.length + 1) : undefined;
+    if (rest !== undefined && !rest.includes(".")) keys.add(rest);
+  }
+  return [...keys].sort();
+}
+
+/** What the dashboard's read of the model at main answered (`GET
+ *  /api/v1/projects/{key}/architecture` with `Dispatch-Trees: 1`), in `answerShape`'s form: the
+ *  shape file made from Dispatch's own answer at main, which the server's tests of the
+ *  depends_on kinds hold its answers to. */
+const MAIN_TREE_SHAPE: readonly string[] = (
+  JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../../../../envoy/internal/dispatch/api/testdata/main-answer-shapes/architecture-tree-dashboard.shape.json"
+      ),
+      "utf8"
+    )
+  ) as { path: string; type: string }[]
+).map((entry) => `${entry.path} ${entry.type}`);
+
+/** The paths the model's read adds to main's: `dependencies` beside each component's
+ *  `depends_on`, each edge's target and its kind, null for an edge stored before the kinds. */
+const DEPENDENCY_PATHS = [
+  "components.[].dependencies array",
+  "components.[].dependencies.[] object",
+  "components.[].dependencies.[].id string",
+  "components.[].dependencies.[].kind null",
+  "components.[].dependencies.[].kind string",
+];
+
+/** Holds a model a row answers with to main's answer (`MAIN_TREE_SHAPE`): its top-level keys and
+ *  each component's keys are main's, with `dependencies` beside a component's where the model
+ *  carries the kinds, and each path it holds is one main answered with a type main answered
+ *  there, or one of `DEPENDENCY_PATHS`. */
+function expectMainsShape(tree: ArchitectureTree, kinds: boolean): void {
+  const shape = answerShape(tree);
+  const known = new Set([...MAIN_TREE_SHAPE, ...(kinds ? DEPENDENCY_PATHS : [])]);
+  expect(shape.filter((entry) => !known.has(entry))).toEqual([]);
+  expect(keysUnder(shape, "")).toEqual(keysUnder(MAIN_TREE_SHAPE, ""));
+  expect(keysUnder(shape, "components.[]")).toEqual(
+    [...keysUnder(MAIN_TREE_SHAPE, "components.[]"), ...(kinds ? ["dependencies"] : [])].sort()
+  );
+}
+
+/** A model in neutral values for the rows on a component's dependencies, whole as the dashboard
+ *  reads it (`Dispatch-Trees: 1`, so each prose comes with its tree): App holds Web, Contracts,
+ *  Docs and Server, and Web depends on Contracts at build, on Server at runtime, and on Docs by
+ *  an edge Dispatch stored before the kinds, which has none. Each prose is one sentence, and its
+ *  tree is the reading Dispatch sends of one: a paragraph of its text, with no `blockId` (main's
+ *  answer holds none in a component's prose, which the page's own engine would write). */
+function dependencyFixture(): ArchitectureTree {
+  const described = (id: string, title: string, overrides: Partial<ArchitectureComponentRead>) =>
+    component({
+      id,
+      prose: `The ${title}.`,
+      prose_tree: {
+        content: [{ content: [{ text: `The ${title}.`, type: "text" }], type: "paragraph" }],
+        type: "doc",
+      },
+      title,
+      ...overrides,
+    });
+  const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
+    described(id, title, { parent: "app", ...overrides });
+  return fixture({
+    components: [
+      described("app", "App", {}),
+      part("web", "Web", {
+        dependencies: [
+          { id: "contracts", kind: "build" },
+          { id: "docs", kind: null },
+          { id: "server", kind: "runtime" },
+        ],
+        depends_on: ["contracts", "docs", "server"],
+      }),
+      part("contracts", "Contracts"),
+      part("docs", "Docs"),
+      part("server", "Server"),
+    ],
+  });
+}
+
+/** Each component Web's details list under Depends on links to that component's own details. */
+function expectDependencyLinks(list: HTMLElement): void {
+  for (const [name, id] of [
+    ["Contracts", "contracts"],
+    ["Docs", "docs"],
+    ["Server", "server"],
+  ]) {
+    expect(within(list).getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/projects/CORE/architecture?component=${id}`
+    );
+  }
+}
+
+test("a component's details show each dependency with its kind, build or runtime, each a link to its component", async () => {
+  const tree = dependencyFixture();
+  expectMainsShape(tree, true);
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts build", "Docs", "Server runtime"]);
+    expectDependencyLinks(dependsOn);
+  } finally {
+    pane.restore();
+  }
+});
+
+// A Dispatch from before the kinds answers `depends_on` alone; the details list it as they did.
+test("an answer with no dependencies, from a Dispatch before the kinds, still links each component depended on", async () => {
+  const before: ArchitectureTree = JSON.parse(
+    JSON.stringify(dependencyFixture(), (key, value) =>
+      key === "dependencies" ? undefined : value
+    )
+  );
+  expectMainsShape(before, false);
+  const pane = renderPane(before, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts", "Docs", "Server"]);
+    expectDependencyLinks(dependsOn);
   } finally {
     pane.restore();
   }

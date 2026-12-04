@@ -826,6 +826,9 @@ export interface SearchOptions {
 /** One node's edges: `to` reads what points at it, `from` what it points to; exactly one. */
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
+  /** Keeps the depends_on edges of this kind alone (`dependency_kind`): build where a component's
+   *  code imports the target's, runtime where it reaches the target only as it runs. */
+  readonly dependencyKind?: "build" | "runtime";
   /** events.id; keeps mentions introduced after it and excludes structural edges. */
   readonly since?: number;
 };
@@ -3390,6 +3393,7 @@ export class DispatchClient {
       ...(query.kind === undefined || query.kind.length === 0
         ? {}
         : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
       ...(query.since === undefined ? {} : { since: query.since }),
     });
   }
