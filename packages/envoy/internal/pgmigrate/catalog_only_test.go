@@ -171,6 +171,7 @@ type admittedRow struct {
 // review. Each statement is on big unless it names another table.
 // TestEveryAdmittedFormReadsAndRewritesNoRow runs each row of one migration.
 var admittedRows = []admittedRow{
+	{"create sequence", []string{paired("create sequence premise_seq;")}, "create sequence and alter table"},
 	{"text column", []string{"alter table big add column c text"}, "alter table"},
 	{"text[] column", []string{"alter table big add column c text[]"}, "alter table"},
 	{"bigint column", []string{addColumn}, "alter table"},
@@ -801,10 +802,10 @@ func refusalSays(entry MigrationCensus, texts ...string) bool {
 // every migration, and the refusal on size names it. Each subtest enables an event trigger on one
 // tag alone, runs the census on a migration that holds a statement of that kind and an added
 // column of big, which makes the census size a table above the limit (a CREATE VIEW alone sizes
-// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW and
-// DROP TABLE because it admits those kinds: a census that did not read them would keep the
-// exemption, and those three subtests would fail. CREATE EVENT TRIGGER needs a superuser, so the
-// test fails under any other login rather than skip, since a skipped run reports ok.
+// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW,
+// CREATE SEQUENCE and DROP TABLE because it admits those kinds: a census that did not read them
+// would keep the exemption, and those four subtests would fail. CREATE EVENT TRIGGER needs a
+// superuser, so the test fails under any other login rather than skip, since a skipped run reports ok.
 func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -817,6 +818,7 @@ func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 		{"CREATE TABLE", "create table et_new (id int); " + addColumn},
 		{"CREATE INDEX", "create table et_idx (id int); create index on et_idx (id); " + addColumn},
 		{"CREATE VIEW", "create view et_view as select id from big; " + addColumn},
+		{"CREATE SEQUENCE", "create sequence et_seq; " + addColumn},
 		{"DROP TABLE", "drop table big3; " + addColumn},
 	} {
 		trigger := fmt.Sprintf("et_%d", i+1)

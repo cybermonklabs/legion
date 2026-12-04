@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -359,6 +357,10 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
+	// A relation name's last use, by statement number across the pending migrations, lets a
+	// CREATE SEQUENCE tell whether its name could change the resolution of a later statement.
+	relationUses := make(map[string]pendingRelationUse)
+	statementOffset := 0
 	// pendingMigration is a pending migration with its statements as parseStatements read them,
 	// parsed false where they do not parse, so the loop below classifies it without parsing again.
 	type pendingMigration struct {
@@ -367,7 +369,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		parsed     bool
 	}
 	var pending []pendingMigration
-	names := make(map[string]struct{})
+	var batch []string
 	for i := range migrations {
 		migration := &migrations[i]
 		if recorded[migration.Version] {
@@ -375,13 +377,19 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		}
 		statements, parsed := parseStatements(migration.SQL)
 		pending = append(pending, pendingMigration{migration: migration, statements: statements, parsed: parsed})
-		for _, s := range statements {
+		for j, s := range statements {
 			for _, relation := range s.names.relations {
-				if relation.Schemaname != "pg_catalog" {
-					names[relation.Relname] = struct{}{}
+				name := TruncateIdentifier(relation.Relname)
+				use := relationUses[name]
+				use.lastStatement = statementOffset + j
+				if !use.readAhead && relation.Schemaname != "pg_catalog" {
+					batch = append(batch, name)
+					use.readAhead = true
 				}
+				relationUses[name] = use
 			}
 		}
+		statementOffset += len(statements)
 	}
 	// catalogRelations holds this call's answers of Catalog read 7 that answered, by relation name,
 	// for the classifiers this call builds. The names the pending migrations' statements give are
@@ -390,9 +398,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// read-only snapshot, so reading a name ahead changes no answer. A batch Postgres refuses
 	// leaves nothing kept, and catalogRelation reads each name alone, as it reads any name the
 	// read-ahead did not cover, through the same query.
-	catalogRelations := make(map[string]catalogRelationAnswer, len(names))
-	if len(names) > 0 {
-		batch := slices.Collect(maps.Keys(names))
+	catalogRelations := make(map[string]catalogRelationAnswer, len(batch))
+	if len(batch) > 0 {
 		classify := &classifier{ctx: ctx, census: tx}
 		found, err := classify.readCatalogRelations(batch, func(name string, answer catalogRelationAnswer) {
 			catalogRelations[name] = answer
@@ -420,6 +427,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[uint32]string{}
+	statementOffset = 0
 	for _, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
@@ -427,7 +435,11 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if catalogTrusted {
 			catalog = tx
 		}
-		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
+		classify := &classifier{
+			ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations,
+			relationUses: relationUses, statementOffset: statementOffset,
+		}
+		statementOffset += len(p.statements)
 		classified, err := classify.tableSizeExemption(p.statements, p.parsed, len(migration.SQL))
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)

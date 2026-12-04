@@ -113,7 +113,7 @@ func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, 
 			readsThrough, later = i+1, true
 			continue
 		}
-		keeps, err := c.keepsReadsOn(s, setConfig)
+		keeps, err := c.keepsReadsOn(s, c.statementOffset+i, setConfig)
 		if err != nil {
 			return 0, false, exemptionsOff{}, nil, err
 		}
@@ -137,13 +137,20 @@ func timeoutSetting(name string) bool {
 	return name == "lock_timeout" || name == "statement_timeout"
 }
 
-// keepsReadsOn says whether a statement other than a SET or a RESET is known to leave every type,
-// function and cast name, the schemas a role's lookup searches, and every setting as they are, so
-// that the catalog reads stay on after it. catalogReadsOff reads a SET or a RESET itself, and
-// keeps the reads on after one only when it names lock_timeout or statement_timeout. The keep-on
-// list names the statements this repository's migrations write that change none of these, and a
-// statement of any other kind, or a node that cannot be read, is off it. listedKind reads the
-// kinds below from the parse node, and reads the catalog for an ALTER TABLE … RENAME TO
+// pendingRelationUse records where a relation name last occurs and whether the read-ahead
+// needs its catalog answer. An explicitly pg_catalog name needs no read (catalogRelation),
+// but still counts when checking whether another statement gives a sequence's name.
+type pendingRelationUse struct {
+	lastStatement int
+	readAhead     bool
+}
+
+// keepsReadsOn says whether the catalog reads can stay on after a statement other than SET or
+// RESET. It checks how type, function and cast names resolve, the schemas a role's lookup searches
+// and every setting. For CREATE SEQUENCE it also checks later relation names. catalogReadsOff
+// handles SET and RESET itself and keeps the reads on only for lock_timeout or statement_timeout.
+// Any kind not on the keep-on list or any unreadable node turns the reads off. listedKind reads
+// the kinds below from the parse node, and reads the catalog for an ALTER TABLE … RENAME TO
 // (resolveTableRename), since its parse node does not tell a table from a view, an index or a
 // sequence. keepsReadsOn reads the catalog for the name that a CREATE TABLE, a CREATE VIEW or a
 // CREATE FUNCTION gives:
@@ -162,6 +169,14 @@ func timeoutSetting(name string) bool {
 //     the name of a pg_catalog type is off the list all the same: the census reads a later
 //     column's type of that name as the pg_catalog type, and under a search_path that lists
 //     pg_catalog after the new table's schema, Postgres resolves the name to the row type;
+//   - CREATE SEQUENCE without OWNED BY. On PostgreSQL 14 and later a sequence has no row type,
+//     so it creates no type that a later name can resolve to. It creates no function, cast,
+//     user schema or setting, and cannot create or enable an event trigger. TEMP can initialize
+//     the session's temporary namespace, but the sequence is still the only new relation.
+//     The sequence can hide a relation in a later schema of the search_path. The reads stay on
+//     only if no statement after it, in this or any later pending migration, names a relation
+//     whose last part matches the sequence's after clipping to 63 bytes (TruncateIdentifier).
+//     A string literal in nextval('s') is not a relation name;
 //   - ALTER TABLE of a table, and ALTER INDEX, which renames nothing (a rename is a RenameStmt),
 //     with no subcommand of CASCADE. DROP COLUMN … CASCADE and DROP CONSTRAINT … CASCADE drop
 //     objects the statement does not name, as a DROP … CASCADE does: a function with an
@@ -223,7 +238,7 @@ func timeoutSetting(name string) bool {
 // relation name of the statement once, and gives keepsReadsOn its answer for set_config
 // (setConfig): whether the statement calls set_config, in its parse tree or in a rule of a
 // relation it names. keepsReadsOn reads the rest.
-func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
+func (c *classifier) keepsReadsOn(s statement, position int, setConfig bool) (bool, error) {
 	switch s.node {
 	case "CreateStmt", "ViewStmt":
 		name := s.tree.GetCreateStmt().GetRelation().GetRelname()
@@ -232,6 +247,11 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 		}
 		if held, err := c.catalogTypeName(name); err != nil || held {
 			return false, err
+		}
+	case "CreateSeqStmt":
+		name := TruncateIdentifier(s.tree.GetCreateSeqStmt().GetSequence().GetRelname())
+		if c.relationUses[name].lastStatement > position {
+			return false, nil
 		}
 	case "CreateFunctionStmt":
 		if shared, err := c.catalogOrCastFunction(names(s.tree.GetCreateFunctionStmt().GetFuncname())); err != nil || shared {
@@ -243,17 +263,23 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 
 // listedKind says whether statement s is of a kind on the keep-on list (keepsReadsOn lists the
 // kinds), generally as its parse node shows with no catalog read: an INSERT, an UPDATE, a DELETE,
-// a LOCK TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE and a CREATE VIEW, a SELECT without INTO,
+// a LOCK TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE, a CREATE VIEW, a SELECT without INTO,
 // an ALTER TABLE of a table or an index with no subcommand of CASCADE, a RENAME COLUMN of a table,
 // a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE
 // FUNCTION or CREATE PROCEDURE in plpgsql or sql. An ALTER TABLE … RENAME TO is on the list only
 // where canResolve says that reads are on and the catalog finds its source as an ordinary or
 // partitioned table. listedKind then answers that rename too, which stops the reads after itself
-// (catalogReadsOff). A node it cannot read is off the list.
+// (catalogReadsOff). CREATE SEQUENCE without OWNED BY is on the list: on PostgreSQL 14 and later
+// it creates no row type and so introduces no type name. It creates no function, cast, user
+// schema or setting, and cannot create or enable an event trigger. keepsReadsOn checks for a
+// later relation name it can hide. A node it cannot read is off the list.
 func (c *classifier) listedKind(s statement, canResolve bool) (bool, *tableRename, error) {
 	switch s.node {
 	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
 		return true, nil, nil
+	case "CreateSeqStmt":
+		kind, _ := c.catalogOnlySequence(s.tree)
+		return kind != "", nil, nil
 	case "SelectStmt":
 		return !selectInto(s.tree.GetSelectStmt()), nil, nil
 	case "AlterTableStmt":
@@ -283,6 +309,22 @@ func (c *classifier) listedKind(s statement, canResolve bool) (bool, *tableRenam
 		return err == nil && kind != "", nil, nil
 	}
 	return false, nil, nil
+}
+
+// catalogOnlySequence admits a CREATE SEQUENCE with no OWNED BY option (catalogOnlyStatements).
+// It does not add to classifier.created: the sequence has a row, and cannot have an index.
+func (*classifier) catalogOnlySequence(node *pg_query.Node) (string, error) {
+	sequence := node.GetCreateSeqStmt()
+	if sequence.GetSequence().GetRelname() == "" {
+		return "", nil
+	}
+	for _, option := range sequence.GetOptions() {
+		element := option.GetDefElem()
+		if element == nil || element.GetDefname() == "owned_by" {
+			return "", nil
+		}
+	}
+	return "create sequence", nil
 }
 
 // resolveTableRename identifies the source of an ALTER TABLE … RENAME TO for listedKind.

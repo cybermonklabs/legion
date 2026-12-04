@@ -15,9 +15,9 @@ import (
 // catalogOnlyStatements are the statement kinds a migration may be made of and still be exempt
 // from CensusTableLimit, keyed by the parse node Postgres's own grammar gives each, each node's
 // function answering the word the report names the statement by, or "" where a statement of that
-// node is not one of these kinds. The command itself changes only the system catalog or the
-// transaction's own settings, or takes a lock, and reads no existing row of a table, so the time
-// it holds its lock does not grow with the table:
+// node is not one of these kinds. The command itself changes only the system catalog, a new
+// relation or the transaction's own settings, or takes a lock. It reads no existing row of a
+// table, so the time it holds its lock does not grow with the table:
 //
 //   - create function (or procedure, with or without or replace), in plpgsql or sql only
 //     (catalogOnlyFunction): creating one writes pg_proc and has the language's validator check
@@ -59,6 +59,12 @@ import (
 //     holds no row;
 //   - create index, on a table the same migration creates (catalogOnlyIndex): the build reads the
 //     rows of that table, which has none yet;
+//   - create sequence, without OWNED BY (catalogOnlySequence): it writes the catalog (pg_class
+//     and pg_sequence) and the new sequence's one row. It reads no row of any table and locks
+//     only the new relation, so its lock time does not grow with any table. OWNED BY also takes
+//     ACCESS SHARE on the owner table, whose name is a list of strings in the parse tree, not a
+//     RangeVar. Neither treeNamesOf nor touchedTablePatterns counts that table, so the census
+//     does not read its size or lock holders;
 //   - create view, with or without or replace, recursive or not: it writes the view's pg_class and
 //     pg_rewrite rows and analyzes its query, taking ACCESS SHARE on the tables the query names
 //     and reading none of their rows; the query runs only when the view is read;
@@ -89,6 +95,7 @@ var catalogOnlyStatements = map[string]func(c *classifier, node *pg_query.Node) 
 	"RenameStmt":         (*classifier).catalogOnlyRename,
 	"CreateStmt":         (*classifier).catalogOnlyCreateTable,
 	"IndexStmt":          (*classifier).catalogOnlyIndex,
+	"CreateSeqStmt":      (*classifier).catalogOnlySequence,
 	"ViewStmt":           always("create view"),
 	"LockStmt":           always("lock table"),
 }
@@ -111,6 +118,10 @@ type classifier struct {
 	// names resolve to; nil where Census gives the migration no catalog, or where the migration's
 	// own statements forbid reading it (catalogReadsOff).
 	catalog pgx.Tx
+	// relationUses records the last statement to name each relation, by unqualified name, across
+	// the pending migrations. statementOffset is the number of statements before this migration.
+	relationUses    map[string]pendingRelationUse
+	statementOffset int
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).
 	created []rangeVar
@@ -842,13 +853,14 @@ func addsPlainColumns(statements []statement) bool {
 
 // ddlEventTriggersQuery names, sorted and comma-separated, every enabled event trigger on
 // ddl_command_start, ddl_command_end or sql_drop whose tags are unset or name one of the command
-// tags below, "" when there are none: the tag of each kind catalogOnlyStatements admits, CREATE
-// INDEX among them, which the separate concurrent exception reads too. A column rename's tag is
-// ALTER TABLE, and LOCK TABLE, SET and RESET fire no event trigger. A drop fires sql_drop as well
-// as the two ddl_command_ events, so an event trigger on sql_drop would run code of its own on a
-// drop the exemption covers. Census reads this once for the whole database rather than per
-// migration, so such a trigger on sql_drop takes the exemption from every migration, one holding
-// no drop included: the reading that refuses, not the one that applies. An event trigger that a
+// tags below, "" when there are none: the tag of each kind catalogOnlyStatements admits.
+// CREATE INDEX is also checked by the separate concurrent exception. An enabled event trigger
+// on CREATE SEQUENCE can run code of its own on a create sequence the exemption covers.
+// A column rename's tag is ALTER TABLE, and LOCK TABLE, SET and RESET fire no event trigger.
+// A drop fires sql_drop as well as the two ddl_command_ events, so an event trigger on sql_drop
+// would run code of its own on a drop the exemption covers. Census reads this once for the
+// whole database rather than per migration, so such a trigger on sql_drop takes the exemption
+// from every migration, one holding no drop included. An event trigger that a
 // pending migration creates or enables is not in pg_event_trigger, or not enabled there, yet. So
 // tableSizeExemption reads the statements instead (takesLaterExemptions), and a migration whose
 // statement can create or enable one takes the exemption from every pending migration after it,
@@ -857,4 +869,4 @@ const ddlEventTriggersQuery = `
 	select coalesce(string_agg(evtname, ', ' order by evtname), '')
 	from pg_event_trigger
 	where evtenabled <> 'D' and evtevent in ('ddl_command_start', 'ddl_command_end', 'sql_drop')
-		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`
+		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE SEQUENCE', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`

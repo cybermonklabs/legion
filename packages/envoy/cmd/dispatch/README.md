@@ -4631,7 +4631,8 @@ It refuses:
   a migration that locks a table that size needs another shape (`CONCURRENTLY`, batches).
   A migration is exempt when the census admits every one of its statements, as Postgres's own parser reads them (libpg_query, run in pure Go by `github.com/wasilibs/go-pgquery`).
   The census admits a statement of the kinds below (`catalogOnlyStatements` in `internal/pgmigrate/exempt.go`), under the rules of its item:
-  each changes only the catalog or the transaction's own settings, or takes a lock, and reads no existing row of the table, so the time it holds its lock does not grow with the table.
+  Each changes only the catalog, a new relation or the transaction's own settings, or takes a lock.
+  None reads an existing row of a table, so the time it holds its lock does not grow with the table.
 
   - `create function` (or procedure) in `plpgsql` or `sql`, or with an SQL-standard body (`begin atomic`, `return`), which is `sql`:
     Postgres writes `pg_proc`, and the language's validator checks the body without reading a row.
@@ -4743,6 +4744,10 @@ It refuses:
     The census does not admit an index on any other table, nor one on the table of a `create table if not exists`, since the build reads the rows of a table that already exists.
     `create index concurrently` has an exception of its own (below).
 
+  - `create sequence`, with or without `if not exists`, and with no `owned by` clause:
+    Postgres writes the catalog and the new sequence's one row, and reads no table row.
+    The census does not admit `owned by` because it can lock an owner table that the census does not check.
+
   - `create view` and `create or replace view`:
     Postgres writes the view's catalog rows and analyzes its query, which reads no row of the tables it names.
     The query runs only when a session reads the view.
@@ -4785,6 +4790,10 @@ It refuses:
       The new row type can hide a type of the same name in a later schema of the `search_path`.
       But no cast targets the new row type, and it is not a domain, so Postgres adds a column of that type in the catalog alone.
       A `create table int4` stops the reads all the same: the census reads a later column of type `int4` as the `pg_catalog` type, and under a `search_path` that lists `pg_catalog` after the new table's schema, Postgres reads it as the new row type.
+
+    - `create sequence` without `owned by`, when no statement after it in this migration or a later pending migration names a relation with the same last name part, clipped to 63 bytes.
+      This rule relies on PostgreSQL 14 or later: a sequence has no row type, so it can hide a relation in a later schema of the `search_path` but cannot hide a type.
+      A string literal such as `'s'` in `nextval('s')` does not count as a relation name.
 
     - `alter table` of a table, and `alter index` other than a rename, when no subcommand has `cascade`.
       A `drop column … cascade` or a `drop constraint … cascade` can drop objects that the statement does not name.
