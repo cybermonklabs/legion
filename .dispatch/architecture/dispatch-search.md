@@ -8,6 +8,3 @@ paths:
   - packages/envoy/dispatchwire/search
   - packages/envoy/dispatchwire/events/search.go
 ---
-The search module maintains the keyword and meaning data used to find Dispatch items and records where search requests came from.
-Its layer in the module order is `L6`.
-The search items writer, `store/search_items.go` in `dispatch-store`'s `store` package, writes the keyword projection, the queue of changes to apply, and the cursor of the initial fill.

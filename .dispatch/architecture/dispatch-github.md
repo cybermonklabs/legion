@@ -9,5 +9,3 @@ paths:
   - packages/envoy/dispatchwire/github
   - packages/envoy/dispatchwire/events/github.go
 ---
-The GitHub module makes authenticated GitHub App calls, proxies GitHub reads, and records the reads Dispatch makes under its background leases.
-Its layer in the module order is `L0`.

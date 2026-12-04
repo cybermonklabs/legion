@@ -9,5 +9,3 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---
-The app module assembles the Dispatch server and owns the seed commands and tests that need the whole API.
-Its layer in the module order is `app`, the top: it may import every module but `loadtest`, and no module imports it.

@@ -8,5 +8,3 @@ paths:
   - packages/envoy/dispatchwire/asks
   - packages/envoy/dispatchwire/events/asks.go
 ---
-The asks module tracks who follows a question and provides the shared read window for answers.
-Its layer in the module order is `L4`.

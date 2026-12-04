@@ -23,6 +23,3 @@ paths:
   - packages/envoy/cmd/dispatch-modules
   - packages/envoy/internal/tests3
 ---
-The platform provides server configuration, routing, persistence, event delivery, process coordination, and test infrastructure to the Dispatch domains.
-Its layer in the module order is `platform`, above `lib`, the one module it may import.
-It holds the architecture note parser, and `internal/dispatch/tables`, which reads the module notes' path claims, names the module order's problems and gives the lint package list from those claims.
