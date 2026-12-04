@@ -108,9 +108,11 @@ func startsNaming(t *testing.T, starts []record.SuperviseRequest, member string,
 // (record.WorkerClaim) — beside the role's own implementer claim and the reviewer's, all suspended
 // with the tree. It checks that the promotion gives the second claim the one StartPromotedWorker
 // start (ResumeTask) and the role's own claim one generic start (record.Store.IssueClaims brings
-// the other stored claims back by their tokens). The control reads the worker as the role's own
-// token (the owner by role), which hands the promoted start the role's own claim and the generic
-// start to the second claim, so the second claim takes two starts and the role's own none.
+// the other stored claims back by their tokens), which names no claim, as every row of a role's own
+// claim names none (record.SuperviseClaimNamed), so the role runs read it as that claim's. The
+// control reads the worker as the role's own token (the owner by role), which hands the promoted
+// start the role's own claim and the generic start to the second claim, so the second claim takes
+// two starts and the role's own none; a second control names the generic start by the raw token.
 func admissionStartsSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -183,7 +185,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	if secondStarts := startsNaming(t, starts, member, second); len(secondStarts) != 1 || !secondStarts[0].ResumeTask {
 		t.Fatalf("the second claim %s got starts %+v, want one StartPromotedWorker resume: it works the implementer's step (record.WorkerClaim)", second, secondStarts)
 	}
-	if ownStarts := startsNaming(t, starts, member, own); len(ownStarts) != 1 || ownStarts[0].ResumeTask {
-		t.Fatalf("the implementer's own claim %s got starts %+v, want one generic start: the member's other stored claims come back by their tokens (record.Store.IssueClaims)", own, ownStarts)
+	if ownStarts := startsNaming(t, starts, member, own); len(ownStarts) != 1 || ownStarts[0].ResumeTask || ownStarts[0].Claim != "" {
+		t.Fatalf("the implementer's own claim %s got starts %+v, want one generic start that names no claim: the member's other stored claims come back by their tokens (record.Store.IssueClaims), named by record.SuperviseClaimNamed", own, ownStarts)
 	}
 }

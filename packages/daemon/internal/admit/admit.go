@@ -4186,7 +4186,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if other.owner || runs[other.token].Claim == nil {
 				continue
 			}
-			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: other.token,
+			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
+			// none for the role's own token, so the role runs read it back as that claim's.
+			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
+			if err != nil {
+				return err
+			}
+			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
 				Generation: member.Generation, Phase: member.Phase}, now); err != nil {
 				return err
 			}
