@@ -757,9 +757,9 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 // claim to lapse and the sweep to hand its send back, and CI guards what only they reach with
 // TestALostRefreshNeverRevivesALapsedClaim and TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim
 // on the database and TestAHandOffAfterTheRetryCheckIsNotDropped on a sender with stub statements.
-// Its runs search side by side, each in a parallel subtest, and the test itself is parallel, since
-// the sender logs to the logger it is built with (cmLogs) and no run sets the process's default
-// logger.
+// The test is parallel, since the sender logs to the logger it is built with (cmLogs) and no run
+// sets the process's default logger. Its runs search one after another: each search keeps every
+// core busy (cmExplore's walkers), and two side by side took no less time (dispatch://INFRA-7850).
 func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Parallel()
 	if model.DeliveryClaimLapse != cmLapsePeriods*mentionClaimRefresh {
@@ -788,28 +788,25 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("| sender | periods | states | longest run | stale claims | dropped sends | A-2 before A-1 | sent twice | held behind event 0 | A-2 first after the sweep took a lapsed claim | time |")
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-	t.Cleanup(func() { t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano)) })
 	for _, run := range runs {
-		t.Run(run.v.name, func(t *testing.T) {
-			t.Parallel()
-			result := cmExplore(t, run.v, run.periods)
-			t.Logf("%s", result)
-			if run.breaks == nil {
-				for _, kind := range cmChecks {
-					if trace := result.first[kind]; trace != nil {
-						t.Errorf("%s: the %s check broke in %d states; first:\n\t%s", run.v.name, kind, result.found[kind],
-							strings.Join(trace, "\n\t"))
-					}
-				}
-				return
-			}
-			for _, kind := range run.breaks {
-				if result.found[kind] == 0 {
-					t.Errorf("the model is blind: %s broke no %s check", run.v.name, kind)
-				} else {
-					t.Logf("%s, first %s:\n\t%s", run.v.name, kind, strings.Join(result.first[kind], "\n\t"))
+		result := cmExplore(t, run.v, run.periods)
+		t.Logf("%s", result)
+		if run.breaks == nil {
+			for _, kind := range cmChecks {
+				if trace := result.first[kind]; trace != nil {
+					t.Errorf("%s: the %s check broke in %d states; first:\n\t%s", run.v.name, kind, result.found[kind],
+						strings.Join(trace, "\n\t"))
 				}
 			}
-		})
+			continue
+		}
+		for _, kind := range run.breaks {
+			if result.found[kind] == 0 {
+				t.Errorf("the model is blind: %s broke no %s check", run.v.name, kind)
+			} else {
+				t.Logf("%s, first %s:\n\t%s", run.v.name, kind, strings.Join(result.first[kind], "\n\t"))
+			}
+		}
 	}
+	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 }
