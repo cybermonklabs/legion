@@ -1485,9 +1485,21 @@ func (m *Machine) LiveGrants(ctx context.Context, enrollmentID string) ([]Grant,
 
 // grantUnexpired is the SQL predicate that grant alias's expiry has not passed: true for a grant
 // with no expiry, which lasts until its session ends. Every read and state transition that asks
-// whether a grant is live uses it beside revoked_at is null.
+// whether a grant is live uses it beside revoked_at is null, except reuseLookupQuery, which writes
+// the same test as its index keys it (grantUnexpiredIndexed).
 func grantUnexpired(alias string) string {
 	return "(" + alias + ".expires_at is null or " + alias + ".expires_at > now())"
+}
+
+// grantUnexpiredIndexed is grantUnexpired as grants_enrollment_live_expiry
+// (store/migrations/0056_grants_live_expiry.up.sql) keys a grant's expiry: a grant with no expiry,
+// which lasts until its session ends, reads as expiring at infinity, so an enrollment's unexpired
+// grants are one range of that index, where grantUnexpired's "is null or" cannot be one index
+// condition. The planner matches an expression index only to the expression the index names, so
+// this text and the migration's are the same, and reuseLookupQuery, the read the index serves,
+// writes it rather than grantUnexpired.
+func grantUnexpiredIndexed(alias string) string {
+	return "coalesce(" + alias + ".expires_at, 'infinity'::timestamptz) > now()"
 }
 
 // grantAndEnrollmentLive is the SQL predicate that grant alias g and its enrollment alias e are
@@ -1617,8 +1629,8 @@ type liveMatch struct {
 // reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
 // It reads every row and closes them before it returns, so no connection is held open while the
 // caller checks each match, which reads and writes on connections of its own.
-// Which column $1 is compared against is the query's own; every query here names the requests
-// row's own enrollment_id, the column an adoption rewrites.
+// Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
+// row's and the requests row's own enrollment_id, the columns an adoption rewrites.
 func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
 	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
 	if err != nil {
@@ -1653,6 +1665,33 @@ func writtenBeforeMigration13(alias string) string {
 	return "(" + alias + ".lifetime_seconds = 43200 and " + alias +
 		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
 }
+
+// reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
+// revoked, not expired) of enrollment $1, newest first, each with its request, where that request
+// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
+// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
+// grants through grants_enrollment_live_expiry (store/migrations/0056_grants_live_expiry.up.sql)
+// on one range of it (grantUnexpiredIndexed), so the revoked and expired grants an enrollment has
+// piled up are never read; then each grant's request by requests' primary key, and that request's
+// names by request_secrets'. A request with no request_secrets row answers no row (n.names is not
+// null), as a join of request_secrets would. It is built once, rather than on each call, since
+// writtenBeforeMigration13 is spliced into it.
+//
+// The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
+// plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
+// every request of the enrollment through requests_enrollment and hashes them against the
+// grants, which is the read of every request this statement exists to avoid.
+var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+	cross join lateral (
+		select r.id from requests r
+		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
+			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
+		)
+		offset 0
+	) r
+	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
+	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
+	order by g.created_at desc`
 
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
@@ -1714,18 +1753,19 @@ func writtenBeforeMigration13(alias string) string {
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
-// The lookup reads the requests row's own enrollment_id, which an adoption rewrites, so a session
-// that enrolled on another box gets back the grant that moved with it instead of asking a person
-// a second time for names it already holds
-// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack).
+// The lookup (reuseLookupQuery) reads the grants row's own enrollment_id, through
+// grants_enrollment_live_expiry, so an ask reads only the caller's live grants rather than every
+// granted request of the enrollment and a scan of all of grants to find their grants; it keeps a
+// grant only where the requests row names the same enrollment. An adoption rewrites both rows in
+// one transaction (enroll's moveHeld), so a session that enrolled on another box gets back the
+// grant that moved with it instead of asking a person a second time for names it already holds
+// (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack). No writer leaves the two rows naming
+// different enrollments: insertGrant is given the request's own enrollment (Create, and
+// ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
+// row names another enrollment than the caller's is one its release refuses the caller anyway
+// (checkRelease, ErrNotYours).
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
-	matches, err := matchingRequests(ctx, m.Store.Pool, `select r.id, g.id::text, array_agg(s.name) from requests r
-		join request_secrets s on s.request_id=r.id
-		join grants g on g.request_id=r.id
-		where r.enrollment_id=$1 and (
-			r.lifetime_seconds is not distinct from $2 or ($2::int is null and `+writtenBeforeMigration13("r")+`)
-		) and r.state='granted' and g.revoked_at is null and `+grantUnexpired("g")+`
-		group by r.id, g.id order by g.created_at desc`, enr.ID, lifetime, sorted)
+	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
 	}

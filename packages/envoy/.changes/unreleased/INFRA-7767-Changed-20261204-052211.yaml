@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The broker's check for a live grant it can hand back, which each request runs before it asks
+  anyone (`requests.Machine.reuseLiveGrant`), now reads only the asking enrollment's live grants,
+  through the new index `grants_enrollment_live_expiry` (migration 0056), and each such grant's
+  request and names by their primary keys. Before, it read every granted request of the
+  enrollment and scanned all of `grants` on each request, so its cost grew with the broker's whole
+  history. It answers the same grants in the same order, with one difference: a grant whose own
+  row names another enrollment than its request's row, which no writer of the broker makes, is no
+  longer handed back; its every release already refused it (`ErrNotYours`). The migration builds
+  the index with a plain `create index`, which holds off inserts, updates and deletes on `grants`
+  while it builds.
+time: 2026-12-04T05:22:11Z
+custom:
+    Issue: INFRA-7767

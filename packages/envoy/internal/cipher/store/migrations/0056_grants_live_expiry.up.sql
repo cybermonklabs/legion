@@ -1,0 +1,26 @@
+-- packages/envoy/internal/cipher/store/migrations/0056_grants_live_expiry.up.sql
+-- grants_enrollment_live_expiry serves the lookup every ask runs before it asks anyone: the live
+-- grant Create hands back for names the session already holds (requests.Machine.reuseLiveGrant,
+-- whose statement is requests.reuseLookupQuery). It reads the caller's live grants, the ones not
+-- revoked and not expired, and each one's request by its primary key. Before this migration the
+-- lookup read every granted request of the enrollment and found each one's grant by request_id,
+-- which no index keys, so each ask scanned the whole of grants (271,701 buffers and 1,303 ms a call
+-- in production, dispatch://INFRA-7767). Keyed on the enrollment alone, as grants_enrollment and
+-- grants_enrollment_live are, a read of the caller's grants would still pass over every expired
+-- grant the enrollment has piled up.
+--
+-- The expiry is keyed as coalesce(expires_at, 'infinity'): a null expiry is a grant that lasts
+-- until its session ends (0013_grant_until_session_ends.up.sql), and infinity sorts after every
+-- time, so one range of the index condition, coalesce(expires_at, 'infinity') > now(), reads the
+-- enrollment's unexpired grants and nothing else. `expires_at is null or expires_at > now()`, the
+-- predicate every other read of a grant's expiry writes (requests.grantUnexpired), cannot be one
+-- index condition. The lookup writes the expression exactly as the index does
+-- (requests.grantUnexpiredIndexed), since the planner matches an expression index only to the
+-- same expression. The index is partial on revoked_at is null, as grants_enrollment_live is: a
+-- revoked grant is never live again.
+--
+-- Plain create index, which holds off writes to grants (inserts, updates and deletes) while it
+-- builds: the runner applies every migration in one transaction, where CONCURRENTLY is refused
+-- (0008_lookup_indexes.up.sql and 0027_session_carry.up.sql take the same approach for the same
+-- reason). No other index changes.
+create index grants_enrollment_live_expiry on grants (enrollment_id, coalesce(expires_at, 'infinity'::timestamptz)) where revoked_at is null;
