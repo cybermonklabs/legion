@@ -29,7 +29,7 @@ Read this on a `triage` wake, at every start, and when a person hands you an iss
 dispatch issue-update --issue <KEY> --label '<each current label>' --label legion
 ```
 
-A label holding a `'` or a line break cannot be quoted and never goes in a command: tell the person (`The label <label> on the issue that <what it delivers> (dispatch://<KEY>) cannot be quoted in the command`), so they hand it over from the issue header.
+A label holding a `'` or a line break cannot be quoted and never goes in a command: tell the person (`The label <label> on the issue that <what it delivers> (dispatch://<KEY>) holds a ' or a line break, so the label command cannot quote it`), so they hand it over from the issue header.
 
 The daemon queues nothing for a label a session set, so admit a `triage` root in the same turn, from step 3. Read the issue for its `sequence` after the label write, because the label write moves the sequence (`skill://legion-controller/references/session.md#sequence`). In any other status, `set_status` it to `todo`, at that `sequence`, only when the person asked Legion to start it now. When you file or admit an issue, name each priority it advances (`--advance <id>`; `dispatch priorities` lists them). An issue in flight that advances none is named on the priorities page, in its `Active under no priority` tab (`/priorities?tab=none`), and by `dispatch priorities`. A child needs no label: it runs in its tree.
 
