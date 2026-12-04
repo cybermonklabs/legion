@@ -63,6 +63,6 @@ writePage({
   title: "Configuration",
   description:
     "Every Dispatch setting: what it does, whether it is required, and what it means when unset.",
-  sources: ["packages/envoy/cmd/dispatch/settings.go"],
+  sources: ["packages/envoy/cmd/dispatch"],
   body: () => render(readSettings()),
 });

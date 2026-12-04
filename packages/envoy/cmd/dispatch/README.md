@@ -13,8 +13,8 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## Required configuration
 
-Every Dispatch setting the server and its subcommands read is a row of one table, `cmd/dispatch/settings.go`:
-`main` reads each row once, every reader takes its value from that read, and a test fails on any other environment read in `cmd/dispatch` or `internal/dispatch`.
+Every Dispatch setting the server and its subcommands read is a row declared in one `cmd/dispatch/settings_<feature>.go` file:
+`main` reads the ordered table once, every reader takes its value from that read, and a test fails on any other environment read in `cmd/dispatch` or `internal/dispatch`.
 `envoy-dispatch settings` prints the table (name, `_FILE` form, default, whether it is required, and a one-line description) without a database or a listener, and the docs site's Dispatch configuration reference is generated from it:
 those are where every setting is listed.
 The items below add only what a setting's one line cannot say.
