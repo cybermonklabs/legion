@@ -397,8 +397,10 @@ packages/envoy:
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
+      - tlstimeout                              # 9.478 s (run 47348318616)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/conflicts/conflictstest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
@@ -439,6 +441,7 @@ packages/envoy:
       - loadtest/listenerclient
       - internal/envconf
       - internal/tlsalert
+      - internal/nettimeout
       - listenfd
       - internal/explaintest
       - internal/ghrename
@@ -449,6 +452,7 @@ packages/envoy:
       - internal/testport
       - natsversion/cmd/natsfloor
       - steprecord
+      - legiontasks
       - internal/ctxlock
       - internal/fileowner
       - internal/fold
@@ -481,6 +485,7 @@ packages/envoy:
       - internal/tests3
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest
+      - tlstimeout/tlstimeouttest
       - sessiontiming
       - subjectforms
       - testnatsimages

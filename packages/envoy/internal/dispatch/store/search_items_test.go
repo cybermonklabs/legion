@@ -453,8 +453,15 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 
 	t.Run("settling the document search fill leaves the queue empty", func(t *testing.T) {
 		drainSearchItems(t, store)
-		if pending, err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil || pending != 0 {
-			t.Fatalf("settle the document search fill: got %d unfinished, %v; want 0, nil", pending, err)
+		if err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil {
+			t.Fatalf("settle the document search fill: %v", err)
+		}
+		var done bool
+		if err := store.Pool.QueryRow(t.Context(), `select done from document_search_backfill`).Scan(&done); err != nil {
+			t.Fatalf("read the document search fill's progress: %v", err)
+		}
+		if !done {
+			t.Error("the document search fill is not done")
 		}
 		var queued int
 		if err := store.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&queued); err != nil {
@@ -464,8 +471,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 			t.Errorf("settling the document search fill queued %d items, want 0", queued)
 		}
 		seedSearchItemsExec(t, store, "remove the progress record table", `drop table document_search_backfill`)
-		if pending, err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil || pending != 0 {
-			t.Errorf("settle without a progress record table: got %d unfinished, %v; want 0, nil", pending, err)
+		if err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil {
+			t.Errorf("settle without a progress record table: %v", err)
 		}
 	})
 }

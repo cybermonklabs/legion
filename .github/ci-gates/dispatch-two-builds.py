@@ -32,8 +32,8 @@ for tag in "${requested[@]}"; do
     echo "::error::Contract release $tag differs between origin and the checkout."
     continue
   fi
-  if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$MIGRATION_BASE"; then
-    echo "::error::Contract release $tag is not an ancestor of $MIGRATION_BASE."
+  if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$CONTRACT_BASE"; then
+    echo "::error::Contract release $tag is not an ancestor of $CONTRACT_BASE."
     continue
   fi
   if [[ "$commit" == "$PREVIOUS_COMMIT" ]]; then

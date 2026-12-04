@@ -21,8 +21,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
-	documentSearchFill, err := r.database.SettleSeedDocumentSearchFill(ctx)
-	if err != nil {
+	if err := r.database.SettleSeedDocumentSearchFill(ctx); err != nil {
 		return err
 	}
 	// The version trigger writes document_search, and the seed marks its fill done without
@@ -37,7 +36,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := r.checkNoOwedWork(ctx, searchItems, documentSearchFill); err != nil {
+	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
@@ -106,7 +105,7 @@ const owedWorkCounts = `
 const searchItemsOwed = `select count(*) from search_items_queue`
 
 // checkNoOwedWork checks for unfinished work that either measurement build would pick up.
-func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool, docSearchFill int) error {
+func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
 	var blocks, grammar, items, excerpts, stale, search int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
@@ -116,9 +115,9 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool, docSear
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|stale|docSearchFill|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version, %d document_search fills not finished and %d items owed a search table row",
-			blocks, grammar, items, excerpts, stale, docSearchFill, search)
+	if blocks|grammar|items|excerpts|stale|search != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version and %d items owed a search table row",
+			blocks, grammar, items, excerpts, stale, search)
 	}
 	return nil
 }

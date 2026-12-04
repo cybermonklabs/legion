@@ -32,22 +32,26 @@ runs:
       shell: bash
       working-directory: packages/envoy
       run: |
+        set -e -o pipefail
         root=$(cd ../.. && pwd -P)
-        hash=$(
-          go list -deps -f '{{if not .Standard -}}
-          {{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
-          {{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
-          {{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
-          {{end}}' ./sqlcheck |
-            while IFS= read -r file; do
-              if [[ "$file" == "$root/"* ]]; then
-                printf '%s\0' "${file#"$root"/}"
-              fi
-            done |
-            LC_ALL=C sort -zu |
-            (cd "$root" && xargs -0 sha256sum --) |
-            sha256sum
-        )
+        files=$(mktemp)
+        trap 'rm -f -- "$files"' EXIT
+        go list -deps -f '{{if not .Standard -}}
+        {{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+        {{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+        {{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end -}}
+        {{end}}' ./sqlcheck |
+          while IFS= read -r file; do
+            if [[ "$file" == "$root/"* ]]; then
+              printf '%s\0' "${file#"$root"/}"
+            fi
+          done |
+          LC_ALL=C sort -zu > "$files"
+        if [[ ! -s "$files" ]]; then
+          echo "::error::go list found no plugin build inputs under $root." >&2
+          exit 1
+        fi
+        hash=$( (cd "$root" && xargs -0 sha256sum -- < "$files") | sha256sum )
         echo "hash=${hash%% *}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the custom Dispatch linter

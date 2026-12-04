@@ -2054,6 +2054,8 @@ ENV_ALLOWED = frozenset({
     # that script would count as unreduced and go_notices would have to match every Go file of the
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
+    # The resolved base checked against each contract release's commit; go reads it nowhere.
+    "CONTRACT_BASE",
     # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
     # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
     # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
