@@ -314,10 +314,6 @@ type OwedStart struct {
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
-	// Claim is the claim the start names (SuperviseRequest.Claim): the claim it was queued for,
-	// which the outbox acts on. A row the release before wrote names none, and acts on the claim
-	// of the worker on Role's step (WorkerClaim).
-	Claim      claim.Token
 	LeaseToken string
 }
 
@@ -1352,7 +1348,7 @@ type ArchitectStall struct {
 // ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
 // claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
 // architect and its worker fail their turns in the same outage, and two claims can hold one role
-// (a keyed agent on a step of another role, beside that role's own claim) — so neither the issue
+// (record.WorkerClaim) — so neither the issue
 // nor the issue and the role is the key: the claim is the rest of it.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall

@@ -483,7 +483,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	var took store.DeliveryWake
 	if err := store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if took, err = r.trees.TakeDeliveryWake(ctx, r.project, issue.Key, token, issue.Generation, r.now().UTC(), mark); err != nil || !took.Taken {
+		if took, err = r.trees.TakeDeliveryWake(ctx, r.project, issue.Key, token, held.Role, issue.Generation, r.now().UTC(), mark); err != nil || !took.Taken {
 			return err
 		}
 		store.OnCommit(ctx, func() {
@@ -717,11 +717,35 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		if !slices.Contains(workers, c.Role) {
 			continue
 		}
+		// The role's one backstop is the step worker's (record.WorkerClaim, store's
+		// CancelPodBackstopsOf and workflow's podBackstopDue read it too): a second released claim
+		// of the role, the role's own claim beside a keyed agent on its step, arms none, so a
+		// take-over of it leaves the worker's backstop.
+		worker, err := r.workerClaimOf(ctx, issue.Key, c.Role)
+		if err != nil {
+			return err
+		}
+		if c.Token != worker {
+			continue
+		}
 		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// workerClaimOf is the claim of the agent that works role's step of issue now, read in a
+// transaction of its own (record.ReadWorkerClaim): what armBackstops reads to arm the role's one
+// backstop for the step's worker alone.
+func (r *outbox) workerClaimOf(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
+	var token claim.Token
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		token, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
+		return err
+	})
+	return token, err
 }
 
 // armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
@@ -936,25 +960,26 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 }
 
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
-// was released: it drops the open backstops the path has taken over, so no later backstop acts on
-// a claim this path owns. A `suspend` row takes one role over and drops that role's backstop alone
-// (decision 17 of dispatch://INFRA-3759): another role of the pod may be waiting on a deploy with
-// nothing but its own backstop to bring it back. An issue's close and a tree's close name no role
-// (forgetIdleRelease), and drop every backstop of the issue, since the issue's work is over. The
-// claim's own suspension source is re-stamped by the machine (supervise's suspendedAgain), which
-// is what takes it out of every released-claim read; this drops what is left behind in the
-// record.
+// was released: it drops the open backstop the path has taken over, so no later backstop acts on
+// a claim this path owns. A `suspend` row names the claim it takes over, and drops the role's one
+// backstop only where that claim works the role's step (record.WorkerClaim, store's
+// CancelPodBackstopsOf): the backstop is the step's worker's, so a second claim of the role, or
+// another role of the pod waiting on a deploy with nothing but its own backstop, keeps it. An
+// issue's close and a tree's close name no claim (forgetIdleRelease), and drop every backstop of
+// the issue, since the issue's work is over. The claim's own suspension source is re-stamped by
+// the machine (supervise's suspendedAgain), which is what takes it out of every released-claim
+// read; this drops what is left behind in the record.
 //
 // A runner with no tree store does nothing here. Every runner the daemon builds has one
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the
 // zero clock and the zero design gate are; such a runner has released no pod, so there is
 // nothing of a release to take over.
-func (r *outbox) takeOverRelease(ctx context.Context, issue string, role claim.Role) {
+func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.Token) {
 	if r.trees == nil {
 		return
 	}
-	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, role); err != nil {
-		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "role", role, "error", err)
+	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, token); err != nil {
+		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "token", token, "error", err)
 	}
 }
 

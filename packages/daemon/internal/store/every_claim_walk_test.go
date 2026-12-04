@@ -35,12 +35,12 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentClaimToken is the token of a keyed agent of role on the root issue, the role name with
-// a `-2` suffix (claim.AgentToken): a second claim of the role beside its own token
+// secondAgentClaimToken is the token of a keyed agent of role on the root issue, the role's
+// numbered name (claim.NumberedAgentName): a second claim of the role beside its own token
 // (record.WorkerClaim).
 func secondAgentClaimToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.AgentToken("legion", rootIssue, claim.Agent(string(role)+"-2"))
+	token, err := claim.AgentToken("legion", rootIssue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
 	if err != nil {
 		t.Fatalf("second-agent token of %s %s: %v", rootIssue, role, err)
 	}

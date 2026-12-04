@@ -3736,7 +3736,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	// Only the controller's notice names the claim, and only where it is not the role's own token
 	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
-	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue.
+	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {

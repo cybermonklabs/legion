@@ -15,13 +15,9 @@ const maxAgentName = 32
 const FirstAgentNumber = 2
 
 // RoleAgentName is the name an agent takes from the role of its first step where no other agent
-// holds it (record.NameAgents): the role, cut to maxAgentName bytes.
+// holds it (record.NameAgents): the role itself, which IsRoleName bounds to maxAgentName bytes.
 func RoleAgentName(role Role) Agent {
-	name := string(role)
-	if len(name) > maxAgentName {
-		name = name[:maxAgentName]
-	}
-	return Agent(name)
+	return Agent(role)
 }
 
 // NumberedAgentName is the name the n-th agent of role takes, from FirstAgentNumber: the name a

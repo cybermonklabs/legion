@@ -69,15 +69,11 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentToken is the token of a keyed agent of role on issue, the role name with a `-2` suffix
-// (claim.AgentToken): a second claim of the role beside its own token (record.WorkerClaim).
+// secondAgentToken is the token of a keyed agent of role on issue, the role's numbered name
+// (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
 func secondAgentToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.AgentToken("legion", issue, claim.Agent(string(role)+"-2"))
-	if err != nil {
-		t.Fatalf("second-agent token of %s %s: %v", issue, role, err)
-	}
-	return token
+	return agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
 }
 
 // markReaches is whether a row of mark is a supervise row of op whose claim (record.SuperviseRequest.ClaimOf,
@@ -114,8 +110,8 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 		},
 		Phases: map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: second, StepTask: "keyed-task"}}}
 	view.Root.Generation = 1
-	decision := workflow.IdleDecision{Release: true, Roles: []claim.Role{claim.RoleImplementer, claim.RoleImplementer},
-		Claims: []claim.Token{own, second}}
+	decision := workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}
 	return view, decision
 }
 
@@ -208,14 +204,11 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// secondAgentClaim launches a machine for a keyed agent of role on issue — the role name with a `-2`
-// suffix (claim.AgentToken), a second claim of the role beside its own token (record.WorkerClaim).
+// secondAgentClaim launches a machine for a keyed agent of role on issue — the role's numbered name
+// (claim.NumberedAgentName), a second claim of the role beside its own token (record.WorkerClaim).
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
-	token, err := claim.AgentToken("legion", issue, claim.Agent(string(role)+"-2"))
-	if err != nil {
-		t.Fatalf("second-agent token of %s %s: %v", issue, role, err)
-	}
+	token := agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")

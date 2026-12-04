@@ -523,7 +523,7 @@ func TestADeliveryWakeTakesNothingForAClaimTheRecordHoldsLive(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	rootClaim(t, st, claim.RoleImplementer, supervise.StateIdle, "")
-	wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, time.Now().UTC(), 0)
+	wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, time.Now().UTC(), 0)
 	if err != nil || wake.Taken || !wake.NotReleased {
 		t.Fatalf("the delivery wake of a claim the record holds idle = %+v, %v; want nothing taken and the claim named not released", wake, err)
 	}
@@ -531,7 +531,7 @@ func TestADeliveryWakeTakesNothingForAClaimTheRecordHoldsLive(t *testing.T) {
 		t.Fatalf("pod_resumes holds %d resumes after that wake, want none: no pod came back", n)
 	}
 	releasedClaim(t, st, claim.RoleImplementer)
-	wake, err = st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, time.Now().UTC(), 0)
+	wake, err = st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, time.Now().UTC(), 0)
 	if err != nil || !wake.Taken || wake.NotReleased {
 		t.Fatalf("the delivery wake of the released claim = %+v, %v; want the wake taken", wake, err)
 	}
@@ -567,7 +567,7 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	}
 	done := make(chan taken, 1)
 	go func() {
-		wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, 1, time.Now().UTC(), 0)
+		wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, time.Now().UTC(), 0)
 		done <- taken{wake, err}
 	}()
 	if !testwait.Holds(20*time.Second, 20*time.Millisecond, func() bool {

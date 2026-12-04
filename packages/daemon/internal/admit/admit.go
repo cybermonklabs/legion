@@ -831,7 +831,7 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
 // own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
 // another claim's still waited would never be sent. Two claims of one issue, an architect and its
-// worker, or a keyed agent on a step of a role beside that role's own claim, are two such claims,
+// worker, or a role's second claim (record.WorkerClaim), are two such claims,
 // which is why the role and the claim are part of the key. The tree-stalled notice is keyed the
 // same way with no role and no claim at all, which keys it by its issue alone: a role and a claim
 // that are empty are terms the pending read leaves out.
@@ -3967,8 +3967,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // ordinary case of a phase still to be worked, so gating that start on a claim row would mean the
 // phase never runs again.
 //
-// The roles are enumerated as every other sweep of them does, over claim.Roles (the engine's
-// everyClaim).
+// The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
+// engine's one read of an issue's claims).
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -4004,15 +4004,16 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	type roleToken struct {
 		role  claim.Role
 		token claim.Token
+		// owner marks the claim as a phase worker's own, the one record.WorkerClaim gives the
+		// step it stands in: it takes StartPromotedWorker's start rather than the generic start
+		// the other claims take. Marking it on the token read from the phases rows, rather than
+		// looking the owner up again by role, gives a numbered agent that works the step its own
+		// one start where two claims of one issue hold the role (record.WorkerClaim).
+		owner bool
 	}
 	type midPhaseMember struct {
 		issue record.Issue
-		// owners are the roles whose phase workers the return starts for the member, one for each
-		// of its steps that take work, none wherever it starts none: a step an architect works
-		// (accepting), a phase no step runs at, a member in awaiting_children, and a merging
-		// member whose pull request has merged.
-		owners []claim.Role
-		roles  []roleToken
+		roles []roleToken
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
 		carriedSlot bool
@@ -4071,7 +4072,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				owners = nil
 			}
 		}
-		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
+		standing := midPhaseMember{issue: member, carriedSlot: carried}
 		// Each phase owner's claim is the one record.WorkerClaim gives the step it stands in, read
 		// off the member's phases rows: the claim the promotion's start names
 		// (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet, so it
@@ -4090,7 +4091,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 					return err
 				}
 				ownerClaims[token] = true
-				standing.roles = append(standing.roles, roleToken{role: owner, token: token})
+				standing.roles = append(standing.roles, roleToken{role: owner, token: token, owner: true})
 				keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: owner, Generation: member.Generation})
 			}
 		}
@@ -4153,23 +4154,18 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		// R9 judges the member before any claim of it comes back, as startMidPhaseMembers' doc says.
-		// ownerTokens are the phase workers' own claims, which StartPromotedWorker and
-		// StopPromotedWorker bring back below rather than the generic start the other claims take.
-		ownerTokens := map[claim.Token]bool{}
-		for _, owner := range standing.owners {
-			if at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner }); at >= 0 {
-				ownerTokens[standing.roles[at].token] = true
-			}
-		}
+		// A phase worker's own claim (roleToken.owner) comes back through StartPromotedWorker and
+		// StopPromotedWorker below rather than the generic start the other claims take: the owner
+		// is the token record.WorkerClaim named off the phases rows, so the one a numbered agent
+		// works the step on gets its own start where two claims of one issue hold the role.
 		var held, started bool
 		var err error
-		for _, owner := range standing.owners {
-			at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner })
-			if held || at < 0 || !workflow.StartFor(runs[standing.roles[at].token], root, member.Generation, member.Phase) {
+		for _, other := range standing.roles {
+			if !other.owner || held || !workflow.StartFor(runs[other.token], root, member.Generation, member.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, member, owner, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, member, other.role, standing.carriedSlot); err != nil {
 				return err
 			}
 		}
@@ -4186,7 +4182,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// No claim row, so the claim has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by a
 			// message. The phase worker's own claim comes back through StartPromotedWorker above.
-			if ownerTokens[other.token] || runs[other.token].Claim == nil {
+			if other.owner || runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: other.token,

@@ -2057,7 +2057,7 @@ type ClaimReady struct {
 	Issue string
 	Role  claim.Role
 	// Claim is the claim that became ready, where it is not Role's own token (NamedClaim), which
-	// each source takes from the claim itself. Two claims of one issue can hold one role, so the
+	// each source takes from the claim itself. Two claims of one issue can hold one role (record.WorkerClaim), so the
 	// role does not name the claim: only the ready of the claim that works the role's step asks
 	// that step's merge forward again, holds its worker and gives it its phase's task (workflow's
 	// claimReady). A fact that names none stands for Role's own token (record.ClaimOrOwn).
@@ -2327,7 +2327,7 @@ func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 // claims, never from an event, and its handler decides in the fact's own transaction
 // (internal/daemon's tellSilentPhaseWorkers says why, workerSilentEventID what its id is). Claim
 // is the claim the sweep read, its token whether or not it is Role's own: two claims of one issue
-// can hold one role, and the handler judges only the one that works the role's step, so a fact of
+// can hold one role (record.WorkerClaim), and the handler judges only the one that works the role's step, so a fact of
 // the other is passed over. The fact is no row, so the token rides it whole, and the role's own
 // claim never reads as a fact that names none, which the handler takes as the step's worker's.
 //

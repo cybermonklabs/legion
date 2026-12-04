@@ -202,11 +202,12 @@ type releaseMark struct {
 	// (issue_releases.turn_start, the greatest claims.last_turn_start), nil where none had one,
 	// so a claim whose last turn started after it ran a turn since (releaseOvertaken).
 	turn *time.Time
-	// suspended are the tokens of the claims this release's own stops have suspended as
-	// `released`, each appended once its stop has suspended it (ReleaseSuspendedClaim), and roles
-	// the role each of those claims holds, in the same order ("" for a token no claim has).
-	suspended []string
-	roles     []string
+	// suspended are the claims this release's own stops have suspended as `released`, each by its
+	// token and the role it holds (ReleasedClaim), appended once its stop has suspended it
+	// (ReleaseSuspendedClaim), in that order. Two claims of one issue can hold one role
+	// (record.WorkerClaim), so each is named by its token, and the role only says what the claim
+	// was doing ("" for a token no claim has).
+	suspended []ReleasedClaim
 	// kind is the release rule that wrote this mark, releaseKindIdle or releaseKindUnowned: the
 	// release of a quiet pod, or the release of a pod no role can use, which suspends no role.
 	kind string
@@ -240,13 +241,14 @@ func (m releaseMark) decision() ReleaseDecision {
 // row no mark holds, which is a row of a release that is over, and otherwise the mark is the one
 // the row belongs to.
 func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row int64) (mark releaseMark, held bool, err error) {
+	var tokens, roles []string
 	err = tx.QueryRow(ctx, `select m.id, m.first_row, m.boundary_row, m.last_row, m.started_row, m.wake_row, m.suspended,
 		array(select coalesce(c.role, '') from unnest(m.suspended) with ordinality t(token, n)
 			left join claims c on c.token = t.token order by t.n),
 		m.kind, m.committed, m.turn_start, m.teardown, m.marked_at,
 		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0)
 		from issue_releases m where m.project = $1 and m.issue = $2`, project, issue).Scan(&mark.id, &mark.first,
-		&mark.boundary, &mark.last, &mark.started, &mark.wake, &mark.suspended, &mark.roles, &mark.kind, &mark.committed,
+		&mark.boundary, &mark.last, &mark.started, &mark.wake, &tokens, &roles, &mark.kind, &mark.committed,
 		&mark.turn, &mark.teardown, &mark.markedAt, &mark.released)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseMark{}, false, nil
@@ -254,26 +256,34 @@ func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row 
 	if err != nil {
 		return releaseMark{}, false, err
 	}
+	// The role array is read in the same order as the tokens (unnest with ordinality), so the two
+	// pair by position; a token no claim has reads the empty role the coalesce gives it.
+	for i, token := range tokens {
+		c := ReleasedClaim{Token: claim.Token(token)}
+		if i < len(roles) {
+			c.Role = claim.Role(roles[i])
+		}
+		mark.suspended = append(mark.suspended, c)
+	}
 	if !mark.holds(row) {
 		return releaseMark{}, false, nil
 	}
 	return mark, true, nil
 }
 
-// claims is the mark's suspended set as the claims it names, in the order the stops recorded them.
+// claims is the mark's suspended set, the claims it names in the order the stops recorded them.
 func (m releaseMark) claims() []ReleasedClaim {
-	if len(m.suspended) == 0 {
-		return nil
+	return m.suspended
+}
+
+// suspendedTokens is the token of each claim the mark suspended, as the claim and pod tables hold
+// it: the text[] a release's own reads pass to the database (releaseOvertaken, releaseStillIdle).
+func (m releaseMark) suspendedTokens() []string {
+	tokens := make([]string, len(m.suspended))
+	for i, c := range m.suspended {
+		tokens[i] = string(c.Token)
 	}
-	claims := make([]ReleasedClaim, 0, len(m.suspended))
-	for i, token := range m.suspended {
-		c := ReleasedClaim{Token: claim.Token(token)}
-		if i < len(m.roles) {
-			c.Role = claim.Role(m.roles[i])
-		}
-		claims = append(claims, c)
-	}
-	return claims
+	return tokens
 }
 
 // suspendsNoRole is whether this mark's release is the one that suspends no role: the release
@@ -327,10 +337,10 @@ func releaseOvertaken(ctx context.Context, tx pgx.Tx, project, issue string, mar
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from pod_resumes where project = $1 and issue = $2 and id > $3
 		and not (claim = any(coalesce($4::text[], '{}'))))`,
-		project, issue, mark.wake, mark.suspended).Scan(&overtaken); err != nil || overtaken {
+		project, issue, mark.wake, mark.suspendedTokens()).Scan(&overtaken); err != nil || overtaken {
 		return overtaken, err
 	}
-	err := tx.QueryRow(ctx, overtakenClaimsQuery, project, issue, mark.started, mark.suspended, mark.turn).Scan(&overtaken)
+	err := tx.QueryRow(ctx, overtakenClaimsQuery, project, issue, mark.started, mark.suspendedTokens(), mark.turn).Scan(&overtaken)
 	return overtaken, err
 }
 
@@ -651,8 +661,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 					and kind = 'supervise' and payload->>'op' = 'start'
 					and not (`+wakeStartRow+` and `+startNamesClaimIn("coalesce($5::text[], '{}')")+`
 						and exists (select 1 from pod_resumes woken where woken.project = $6 and woken.issue = $1
-							and woken.id > $7 and `+startNamesClaim("woken.claim", "woken.role")+`)))`,
-				release.Issue, idleWaitingKinds, mark.last, mark.first, mark.suspended, project, mark.wake).Scan(&overtaken); err != nil {
+							and woken.id > $7 and `+startNamesClaim("woken.claim")+`)))`,
+				release.Issue, idleWaitingKinds, mark.last, mark.first, mark.suspendedTokens(), project, mark.wake).Scan(&overtaken); err != nil {
 				return err
 			}
 		}
