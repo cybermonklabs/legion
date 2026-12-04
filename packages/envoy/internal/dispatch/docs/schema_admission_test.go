@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -300,16 +301,23 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // no page's schema_creatable is at or under, and every page is read-only while it lives. A
 // process whose heartbeat lapsed counts for nothing. So after a rollback, when no live process
 // creates what a newer page creates, that page is read-only and an older page stays writable. A
-// page that sends no schema_creatable is a page from before the manifest, every element of which
-// has since 1, so it creates up to 1. The socket's acceptance and its token's answer agree,
-// since the provider takes the second as the socket's scope; the token is the page's
-// schema_version alone, as the provider sends it.
+// page that sends no schema_creatable is a page from before the manifest, which presents a version
+// it fetched and says nothing of what it can represent, so it is read-only whatever the fleet. The
+// socket's acceptance and its token's answer agree, since the provider takes the second as the
+// socket's scope; the token is the page's schema_version alone, as the provider sends it.
 //
 // The cases are written in the shipped manifest's numbers. The process they run against stages
 // one element it reads and cannot create (newAdmissionServer), so it reads current, one version
 // above the shipped version, and creates up to creates, the shipped creatable version. A page one
 // version older is the shipped build's page, and a live process of the build after this one reads
 // one version above current and creates up to current.
+//
+// The shipped build creates the image's link and link title (INFRA-7437), read and created from
+// its own version, so its page presents that version as both numbers, and the process it runs
+// against creates up to them too. The release before them (pmdoctest.BeforeLinkedImages*) presents
+// version 13 and creates up to 11: its page is read-only on such a process, as is the shipped
+// build's page while a process of that release lives, and the shipped page is writable again once
+// that process lapses.
 func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
@@ -317,6 +325,9 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	if r < 1 || r > v {
 		t.Fatalf("this build reads schema version %d and creates up to %d; the cases below need it to create at least 1, what a page from before the manifest creates, and at most what it reads, so a page one version older than the process they run against, which reads %d and creates up to %d (newAdmissionServer), represents everything that process creates",
 			v, r, v+1, r)
+	}
+	if base := pmdoctest.BeforeLinkedImagesSchemaVersion; v <= base || r <= base {
+		t.Fatalf("this build reads schema version %d and creates up to %d, not above the %d the release before linked images reads, so the rows about that release prove nothing", v, r, base)
 	}
 	type process struct {
 		version, creatable, ownerLockProtocol int
@@ -326,11 +337,15 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	older, newer := current-1, current+1
 	// The build after this one registers this build's owner lock protocol; the first version's
 	// build, and one that predates the fleet columns, came before that protocol and register none
-	// (fleetProcess).
+	// (fleetProcess). The release before linked images registers it too.
 	nextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol}
 	lapsedNextBuild := process{version: newer, creatable: current, ownerLockProtocol: store.OwnerLockProtocol, age: time.Hour}
 	firstVersion := process{version: 1, creatable: 1}
 	predatesFleetColumns := process{}
+	beforeLinkedImages := process{version: pmdoctest.BeforeLinkedImagesSchemaVersion, creatable: pmdoctest.BeforeLinkedImagesSchemaCreatable, ownerLockProtocol: store.OwnerLockProtocol}
+	lapsedBeforeLinkedImages := beforeLinkedImages
+	lapsedBeforeLinkedImages.age = time.Hour
+	shipped := page(v, r)
 	for _, c := range []struct {
 		name     string
 		future   bool
@@ -352,10 +367,15 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		{name: "a page claiming to create nothing beside a process that predates the fleet columns", fleet: []process{predatesFleetColumns}, query: page(current, 0)},
 		{name: "a page claiming a creatable version below zero", query: url.Values{"schema_version": {strconv.Itoa(current)}, "schema_creatable": {"-2"}}},
 		{name: "a lapsed process is left out", fleet: []process{lapsedNextBuild}, query: page(older, creates), writable: true},
-		{name: "a page that sends no schema_creatable on this version", query: page(current, -1), writable: true},
-		{name: "a page that sends no schema_creatable one version newer creates what the first version reads", query: page(newer, -1), writable: true},
-		{name: "a page that sends no schema_creatable beside a live process that reads only the first version", fleet: []process{firstVersion}, query: page(current, -1), writable: true},
+		{name: "a page that sends no schema_creatable on this version is read-only", query: page(current, -1)},
+		{name: "a page that sends no schema_creatable one version newer is read-only", query: page(newer, -1)},
+		{name: "a page that sends no schema_creatable beside a live process that reads only the first version is read-only", fleet: []process{firstVersion}, query: page(current, -1)},
 		{name: "a page presenting no number", query: url.Values{"schema_version": {"two"}}},
+		{name: "the shipped page, which creates the image's link, on a fleet that creates it", query: shipped, writable: true},
+		{name: "a page built before linked images", query: page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)},
+		{name: "a page from before the manifest presenting the shipped version", query: page(v, -1)},
+		{name: "the shipped page beside a live process of the release before linked images", fleet: []process{beforeLinkedImages}, query: shipped},
+		{name: "the shipped page once the release before linked images has lapsed", fleet: []process{lapsedBeforeLinkedImages}, query: shipped, writable: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			service, artifactID, server := newAdmissionServer(t, c.future)
@@ -415,37 +435,99 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 // Every live window each process checks its writable document sockets against the fleet again.
 // When a process that creates what an older page cannot represent joins, the older page's socket
 // is closed with the admission-revoked code, on which the provider reconnects, and its reconnect
-// is read-only; a current page's socket stays open and writable. This process reads version and
-// creates up to creatable (newAdmissionServer), so the older page is one version below it, and
-// the process that joins is of the build after this one: it reads one version above version and
-// creates up to version.
+// is read-only; a current page's socket stays open and writable. In the first case this process
+// reads version and creates up to creatable (newAdmissionServer), so the older page is one version
+// below it, and the process that joins is of the build after this one: it reads one version above
+// version and creates up to version. In the second this process is one of the release before the
+// image's link and link title (newBeforeLinkedImagesServer), whose page is writable on it, and the
+// process that joins is one of the shipped build, which creates the link: the page built before
+// linked images is closed, as a roll to the shipped build closes every such editor's socket within
+// a live window of its first process registering.
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
-	service, artifactID, server := newAdmissionServer(t, false)
-	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	olderPage := page(version-1, creatable)
-	older := mustDialPage(t, server.URL, artifactID, olderPage)
-	if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
-		t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
-	}
-	current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
-	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
-		t.Fatal("a current page was authenticated read-only")
-	}
+	// (pmdoc.UseStagedBlockForTest in newAdmissionServer, pmdoc.UseManifestForTest in
+	// newBeforeLinkedImagesServer). Each case builds its server inside its own subtest, so the
+	// first case's service is shut down, and its manifest put back, before the second stages its
+	// own.
+	shippedVersion, shippedCreatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	t.Run("an older page once a process of the build after this one joins", func(t *testing.T) {
+		service, artifactID, server := newAdmissionServer(t, false)
+		version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+		olderPage := page(version-1, creatable)
+		older := mustDialPage(t, server.URL, artifactID, olderPage)
+		if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
+			t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
+		}
+		current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
+		if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
+			t.Fatal("a current page was authenticated read-only")
+		}
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
-	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
-		t.Fatalf("re-check the sockets' admission: %v", err)
-	}
+		fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+		if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+			t.Fatalf("re-check the sockets' admission: %v", err)
+		}
 
-	requireRevokedClose(t, older, "the older page's socket")
-	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
-		t.Errorf("the older page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		requireRevokedClose(t, older, "the older page's socket")
+		if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
+			t.Errorf("the older page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		}
+		if !probeWritable(t, current, artifactID) {
+			t.Error("the current page's socket no longer applies its updates after the re-check")
+		}
+	})
+	t.Run("a page built before linked images once a process of the shipped build joins", func(t *testing.T) {
+		service, artifactID, server := newBeforeLinkedImagesServer(t)
+		basePage := page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)
+		base := mustDialPage(t, server.URL, artifactID, basePage)
+		if !tokenWritable(t, base, artifactID, basePage.Get("schema_version")) {
+			t.Fatal("a page built before linked images, on a process of its own release alone, was authenticated read-only")
+		}
+
+		fleetProcess(t, service, shippedVersion, shippedCreatable, store.OwnerLockProtocol, 0)
+		if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+			t.Fatalf("re-check the sockets' admission: %v", err)
+		}
+
+		requireRevokedClose(t, base, "the socket of the page built before linked images")
+		if socket, authenticated := admission(t, server.URL, artifactID, basePage, basePage.Get("schema_version")); socket || authenticated {
+			t.Errorf("the reconnect of the page built before linked images was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		}
+	})
+}
+
+// newBeforeLinkedImagesServer is a document service on its own database, with a document on an
+// open issue, served over HTTP, whose process acts as one of the release before the image's link
+// and link title: it installs the shipped manifest as of that release's version
+// (pmdoc.ManifestAsOfForTest), so it reads and creates what that release does and registers its
+// numbers (pmdoctest.BeforeLinkedImages*). The manifest is installed before any service is built,
+// and put back after the service's shutdown, since cleanups run last in first out.
+func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Server) {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(pmdoctest.BeforeLinkedImagesSchemaVersion)
+	if err != nil {
+		t.Fatalf("build the manifest of the release before linked images: %v", err)
 	}
-	if !probeWritable(t, current, artifactID) {
-		t.Error("the current page's socket no longer applies its updates after the re-check")
+	restore, err := pmdoc.UseManifestForTest(manifest)
+	if err != nil {
+		t.Fatalf("install the manifest of the release before linked images: %v", err)
 	}
+	testcleanup.Add(t, restore)
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != pmdoctest.BeforeLinkedImagesSchemaVersion || creatable != pmdoctest.BeforeLinkedImagesSchemaCreatable {
+		t.Fatalf("the manifest as of the release before linked images reads %d and creates up to %d, want %d and %d",
+			version, creatable, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)
+	}
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	seeding := New(testServiceDeps(database))
+	seedServiceText(t, seeding, artifactID, "# First\n")
+	if err := seeding.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown the seeding document service: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	return service, artifactID, server
 }
 
 // After a rollback no live process creates what a newer page creates, so the next re-check closes

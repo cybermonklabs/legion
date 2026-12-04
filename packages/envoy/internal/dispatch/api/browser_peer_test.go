@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +85,7 @@ func (p *syncedPeer) connect(t *testing.T) {
 	socketID := strconv.FormatInt(p.sockets.next.Add(1), 10)
 	headers := p.headers.Clone()
 	headers.Set(socketHeader, socketID)
-	conn := docstest.Dial(t, p.wsURL+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion()), headers, p.artifactID, p.doc)
+	conn := docstest.Dial(t, p.wsURL+"?"+schemapage.Query(), headers, p.artifactID, p.doc)
 	p.mu.Lock()
 	p.conn = conn
 	p.socketID = socketID

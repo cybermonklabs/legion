@@ -115,10 +115,13 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 	return since, creatableSince
 }
 
-// manifestElement is a node or a mark of the manifest: its name and its two numbers.
+// manifestElement is a node or a mark of the manifest: its name and its two numbers, and for a
+// node the numbers of each attribute it gives versions of its own (attribute_versions: the image's
+// link and link title, from manifest version 14 on).
 type manifestElement struct {
 	elementVersions
-	Name string `json:"name"`
+	Name              string                     `json:"name"`
+	AttributeVersions map[string]elementVersions `json:"attribute_versions"`
 }
 
 type manifestAttribute struct {
@@ -162,12 +165,15 @@ func readManifest(t *testing.T, path string) blockManifest {
 }
 
 // declared is every element the manifest declares, by name: a node or a mark by its own name
-// after "node " or "mark ", a typed block by its name, an attribute as <block>.<attribute>, and an
-// enum choice as <block>.<attribute>=<choice>.
+// after "node " or "mark ", a node's attribute as "node <node>.<attribute>", a typed block by its
+// name, an attribute as <block>.<attribute>, and an enum choice as <block>.<attribute>=<choice>.
 func (m blockManifest) declared() map[string]elementVersions {
 	declared := map[string]elementVersions{}
 	for _, node := range m.Nodes {
 		declared["node "+node.Name] = node.elementVersions
+		for name, versions := range node.AttributeVersions {
+			declared["node "+node.Name+"."+name] = versions
+		}
 	}
 	for _, mark := range m.Marks {
 		declared["mark "+mark.Name] = mark.elementVersions
@@ -212,8 +218,10 @@ type pageParameters struct {
 	token string
 	// version is the schema_version the page presents and creatable the schema_creatable, 1 for
 	// a page that sends none: every element of a manifest before them has since 1.
-	version   int
-	creatable int
+	// sendsCreatable is whether the page sends schema_creatable at all.
+	version        int
+	creatable      int
+	sendsCreatable bool
 }
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
@@ -227,7 +235,17 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 		creatable = m.creatable()
 		query.Set("schema_creatable", strconv.Itoa(creatable))
 	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
+	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
+}
+
+// refusesAPageWithoutCreatable reports whether a build of this manifest holds read-only a page
+// that sends no schema_creatable (docs' schemaPageOf): a build whose manifest gives a node's
+// attributes versions of their own (attribute_versions, from manifest version 14 on), the first
+// to carry that rule. An earlier build counts such a page as creating up to 1. A readable element
+// stays in every later manifest, so every build after the first that carries the rule declares
+// such an attribute too.
+func (m blockManifest) refusesAPageWithoutCreatable() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool { return len(node.AttributeVersions) > 0 })
 }
 
 // pageSendsCreatable reports whether a built web app's scripts name schema_creatable, the
@@ -349,11 +367,19 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 // So a release that raises the manifest version makes every page of the newer build read-only on
 // a process of the older one until the older build is gone, whatever the elements are creatable
 // from.
+//
+// A page that sends no schema_creatable is admitted by the rule of the process that admits it: a
+// reader that holds such a page read-only (blockManifest.refusesAPageWithoutCreatable, this tree's
+// build and every build after it) answers read-only whatever the fleet, and an earlier reader
+// counts the page as creating up to 1 (pageParameters.creatable).
 func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 	if len(reader.manifest.Nodes) == 0 {
 		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
 			return writableScope
 		}
+		return readOnlyScope
+	}
+	if !writer.page.sendsCreatable && reader.manifest.refusesAPageWithoutCreatable() {
 		return readOnlyScope
 	}
 	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
@@ -565,6 +591,71 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	}
 }
 
+// readsLinkedImages reports whether a build of this manifest reads a link around a whole image as
+// the image's link and link title: a manifest that gives the image node's link a version of its own
+// (attribute_versions, from manifest version 14 on). A build before it reads the image alone, and
+// drops the link from what it writes, as it does on every write.
+func (m blockManifest) readsLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		_, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared
+	})
+}
+
+// linkedImagesCorpus is the corpus file of linked images (pmdoc/testdata/corpus), which the corpus
+// row leaves out where the reader does not read linked images (requireCorpusCrossesBuilds):
+// TestTheReleaseBeforeEditsADocumentHoldingALinkedImage holds what such a reader keeps.
+const linkedImagesCorpus = "linked-images.md"
+
+// A document this build wrote holding a linked image is read, edited and settled by the previous
+// build with no error, and this build reads it again (INFRA-7437's plan, decision 11). A previous
+// build before linked images reads the image alone: it renders and settles the document with its
+// own pmdoc, which drops the image's link and link title, as it does on every write, so the row
+// holds every other byte - the paragraph around the image, a plain image beside it, and the
+// paragraph it appended - and the linked image either kept or read as the image alone. A previous
+// build that reads linked images (the same-build pairing, or any later release) keeps the link,
+// and the row holds every byte.
+func TestTheReleaseBeforeEditsADocumentHoldingALinkedImage(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	sides := builds.documentSides(t)
+	previous, current := sides[0], sides[1]
+	project := uniqueProjectKey(t, "LIM")
+	current.process.createProject(t, project, "Linked images across two builds")
+	const (
+		linked   = `[![x](i.png "t")](https://u.com "lt")`
+		unlinked = `![x](i.png "t")`
+		markdown = "# Linked images\n\nBefore " + linked + " after.\n\nA plain ![y](j.png) picture.\n"
+	)
+	// asTheImageAlone is text with the linked image read as the image alone, as a build before
+	// linked images writes it.
+	asTheImageAlone := func(text string) string { return strings.ReplaceAll(text, linked, unlinked) }
+	_, artifactID := createDocument(t, current.process, project, "A linked image", markdown)
+	first := current.process.documentText(t, artifactID)
+	if !strings.Contains(first, linked) {
+		t.Fatalf("the %s stored %q as %q, which does not hold the linked image %q", current.name, markdown, first, linked)
+	}
+	keepsTheLink := previous.manifest.readsLinkedImages()
+
+	read := previous.process.documentText(t, artifactID)
+	if (keepsTheLink && read != first) || asTheImageAlone(read) != asTheImageAlone(first) {
+		t.Errorf("the %s reads the document as\n%q\nwant the %s's\n%q (the linked image may read as the image alone: %t)",
+			previous.name, read, current.name, first, !keepsTheLink)
+	}
+	paragraph := "Appended on the " + previous.name + "."
+	appendParagraph(t, previous.process, artifactID, paragraph)
+	waitForSettled(t, builds, artifactID)
+
+	got, want := current.process.documentText(t, artifactID), withParagraph(first, paragraph)
+	if (keepsTheLink && got != want) || asTheImageAlone(got) != asTheImageAlone(want) {
+		t.Errorf("after the %s appended a paragraph and the document settled, the %s renders\n%q\nwant its first render with the paragraph after it\n%q (the linked image may read as the image alone: %t)",
+			previous.name, current.name, got, want, !keepsTheLink)
+	}
+	t.Logf("the %s read, edited and settled the document; the %s reads it back with the link %s",
+		previous.name, current.name, map[bool]string{true: "kept", false: "dropped"}[strings.Contains(got, linked)])
+}
+
 // A move that the previous build makes changes no definition of the list of terms of The Spec
 // that this build reads. The previous build knows no root of The Spec: its move takes no lock of a
 // list and writes the issue and its events alone. This build orders each definition of a root's
@@ -657,7 +748,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		if corpusSkips(file, markdown) {
+		if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
 			continue
 		}
 		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))

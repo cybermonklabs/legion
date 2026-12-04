@@ -30,18 +30,19 @@ import (
 //go:embed schema/blocks.json
 var blockSchemaJSON []byte
 
-// The schema's shape - BlockSchema, BlockSchemaElement, BlockTypeSchema, BlockAttributeSchema,
-// BlockElementVersions, BlockContentRule and the attribute kinds - is declared in
-// packages/contracts/schemas/block-schema.schema.json and generated into schema_generated.go,
-// which blocks.json above is read into (manifest.go, compileManifest). The manifest names the
-// nodes and marks of the Proof schema beside the typed blocks Dispatch adds to it, and every
-// element of it - a node, a mark, a typed block, a typed block's attribute, an enum attribute's
-// choice - may say from which schema version a build reads it (since) and from which a build may
-// create it (creatable_since); both are 1 when it says neither. This build reads every element
-// the installed manifest declares and creates those whose creatable_since is at most Version
-// (SchemaVersion). The installed manifest is the store's once the server has read it (Install):
-// the typed blocks the store's supertag nodes declare, beside this build's own nodes and marks.
-// blocks.json is what those nodes were seeded from, and what is installed until then.
+// The schema's shape - BlockSchema, BlockSchemaNode, BlockSchemaElement, BlockTypeSchema,
+// BlockAttributeSchema, BlockElementVersions, BlockContentRule and the attribute kinds - is
+// declared in packages/contracts/schemas/block-schema.schema.json and generated into
+// schema_generated.go, which blocks.json above is read into (manifest.go, compileManifest). The
+// manifest names the nodes and marks of the Proof schema beside the typed blocks Dispatch adds to
+// it, and every element of it - a node, a node's attribute, a mark, a typed block, a typed block's
+// attribute, an enum attribute's choice - may say from which schema version a build reads it
+// (since) and from which a build may create it (creatable_since); both are 1 when it says neither.
+// This build reads every element the installed manifest declares and creates those whose
+// creatable_since is at most Version (SchemaVersion). The installed manifest is the store's once
+// the server has read it (Install): the typed blocks the store's supertag nodes declare, beside
+// this build's own nodes, their attributes and its marks. blocks.json is what those nodes were
+// seeded from, and what is installed until then.
 
 // LinkKinds is the edge kinds the manifest's `block[]` attributes make, sorted: each such
 // attribute's name, once however many types declare it. None is a structural edge kind
@@ -190,7 +191,7 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
 func validBlockContentRule(rule BlockContentRule) bool {

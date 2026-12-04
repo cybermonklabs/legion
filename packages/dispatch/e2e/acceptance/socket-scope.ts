@@ -2,13 +2,19 @@
  *  socket on the server, as the person whose `Cookie` header the file holds, declaring the schema
  *  version, and prints the scope the server's authentication answers: `readonly` or `read-write`.
  *  It speaks the frames the browser's Hocuspocus provider speaks: the request names the version in
- *  `schema_version`, and the one token frame carries it again, as `connection.ts` sends it. The
- *  answer is read as docs/websocket_test.go TestHocuspocusAuthenticationCommunicatesSchemaReadOnly
- *  reads it: the first authentication frame, its subtype Authenticated, then its scope. A refusal,
- *  a close or no answer within ten seconds exits 1 and says which. e2e/acceptance/ci-check.sh runs
- *  it. */
+ *  `schema_version` and the page's creatable version in `schema_creatable`, and the one token
+ *  frame carries the version again, as `connection.ts` sends them. The creatable version is the
+ *  one a page of the declared version presents for this checkout's manifest (`schemaCreatable`
+ *  with the manifest's version set to it), since a page that sends none is read-only on every
+ *  process of a build since the image's link. The answer is read as docs/websocket_test.go
+ *  TestHocuspocusAuthenticationCommunicatesSchemaReadOnly reads it: the first authentication
+ *  frame, its subtype Authenticated, then its scope. A refusal, a close or no answer within ten
+ *  seconds exits 1 and says which. e2e/acceptance/ci-check.sh runs it. */
+import { readFileSync } from "node:fs";
 import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
+import type { BlockSchema } from "../../web/src/api/types";
+import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 
 // Bun's WebSocket client accepts request headers; the repository's DOM WebSocket type does not.
 const BunWebSocket = WebSocket as unknown as new (
@@ -37,7 +43,14 @@ if (
 
 const origin = new URL(server).origin;
 const cookie = (await Bun.file(cookieFile).text()).trim();
-const url = `${origin.replace(/^http/, "ws")}/ws/doc/${encodeURIComponent(documentId)}?schema_version=${encodeURIComponent(schemaVersion)}`;
+const manifest = JSON.parse(
+  readFileSync(
+    new URL("../../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
+    "utf8"
+  )
+) as BlockSchema;
+const creatable = schemaCreatable({ ...manifest, version: Number(schemaVersion) });
+const url = `${origin.replace(/^http/, "ws")}/ws/doc/${encodeURIComponent(documentId)}?schema_version=${encodeURIComponent(schemaVersion)}&schema_creatable=${creatable}`;
 
 const token = createEncoder();
 writeVarString(token, documentId);

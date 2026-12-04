@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -267,7 +267,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	t.Helper()
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
 	// roomHolds reports whether the state one answer of the room carries, its frames applied in
 	// order as a browser applies them (docstest.AnswerDoc), holds everything the browser's document

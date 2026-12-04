@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -11,7 +11,13 @@
     { "name": "code_block" },
     { "name": "hr" },
     { "name": "hardbreak" },
-    { "name": "image" },
+    {
+      "name": "image",
+      "attribute_versions": {
+        "link": { "since": 14, "creatable_since": 14 },
+        "linkTitle": { "since": 14, "creatable_since": 14 }
+      }
+    },
     { "name": "html" },
     { "name": "table" },
     { "name": "table_header_row" },
@@ -105,7 +111,7 @@
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         }
       }
     },
@@ -209,53 +215,53 @@
           "kind": "enum",
           "choices": ["low", "medium", "high"],
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "uncertainty_reason": {
           "kind": "string",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "shaped": {
           "kind": "block[]",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "from_ask": {
           "kind": "ask",
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "replaced": {
           "kind": "bool",
           "default": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "decided_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "kept_by": {
           "kind": "actor",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         },
         "kept_text_sum": {
           "kind": "string",
           "server": true,
           "markdown": false,
           "since": 12,
-          "creatable_since": 14
+          "creatable_since": 15
         }
       },
       "since": 12,
-      "creatable_since": 14
+      "creatable_since": 15
     },
     {
       "name": "reading",
@@ -264,7 +270,7 @@
       "attributes": {},
       "parents": ["decision", "ask"],
       "since": 12,
-      "creatable_since": 14
+      "creatable_since": 15
     },
     {
       "name": "plan_role",
@@ -281,7 +287,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 14
+      "creatable_since": 15
     }
   ]
 }

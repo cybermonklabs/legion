@@ -133,6 +133,62 @@ function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
   return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
 }
 
+/** The attributes of an image that an editor built before them (Milkdown's stock image) lacks. */
+const IMAGE_LINK_ATTRIBUTES = ["link", "linkTitle"] as const;
+
+/** Whether an attribute value is one a reader sees: neither absent, null nor the empty string. */
+function holdsValue(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== "";
+}
+
+/**
+ * Each image element of `scratch`'s tree that holds a link or a link title, with the names of those
+ * it holds. Only public reads are used: children, names and attributes. It asks for the tree by its
+ * class, which defines it on the document it is called on, so it is only ever called on a scratch
+ * copy (`readable`).
+ */
+function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string[]> {
+  const linked = new Map<Y.XmlElement, string[]>();
+  const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) {
+        continue;
+      }
+      if (child.nodeName === "image") {
+        const held = IMAGE_LINK_ATTRIBUTES.filter((name) => holdsValue(child.getAttribute(name)));
+        if (held.length > 0) {
+          linked.set(child, held);
+        }
+      }
+      walk(child);
+    }
+  };
+  walk(scratch.getXmlFragment(FRAGMENT_NAME));
+  return linked;
+}
+
+/**
+ * Whether a row applied since `linked` was read (`linkedImages`) took a link or a link title away
+ * from an image element that still stands. An editor built before them, Milkdown's stock image,
+ * builds an image without either, and y-prosemirror (1.3.7, `updateYFragment`) removes from an
+ * element each attribute its node lacks, so a row such an editor saved while its socket was writable
+ * - in the seconds before the admission's re-check closes it - writes a linked image back without
+ * its link. No command of this build's editor changes an image's link, and its node takes the
+ * element's value, so only the removal of a value counts; an image deleted whole is a person's edit.
+ * A deleted type's item is read through yjs 13.6.32's `_item`, as `addsParking` reads the store.
+ */
+function removesALink(linked: Map<Y.XmlElement, string[]>): boolean {
+  for (const [image, held] of linked) {
+    if (image._item?.deleted) {
+      continue;
+    }
+    if (held.some((name) => !holdsValue(image.getAttribute(name)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether a local transaction is the editor's repair of the document, not an edit. y-prosemirror
  * (1.3.7, `sync-plugin.js`) deletes an element or text it cannot build with the editor's schema
@@ -559,13 +615,17 @@ export function startPendingSync({
       // Every row is judged and applied in one synchronous pass, so the scratch copy stays the
       // live document's equal: it takes each row the live document takes, and is copied afresh
       // only after a row it refused, whose parked structs would otherwise hide the next stale
-      // row from the same lost history. One document encode, plus one per refused row.
+      // row from the same lost history. One document encode, plus one per refused row. A row is
+      // refused when it parks, and when it takes a link or a link title away from an image
+      // (`removesALink`); a later row of the same client continues the refused row's clock, so on
+      // the copy without it that row parks and is refused too.
       let scratch = scratchOf(doc);
       const handled: PendingKey[] = [];
       const rerecorded: Promise<void>[] = [];
       for (const row of restored) {
         handled.push(row.key);
-        if (addsParking(scratch, row.update)) {
+        const linked = linkedImages(scratch);
+        if (addsParking(scratch, row.update) || removesALink(linked)) {
           rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
           scratch = scratchOf(doc);
           continue;
