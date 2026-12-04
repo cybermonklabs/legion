@@ -138,7 +138,7 @@ Where `skill://legion-controller` reads the `reason` of an `update-stalled` noti
 A `pod-wait-held` notice says that each role that `waiting_roles` names cannot start, because the issue's pod was made without a slot or a role that the start needs, and that something keeps that pod, which `holds` names.
 `lacks_slot` names the slot of the claim's agent that the pod was made without: a name that no role has, which the issue's plan gave to a second agent of one role.
 `lacks_role` names the role of the step that the pod was made without, because the deployment defined that role after the pod was made.
-A notice can name both, and a notice that names neither is of a pod made before the deployment defined each waiting role.
+A notice can name both. A `holds: suspension` notice names neither: its `waiting_roles` are the roles of every start that waits for the pod, whether for the slot of its claim or for the role of its step.
 `holds: suspension` is a suspension that the operator or you hold over a claim of the issue, while no role runs in the pod: `suspended` names each such claim with its `role`, its `state` and who suspended it (`suspended_by`, `operator` or `controller`).
 The daemon removes such a pod when it has had no activity for `idle_minutes` minutes, but not while the operator or you hold a claim of it.
 Resume or stop that claim: then the daemon replaces or removes the pod, and the waiting roles start in a new pod. You are told this once each time such a hold begins.

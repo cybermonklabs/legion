@@ -380,8 +380,9 @@ const (
 // held suspension (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its
 // role, its state and who suspended it (Suspended), and the time with no activity after which the
 // daemon releases such a pod (IdleMinutes, the deployment's idle_minutes); its waiting roles are
-// each a role the deployment defined after the pod was built, and it names neither LacksSlot nor
-// LacksRole. A decline on record (PodHeldUnpushedWork, PodHeldWorkspaceUnread) says whether the
+// the roles of every start that waits for the pod (pods.IdleView.StartsWaitingForPod), whether for
+// the slot of its claim or for the role of its step, and it names neither LacksSlot nor LacksRole.
+// A decline on record (PodHeldUnpushedWork, PodHeldWorkspaceUnread) says whether the
 // daemon opens the pod's update round once the decline ends (RoundOpens), and for a read that
 // failed, how long after it the decline holds the pod (RetryAfter). An earlier release's notice said these in its reason, with the first waiting role as its role;
 // R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
