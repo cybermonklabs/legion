@@ -238,8 +238,10 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes: when runtime is replaced, nil is
+	// none; with the Agent Sandbox runtime, nil is the real probe, and a probe set here runs in its
+	// place, as the live proof of the gateway-class mark sets one, since its kind cluster has no
+	// route for the agents' models, whose resolution the real probe holds the image to.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
@@ -409,6 +411,13 @@ type overrides struct {
 	// (sandbox.Options.LaunchMarkRefused, launchMarks), bound as the boot binds it, so the test's
 	// runtime calls it where the Sandbox runtime's relaunch would. nil, in production, hands nothing.
 	launchMarkRefused func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
+	// editSandboxOptions edits the Sandbox runtime's Options the boot builds under `runtime:
+	// kubernetes` when runtime is not replaced (prepareSandbox), after the daemon's own wiring of
+	// them: the live proof of the gateway-class mark (gateway_class_live_test.go) sets its agent
+	// stub there and its two holds of a launch (sandbox.Options.Agent, LaunchAfterTemplate and
+	// LaunchBeforeRunning), so the whole daemon runs the real Sandbox runtime on a kind cluster.
+	// nil, in production, edits nothing.
+	editSandboxOptions func(*sandbox.Options)
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the

@@ -228,6 +228,10 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
 	// built over too (sandboxRuntime).
 	opts.DeploymentApps = p.deploymentApps
+	// A test's own edit of them (overrides.editSandboxOptions), none in production.
+	if o.editSandboxOptions != nil {
+		o.editSandboxOptions(&opts)
+	}
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
@@ -247,6 +251,10 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
+	}
+	// A test's own stand-in for the probe (overrides.probe), none in production.
+	if o.probe != nil {
+		p.probe = o.probe
 	}
 	return nil
 }

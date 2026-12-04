@@ -415,6 +415,18 @@
       "dispatch_only": true
     },
     {
+      "script": "gateway-class-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "GATEWAY_CLASS_EVIDENCE_DIR",
+      "timeout_minutes": 45,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd, diff and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/gateway-class-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with Agent Sandbox v1.0.3 and gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), starts a Postgres and NATS servers of its own on the kind network from this repository's ci package, builds four static drivers (the checkout's and three negative controls' from scratch copies), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>); it needs no secret. It is dispatch_only: worker-image.yaml publishes that image for a pull request's head, and `gh workflow run e2e.yaml --ref <branch> -f script=gateway-class-kind` checks out that head, while the e2e label's merge commit and the nightly's main have no image built for them.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "sandbox-patch-answers-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
