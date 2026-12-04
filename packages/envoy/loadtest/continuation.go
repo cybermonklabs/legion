@@ -40,7 +40,7 @@ const (
 	// continuationAgent is the User-Agent of every request of the cost run and the check, before
 	// the request's form, so the access log names each form and never a token.
 	continuationAgent = "loadgen-continuation/"
-	// continuationRequests is how many answers each of the cost run's six timed groups holds.
+	// continuationRequests is how many answers each of the cost run's eight timed groups holds.
 	continuationRequests = 200
 	// continuationLimit is every page's limit: a chunk of the kept keys, the most a page asks.
 	continuationLimit = continuation.ChunkSize
@@ -86,10 +86,10 @@ const (
 	// hundred milliseconds every few seconds is seen. A loop that wakes less often than every 30 s
 	// can fall between the reads; the wait before each later phase is there for it.
 	quietFirstReads = 30
-	// quietLaterReads is how many reads in a row must see none before each later timed phase: a
-	// loop that woke mid-run and is still at work, as the feed read was, is seen at once, and a
-	// quiet database costs the phase 4 s, so it starts well inside the life of the continuations it
-	// reads.
+	// quietLaterReads is how many reads in a row must see none before each later timed phase and
+	// before each dirty group (continuationCost.dirtyGroup): a loop that woke mid-run and is still
+	// at work, as the feed read was, is seen at once, and a quiet database costs the phase 4 s, so
+	// it starts well inside the life of the continuations it reads.
 	quietLaterReads = 5
 	// quietEvery is the time between two reads of the quiet gate.
 	quietEvery = time.Second
@@ -107,6 +107,21 @@ const (
 	// about 200 s at most, and 5 minutes leaves half of that again, so a phase started in time ends
 	// inside the continuation's life.
 	continuationPhaseReserve = 5 * time.Minute
+	// continuationDirtySuffix ends the form of each dirty group (first-<list>-dirty10): the first
+	// pages of a list sent once a tenth of issues' heap pages are dirtied.
+	continuationDirtySuffix = "-dirty10"
+	// dirtyShareMinPercent and dirtyShareMaxPercent bound the share of issues' pages that the
+	// visibility map does not mark all-visible once a tenth of them are dirtied, in percent of
+	// relpages: a dirty group whose reading lies outside them did not dirty a tenth of an otherwise
+	// all-visible heap, and ends the run as a harness failure.
+	dirtyShareMinPercent = 9
+	dirtyShareMaxPercent = 12
+	// continuationAutovacuumWait is the most the run waits, once it puts autovacuum back on issues
+	// at the end of its last dirty group, for one autovacuum of issues to end;
+	// continuationAutovacuumEvery is the time between two reads of issues' autovacuum_count while
+	// it waits.
+	continuationAutovacuumWait  = 10 * time.Minute
+	continuationAutovacuumEvery = 5 * time.Second
 )
 
 // continuationList is one list the cost run times: GET /api/v2/issues, whose name is "issues", or
@@ -405,23 +420,29 @@ func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) 
 // timeContinuationList runs the timed phases of list, one request at a time (README.md, "The
 // continuation cost run in a Job"): continuationRequests first pages with continuation=true (form
 // first-<list>), the second pages their links name (second-<list>), a walk of a new continuation
-// to its last page (walk-<list>, outside the six groups), and that last page's link sent
+// to its last page (walk-<list>, outside the eight groups), and that last page's link sent
 // continuationRequests times (last-<list>), each later page inside the life of the continuation
 // it reads, which the run refuses to cross. quiet, where set, waits before each of the three
 // timed phases until the database is quiet (continuationCost.quiet) and answers when it found it
-// so. Where that is past the latest start of the continuations a phase reads
-// (continuationLatestStart), they are made again outside the six groups, continuationRequests
-// first pages (fresh-first-<list>) for the second pages or a new walk for the last pages, and the
-// database waited for again, so no phase reads an expired list; timed.Renewed names each phase
-// they were made again for. wal, where set, reads pg_stat_wal before the first pages, once the
-// database is quiet, and after them (after set), and timed.WAL holds the two readings. A first
-// page that answers other than 200 with a link leaves no second page, and the judge counts its
-// group short.
+// so. pages, where set, runs right after the wait before the first pages, before the first
+// request, with the phase's name (first-<list>; continuationCost.readIssuesPages). Where the wait
+// is past the latest start of the continuations a phase reads (continuationLatestStart), they are
+// made again outside the eight groups, continuationRequests first pages (fresh-first-<list>) for
+// the second pages or a new walk for the last pages, and the database waited for again, so no
+// phase reads an expired list; timed.Renewed names each phase they were made again for. wal, where
+// set, reads pg_stat_wal before the first pages, once the database is quiet, and after them (after
+// set), and timed.WAL holds the two readings. A first page that answers other than 200 with a link
+// leaves no second page, and the judge counts its group short.
 func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error),
-	quiet func(ctx context.Context, phase string) (time.Time, error)) (continuationTimed, error) {
+	quiet func(ctx context.Context, phase string) (time.Time, error), pages func(ctx context.Context, phase string) error) (continuationTimed, error) {
 	var timed continuationTimed
 	if _, err := quietAt(ctx, quiet, "first-"+list.Name); err != nil {
 		return timed, err
+	}
+	if pages != nil {
+		if err := pages(ctx, "first-"+list.Name); err != nil {
+			return timed, err
+		}
 	}
 	if wal != nil {
 		var err error
@@ -844,13 +865,59 @@ const (
 	// privilege beyond ownership, and Exec runs it outside any transaction block (VACUUM refuses
 	// one).
 	continuationVacuumStatement = `vacuum (analyze) issue_continuations, issue_continuation_keys`
+	// continuationIssuesPagesStatement reads the pages of the issues table's heap and those of
+	// them the visibility map marks all-visible, as pg_class holds them (relpages and
+	// relallvisible, which the last vacuum or analyze of the table set). Every role reads pg_class.
+	continuationIssuesPagesStatement = `select relpages, relallvisible from pg_class where oid = 'public.issues'::regclass`
+	// continuationAutovacuumOffStatement turns autovacuum off on issues alone, for the span of a
+	// dirty group (continuationCost.dirtyGroup), so no autovacuum sets the pages the group dirties
+	// all-visible again before its requests are sent. The table's owner may alter it. It waits for
+	// the table's lock, which a running autovacuum gives up to it.
+	continuationAutovacuumOffStatement = `alter table public.issues set (autovacuum_enabled = false)`
+	// continuationAutovacuumResetStatement puts autovacuum back on issues as the table's own
+	// settings leave it (the migration's autovacuum_vacuum_scale_factor and
+	// autovacuum_vacuum_threshold, which it does not touch), once the dirty group ends.
+	continuationAutovacuumResetStatement = `alter table public.issues reset (autovacuum_enabled)`
+	// continuationDirtyStatement dirties a tenth of the pages of issues' heap with committed
+	// updates: on one row of each page whose block number (the first part of the row's ctid) is a
+	// multiple of 10, it sets the columns the event append writes (last_seq, last_event_at,
+	// last_event_at_seq and updated_at, in events.Broker's QueueAppendWithLogins) to themselves.
+	// An update clears the visibility map's bit of each page it changes, and this one is heap-only
+	// where the page has room, as the append's is, so it writes what a burst of event appends
+	// writes and no index entry the append does not. It runs outside any transaction block, so
+	// each update is committed when it ends. Its row count is the pages it dirtied.
+	continuationDirtyStatement = `
+		update public.issues
+		   set last_seq = last_seq, last_event_at = last_event_at, last_event_at_seq = last_event_at_seq, updated_at = updated_at
+		 where ctid in (
+		       select distinct on (block) ctid
+		         from (select ctid, (ctid::text::point)[0]::bigint as block from public.issues) pages
+		        where block % 10 = 0
+		        order by block, ctid)`
+	// continuationAnalyzeIssuesStatement analyzes issues once a group has dirtied it, which sets
+	// relpages and relallvisible in pg_class from the heap and its visibility map as they stand
+	// (an autovacuum does too, and the run has turned it off). It vacuums nothing.
+	continuationAnalyzeIssuesStatement = `analyze public.issues`
+	// continuationLogAutovacuumStatement makes every autovacuum of issues log its elapsed time (a
+	// duration of 0 logs each one), before the run puts autovacuum back at the end of its last
+	// dirty group, and continuationLogAutovacuumResetStatement takes the setting off again once the
+	// run has waited for one.
+	continuationLogAutovacuumStatement      = `alter table public.issues set (log_autovacuum_min_duration = 0)`
+	continuationLogAutovacuumResetStatement = `alter table public.issues reset (log_autovacuum_min_duration)`
+	// continuationAutovacuumStatement reads how many autovacuums of issues have ended and when the
+	// last one started (last_autovacuum, which an autovacuum reports with the time it started), as
+	// pg_stat_user_tables holds them. Every role reads it.
+	continuationAutovacuumStatement = `
+		select coalesce(autovacuum_count, 0), last_autovacuum
+		  from pg_stat_user_tables where relid = 'public.issues'::regclass`
 )
 
 // continuationDB is the cost run's one session on the database the server serves.
 type continuationDB struct{ conn *pgx.Conn }
 
 // costDatabase is what the cost run reads and runs on the database the server serves:
-// continuationDB, or a test's fake of a window's database calls.
+// continuationDB, or a test's fake of a window's database calls and of the statements it runs on
+// issues.
 type costDatabase interface {
 	visibleCounts(ctx context.Context, caller string) ([]continuationProjectCount, error)
 	wal(ctx context.Context, at string) (walReading, error)
@@ -859,6 +926,9 @@ type costDatabase interface {
 	vacuum(ctx context.Context) error
 	boundary(ctx context.Context) (int64, error)
 	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
+	issuesPages(ctx context.Context) (relationVisibility, error)
+	execIssues(ctx context.Context, statement string) (int64, error)
+	autovacuum(ctx context.Context) (autovacuumReading, error)
 }
 
 // vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so
@@ -870,6 +940,46 @@ func (d continuationDB) vacuum(ctx context.Context) error {
 		return fmt.Errorf("vacuum (analyze) %s, %s: %w", headerTable, keysTable, err)
 	}
 	return nil
+}
+
+// issuesPages reads continuationIssuesPagesStatement: the pages of issues and those of them
+// all-visible, as pg_class holds them.
+func (d continuationDB) issuesPages(ctx context.Context) (relationVisibility, error) {
+	var pages relationVisibility
+	if err := d.conn.QueryRow(ctx, continuationIssuesPagesStatement).Scan(&pages.Pages, &pages.AllVisible); err != nil {
+		return pages, fmt.Errorf("read relpages and relallvisible of public.issues in pg_class: %w", err)
+	}
+	return pages, nil
+}
+
+// execIssues runs statement, one of the cost run's statements on issues (the constants above that
+// alter, update or analyze it), outside any transaction block on the simple query protocol, as
+// vacuum runs its statement, and answers the rows it affected.
+func (d continuationDB) execIssues(ctx context.Context, statement string) (int64, error) {
+	tag, err := d.conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// autovacuumReading is issues' autovacuum_count and last_autovacuum (nil where none has ended).
+type autovacuumReading struct {
+	Count int64
+	Last  *time.Time
+}
+
+// autovacuum reads continuationAutovacuumStatement after pg_stat_clear_snapshot(), so no snapshot
+// of an earlier read is answered again.
+func (d continuationDB) autovacuum(ctx context.Context) (autovacuumReading, error) {
+	var reading autovacuumReading
+	if _, err := d.conn.Exec(ctx, "select pg_stat_clear_snapshot()"); err != nil {
+		return reading, fmt.Errorf("clear the statistics snapshot: %w", err)
+	}
+	if err := d.conn.QueryRow(ctx, continuationAutovacuumStatement).Scan(&reading.Count, &reading.Last); err != nil {
+		return reading, fmt.Errorf("read autovacuum_count and last_autovacuum of public.issues: %w", err)
+	}
+	return reading, nil
 }
 
 // counters reads the two tables' counters after pg_stat_clear_snapshot(), so no snapshot of an
@@ -1032,8 +1142,13 @@ const (
 	continuationNoField = "no continuation field"
 )
 
-// continuationForms are the cost run's six timed groups, in the report's order.
-var continuationForms = []string{"first-issues", "second-issues", "last-issues", "first-project", "second-project", "last-project"}
+// continuationForms are the cost run's eight timed groups, in the report's order: each list's first
+// pages, its first pages on a heap a tenth of whose pages are dirtied (first-<list>-dirty10), its
+// second pages and its last pages.
+var continuationForms = []string{
+	"first-issues", "first-issues" + continuationDirtySuffix, "second-issues", "last-issues",
+	"first-project", "first-project" + continuationDirtySuffix, "second-project", "last-project",
+}
 
 // continuationGroup is one group of lines held to the read limits of dispatch://INFRA-6722: its
 // lines, those of status 200, its 5xx (accessLine.fault), and the p50, p95 and p99 of elapsed_ms,
@@ -1182,7 +1297,7 @@ type continuationVerdict struct {
 }
 
 // judgeContinuationLines groups lines and holds each group to the read limits. Under --by form
-// (the cost run's) the groups are its six forms, each passing only with exactly
+// (the cost run's) the groups are its eight forms, each passing only with exactly
 // continuationRequests answers, every one of status 200, p95 at most 300 ms and p99 at most 1 s of
 // elapsed_ms; a line of another form of the run (its walks, its measurements, its preflight) is
 // counted outside the groups, and a line of no form of the run is passed over. Under --by
@@ -1343,7 +1458,7 @@ var errContinuationVerdict = errors.New("the verdict failed")
 func runContinuationJudge(args []string) error {
 	fs := flag.NewFlagSet("continuation-judge", flag.ExitOnError)
 	linesPath := fs.String("lines", "", "a file of Dispatch's access lines: a step's dispatch.log, or production's textPayload, one line each")
-	by := fs.String("by", "", "form: the cost run's six forms by User-Agent; continuation: production's first and later pages by the continuation field")
+	by := fs.String("by", "", "form: the cost run's eight forms by User-Agent; continuation: production's first and later pages by the continuation field")
 	countersPath := fs.String("counters", "", "with --by form: the cost run's table-counters.tsv, whose windows measure-second-<list> and measure-last-<list> the growth verdict reads")
 	chunkRowBytes := fs.Int64("chunk-row-bytes", 0, "with -counters: the bytes of a chunk row the growth verdict allows (summary.json's largest_continuation.chunk_row_bytes)")
 	if err := parseArgs(fs, args); err != nil {
@@ -1519,8 +1634,10 @@ func (g *quietGate) record(w quietWait, took time.Duration) {
 // ---- continuation-cost ---------------------------------------------------------------------------
 
 // continuationCostSummary is summary.json: the run's inputs, the preflight's counts, the bound of
-// the waits for a quiet database and each wait, each list's figures, the sizes, and the judge's
-// verdict once it ran. It is written again as each phase ends and after each wait.
+// the waits for a quiet database and each wait, the pages of issues at the start of each
+// first-page phase and dirty group, the autovacuum of issues the run waited for, each list's
+// figures, the sizes, and the judge's verdict once it ran. It is written again as each phase ends,
+// after each wait and after each reading of issues' pages.
 type continuationCostSummary struct {
 	Phase                 string                     `json:"phase"`
 	Started               time.Time                  `json:"started"`
@@ -1530,6 +1647,8 @@ type continuationCostSummary struct {
 	Projects              []continuationProjectCount `json:"projects"`
 	QuietWaitBoundSeconds int64                      `json:"quiet_wait_bound_s"`
 	QuietWaits            []quietWait                `json:"quiet_waits,omitempty"`
+	IssuesVisibility      []issuesVisibility         `json:"issues_visibility,omitempty"`
+	IssuesAutovacuum      *issuesAutovacuum          `json:"issues_autovacuum,omitempty"`
 	Lists                 []continuationListSummary  `json:"lists"`
 	Largest               *continuationSize          `json:"largest_continuation,omitempty"`
 	SizePeak              *continuationSizes         `json:"tables_size_at_peak,omitempty"`
@@ -1558,6 +1677,73 @@ type continuationListSummary struct {
 type pageReadPair struct {
 	Second pageRead `json:"second"`
 	Last   pageRead `json:"last"`
+}
+
+// relationVisibility is one read of a table's pages in pg_class: relpages, the pages of its heap,
+// and relallvisible, those of them the visibility map marks all-visible, each as the table's last
+// vacuum or analyze set it.
+type relationVisibility struct {
+	Pages      int64 `json:"relpages"`
+	AllVisible int64 `json:"relallvisible"`
+}
+
+// notAllVisible is the pages of the reading that the visibility map does not mark all-visible.
+func (v relationVisibility) notAllVisible() int64 { return v.Pages - v.AllVisible }
+
+// share is the pages not all-visible as a report names them: their share of relpages and their
+// count, "10.56% (279 of 2794 pages)".
+func (v relationVisibility) share() string {
+	if v.Pages == 0 {
+		return "no pages"
+	}
+	return fmt.Sprintf("%.2f%% (%d of %d pages)", 100*float64(v.notAllVisible())/float64(v.Pages), v.notAllVisible(), v.Pages)
+}
+
+// issuesVisibility is one reading of issues' pages (continuationCost.recordIssuesPages) at the
+// start of a phase, first-<list> or first-<list>-dirty10, and for a dirty group the rows its
+// update touched.
+type issuesVisibility struct {
+	Phase string `json:"phase"`
+	relationVisibility
+	RowsDirtied int64 `json:"rows_dirtied,omitempty"`
+}
+
+// line is the reading as report.md says it, one line a phase.
+func (v issuesVisibility) line() string {
+	dirtied := ""
+	if v.RowsDirtied > 0 {
+		dirtied = fmt.Sprintf(" once %d rows were updated, one on each of every tenth page,", v.RowsDirtied)
+	}
+	return fmt.Sprintf("Before `%s`,%s `issues` held %d pages (`relpages`), %d of them all-visible (`relallvisible`): %s not all-visible.",
+		v.Phase, dirtied, v.Pages, v.AllVisible, v.share())
+}
+
+// issuesAutovacuum is the one autovacuum of issues the run waited for after its last dirty group
+// (continuationCost.waitAutovacuum): whether the wait timed out, how long it took from the moment
+// autovacuum was back on issues, autovacuum_count before and after it, the time the autovacuum
+// started (last_autovacuum, nil on a timeout) and the pages of issues after the wait.
+type issuesAutovacuum struct {
+	TimedOut       bool               `json:"timed_out"`
+	WaitedMs       int64              `json:"waited_ms"`
+	CountBefore    int64              `json:"autovacuum_count_before"`
+	CountAfter     int64              `json:"autovacuum_count_after"`
+	LastAutovacuum *time.Time         `json:"last_autovacuum,omitempty"`
+	After          relationVisibility `json:"after"`
+}
+
+// line is the wait as report.md says it.
+func (a issuesAutovacuum) line() string {
+	after := fmt.Sprintf("`issues` then held %d pages, %d of them all-visible", a.After.Pages, a.After.AllVisible)
+	if a.TimedOut {
+		return fmt.Sprintf("Once its last dirty group ended the run put autovacuum back on `issues` and waited %d ms (the most it waits is %s) for one autovacuum of it: none ended (`autovacuum_count` stayed %d), a timeout, which fails nothing; %s.",
+			a.WaitedMs, continuationAutovacuumWait, a.CountAfter, after)
+	}
+	started := "at a time pg_stat_user_tables does not hold"
+	if a.LastAutovacuum != nil {
+		started = "at " + a.LastAutovacuum.UTC().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Once its last dirty group ended the run put autovacuum back on `issues`; its `autovacuum_count` rose from %d to %d within %d ms, an autovacuum of it started %s (`last_autovacuum`), and %s. That autovacuum's own elapsed time is in its line of the PostgreSQL log (`log_autovacuum_min_duration` 0), in the Job's logs.",
+		a.CountBefore, a.CountAfter, a.WaitedMs, started, after)
 }
 
 // continuationCost is one cost run: its client, its session on the database (continuationDB,
@@ -1811,6 +1997,171 @@ func (r *continuationCost) quiet(ctx context.Context, phase string) (time.Time, 
 	return at, err
 }
 
+// recordIssuesPages reads relpages and relallvisible of issues as they stand
+// (continuationDB.issuesPages), keeps the reading under phase in summary.json (issues_visibility,
+// one entry a phase) with the rows a dirty group updated (dirtied, 0 for no group), says so in one
+// line, writes summary.json and report.md, and answers it. Dispatch's boot on the reset's copy of
+// the seed updates every row of issues (its reconcile of task progress, `dispatch: reconciled
+// issue task progress issues=178440`, about 23 minutes after the boot), and the autovacuum that
+// the migration of dispatch://INFRA-7641 sets on issues keeps the visibility map set between
+// writes, so these readings say how much of the heap an index-only scan of issues finds
+// all-visible at each phase.
+func (r *continuationCost) recordIssuesPages(ctx context.Context, phase string, dirtied int64) (issuesVisibility, error) {
+	pages, err := r.db.issuesPages(ctx)
+	if err != nil {
+		return issuesVisibility{}, fmt.Errorf("before %s: %w", phase, err)
+	}
+	reading := issuesVisibility{Phase: phase, relationVisibility: pages, RowsDirtied: dirtied}
+	r.summary.IssuesVisibility = append(r.summary.IssuesVisibility, reading)
+	fmt.Printf("continuation-cost: %s\n", reading.line())
+	return reading, r.writeSummary("issues-pages-" + phase)
+}
+
+// readIssuesPages is the reading at the start of a first-page phase, right after its wait for a
+// quiet database and before its first request (timeContinuationList's pages).
+func (r *continuationCost) readIssuesPages(ctx context.Context, phase string) error {
+	_, err := r.recordIssuesPages(ctx, phase, 0)
+	return err
+}
+
+// issuesStatement runs statement, one of the statements on issues, and answers the rows it
+// affected; an error names the statement, its whitespace folded.
+func (r *continuationCost) issuesStatement(ctx context.Context, statement string) (int64, error) {
+	rows, err := r.db.execIssues(ctx, statement)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
+	}
+	return rows, nil
+}
+
+// dirtyShareError answers the harness failure of a dirty group whose reading of issues' pages,
+// dirty, holds a share of pages not all-visible outside dirtyShareMinPercent to
+// dirtyShareMaxPercent of relpages, naming that share, the bounds and, where start (the reading at
+// the start of the list's first-page phase) is set, its share; nil where the share lies within
+// them.
+func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibility) error {
+	not := dirty.notAllVisible()
+	if dirty.Pages > 0 && not*100 >= dirty.Pages*dirtyShareMinPercent && not*100 <= dirty.Pages*dirtyShareMaxPercent {
+		return nil
+	}
+	at := ""
+	if start != nil {
+		at = fmt.Sprintf("; at the start of %s it was %s", start.Phase, start.share())
+	}
+	return fmt.Errorf("before %s: %s of the pages of issues are not all-visible once a tenth of them are dirtied, outside the %d%% to %d%% the group needs%s",
+		phase, dirty.share(), dirtyShareMinPercent, dirtyShareMaxPercent, at)
+}
+
+// dirtyFirstPages is the body of a dirty group: it turns autovacuum off on issues, dirties a tenth
+// of its heap's pages (continuationDirtyStatement), analyzes it, reads and keeps the pages
+// (recordIssuesPages) and refuses a share of pages not all-visible outside 9% to 12%
+// (dirtyShareError), waits through the gate (a later window, since the run has made its first), and
+// sends continuationRequests first pages of list as phase. It puts nothing back: dirtyGroup does.
+func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuationList, phase string) error {
+	if _, err := r.issuesStatement(ctx, continuationAutovacuumOffStatement); err != nil {
+		return err
+	}
+	dirtied, err := r.issuesStatement(ctx, continuationDirtyStatement)
+	if err != nil {
+		return err
+	}
+	if _, err := r.issuesStatement(ctx, continuationAnalyzeIssuesStatement); err != nil {
+		return err
+	}
+	dirty, err := r.recordIssuesPages(ctx, phase, dirtied)
+	if err != nil {
+		return err
+	}
+	var start *issuesVisibility
+	if i := slices.IndexFunc(r.summary.IssuesVisibility, func(v issuesVisibility) bool { return v.Phase == "first-"+list.Name }); i >= 0 {
+		start = &r.summary.IssuesVisibility[i]
+	}
+	if err := dirtyShareError(phase, dirty, start); err != nil {
+		return err
+	}
+	if _, err := r.quiet(ctx, phase); err != nil {
+		return err
+	}
+	_, err = r.client.firstPages(ctx, list, phase)
+	return err
+}
+
+// dirtyGroup runs one more first-page group of list, form first-<list>-dirty10, once a tenth of
+// the pages of issues' heap are dirtied and with no vacuum (dirtyFirstPages), the judge holding it
+// to the limits of the other first-page groups: the state production's writes leave between two
+// autovacuums (dispatch://INFRA-7641, the architect's decision of its comment
+// c666a1fd-313c-4aae-ab6a-c69552c47290). It turns autovacuum off on issues alone for the group's
+// span and puts it back as the migration set it afterwards (continuationAutovacuumResetStatement),
+// also where the group failed, on a context that stays uncancelled. With last set, the run's last
+// group, it sets log_autovacuum_min_duration to 0 on issues before the reset and, once autovacuum
+// is back, waits for one autovacuum of issues from the dirty state (waitAutovacuum), taking the
+// setting off again at the end.
+func (r *continuationCost) dirtyGroup(ctx context.Context, list continuationList, last bool) error {
+	phase := "first-" + list.Name + continuationDirtySuffix
+	var before autovacuumReading
+	logged := false
+	err := r.dirtyFirstPages(ctx, list, phase)
+	if err == nil && last {
+		logged = true
+		if _, err = r.issuesStatement(ctx, continuationLogAutovacuumStatement); err == nil {
+			if before, err = r.db.autovacuum(ctx); err != nil {
+				err = fmt.Errorf("before the reset of autovacuum on issues: %w", err)
+			}
+		}
+	}
+	if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
+		err = errors.Join(err, rerr)
+	}
+	if err == nil && last {
+		err = r.waitAutovacuum(ctx, before)
+	}
+	if logged {
+		if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationLogAutovacuumResetStatement); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+	return err
+}
+
+// waitAutovacuum waits, once autovacuum is back on issues, until its autovacuum_count rises above
+// before's, reading it every continuationAutovacuumEvery and at most continuationAutovacuumWait
+// from the first read, on the gate's clock. It keeps in summary.json (issues_autovacuum) and
+// report.md how long it waited, the time the autovacuum started (last_autovacuum) and issues'
+// pages after the wait; the autovacuum's own elapsed time is in the PostgreSQL log, where
+// log_autovacuum_min_duration 0 has it written. A wait that reaches its bound is recorded as a
+// timeout, not as a failure; a read that fails is one.
+func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuumReading) error {
+	start := r.gate.now()
+	result := issuesAutovacuum{CountBefore: before.Count}
+	for {
+		reading, err := r.db.autovacuum(ctx)
+		if err != nil {
+			return fmt.Errorf("wait for an autovacuum of issues: %w", err)
+		}
+		took := r.gate.now().Sub(start)
+		result.WaitedMs, result.CountAfter = took.Milliseconds(), reading.Count
+		if reading.Count > before.Count {
+			result.LastAutovacuum = reading.Last
+			break
+		}
+		if took >= continuationAutovacuumWait {
+			result.TimedOut = true
+			break
+		}
+		if !r.gate.sleep(ctx, continuationAutovacuumEvery) {
+			return ctx.Err()
+		}
+	}
+	after, err := r.db.issuesPages(ctx)
+	if err != nil {
+		return fmt.Errorf("after the wait for an autovacuum of issues: %w", err)
+	}
+	result.After = after
+	r.summary.IssuesAutovacuum = &result
+	fmt.Printf("continuation-cost: %s\n", result.line())
+	return r.writeSummary("autovacuum-issues")
+}
+
 // writeSummary writes summary.json and report.md as the run stands after phase.
 func (r *continuationCost) writeSummary(phase string) error {
 	r.summary.Phase = phase
@@ -1824,8 +2175,9 @@ func (r *continuationCost) writeSummary(phase string) error {
 	return r.writeOut("report.md", r.writeReport)
 }
 
-// writeReport writes report.md: the run's inputs and data, its waits for a quiet database, each
-// list's figures, the sizes, and the judge's verdict once it ran.
+// writeReport writes report.md: the run's inputs and data, its waits for a quiet database, its
+// readings of the pages of issues and the one autovacuum it waited for, each list's figures, the
+// sizes, and the judge's verdict once it ran.
 func (r *continuationCost) writeReport(w io.Writer) error {
 	var b strings.Builder
 	s := r.summary
@@ -1851,6 +2203,12 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 			fmt.Fprintf(&b, "\nThe database went quiet too late in the life of the continuations these phases read, so they were made again before the phase was timed: %s.\n", strings.Join(renewed, ", "))
 		}
 		b.WriteString("\n")
+	}
+	for _, v := range s.IssuesVisibility {
+		fmt.Fprintf(&b, "%s\n\n", v.line())
+	}
+	if a := s.IssuesAutovacuum; a != nil {
+		fmt.Fprintf(&b, "%s\n\n", a.line())
 	}
 	b.WriteString("| list | SQL count | first page's total | last page's place | its chunk | pages walked | WAL bytes of the 200 first pages |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, l := range s.Lists {
@@ -1888,7 +2246,11 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 	return err
 }
 
-// run is the cost run (README.md, "The continuation cost run in a Job").
+// run is the cost run (README.md, "The continuation cost run in a Job"): the preflight; for the
+// largest list and then the project's list, its timed phases, each after a wait for a quiet
+// database (quiet) and the first of them after a reading of the pages of issues
+// (readIssuesPages), then its dirty group (dirtyGroup), the last list's followed by the wait for
+// one autovacuum of issues, then the measurements of its pages' reads; and the judge.
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	if err := r.preflight(ctx, expectTotal); err != nil {
 		return err
@@ -1899,7 +2261,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	r.client.afterEach = r.readSizes
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
-		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet)
+		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet, r.readIssuesPages)
 		if err != nil {
 			return err
 		}
@@ -1911,6 +2273,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
 		}
 		if err := r.writeSummary("timed-" + list.Name); err != nil {
+			return err
+		}
+		if err := r.dirtyGroup(ctx, list.continuationList, i == len(r.summary.Lists)-1); err != nil {
 			return err
 		}
 		if list.Name == continuationIssues.Name {
@@ -1995,10 +2360,13 @@ func readRequiredCredentials(creds ...credentialFile) error {
 
 // runContinuationCost is `loadgen continuation-cost` (README.md, "The continuation cost run in a
 // Job"): the preflight, the timed phases of the largest list and then of the project's list, each
-// held until the database is quiet (quietGate), the measurements of each, and the judge over the
-// server's access log. It exits non-zero on a failed verdict, after it printed the verdict's last
-// line, and on any harness failure, a database that did not go quiet within -quiet-wait among
-// them, with no such line.
+// held until the database is quiet (quietGate), with a reading of the pages of issues at each
+// first-page phase, a dirty group of first pages after each list's phases (dirtyGroup of
+// continuationCost) and the wait for one autovacuum of issues after the last, the measurements of
+// each list, and the judge over the server's access log. It exits non-zero on a failed verdict,
+// after it printed the verdict's last line, and on any harness failure, a database that did not go
+// quiet within -quiet-wait and a dirty group whose share of pages not all-visible lay outside its
+// bounds among them, with no such line.
 func runContinuationCost(args []string) error {
 	fs := flag.NewFlagSet("continuation-cost", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback: the stack's, or the Job's own server's")

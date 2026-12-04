@@ -128,7 +128,7 @@ func TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller(t *testing.T) {
 	client := newContinuationClient(server.URL, "test-bearer-not-a-secret")
 	ctx := context.Background()
 	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
-		timed, err := timeContinuationList(ctx, client, list, nil, nil)
+		timed, err := timeContinuationList(ctx, client, list, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
 		}
@@ -598,18 +598,19 @@ func TestTheContinuationCostReadsTheServersOwnExecutions(t *testing.T) {
 }
 
 // TestTheContinuationJudgeNamesEachGroupAndTheGrowth holds `loadgen continuation-judge --by form`,
-// the cost run's judge: over access lines of the six forms, each of 200 answers of status 200 with
-// elapsed_ms within the limits, every group passes; a group of 199 fails, as do a group whose p95
-// is 301 ms and one whose p99 is 1,001 ms, each naming its figure. Over the PostgreSQL fixtures of
-// capture-counters.sql, the head's second and last pages pass the growth verdict, and the prefix
-// read in the last page's place, which reads more key rows than the second page, fails it, the
-// verdict naming the rows and bytes of each page.
+// the cost run's judge: over access lines of the eight forms (the first pages of each list on a
+// heap a tenth of whose pages are dirtied among them, first-<list>-dirty10), each of 200 answers of
+// status 200 with elapsed_ms within the limits, every group passes; a group of 199 fails, as do a
+// group whose p95 is 301 ms, among them a dirty group, and one whose p99 is 1,001 ms, each naming
+// its figure. Over the PostgreSQL fixtures of capture-counters.sql, the head's second and last
+// pages pass the growth verdict, and the prefix read in the last page's place, which reads more
+// key rows than the second page, fails it, the verdict naming the rows and bytes of each page.
 //
 // Base verdict: fails at the base commit, which has no continuation judge, so the test does not
 // compile there.
 func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
-	forms := []string{"first-issues", "second-issues", "last-issues", "first-project", "second-project", "last-project"}
+	forms := []string{"first-issues", "first-issues-dirty10", "second-issues", "last-issues", "first-project", "first-project-dirty10", "second-project", "last-project"}
 	log := func(count map[string]int, elapsed map[string]func(int) int) string {
 		var b strings.Builder
 		for _, form := range forms {
@@ -631,29 +632,29 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !verdict.Passed || len(verdict.Groups) != 6 || verdict.Outside["walk-issues"] != 1 {
-		t.Errorf("six forms of 200 answers within the limits judge as %+v, want six groups passed and the walk outside them", verdict)
+	if !verdict.Passed || len(verdict.Groups) != 8 || verdict.Outside["walk-issues"] != 1 {
+		t.Errorf("eight forms of 200 answers within the limits judge as %+v, want eight groups passed and the walk outside them", verdict)
 	}
 	top := func(n, at, rest int) func(int) int {
 		return func(i int) int { return map[bool]int{true: at, false: rest}[i >= 200-n] }
 	}
 	verdict, err = judgeContinuationLines(judgedLines(t, log(map[string]int{"first-issues": 199},
-		map[string]func(int) int{"second-issues": top(11, 301, 20), "last-project": top(3, 1001, 20)})), continuationByForm)
+		map[string]func(int) int{"second-issues": top(11, 301, 20), "last-project": top(3, 1001, 20), "first-project-dirty10": top(11, 301, 20)})), continuationByForm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for form, want := range map[string]string{"first-issues": "199", "second-issues": "p95 301 ms", "last-project": "p99 1001 ms"} {
+	for form, want := range map[string]string{"first-issues": "199", "second-issues": "p95 301 ms", "last-project": "p99 1001 ms", "first-project-dirty10": "p95 301 ms"} {
 		if group := continuationGroupOf(t, verdict, form); !strings.Contains(strings.Join(group.Failures, "; "), want) {
 			t.Errorf("the group %s fails with %v, want a failure naming %q", form, group.Failures, want)
 		}
 	}
-	for _, form := range []string{"last-issues", "first-project", "second-project"} {
+	for _, form := range []string{"last-issues", "first-issues-dirty10", "first-project", "second-project"} {
 		if group := continuationGroupOf(t, verdict, form); len(group.Failures) > 0 {
 			t.Errorf("the group %s fails with %v, want a pass", form, group.Failures)
 		}
 	}
 	if verdict.Passed {
-		t.Error("a verdict with three failed groups passed")
+		t.Error("a verdict with four failed groups passed")
 	}
 
 	windows := counterFixture(t)
@@ -865,7 +866,7 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 	ctx := context.Background()
 	renewed := map[string][]string{}
 	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
-		timed, err := timeContinuationList(ctx, client, list, nil, quiet)
+		timed, err := timeContinuationList(ctx, client, list, nil, quiet, nil)
 		if err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
 		}
@@ -897,20 +898,30 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 	}
 }
 
-// fakeWindowDB is a fake of the database calls measureWindow makes: each vacuum, boundary and
-// counters call is recorded in calls in the order it ran, beside the fake server's requests.
-// boundary returns the current boundary and moves it on every second read (one poll after the
-// start read of a try). counters answers the phase's reading of the try's scripted window (with
-// opened as its boundary_us, so the window opens cleanly) twice in a row, so settle settles on its
-// second read. Where vacuumErr is set, vacuum fails with it.
+// fakeWindowDB is a fake of the database calls measureWindow and the cost run's statements on
+// issues make: each vacuum, boundary, counters, issuesPages, execIssues and autovacuum call is
+// recorded in calls in the order it ran (a statement on issues as exec: and the statement), beside
+// the fake server's requests. boundary returns the current boundary and moves it on every second
+// read (one poll after the start read of a try). counters answers the phase's reading of the try's
+// scripted window (with opened as its boundary_us, so the window opens cleanly) twice in a row, so
+// settle settles on its second read. Where vacuumErr is set, vacuum fails with it. issuesPages and
+// autovacuum answer the entries of pages and autovacuums in turn, the last again once they run
+// out. execIssues answers dirtied rows for the dirty statement, and fails a statement that has an
+// entry in execErrs with it.
 type fakeWindowDB struct {
 	costDatabase
-	mu            sync.Mutex
-	calls         *[]string
-	windows       []counterWindow
-	vacuumErr     error
-	boundaryValue int64
-	boundaryReads int
+	mu              sync.Mutex
+	calls           *[]string
+	windows         []counterWindow
+	vacuumErr       error
+	boundaryValue   int64
+	boundaryReads   int
+	pages           []relationVisibility
+	pagesReads      int
+	dirtied         int64
+	execErrs        map[string]error
+	autovacuums     []autovacuumReading
+	autovacuumReads int
 }
 
 func (f *fakeWindowDB) record(call string) {
@@ -944,6 +955,31 @@ func (f *fakeWindowDB) counters(_ context.Context, window string, try int, phase
 		Window: window, Try: try, Phase: phase, Read: read, OpenedUs: opened, BoundaryUs: opened,
 		LeaseHeld: src.LeaseHeld, Tables: maps.Clone(src.Tables),
 	}, nil
+}
+
+func (f *fakeWindowDB) issuesPages(context.Context) (relationVisibility, error) {
+	f.record("issues-pages")
+	pages := f.pages[min(f.pagesReads, len(f.pages)-1)]
+	f.pagesReads++
+	return pages, nil
+}
+
+func (f *fakeWindowDB) execIssues(_ context.Context, statement string) (int64, error) {
+	f.record("exec:" + statement)
+	if err := f.execErrs[statement]; err != nil {
+		return 0, err
+	}
+	if statement == continuationDirtyStatement {
+		return f.dirtied, nil
+	}
+	return 0, nil
+}
+
+func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
+	f.record("autovacuum")
+	reading := f.autovacuums[min(f.autovacuumReads, len(f.autovacuums)-1)]
+	f.autovacuumReads++
+	return reading, nil
 }
 
 // TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt holds measureWindow over a
@@ -1033,5 +1069,308 @@ func TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt(t *testi
 	}
 	if !slices.Equal(failCalls, []string{"vacuum"}) {
 		t.Errorf("after a failing vacuum the window ran %v, want nothing after vacuum", failCalls)
+	}
+}
+
+// issuesCost is a cost run over db, a scripted quiet gate whose reads all see a quiet database and
+// the fake Dispatch of the lists totals names. db records each read of the gate as quiet-read and
+// each request of the server as request:<form>, beside its own calls. The gate's clock starts now,
+// since the timed phases hold the time it answers to the real time their continuations were made,
+// and each sleep of the gate or of the wait for an autovacuum moves it on.
+func issuesCost(t *testing.T, db *fakeWindowDB, totals map[string]int) *continuationCost {
+	t.Helper()
+	fake := newFakeContinuationLists(totals)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		db.record("request:" + strings.TrimPrefix(r.Header.Get("User-Agent"), continuationAgent))
+		fake.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	start := time.Now()
+	gate := scriptedQuietGate(start, defaultQuietWait, scriptReads(1), io.Discard)
+	read := gate.read
+	gate.read = func(ctx context.Context) ([]string, error) {
+		db.record("quiet-read")
+		return read(ctx)
+	}
+	return &continuationCost{
+		client: newContinuationClient(server.URL, "test-bearer-not-a-secret"), db: db, gate: gate, sleep: func(time.Duration) {}, out: t.TempDir(),
+		summary: continuationCostSummary{Started: start.UTC(), BaseURL: server.URL, Caller: "person-0", QuietWaitBoundSeconds: int64(defaultQuietWait / time.Second)},
+	}
+}
+
+// callRuns is calls with each run of one call that repeats written once as call×count.
+func callRuns(calls []string) []string {
+	var runs []string
+	for i := 0; i < len(calls); {
+		n := 1
+		for i+n < len(calls) && calls[i+n] == calls[i] {
+			n++
+		}
+		if n > 1 {
+			runs = append(runs, fmt.Sprintf("%s×%d", calls[i], n))
+		} else {
+			runs = append(runs, calls[i])
+		}
+		i += n
+	}
+	return runs
+}
+
+// TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait holds the first-page phase
+// of each list (timeContinuationList over the cost run's quiet gate and readIssuesPages, the fake
+// database and the fake Dispatch of the two lists): once the run's wait for a quiet database has
+// ended, 30 quiet reads for the first phase and 5 for each later one, and before the phase's first
+// request, the run reads relpages and relallvisible of issues, once for first-issues and once for
+// first-project and for no later phase and no other request; and summary.json keeps each reading
+// under its phase, with no run of any vacuum, and report.md says each in one line.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
+// whose cost run reads no pages of issues and whose timeContinuationList takes no reading, so the
+// test does not compile at either.
+func TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait(t *testing.T) {
+	var calls []string
+	db := &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 15_000, AllVisible: 412}, {Pages: 15_012, AllVisible: 15_008}}}
+	cost := issuesCost(t, db, map[string]int{"/api/v2/issues": 600, "/api/v2/projects/P01/issues": 500})
+	ctx := context.Background()
+	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
+		if _, err := timeContinuationList(ctx, cost.client, list, nil, cost.quiet, cost.readIssuesPages); err != nil {
+			t.Fatalf("the timed phases of %s: %v", list.Name, err)
+		}
+	}
+	want := []string{
+		"quiet-read×30", "issues-pages", "request:first-issues×200", "quiet-read×5", "request:second-issues×200", "request:walk-issues×3", "quiet-read×5", "request:last-issues×200",
+		"quiet-read×5", "issues-pages", "request:first-project×200", "quiet-read×5", "request:second-project×200", "request:walk-project×2", "quiet-read×5", "request:last-project×200",
+	}
+	if got := callRuns(calls); !slices.Equal(got, want) {
+		t.Errorf("the timed phases ran %v, want %v: one reading of issues' pages after the wait of each first-page phase and before its first request", got, want)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	wantReadings := []issuesVisibility{
+		{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 15_000, AllVisible: 412}},
+		{Phase: "first-project", relationVisibility: relationVisibility{Pages: 15_012, AllVisible: 15_008}},
+	}
+	if !slices.Equal(summary.IssuesVisibility, wantReadings) {
+		t.Errorf("summary.json holds issues_visibility %+v, want %+v", summary.IssuesVisibility, wantReadings)
+	}
+	report := string(readCostOutput(t, cost, "report.md"))
+	for _, want := range []string{"Before `first-issues`, `issues` held 15000 pages (`relpages`), 412 of them all-visible (`relallvisible`): 97.25% (14588 of 15000 pages) not all-visible.",
+		"Before `first-project`, `issues` held 15012 pages (`relpages`), 15008 of them all-visible (`relallvisible`): 0.03% (4 of 15012 pages) not all-visible."} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report.md names no %q:\n%s", want, report)
+		}
+	}
+	if n := strings.Count(report, "Before `first-"); n != 2 {
+		t.Errorf("report.md has %d lines of readings, want one for each of the two first-page phases", n)
+	}
+}
+
+// dirtyScenario is a cost run on db and the fake Dispatch of totals that has made its first wait
+// (a dirty group's wait is then a later one) and holds the reading of issues' pages at the start
+// of first-issues, 10,000 pages of which 50 are not all-visible. It answers the run and the calls
+// db has recorded since that wait.
+func dirtyScenario(t *testing.T, db *fakeWindowDB, totals map[string]int) (*continuationCost, *[]string) {
+	t.Helper()
+	calls := new([]string)
+	db.calls = calls
+	cost := issuesCost(t, db, totals)
+	cost.summary.IssuesVisibility = []issuesVisibility{{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 10_000, AllVisible: 9_950}}}
+	if _, err := cost.quiet(context.Background(), "first-issues"); err != nil {
+		t.Fatal(err)
+	}
+	*calls = nil
+	return cost, calls
+}
+
+// The calls of a dirty group, each statement on issues as the fake database records it.
+var (
+	callAutovacuumOff   = "exec:" + continuationAutovacuumOffStatement
+	callDirty           = "exec:" + continuationDirtyStatement
+	callAnalyze         = "exec:" + continuationAnalyzeIssuesStatement
+	callAutovacuumReset = "exec:" + continuationAutovacuumResetStatement
+	callLogAutovacuum   = "exec:" + continuationLogAutovacuumStatement
+	callLogReset        = "exec:" + continuationLogAutovacuumResetStatement
+)
+
+// TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset holds a dirty group
+// (continuationCost.dirtyGroup) over the fake database and the fake Dispatch: it turns autovacuum
+// off on issues, dirties a tenth of the heap's pages, analyzes issues, reads and keeps the pages,
+// waits through the gate (a later wait, 5 quiet reads), sends 200 first pages as
+// first-<list>-dirty10 and puts autovacuum back, in that order and with no vacuum; the reading
+// reaches summary.json with the rows dirtied and report.md in one line; and autovacuum goes back
+// when the group fails (its first pages answer no link), when a statement of it fails (the update,
+// whose failure ends the group before any reading), and when the reset itself fails beside a failed
+// group (both errors named), every one a harness failure, no verdict. A group that fails, or that
+// is not the last, sets no log_autovacuum_min_duration and reads no autovacuum_count.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
+// whose cost run sends no first pages on a dirtied heap, so the test does not compile at either.
+func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing.T) {
+	ctx := context.Background()
+	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}
+	cost, calls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 600})
+	if err := cost.dirtyGroup(ctx, continuationIssues, false); err != nil {
+		t.Fatalf("a dirty group failed: %v", err)
+	}
+	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200", callAutovacuumReset}
+	if got := callRuns(*calls); !slices.Equal(got, want) {
+		t.Errorf("the dirty group ran %v, want %v", got, want)
+	}
+	if waits := cost.gate.waits; len(waits) != 2 || waits[1].Phase != "first-issues-dirty10" || waits[1].Window != quietLaterReads || !waits[1].Quiet {
+		t.Errorf("the gate's waits are %+v, want a later wait (5 quiet reads) before first-issues-dirty10", waits)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	wantReading := issuesVisibility{Phase: "first-issues-dirty10", relationVisibility: pages[0], RowsDirtied: 1_000}
+	if got := summary.IssuesVisibility; len(got) != 2 || got[1] != wantReading || summary.IssuesAutovacuum != nil {
+		t.Errorf("summary.json holds issues_visibility %+v and issues_autovacuum %+v, want the reading %+v after the first-issues one and no autovacuum wait", got, summary.IssuesAutovacuum, wantReading)
+	}
+	report := string(readCostOutput(t, cost, "report.md"))
+	if want := "Before `first-issues-dirty10`, once 1000 rows were updated, one on each of every tenth page, `issues` held 10000 pages (`relpages`), 8950 of them all-visible (`relallvisible`): 10.50% (1050 of 10000 pages) not all-visible."; !strings.Contains(report, want) {
+		t.Errorf("report.md names no %q:\n%s", want, report)
+	}
+
+	// The group's first pages answer no link, so the group fails after its 200 requests; it is the
+	// last group, and sets no log setting and reads no autovacuum_count.
+	failed, failedCalls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 100})
+	err := failed.dirtyGroup(ctx, continuationIssues, true)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") {
+		t.Errorf("a dirty group whose first pages made no continuation ended with %v, want a harness failure naming its form", err)
+	}
+	if got := callRuns(*failedCalls); !slices.Equal(got, want) {
+		t.Errorf("the failed dirty group ran %v, want %v: autovacuum put back after the failed group, no setting of log_autovacuum_min_duration and no wait for an autovacuum", got, want)
+	}
+
+	statementDB := &fakeWindowDB{pages: pages, execErrs: map[string]error{continuationDirtyStatement: errors.New("deadlock detected")}}
+	statementCost, statementCalls := dirtyScenario(t, statementDB, map[string]int{"/api/v2/issues": 600})
+	err = statementCost.dirtyGroup(ctx, continuationIssues, false)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "deadlock detected") || !strings.Contains(err.Error(), "update public.issues set last_seq = last_seq") {
+		t.Errorf("a failing update ended the dirty group with %v, want a harness failure naming the statement and its cause", err)
+	}
+	if got, want := callRuns(*statementCalls), []string{callAutovacuumOff, callDirty, callAutovacuumReset}; !slices.Equal(got, want) {
+		t.Errorf("after a failing update the dirty group ran %v, want %v", got, want)
+	}
+
+	resetDB := &fakeWindowDB{pages: pages, dirtied: 1_000, execErrs: map[string]error{continuationAutovacuumResetStatement: errors.New("permission denied for table issues")}}
+	resetCost, _ := dirtyScenario(t, resetDB, map[string]int{"/api/v2/issues": 100})
+	err = resetCost.dirtyGroup(ctx, continuationIssues, false)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") || !strings.Contains(err.Error(), "permission denied for table issues") ||
+		!strings.Contains(err.Error(), "reset (autovacuum_enabled)") {
+		t.Errorf("a failed group and a failing reset ended the dirty group with %v, want both named", err)
+	}
+}
+
+// TestTheContinuationDirtyGroupRefusesASharePastItsBounds holds the dirty group's reading of
+// issues' pages to a share of pages not all-visible of at least 9% and at most 12% of relpages
+// (dirtyShareError): 900 of 10,000 pages and 1,200 of them pass, 899 and 1,201 do not, nor does a
+// table with no pages; the error names the share it read, the bounds and the share at the start of
+// the list's first-page phase; and a dirty group whose reading holds 25% not all-visible ends as a
+// harness failure, no verdict, after the reading is kept in summary.json and before any wait of
+// the gate or any request, with autovacuum put back.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
+// whose cost run dirties no heap and judges no share, so the test does not compile at either.
+func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
+	start := &issuesVisibility{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 10_000, AllVisible: 9_950}}
+	for _, c := range []struct {
+		notAllVisible int64
+		pages         int64
+		ok            bool
+	}{{900, 10_000, true}, {899, 10_000, false}, {1_200, 10_000, true}, {1_201, 10_000, false}, {0, 0, false}} {
+		reading := issuesVisibility{Phase: "first-issues-dirty10", relationVisibility: relationVisibility{Pages: c.pages, AllVisible: c.pages - c.notAllVisible}}
+		err := dirtyShareError("first-issues-dirty10", reading, start)
+		if c.ok != (err == nil) {
+			t.Errorf("%d of %d pages not all-visible: dirtyShareError is %v, want an error only outside 9%% to 12%%", c.notAllVisible, c.pages, err)
+		}
+		if err != nil && c.pages > 0 {
+			for _, want := range []string{reading.share(), "9% to 12%", "at the start of first-issues it was 0.50% (50 of 10000 pages)"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal of %d of %d pages %q names no %q", c.notAllVisible, c.pages, err, want)
+				}
+			}
+		}
+	}
+
+	db := &fakeWindowDB{pages: []relationVisibility{{Pages: 10_000, AllVisible: 7_500}}, dirtied: 1_000}
+	cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
+	err := cost.dirtyGroup(context.Background(), continuationIssues, true)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "25.00% (2500 of 10000 pages)") || !strings.Contains(err.Error(), "9% to 12%") {
+		t.Errorf("a dirty group with 25%% of its pages not all-visible ended with %v, want a harness failure naming that share and the bounds", err)
+	}
+	if want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", callAutovacuumReset}; !slices.Equal(callRuns(*calls), want) {
+		t.Errorf("the refused dirty group ran %v, want %v: no wait of the gate, no request, autovacuum put back", callRuns(*calls), want)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if kept := summary.IssuesVisibility; len(kept) != 2 || kept[1].Phase != "first-issues-dirty10" || kept[1].AllVisible != 7_500 || kept[1].RowsDirtied != 1_000 {
+		t.Errorf("summary.json holds issues_visibility %+v, want the refused reading kept after the first-issues one", kept)
+	}
+}
+
+// TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup holds the end of the
+// last dirty group over the fake database and its fake clock: the group sets
+// log_autovacuum_min_duration to 0 on issues, reads autovacuum_count, puts autovacuum back, polls
+// autovacuum_count every 5 s until it rises, reads issues' pages and takes the setting off, in
+// that order; summary.json and report.md record the time the autovacuum started (last_autovacuum),
+// how long the wait took from the reset (10 s over three polls), both counts and the pages after
+// it; and a count that never rises is a timeout after 600 s, 121 polls, recorded as a timeout and
+// no failure, with the setting taken off all the same.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
+// whose cost run waits for no autovacuum of issues, so the test does not compile at either.
+func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(t *testing.T) {
+	ctx := context.Background()
+	started := time.Date(2026, 12, 4, 15, 7, 31, 0, time.UTC)
+	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}, {Pages: 10_002, AllVisible: 10_002}}
+	db := &fakeWindowDB{pages: pages, dirtied: 1_000, autovacuums: []autovacuumReading{{Count: 7}, {Count: 7}, {Count: 7}, {Count: 8, Last: &started}}}
+	cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
+	if err := cost.dirtyGroup(ctx, continuationIssues, true); err != nil {
+		t.Fatalf("the last dirty group failed: %v", err)
+	}
+	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200",
+		callLogAutovacuum, "autovacuum", callAutovacuumReset, "autovacuum×3", "issues-pages", callLogReset}
+	if got := callRuns(*calls); !slices.Equal(got, want) {
+		t.Errorf("the last dirty group ran %v, want %v", got, want)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	waited := summary.IssuesAutovacuum
+	if waited == nil || waited.TimedOut || waited.WaitedMs != 10_000 || waited.CountBefore != 7 || waited.CountAfter != 8 || waited.LastAutovacuum == nil || !waited.LastAutovacuum.Equal(started) || waited.After != pages[1] {
+		t.Errorf("summary.json holds issues_autovacuum %+v, want no timeout after 10000 ms, the count 7 to 8, the start %s and the pages %+v", waited, started, pages[1])
+	}
+	report := string(readCostOutput(t, cost, "report.md"))
+	for _, want := range []string{"`autovacuum_count` rose from 7 to 8 within 10000 ms", "started at " + started.Format(time.RFC3339), "`issues` then held 10002 pages, 10002 of them all-visible"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report.md names no %q:\n%s", want, report)
+		}
+	}
+
+	stuck := &fakeWindowDB{pages: pages, dirtied: 1_000, autovacuums: []autovacuumReading{{Count: 7}}}
+	stuckCost, stuckCalls := dirtyScenario(t, stuck, map[string]int{"/api/v2/issues": 600})
+	if err := stuckCost.dirtyGroup(ctx, continuationIssues, true); err != nil {
+		t.Fatalf("a last dirty group whose autovacuum never came failed: %v", err)
+	}
+	want = []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200",
+		callLogAutovacuum, "autovacuum", callAutovacuumReset, "autovacuum×121", "issues-pages", callLogReset}
+	if got := callRuns(*stuckCalls); !slices.Equal(got, want) {
+		t.Errorf("the last dirty group without an autovacuum ran %v, want %v", got, want)
+	}
+	summary = continuationCostSummary{}
+	if err := json.Unmarshal(readCostOutput(t, stuckCost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if got := summary.IssuesAutovacuum; got == nil || !got.TimedOut || got.WaitedMs != 600_000 || got.CountBefore != 7 || got.CountAfter != 7 || got.LastAutovacuum != nil {
+		t.Errorf("summary.json holds issues_autovacuum %+v, want a timeout after 600000 ms with the count at 7 and no start", got)
+	}
+	if report := string(readCostOutput(t, stuckCost, "report.md")); !strings.Contains(report, "waited 600000 ms") || !strings.Contains(report, "a timeout, which fails nothing") {
+		t.Errorf("report.md of the timeout names no wait of 600000 ms and no timeout:\n%s", report)
 	}
 }

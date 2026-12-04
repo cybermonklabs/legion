@@ -24,13 +24,23 @@
 #                     GET /api/v2/projects/P01/issues?limit=250 exactly P01's count by SQL, before any
 #                     timing), its wait until the database Dispatch serves is quiet (no other backend
 #                     active in pg_stat_activity at 30 reads in a row 1 s apart before the first
-#                     timed request, 5 before each later timed phase; all its waits together within
-#                     -quiet-wait, 45 minutes by default, past which it ends with no verdict and the
-#                     mode with 4), its timed phases, its measurements of the server's own
-#                     executions and its judge over Dispatch's access log, into cost/ (summary.json,
-#                     report.md, table-counters.tsv, pg-stat-wal.tsv, sizes.tsv), which reaches the
-#                     bucket within a minute of each write. With CONTINUATION_SQL_AFTER, its SQL
-#                     file then runs on dispatch (the SQL hooks, below), before the verdict.
+#                     timed request, 5 before each later timed phase and each dirty group; all its
+#                     waits together within -quiet-wait, 45 minutes by default, past which it ends
+#                     with no verdict and the mode with 4), its timed phases at the head's
+#                     migrations with autovacuum on and no manual vacuum, each list's first
+#                     phase after a reading of relpages and relallvisible of public.issues, one
+#                     more first-page group a list (first-issues-dirty10, first-project-dirty10)
+#                     once a tenth of issues' heap pages are dirtied with autovacuum off on issues
+#                     alone (put back after each group, also when it failed; a share of pages not
+#                     all-visible outside 9% to 12% ends the run with 4), the wait of at most 10
+#                     minutes for one autovacuum of issues after the last group (its start, its
+#                     wait and the pages after it in summary.json; its elapsed time in the
+#                     PostgreSQL log, log_autovacuum_min_duration being 0 on issues meanwhile), its
+#                     measurements of the server's own executions and its judge over Dispatch's
+#                     access log, into cost/ (summary.json, report.md, table-counters.tsv,
+#                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
+#                     each write. With CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch
+#                     (the SQL hooks, below), before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
 #                     `git apply` of job/continuation-negative-control.patch onto the cloned head
 #                     before anything is built: a later page reads its key rows from chunk 0 (a
@@ -95,15 +105,16 @@
 # when the harness could not run it, which it reads from the text its tools print as well as from
 # their status (a build or a seed that did not say it was done, a patch that does not apply, a
 # preflight that refused the data, a database that did not go quiet within continuation-cost's
-# -quiet-wait, a window measured three times in vain, a named test that reported SKIP or no
-# verdict, a SQL hook's file the run could not copy or whose statement failed). The manifest's
-# podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a signal's among
-# them) runs again from the start. It writes each result to CONTINUATION_BUCKET/CONTINUATION_RUN/
-# as it is made, with the pod's own Google identity (gcloud storage cp, and gcloud storage rsync of
-# cost/ each minute while continuation-cost runs), and every log it wrote as logs.tgz at its end, a
-# signal's end among them: the script is the container's PID 1 (exec bash), which ignores a signal
-# it has no handler for, so it traps TERM and INT and exits 143, which runs that end on a Spot
-# reclaim.
+# -quiet-wait, a dirty group whose share of pages not all-visible lay outside 9% to 12% or whose
+# statement on issues failed, a window measured three times in vain, a named test that reported
+# SKIP or no verdict, a SQL hook's file the run could not copy or whose statement failed). The
+# manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a
+# signal's among them) runs again from the start. It writes each result to
+# CONTINUATION_BUCKET/CONTINUATION_RUN/ as it is made, with the pod's own Google identity (gcloud
+# storage cp, and gcloud storage rsync of cost/ each minute while continuation-cost runs), and every
+# log it wrote as logs.tgz at its end, a signal's end among them: the script is the container's PID
+# 1 (exec bash), which ignores a signal it has no handler for, so it traps TERM and INT and exits
+# 143, which runs that end on a Spot reclaim.
 #
 # The Job's environment (the manifest sets each):
 #   CONTINUATION_COMMIT      the 40-hex pushed head whose tree runs: this script, the harness, the server
@@ -191,7 +202,9 @@ render_mode() {
       # negative-control-4, whose events also keep issue_last_event; for cost the base server's
       # build and the built-server test (about 50 s once compiled in the issue pod); the reset's copy
       # of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);
-      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the
+      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the two
+      # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
+      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; the
       # timed phases: 400 first pages, each writing up to 714 key rows, [measured] at up to about
       # 1.8 s in negative-control-1, 400 later pages and two walks of up to 714 pages per list; and
       # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more

@@ -4009,29 +4009,30 @@ first page it sends writes a continuation. As the caller, one request at a time,
    project's list being `-project` or the largest project the caller sees. It stops unless each
    first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
    equals it (the seed's 178,440 with `-project P01`).
-2. The quiet gate, before the first timed request: the run waits until the database Dispatch
-   serves is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but
-   the run's own `active` in `pg_stat_activity`; a read that sees one starts the count again.
-   After the reset Dispatch's own loops can still be catching up on the seed, and a phase timed
-   beside them measures them too: in `negative-control-1`, from 07:08:38Z to 07:23:38Z, through
-   every timed phase, a legion-facts feed read ran 413 times at p50 1.7 s, the task-progress drift
-   reconcile 2,295 times at p50 177 ms and a session-title read 414 times at p50 354 ms.
-   `seed-finish` waits for the outbox and the block-index backfill alone, and `loadgen box-busy`
-   reads the whole node's `/proc/stat`, which the Job's node shares with other pods, so the gate
-   reads the database itself, on the counters' connection and with their role, the database's
-   owner, which sees the state and the statement of each backend of its own role (Dispatch's,
-   which connects as the same role on the stack and on the copy). 30 reads over 29 s see a loop
-   that issues a statement of a few hundred milliseconds every few seconds (`quietFirstReads` in
-   `continuation.go` says why). Each statement is read as its first 80 characters, cut before its
-   first quote or dollar quote, so no literal is read, and Dispatch sends its values as
-   parameters, which the text names `$1` and the like (`continuationActiveStatement`). The run
-   says it waits at its first read and at most once a minute after. All the run's waits together
-   are bounded by `-quiet-wait`, default 45 minutes, which with the seed's measured 4,372 s keeps
-   the run inside the Job's 4-hour deadline (`defaultQuietWait`); a database still busy when they
-   reach it ends the run with no verdict, a harness failure (`continuation-run.sh` ends with 4),
-   naming the statements still active, so no phase is timed on a busy database. `summary.json`
-   (`quiet_waits`, `quiet_wait_bound_s`) and `report.md` name each wait: the phase it came before,
-   when it started, how long it took, its reads, and the last active statements it saw with when.
+2. The quiet gate, before the first timed request: the run waits until the database Dispatch serves
+   is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
+   run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
+   reset Dispatch's own loops can still be catching up on the seed, and a phase timed beside them
+   measures them too: in `negative-control-1`, from 07:08:38Z to 07:23:38Z, through every timed
+   phase, a legion-facts feed read ran 413 times at p50 1.7 s,
+   the task-progress drift reconcile 2,295 times at p50 177 ms and a session-title read 414 times
+   at p50 354 ms. `seed-finish` waits for the outbox and the block-index backfill alone, and
+   `loadgen box-busy` reads the whole node's `/proc/stat`, which the Job's node shares with other
+   pods, so the gate reads the database itself, on the counters' connection and with their role,
+   the database's owner, which sees the state and the statement of each backend of its own role
+   (Dispatch's, which connects as the same role on the stack and on the copy). 30 reads over 29 s
+   see a loop that issues a statement of a few hundred milliseconds every few seconds
+   (`quietFirstReads` in `continuation.go` says why). Each statement is read as its first 80
+   characters, cut before its first quote or dollar quote, so no literal is read, and Dispatch
+   sends its values as parameters, which the text names `$1` and the like
+   (`continuationActiveStatement`). The run says it waits at its first read and at most once a
+   minute after. All the run's waits together are bounded by `-quiet-wait`, default 45 minutes,
+   which with the seed's measured 4,372 s keeps the run inside the Job's 4-hour deadline
+   (`defaultQuietWait`); a database still busy when they reach it ends the run with no verdict, a
+   harness failure (`continuation-run.sh` ends with 4), naming the statements still active, so no
+   phase is timed on a busy database. `summary.json` (`quiet_waits`, `quiet_wait_bound_s`) and
+   `report.md` name each wait: the phase it came before, when it started, how long it took, its
+   reads, and the last active statements it saw with when.
 3. For the largest list and then the project's list: 200 first pages with `continuation=true`
    (User-Agent `loadgen-continuation/first-<list>`), the 200 second pages their links name
    (`second-<list>`), a walk of a new continuation to its last page (`walk-<list>`), and that last
@@ -4040,15 +4041,51 @@ first page it sends writes a continuation. As the caller, one request at a time,
    passes again with 5 quiet reads in a row, so a loop that wakes mid-run is waited for. A phase
    must start at least 5 minutes before the continuation it reads expires (200 requests within the
    read limits take about 200 s at most); where the database goes quiet later than that, the run
-   makes the continuations again outside the six groups, 200 first pages (`fresh-first-<list>`)
+   makes the continuations again outside the eight groups, 200 first pages (`fresh-first-<list>`)
    for the second pages or a new walk for the last pages, and waits for a quiet database again, so
    no phase times an expired list; `summary.json` names each such phase under its list's
    `renewed`. Each later page is sent to its link's target as it is; no token is read, printed or
    logged (the User-Agent names the form). `pg_stat_wal`'s `wal_bytes` is read before the first
    pages, once the database is quiet, and after them, the second read once the server's backends
    have flushed (11 s), and `pg_total_relation_size` of both tables after each 50 requests
-   (`sizes.tsv`).
-4. Outside every timed sample, the reads of the server's own executions: for one second page and one
+   (`sizes.tsv`). Right after the wait before each list's first pages and before their first
+   request, the run reads `relpages` and `relallvisible` of `public.issues` in `pg_class` as they
+   stand and keeps them under the phase's name (`first-issues`, `first-project`) in
+   `summary.json`'s `issues_visibility`, with one line of `report.md` a phase. The timed phases run
+   at the head's migrations with autovacuum on and no manual vacuum: the migration of
+   [INFRA-7641](dispatch://INFRA-7641) sets `autovacuum_vacuum_scale_factor = 0` and
+   `autovacuum_vacuum_threshold = 100` on `issues` alone, which the run never changes, and an
+   autovacuum of `issues` that runs is another backend, which the gate waits for. Dispatch's boot
+   on the reset's copy of the seed updates every row of `issues` (its reconcile of task progress,
+   logged as `dispatch: reconciled issue task progress issues=178440` about 23 minutes after the
+   boot), and production's autovacuum keeps the visibility map set between writes, so these
+   readings say how much of the heap an index-only scan of `issues` finds all-visible when each
+   list's first pages start (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290,
+   point 4).
+4. After each list's timed phases, one more first-page group for that list, `first-issues-dirty10`
+   and `first-project-dirty10`: 200 first pages at `limit=250`, one request at a time, judged like
+   the other first-page groups, on a heap a tenth of whose pages are dirtied and with no vacuum,
+   the state production's writes leave between two autovacuums. Before it the run turns autovacuum
+   off on `issues` alone (`alter table public.issues set (autovacuum_enabled = false)`); dirties a
+   tenth of the heap's pages with committed updates that set the event append's columns
+   (`last_seq`, `last_event_at`, `last_event_at_seq`, `updated_at`) to themselves on one row of
+   each page whose block number, the first part of the row's `ctid`, is a multiple of 10
+   (`continuationDirtyStatement`); runs `analyze public.issues`; reads `relpages` and
+   `relallvisible` and keeps them in `issues_visibility` under the group's name with the rows
+   updated; and ends the run with no verdict, a harness failure naming the shares, unless 9% to
+   12% of the pages are not all-visible. Then it waits through the gate (5 quiet reads in a row),
+   sends the group, and puts autovacuum back as the migration set it (`alter table public.issues
+   reset (autovacuum_enabled)`), also when the group or a statement of it failed. After the last
+   group, the project's, the run measures one autovacuum of `issues` from that state: before the
+   reset it sets `log_autovacuum_min_duration = 0` on `issues`; once autovacuum is back it reads
+   `autovacuum_count` of `issues` in `pg_stat_user_tables` every 5 s, for at most 10 minutes,
+   until it rises; `summary.json` (`issues_autovacuum`) and `report.md` hold the time the
+   autovacuum started (`last_autovacuum`), how long the wait took from the reset, both counts and
+   `relpages` and `relallvisible` after it; the PostgreSQL log line of that autovacuum, which holds
+   its elapsed time, is in the Job's logs. Then it resets `log_autovacuum_min_duration`. A wait that
+   reaches 10 minutes is recorded (`timed_out`), not a failure. The judge's verdict covers both
+   groups.
+5. Outside every timed sample, the reads of the server's own executions: for one second page and one
    last page of a new continuation of that list (`measure-walk-<list>`, then
    `measure-second-<list>` and `measure-last-<list>`), each try first runs
    `vacuum (analyze) issue_continuations, issue_continuation_keys` on the run's own database
@@ -4067,18 +4104,20 @@ first page it sends writes a continuation. As the caller, one request at a time,
    table and the TOAST index, 8,192 bytes each); every reading is in `table-counters.tsv`. After
    the largest list's timed phases it reads the largest continuation's size with its header and
    every column of its key rows, its keys alone, its key rows and its largest key row.
-5. The judge, `loadgen continuation-judge` in the same process, over the access log.
+6. The judge, `loadgen continuation-judge` in the same process, over the access log.
 
-It writes `summary.json` and `report.md` as each phase ends and after each wait for a quiet
-database, prints the judge's verdict, and exits non-zero on a failed one. The judge alone:
+It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
+after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
+judge's verdict, and exits non-zero on a failed one. The judge alone:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]
 go run ./loadtest continuation-judge --lines "$d/lines.txt" --by continuation   # production's lines, from packages/envoy
 ```
 
-`--by form` groups the cost run's lines by their form: each of the six groups (`first-`, `second-`
-and `last-` of `issues` and `project`) passes only with exactly 200 answers, each of status 200,
+`--by form` groups the cost run's lines by their form: each of the eight groups (`first-`, `second-`
+and `last-` of `issues` and `project`, and `first-issues-dirty10` and `first-project-dirty10`)
+passes only with exactly 200 answers, each of status 200,
 p95 at most 300 ms and p99 at most 1 s of `elapsed_ms`; with `-counters`, the growth verdict of each
 list passes when its last page reads at most two key rows and at most one chunk row's bytes (the
 largest key row's, as the whole 8,192-byte blocks it fills) more of `issue_continuation_keys` than
