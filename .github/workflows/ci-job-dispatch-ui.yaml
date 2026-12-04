@@ -113,13 +113,6 @@ jobs:
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
         working-directory: packages/dispatch
-      # The clone gate (packages/dispatch/web/scripts/clone-gate.ts, dispatch://INFRA-7675) refuses
-      # a new copy of code of 50 tokens or more in the production sources of the dashboard
-      # (packages/dispatch/web/src) and the proof editor (packages/proof-editor/src), a
-      # jscpd:ignore-start mark whose line gives no reason, and any growth of the committed
-      # baseline, packages/dispatch/web/scripts/jscpd-baseline.json, against the base's: the
-      # script's header, part (3), says which commit is the base on each event and how a base the
-      # one-commit checkout lacks is fetched.
       # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure.
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}

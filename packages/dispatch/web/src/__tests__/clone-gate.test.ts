@@ -1,14 +1,12 @@
 /**
- * The marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its part (2);
- * dispatch://INFRA-7675): a copy kept on purpose passes only between a start mark whose own
- * comment says why the copy stays and an end mark, and the gate reads marks in the files its scan
- * reads, so a test file, which the scan leaves out, holds no mark the gate reads.
+ * The marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its part (2)): a copy
+ * kept on purpose passes only between a start mark whose own comment says why the copy stays and
+ * an end mark, and the gate reads marks in the files its scan reads, so a test file, which the
+ * scan leaves out, holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
  * packages/dispatch and packages/proof-editor are, with a baseline that holds no clone, and with
  * the head commit as the ratchet's base, so only the scan and the marks decide the row.
- *
- * The marks are spelled by joining their halves, so this file holds no mark for the gate to read.
  */
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,8 +18,8 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-const START = ["jscpd", "ignore-start"].join(":");
-const END = ["jscpd", "ignore-end"].join(":");
+const START = "jscpd:ignore-start";
+const END = "jscpd:ignore-end";
 
 /** git and node themselves, never a mise shim, since each row's home is its own: jscpd's
  *  launcher runs under `#!/usr/bin/env node`. */
@@ -91,9 +89,25 @@ function repository(): Repository {
   );
   writeFileSync(join(root, ".gitignore"), "node_modules/\n");
   symlinkSync(JSCPD, join(dispatch, "node_modules", ".bin", "jscpd"));
+  const repo = { dispatch, env };
   run(root, env, [GIT, "init", "-q"]);
-  run(root, env, [GIT, "add", "-A"]);
-  run(root, env, [
+  commit(repo, "fixture");
+  return repo;
+}
+
+/** `lines` written to a file below packages/dispatch, left untracked as a change under review is. */
+function plant(repo: Repository, path: string, lines: string[]): void {
+  const file = join(repo.dispatch, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${lines.join("\n")}\n`);
+}
+
+/** Every file of the row's repository committed, as a change that merged is. */
+function commit(repo: Repository, message: string): void {
+  if (GIT === null) throw new Error("this host has no git");
+  const root = resolve(repo.dispatch, "..", "..");
+  run(root, repo.env, [GIT, "add", "-A"]);
+  run(root, repo.env, [
     GIT,
     "-c",
     "user.name=Legion Test",
@@ -102,16 +116,8 @@ function repository(): Repository {
     "commit",
     "-q",
     "-m",
-    "fixture",
+    message,
   ]);
-  return { dispatch, env };
-}
-
-/** `lines` written to a file below packages/dispatch, left untracked as a change under review is. */
-function plant(repo: Repository, path: string, lines: string[]): void {
-  const file = join(repo.dispatch, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${lines.join("\n")}\n`);
 }
 
 function gate(repo: Repository): { code: number; out: string } {
@@ -159,7 +165,6 @@ test("a start mark whose line says nothing fails, naming its file and line", () 
 });
 
 test("a start mark whose comment closes before code on its line gives no reason", () => {
-  // The code after `*/` is not a reason: the copy it opens stays for no reason given.
   const repo = repository();
   plant(repo, "web/src/planted.ts", [
     `/* ${START} */ export const after = 1;`,
@@ -174,8 +179,6 @@ test("a start mark whose comment closes before code on its line gives no reason"
 });
 
 test("a mark in a file the scan leaves out is no mark the gate reads", () => {
-  // The scan leaves out `*.test.*` and `__tests__/**`, so a mark there opens no copy the gate
-  // could pass, and the gate refuses nothing for it.
   const repo = repository();
   plant(repo, "web/src/helper.test.ts", [`// ${START}`, "export const helper = 1;", `// ${END}`]);
   plant(repo, "web/src/__tests__/fixture.ts", [
@@ -207,4 +210,33 @@ test("a mark with no reason fails in each kind of file the scan reads", () => {
     );
     expect(code).toBe(1);
   }
+});
+
+test("a copy in a file an ignore file names is still read", () => {
+  const ignored = repository();
+  plant(ignored, "web/src/planted.ts", ORIGINAL);
+  plant(ignored, "web/src/.ignore", ["planted.ts"]);
+  const byIgnore = gate(ignored);
+  expect(byIgnore.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(byIgnore.code).toBe(1);
+
+  const gitignored = repository();
+  plant(gitignored, "web/src/planted.ts", ORIGINAL);
+  commit(gitignored, "plant");
+  plant(gitignored, "web/src/.gitignore", ["planted.ts"]);
+  commit(gitignored, "ignore");
+  const byGitignore = gate(gitignored);
+  expect(byGitignore.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(byGitignore.code).toBe(1);
+});
+
+test("a mark in a file git calls binary is still read", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", [`// ${START}`, ...ORIGINAL, `// ${END}`]);
+  plant(repo, "web/src/.gitattributes", ["planted.ts -diff"]);
+  const { code, out } = gate(repo);
+  expect(out).toContain(
+    `packages/dispatch/web/src/planted.ts:1: this ${START} mark gives no reason`
+  );
+  expect(code).toBe(1);
 });

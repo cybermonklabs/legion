@@ -1,29 +1,35 @@
 /**
- * The clone gate of dispatch://INFRA-7675 (finding F-dispatch-web-137): it refuses a new copy of
- * code, 50 tokens or more, in the production `.ts`, `.mts`, `.cts` and `.tsx` files of the
- * dashboard (`packages/dispatch/web/src`) and of the proof editor (`packages/proof-editor/src`),
- * and it refuses any growth of the committed baseline, `web/scripts/jscpd-baseline.json`, which
- * holds the copies that were there before the gate. A copy kept on purpose sits between a
- * `jscpd:ignore-start` mark whose comment says why and a `jscpd:ignore-end` mark. The removal of a
- * copy the baseline holds passes.
+ * The clone gate refuses a new copy of code, 50 tokens or more, in the production `.ts`, `.mts`,
+ * `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the proof editor
+ * (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
+ * `web/scripts/jscpd-baseline.json`, which holds the copies that were there before the gate. A
+ * copy kept on purpose sits between a `jscpd:ignore-start` mark whose comment says why on its own
+ * line and a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
+ *
+ * jscpd's fingerprint is a hash of the clone's text, so editing inside one of the copies the
+ * baseline holds, where both sides still hold a copy of 50 tokens or more, makes a new
+ * fingerprint: the gate refuses it as a new copy and `--update-baseline` fails the ratchet. This
+ * is the design: remove the copy, or put it between a `jscpd:ignore-start` mark that says why on
+ * its line and a `jscpd:ignore-end` mark.
  *
  * `bun run check:clones [--base <rev>] [--update-baseline]`, from packages/dispatch; the script
- * runs jscpd and git in packages/dispatch whatever the caller's directory. It runs jscpd, the
- * version package.json pins, which it prints, with one list of options (JSCPD_OPTIONS) for the
- * gate and for `--update-baseline`, so the baseline is recorded with the options it is read with.
- * Each run does the three parts below and prints every fault it finds, each (but the `UNKNOWN`
- * line) as a GitHub annotation that reads as plain text off CI too:
+ * runs jscpd and git in packages/dispatch whatever the caller's directory. Each run does the three
+ * parts below and prints every fault it finds, each (but the `UNKNOWN` line) as a GitHub
+ * annotation that reads as plain text off CI too:
  *
- * (1) The scan: jscpd reads the baseline on disk with `--fail-on-new-clones`. A clone whose
- *     fingerprint the baseline does not hold is new, and its line names both files by their paths
- *     below the repository's root, with their lines. A scan that read no file prints a line that
- *     starts `UNKNOWN`: it looked for no copy, so it fails.
- * (2) The marks: it reads each `jscpd:ignore-start` in the `.ts`, `.mts`, `.cts` and `.tsx` files
- *     under the two `src` folders that git tracks, or that are untracked and not ignored by git,
- *     less the files the scan's SCAN_IGNORE patterns leave out (the tests), and each mark it reads
- *     carries a reason in its own comment: a letter or a digit in the text after the mark, up to
- *     the end of that comment where the mark sits in a block comment (or to the end of the line,
- *     where the comment does not close on it), and to the end of the line in a line comment.
+ * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
+ *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
+ *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
+ *     ignore file and no git attribute hides one from it or from the marks. It reads the baseline
+ *     on disk with `--fail-on-new-clones`. A clone whose fingerprint the baseline does not hold is
+ *     new, and its line names both files by their paths below the repository's root, with their
+ *     lines. An empty file list, or a scan that read no file, prints a line that starts `UNKNOWN`:
+ *     it looked for no copy, so it fails.
+ * (2) The marks: it reads each `jscpd:ignore-start` in that same list of files, and each mark it
+ *     reads carries a reason on its own line in its own comment: a letter or a digit in the text
+ *     after the mark, up to the end of that comment where the mark sits in a block comment (or to
+ *     the end of the line, where the comment does not close on it), and to the end of the line in
+ *     a line comment.
  * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
@@ -32,9 +38,9 @@
  *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
  *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), and HEAD
  *     itself on a schedule or workflow_dispatch run, which names no base; and on a local run (no
- *     GITHUB_EVENT_NAME) `git merge-base HEAD origin/main`. A base
- *     commit the checkout lacks is fetched from origin as
- *     .github/scripts/check-daemon-api-contract.sh fetches one. A base with no baseline passes.
+ *     GITHUB_EVENT_NAME) `git merge-base HEAD origin/main`. A base commit the checkout lacks is
+ *     fetched from origin as .github/scripts/check-daemon-api-contract.sh fetches one. A base with
+ *     no baseline passes.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
  * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
@@ -43,44 +49,32 @@
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.
  */
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
-/** The baseline, below PACKAGE_DIR. */
 const BASELINE = "web/scripts/jscpd-baseline.json";
 
-/** The folders scanned, below PACKAGE_DIR. */
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
-/** The extensions of the files the scan reads: jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as
- *  typescript and `.tsx` as tsx. The gate passes them to jscpd as `--pattern`, so the scan reads
- *  no file of an extension this list does not name, and the marks' read takes the same list. */
-const SCAN_EXTENSIONS = ["ts", "mts", "cts", "tsx"] as const;
+/** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx. */
+const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".tsx"]);
 
-/** The files the scan leaves out, the tests; jscpd's `--ignore` and the marks' read both take
- *  this list, so a mark in a file the scan does not read is no mark the gate reads. */
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
 /** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
  *  baseline is recorded with the options it is read with. The paths come first, since
- *  `--fail-on-new-clones` takes an optional number. `--absolute`: jscpd prints a path below the
- *  folder it scanned, so `web/src/lib/x.ts` and `../proof-editor/src/lib/x.ts` both print as
- *  `lib/x.ts`; an absolute path is turned into a path below the repository's root instead. */
+ *  `--fail-on-new-clones` takes an optional number. `--absolute` gives full paths that `repoPath`
+ *  turns into paths below the repository's root. */
 const JSCPD_OPTIONS: readonly string[] = [
-  ...SCAN_ROOTS,
   "--min-tokens",
   "50",
   "--format",
   "typescript,tsx",
-  "--pattern",
-  `**/*.{${SCAN_EXTENSIONS.join(",")}}`,
-  "--ignore",
-  SCAN_IGNORE.join(","),
   "--no-colors",
   "--absolute",
   "--fail-on-empty",
@@ -95,11 +89,11 @@ const USAGE = "usage: bun run check:clones [--base <rev>] [--update-baseline]";
 
 /** What to do about a new copy, in each fault that names one. */
 const ADVICE =
-  "remove the copy, or keep it between a `// jscpd:ignore-start -- <why>` line that says why and a `// jscpd:ignore-end` line";
+  "remove the copy, or put it between a `jscpd:ignore-start` mark that says why on its line and a `jscpd:ignore-end` mark; an edit inside a copy the baseline holds reads as a new copy too, and passes only in the same two ways";
 
 /** What to do about a baseline that grew, in each fault that names a fingerprint. */
 const RATCHET_ADVICE =
-  "the baseline only shrinks: remove the new copy or mark it, then write the baseline again with `bun run check:clones --update-baseline`";
+  "the baseline only shrinks, and an edit inside a copy it holds makes a new fingerprint: remove the copy, or put it between a `jscpd:ignore-start` mark that says why on its line and a `jscpd:ignore-end` mark; after removing a copy, write the baseline again with `bun run check:clones --update-baseline`";
 
 /** A baseline as jscpd writes it: `{"version": 1, "fingerprints": {"<fingerprint>": <count>}}`. */
 interface Baseline {
@@ -107,8 +101,12 @@ interface Baseline {
   readonly fingerprints: ReadonlyMap<string, number>;
 }
 
-/** A fault, printed at once and counted: a whole line, an annotation or an `UNKNOWN` line. */
 type Fault = (line: string) => void;
+
+interface ScanFile {
+  path: string;
+  repo: string;
+}
 
 interface Ran {
   code: number;
@@ -116,10 +114,8 @@ interface Ran {
   stderr: string;
 }
 
-/** A base commit and what it is, or why none could be read. */
 type Base = { sha: string; what: string } | { error: string };
 
-/** One side's baseline: absent, unreadable (and why), or read. */
 type Side =
   | { kind: "none" }
   | { kind: "invalid"; why: string }
@@ -154,7 +150,6 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-/** `text` parsed as JSON, or why it is not JSON. */
 function parseJson(text: string): { value: unknown } | { why: string } {
   try {
     return { value: JSON.parse(text) };
@@ -196,7 +191,6 @@ function git(args: string[]): Ran {
   return run(["git", ...args]);
 }
 
-/** How a command that failed failed, on one line. */
 function said(command: string, done: Ran): string {
   return `${command} exited ${done.code} (${oneLine(done.stderr || done.stdout) || "no output"})`;
 }
@@ -214,7 +208,6 @@ function findJscpd(top: string): string | null {
   return Bun.which("jscpd", { PATH: bins.join(":") });
 }
 
-/** A baseline's text read as jscpd writes it, or why it is not one. */
 function parseBaseline(text: string): Baseline | string {
   const parsed = parseJson(text);
   if ("why" in parsed) return parsed.why;
@@ -262,7 +255,6 @@ function compareBaselines(base: Baseline | null, head: Baseline): string[] {
   return faults;
 }
 
-/** jscpd's json report, or why it is not one this script reads. */
 function parseReport(text: string): Report | string {
   const parsed = parseJson(text);
   if ("why" in parsed) return parsed.why;
@@ -303,11 +295,55 @@ function parseReport(text: string): Report | string {
   return { sources, clones, newClones, duplicates };
 }
 
+/** Files for both the scan and the marks: relative to PACKAGE_DIR for jscpd and readFileSync,
+ *  paired with their repository paths for SCAN_IGNORE and fault output. */
+function scanFiles(top: string, fault: Fault): ScanFile[] | null {
+  const done = git([
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...SCAN_ROOTS,
+  ]);
+  if (done.code !== 0) {
+    fault(annotation(`clone gate: could not list files: ${said("git ls-files", done)}`));
+    return null;
+  }
+  const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
+  const seen = new Set<string>();
+  const files: ScanFile[] = [];
+  for (const path of done.stdout.split("\0")) {
+    if (path === "" || seen.has(path)) continue;
+    seen.add(path);
+    if (!SCAN_EXTENSIONS.has(extname(path))) continue;
+    const abs = resolve(PACKAGE_DIR, path);
+    const repo = repoPath(top, abs);
+    if (unscanned.some((glob) => glob.match(repo))) continue;
+    try {
+      if (!statSync(abs).isFile()) continue;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      fault(annotation(`clone gate: could not stat ${repo}: ${oneLine(String(error))}`, repo));
+      continue;
+    }
+    files.push({ path, repo });
+  }
+  return files;
+}
+
 /** `--update-baseline`: jscpd rewrites the baseline from the tree on disk and prints how many
  *  fingerprints it added and removed. */
-function updateBaseline(jscpd: string, baselinePath: string, fault: Fault): void {
+function updateBaseline(
+  jscpd: string,
+  paths: readonly string[],
+  baselinePath: string,
+  fault: Fault
+): void {
   const done = Bun.spawnSync({
-    cmd: [jscpd, ...JSCPD_OPTIONS, "--update-baseline", "--reporters", "silent"],
+    cmd: [jscpd, ...paths, ...JSCPD_OPTIONS, "--update-baseline", "--reporters", "silent"],
     cwd: PACKAGE_DIR,
     stdout: "inherit",
     stderr: "inherit",
@@ -322,12 +358,13 @@ function updateBaseline(jscpd: string, baselinePath: string, fault: Fault): void
   }
 }
 
-/** Part (1): jscpd over the two folders with the baseline on disk; each new clone is a fault. */
-function scan(jscpd: string, top: string, fault: Fault): void {
+/** Part (1): jscpd over the listed files with the baseline on disk; each new clone is a fault. */
+function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault): void {
   const out = mkdtempSync(join(tmpdir(), "clone-gate-"));
   try {
     const done = run([
       jscpd,
+      ...paths,
       ...JSCPD_OPTIONS,
       "--reporters",
       "json",
@@ -382,54 +419,42 @@ function scan(jscpd: string, top: string, fault: Fault): void {
   }
 }
 
-/** Part (2): each `jscpd:ignore-start` mark under the two folders, in a file the scan reads, says
- *  why in its own comment. */
-function marks(fault: Fault): void {
-  const pathspecs = SCAN_ROOTS.flatMap((root) => SCAN_EXTENSIONS.map((ext) => `${root}/*.${ext}`));
-  const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
-  const done = git([
-    "grep",
-    "-z",
-    "-n",
-    "-I",
-    "--untracked",
-    "--full-name",
-    "-e",
-    MARK_START,
-    "--",
-    ...pathspecs,
-  ]);
-  // git grep exits 1 when no line matches.
-  if (done.code !== 0 && done.code !== 1) {
-    fault(annotation(`clone marks: could not read the marks: ${said("git grep", done)}`));
-    return;
-  }
+/** Part (2): each `jscpd:ignore-start` mark in the listed files says why on its own line. */
+function marks(files: readonly ScanFile[], fault: Fault): void {
   let found = 0;
   let bare = 0;
-  for (const record of done.stdout.split("\n")) {
-    if (record === "") continue;
-    const [path = "", line = "", ...text] = record.split("\0");
-    if (unscanned.some((glob) => glob.match(path))) continue;
-    const content = text.join("\0");
-    const at = content.indexOf(MARK_START);
-    const before = content.slice(0, at);
-    const after = content.slice(at + MARK_START.length);
-    // A mark inside a block comment says why up to that comment's `*/`, or to the line's end
-    // where the comment does not close on it; a mark in a line comment, in the rest of its line.
-    const open = before.lastIndexOf("/*");
-    const inBlock = open !== -1 && !before.includes("*/", open + 2);
-    const close = inBlock ? after.indexOf("*/") : -1;
-    const reason = close === -1 ? after : after.slice(0, close);
-    found += 1;
-    if (!/[\p{L}\p{N}]/u.test(reason)) {
-      bare += 1;
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(resolve(PACKAGE_DIR, file.path), "utf8");
+    } catch (error) {
       fault(
-        annotation(
-          `${path}:${line}: this ${MARK_START} mark gives no reason: write in its comment why the copy it opens stays, as \`// ${MARK_START} -- <why>\``,
-          path,
-          Number(line)
-        )
+        annotation(`clone marks: could not read ${file.repo}: ${oneLine(String(error))}`, file.repo)
       );
+      continue;
+    }
+    const lines = text.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const content = lines[index] ?? "";
+      const at = content.indexOf(MARK_START);
+      if (at === -1) continue;
+      const before = content.slice(0, at);
+      const after = content.slice(at + MARK_START.length);
+      const open = before.lastIndexOf("/*");
+      const inBlock = open !== -1 && !before.includes("*/", open + 2);
+      const close = inBlock ? after.indexOf("*/") : -1;
+      const reason = close === -1 ? after : after.slice(0, close);
+      found += 1;
+      if (!/[\p{L}\p{N}]/u.test(reason)) {
+        bare += 1;
+        fault(
+          annotation(
+            `${file.repo}:${index + 1}: this ${MARK_START} mark gives no reason on its own line: write why the copy it opens stays on the mark's line, inside its comment, as \`// ${MARK_START} -- <why>\``,
+            file.repo,
+            index + 1
+          )
+        );
+      }
     }
   }
   if (found === 0) {
@@ -575,7 +600,6 @@ function headSide(path: string): Side {
   }
 }
 
-/** Part (3): the baseline on disk holds nothing the base's does not, as `compareBaselines` says. */
 function ratchet(given: string | undefined, path: string, fault: Fault): void {
   const base = baseCommit(given);
   const head = headSide(path);
@@ -630,7 +654,12 @@ function main(given: string | undefined, update: boolean): number {
   }
   const top = topRun.stdout.trim();
   const baselinePath = repoPath(top, join(PACKAGE_DIR, BASELINE));
-
+  const files = scanFiles(top, fault);
+  if (files !== null && files.length === 0) {
+    fault(
+      `UNKNOWN: no file found under ${SCAN_ROOTS.join(" or ")} (from packages/dispatch), so no copy of code was looked for`
+    );
+  }
   const jscpd = findJscpd(top);
   if (jscpd === null) {
     fault(
@@ -649,10 +678,13 @@ function main(given: string | undefined, update: boolean): number {
         )
       );
     }
-    if (update) updateBaseline(jscpd, baselinePath, fault);
-    scan(jscpd, top, fault);
+    if (files !== null && files.length > 0) {
+      const paths = files.map((file) => file.path);
+      if (update) updateBaseline(jscpd, paths, baselinePath, fault);
+      scan(jscpd, paths, top, fault);
+    }
   }
-  marks(fault);
+  if (files !== null) marks(files, fault);
   ratchet(given, baselinePath, fault);
   return faults === 0 ? 0 : 1;
 }
