@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import type { Node as ProseMirrorNode } from "prosemirror-model";
+import { Schema } from "prosemirror-model";
+import { useCallback, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -14,13 +16,18 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveHeld } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -31,15 +38,14 @@ import type {
   DispatchEvent,
   InboxRow,
   Issue,
-  MarkV2,
 } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/page-routes";
+import { referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -168,7 +174,21 @@ test("a cold Inbox hydrates every ask thread from its one list response", async 
   }
 });
 
+/** Restores `installInboxApiMocks()` and serves those baseline reads from the fake server. */
+function serveInboxBase(): void {
+  mocks.whoAmI.mockRestore();
+  mocks.getCredentialPending.mockRestore();
+  mocks.getIssueSubscribers.mockRestore();
+  mocks.getArtifactSubscribers.mockRestore();
+  mocks.getReferences.mockRestore();
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "", kind: "ask" })));
+}
+
 test("an unchanged old Inbox cache does not refetch every thread on remount", async () => {
+  serveInboxBase();
   const row = issueAsk({
     id: "ask-old",
     thread: {
@@ -201,10 +221,8 @@ test("an unchanged old Inbox cache does not refetch every thread on remount", as
       ],
     },
   });
-  const getInbox = spyOn(api, "getInbox").mockImplementation(
-    () => new Promise<InboxRow[]>(() => {})
-  );
-  const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("old cache must not refresh"));
+  const heldInbox = serveHeld("get", "/api/v2/asks");
+  serve("get", "/api/v2/asks/{id}", row);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
@@ -218,12 +236,12 @@ test("an unchanged old Inbox cache does not refetch every thread on remount", as
   );
 
   try {
+    await heldInbox.arrived();
     await screen.findByText("Still current.");
-    await waitFor(() => expect(getAsk).toHaveBeenCalledTimes(0));
+    expect(screen.getByText("Which approach?")).toBeInTheDocument();
+    expect(received({ method: "get", route: "/api/v2/asks/{id}" })).toEqual([]);
   } finally {
     view.unmount();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });
 
@@ -2325,12 +2343,11 @@ test("a refused snooze rolls the row back and says why, where the reader can sti
 // neither says it failed nor shows the stopped write's own words, which are a composer's and
 // speak of a message: it says what its Retry does with the snooze.
 test("a snooze the reader stopped says what Retry does, not a message's words", async () => {
+  serveInboxBase();
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
-  const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/ask/ask-b", new TypeError("Failed to fetch"))
-  );
-  const getAsk = mockAskReads([row]);
+  serve("get", "/api/v2/asks", asksPage({ count: 1, items: [row], total: 1, waiting_on_human: 1 }));
+  serve("get", "/api/v2/asks/{id}", row);
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which format?");
@@ -2343,16 +2360,11 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the snooze", "saved", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the snooze: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
     );
   } finally {
     realClock();
     unmount();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    snoozeAsk.mockRestore();
   }
 });
 
@@ -2361,11 +2373,10 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
 // drawn for by then. The case draws one control for one ask and then for another, which is where
 // the two differ.
 test("a snooze's Retry is of the ask its press was of, whichever ask the control draws by then", async () => {
+  serveInboxBase();
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/ask/ask-a", new TypeError("Failed to fetch"))
-  );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -2379,24 +2390,44 @@ test("a snooze's Retry is of the ask its press was of, whichever ask the control
   try {
     await user.selectOptions(screen.getByLabelText("Snooze ask-a"), "tomorrow");
     await stopTheLateWrite(queryClient);
-    const stoppedKey = snoozeAsk.mock.calls[0]?.[2]?.key;
-    const stopped = snoozeAsk.mock.calls.length;
+    const before = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+    const stoppedKey = before[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const stopped = before.length;
 
     view.rerender(drawn("ask-b"));
-    snoozeAsk.mockImplementation(async (id, { snoozed_until }) =>
-      markOf("ask", id, snoozed_until === null ? {} : { snoozed_until })
+    serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+      markOf(
+        "ask",
+        params.id,
+        "snoozed_until" in body && typeof body.snoozed_until === "string"
+          ? { snoozed_until: body.snoozed_until }
+          : {}
+      )
     );
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(1_000);
+    await onRealTurns(
+      () =>
+        received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).length ===
+          stopped + 1 && screen.queryByRole("alert") === null,
+      "retried snooze settled"
+    );
 
-    expect(snoozeAsk).toHaveBeenCalledTimes(stopped + 1);
-    const again = snoozeAsk.mock.calls.at(-1);
-    expect(again?.[0]).toBe("ask-a");
-    expect(again?.[2]?.key).toBe(stoppedKey);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("Snooze ask-b")).toBeInTheDocument();
+    const after = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+    expect(after).toHaveLength(stopped + 1);
+    expect(after.at(-1)).toEqual(
+      expect.objectContaining({
+        body: { snoozed_until: expect.any(String) },
+        idempotencyKey: stoppedKey,
+        params: { id: "ask-a", kind: "ask" },
+      })
+    );
   } finally {
     realClock();
     view.unmount();
-    snoozeAsk.mockRestore();
   }
 });
 
@@ -2404,39 +2435,62 @@ test("a snooze's Retry is of the ask its press was of, whichever ask the control
 // while the snooze of the first is out, the control keeps the first ask's row held, holds no row
 // for the ask it shows, and lets the first go once Dispatch answers.
 test("a snooze out when the control is drawn for another ask holds the row of the ask it was pressed on", async () => {
+  serveInboxBase();
   const user = userEvent.setup();
-  const landing = Promise.withResolvers<MarkV2>();
-  const snoozeAsk = answerAskSnoozes().mockImplementation(() => landing.promise);
+  const heldSnooze = serveHeld("patch", "/api/v2/me/marks/{kind}/{id}");
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const liveness: [string, boolean][] = [];
-  const onLive = (askId: string, live: boolean) => {
-    liveness.push([askId, live]);
-  };
+  function SnoozeHost({ askId }: { askId: string }) {
+    const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+    const onLive = useCallback((id: string, live: boolean) => {
+      setHeld((current) => {
+        const next = new Set(current);
+        if (live) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    }, []);
+    return (
+      <>
+        <ul aria-label="Held rows">
+          {[...held].map((id) => (
+            <li key={id}>{id}</li>
+          ))}
+        </ul>
+        <SnoozeControl askId={askId} label={askId} onLive={onLive} snoozedUntil={null} />
+      </>
+    );
+  }
+  const heldRows = () =>
+    within(screen.getByRole("list", { name: "Held rows" }))
+      .queryAllByRole("listitem")
+      .map((item) => item.textContent);
   const drawn = (askId: string) => (
     <QueryClientProvider client={queryClient}>
-      <SnoozeControl askId={askId} label={askId} onLive={onLive} snoozedUntil={null} />
+      <SnoozeHost askId={askId} />
     </QueryClientProvider>
   );
   const view = render(drawn("ask-a"));
   try {
     await user.selectOptions(screen.getByLabelText("Snooze ask-a"), "tomorrow");
-    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
-    expect(liveness).toEqual([["ask-a", true]]);
+    await heldSnooze.arrived();
+    await waitFor(() => expect(heldRows()).toEqual(["ask-a"]));
 
     view.rerender(drawn("ask-b"));
-    expect(liveness).toEqual([["ask-a", true]]);
+    expect(heldRows()).toEqual(["ask-a"]);
 
-    landing.resolve(markOf("ask", "ask-a", { snoozed_until: "2026-11-17T09:00:00Z" }));
-    await waitFor(() => expect(liveness.length).toBe(2));
-    expect(liveness).toEqual([
-      ["ask-a", true],
-      ["ask-a", false],
+    heldSnooze.release(markOf("ask", "ask-a", { snoozed_until: "2026-11-17T09:00:00Z" }));
+    await waitFor(() => expect(heldRows()).toEqual([]));
+    expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([
+      expect.objectContaining({
+        body: { snoozed_until: expect.any(String) },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-a", kind: "ask" },
+      }),
     ]);
   } finally {
     view.unmount();
-    snoozeAsk.mockRestore();
   }
 });
 

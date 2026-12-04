@@ -9,11 +9,14 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { precedes } from "../../__tests__/document-order";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { onRealTurns } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
-import { answerThreadReads } from "../../__tests__/send-answers";
 import { type AnswerAskInput, ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -25,7 +28,9 @@ import type {
   CreateCommentInput,
   IssueReadV2,
 } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
@@ -463,9 +468,26 @@ async function renderUnreadAsk(props: {
 }) {
   // A reply is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
+  for (const name of ["whoAmI", "getReferences", "getIssueSubscribers"] as const) {
+    const method = api[name];
+    if ("mockRestore" in method && typeof method.mockRestore === "function") {
+      method.mockRestore();
+    }
+  }
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+    markOf(
+      "thread",
+      params.id,
+      "read_through" in body && typeof body.read_through === "string"
+        ? { read_through: body.read_through }
+        : {}
+    )
+  );
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
   const ask = answeredAsk(props.answer === undefined ? {} : { answer: props.answer });
   const replies = [
     askReply("reply-1", "2026-10-08T03:00:00Z"),
@@ -494,10 +516,8 @@ async function renderUnreadAsk(props: {
   return {
     cleanup: () => {
       view.unmount();
-      mark.mockRestore();
       screen.restore();
     },
-    mark,
     screen,
     view,
   };
@@ -511,8 +531,20 @@ for (const shape of ["inline", "collapsed"] as const) {
       if (newest === null) throw new Error("expected the newest reply's item");
       expectSameElements(card.screen.observed(), [newest]);
       await dwellOn(card.screen, newest);
-      expect(card.mark.mock.calls).toEqual([
-        ["ask-1", { read_through: "2026-10-08T04:00:00.5Z" }, keyedAttempt],
+      await onRealTurns(
+        () =>
+          received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).length === 1 &&
+          card.screen.observed().length === 0,
+        "thread marked read"
+      );
+      expect(card.screen.observed()).toEqual([]);
+      expect(card.view.getByText("Reply reply-2")).toBeInTheDocument();
+      expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([
+        expect.objectContaining({
+          body: { read_through: "2026-10-08T04:00:00.5Z" },
+          idempotencyKey: expect.any(String),
+          params: { id: "ask-1", kind: "thread" },
+        }),
       ]);
     } finally {
       card.cleanup();
@@ -524,7 +556,7 @@ for (const shape of ["inline", "collapsed"] as const) {
     try {
       await card.view.findByText("Reply reply-2");
       expect(card.screen.observed().length).toBe(0);
-      expect(card.mark).not.toHaveBeenCalled();
+      expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([]);
     } finally {
       card.cleanup();
     }
@@ -546,7 +578,21 @@ test("an answer given after every reply is what the mark watches and reads throu
     await card.view.findByText("Reply reply-2");
     expectSameElements(card.screen.observed(), [record]);
     await dwellOn(card.screen, record);
-    expect(card.mark.mock.calls).toEqual([["ask-1", { read_through: answer.at }, keyedAttempt]]);
+    await onRealTurns(
+      () =>
+        received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).length === 1 &&
+        card.screen.observed().length === 0,
+      "answer marked read"
+    );
+    expect(card.screen.observed()).toEqual([]);
+    expect(record).toHaveTextContent("Wait for the fix.");
+    expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([
+      expect.objectContaining({
+        body: { read_through: answer.at },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1", kind: "thread" },
+      }),
+    ]);
   } finally {
     card.cleanup();
   }

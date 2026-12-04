@@ -1,10 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { api } from "../../api/client";
+import { settle } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import type { DispatchUser } from "../../api/types";
 import { AssigneeFilter } from "./AssigneeFilter";
 import { UNASSIGNED_FILTER_VALUE } from "./sections";
@@ -54,11 +56,10 @@ function renderFilter({
   selected?: readonly string[];
   users?: DispatchUser[] | Error;
 } = {}) {
-  const listUsers = spyOn(api, "listUsers");
   if (users instanceof Error) {
-    listUsers.mockRejectedValue(users);
+    failTransport("get", "/api/v2/users", "failed fetch");
   } else {
-    listUsers.mockResolvedValue(users);
+    serve("get", "/api/v2/users", { ...emptyPage, items: users, total: users.length });
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -67,10 +68,8 @@ function renderFilter({
     </QueryClientProvider>
   );
   return {
-    listUsers,
     unmount: () => {
       view.unmount();
-      listUsers.mockRestore();
     },
   };
 }
@@ -104,19 +103,21 @@ test("the trigger names the selection in the reader's own words", () => {
 
 test("the people are read on the first open and then kept, never on a render", async () => {
   const user = userEvent.setup();
-  const { listUsers, unmount } = renderFilter();
+  const { unmount } = renderFilter();
   try {
     // An Inbox nobody filters costs no read of who has signed in.
-    expect(listUsers).not.toHaveBeenCalled();
+    await act(settle);
+    expect(received({ method: "get", route: "/api/v2/users" })).toHaveLength(0);
 
     await user.click(trigger());
     await screen.findByRole("option", { name: new RegExp(bob) });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    expect(optionTexts()).toEqual(["Unassigned2", `✓${viewer}you · 3`, `${bob}1`]);
 
     await user.click(trigger());
     await user.click(trigger());
     await screen.findByRole("option", { name: new RegExp(bob) });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    expect(optionTexts()).toEqual(["Unassigned2", `✓${viewer}you · 3`, `${bob}1`]);
+    expect(received({ method: "get", route: "/api/v2/users" })).toHaveLength(1);
   } finally {
     unmount();
   }

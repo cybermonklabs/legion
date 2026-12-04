@@ -1,18 +1,21 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
-import type { ArtifactV2, IssueDetails, MyReplyThreadRow } from "../../api/types";
-import { serveVersions } from "../artifacts/artifact-fixture";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issue } from "../../__tests__/fake-answers/issues";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveHeld } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
+import type { ArtifactV2, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { referencesRead } from "../refs/reference-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
@@ -28,38 +31,37 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+/** Whether a read of a document asks for its live text (`include=text`, `api.getArtifactText`). */
+function readsText(query: { include?: string | string[] }): boolean {
+  return [query.include ?? []]
+    .flat()
+    .flatMap((value) => value.split(","))
+    .includes("text");
+}
 
-let getArtifact: Mock<typeof api.getArtifact>;
-let getArtifactText: Mock<typeof api.getArtifactText>;
-let getIssue: Mock<typeof api.getIssue>;
-let listComments: Mock<typeof api.listComments>;
-let listVersions: Mock<typeof api.listArtifactVersions>;
+/** The plain document reads the fake server received (excluding `include=text` live-text reads). */
+function artifactReads(): string[] {
+  return received({ method: "get", route: "/api/v2/artifacts/{id}" })
+    .filter((request) => !readsText(request.query))
+    .map((request) => request.params.id ?? "");
+}
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
-  // The document's own admission reads its text again, past the pane's cached read.
-  getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async (id) => ({
-    ...spec(id),
-    markdown: "",
-    token: "",
-    unsettled: false,
-  }));
+  window.localStorage.clear();
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "", kind: "ask" })));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}", ({ params, query }) =>
+    readsText(query)
+      ? { ...spec(params.id), markdown: "", token: "", unsettled: false }
+      : spec(params.id)
+  );
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
-  getIssue = spyOn(api, "getIssue").mockResolvedValue({
-    closed_at: null,
-  } as unknown as IssueDetails);
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  serve("get", "/api/v2/issues/{key}", issue({ closed_at: null }));
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
   // A document's versions are their own read, which these documents hold none of.
-  listVersions = serveVersions([]);
-});
-
-afterEach(() => {
-  getArtifact.mockRestore();
-  getArtifactText.mockRestore();
-  getIssue.mockRestore();
-  listComments.mockRestore();
-  listVersions.mockRestore();
+  serve("get", "/api/v2/artifacts/{id}/versions", emptyPage);
 });
 
 /** A document of issue CORE-1. */
@@ -247,14 +249,20 @@ test("a row left within the settle time reads no document", async () => {
   // On the fake clock from before the first render, so the settle is a timer this row moves the
   // clock past rather than a wait of its own.
   jest.useFakeTimers();
-  const { rerender, view } = renderPane(issueThread());
+  const { rerender, runtime, view } = renderPane(issueThread());
   try {
     await tick(DOCUMENT_SETTLE_MS / 2);
     rerender(NOTES_THREAD);
     await tick(DOCUMENT_SETTLE_MS * 2);
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
+    await onRealTurns(
+      () =>
+        runtime.connections.length === 1 &&
+        screen.queryByRole("status", { name: "Opening CORE-1's document" }) === null,
+      "second document opened"
+    );
+    expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
     // The first row was left before the pane settled on it, so its document was never read.
-    expect(getArtifact.mock.calls).toEqual([["artifact-2"]]);
+    expect(artifactReads()).toEqual(["artifact-2"]);
   } finally {
     realClock();
     view.unmount();
@@ -263,24 +271,25 @@ test("a row left within the settle time reads no document", async () => {
 
 test("a settled row reads its document once", async () => {
   jest.useFakeTimers();
-  const held = Promise.withResolvers<ArtifactV2>();
-  getArtifact.mockImplementation(() => held.promise);
+  const held = serveHeld("get", "/api/v2/artifacts/{id}");
   const { view } = renderPane(issueThread());
   try {
     await tick(DOCUMENT_SETTLE_MS - 50);
-    expect(getArtifact).not.toHaveBeenCalled();
+    expect(artifactReads()).toEqual([]);
     await tick(DOCUMENT_SETTLE_MS);
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
+    await onRealTurns(() => artifactReads().length === 1, "artifact-1 read");
+    expect(artifactReads()).toEqual(["artifact-1"]);
     // While the read is out, the pane says which document it is opening: the issue's, since the
     // anchor names no document.
     screen.getByRole("status", { name: "Opening CORE-1's document" });
-    await act(async () => {
-      held.resolve(spec("artifact-1"));
-      await held.promise;
-    });
+    held.release(spec("artifact-1"));
+    await onRealTurns(
+      () => screen.queryByRole("status", { name: "Opening CORE-1's document" }) === null,
+      "opening status cleared"
+    );
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
+    expect(artifactReads()).toEqual(["artifact-1"]);
   } finally {
     realClock();
     view.unmount();

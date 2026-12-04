@@ -11,8 +11,13 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issue } from "../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveHeld } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -40,6 +45,7 @@ import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskHandOnLiveContext } from "./hand-on-live";
@@ -54,8 +60,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
-
+const inboxMocks = installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
@@ -873,19 +878,36 @@ test("on a phone the item of an approved one-document request shows its chip", a
   }
 });
 
+function serveHeldPhoneDocument() {
+  inboxMocks.whoAmI.mockRestore();
+  inboxMocks.getCredentialPending.mockRestore();
+  inboxMocks.getIssueSubscribers.mockRestore();
+  inboxMocks.getArtifactSubscribers.mockRestore();
+  inboxMocks.getReferences.mockRestore();
+  getArtifact.mockRestore();
+  getArtifactText.mockRestore();
+  getIssue.mockRestore();
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "", kind: "ask" })));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
+  serve("get", "/api/v2/issues/{key}", issue({ closed_at: null }));
+  return serveHeld("get", "/api/v2/artifacts/{id}");
+}
+
 test("on a phone the item shows no approval state while the second document is still being read", async () => {
-  const read = Promise.withResolvers<DocumentFixture>();
   const verification = verificationDocument({
     approval: { latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
-  getArtifact.mockReturnValue(read.promise.then(documentRead));
+  const held = serveHeldPhoneDocument();
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    const request = await held.arrived();
+    expect(request.params.id).toBe("artifact-v");
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
     expectUnknownSecondDocument(menu);
@@ -893,35 +915,39 @@ test("on a phone the item shows no approval state while the second document is s
     expectNoApprovalState(mark);
     expectMore(menu, { approve: false, earlier: false });
 
-    await act(async () => read.resolve(verification));
+    held.release(documentRead(verification));
     await within(item).findByText("Verification v2");
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
     expectApprovedSpecChip(menu);
+    expect(
+      received({ method: "get", route: "/api/v2/artifacts/{id}" }).map((read) => read.params.id)
+    ).toEqual(["artifact-v"]);
   } finally {
     view.unmount();
-    read.resolve(verification);
   }
 });
 
 test("on a phone the item names the waiting lead document while the second is still being read", async () => {
-  const read = Promise.withResolvers<DocumentFixture>();
-  getArtifact.mockReturnValue(read.promise.then(documentRead));
+  const held = serveHeldPhoneDocument();
   const { mark, menu, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    const request = await held.arrived();
+    expect(request.params.id).toBe("artifact-v");
     const item = approvalItem();
     await within(item).findByText("Spec v4");
     expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
     expectNoApprovalState(mark);
     expectMore(menu, { approve: true, earlier: false });
+    expect(
+      received({ method: "get", route: "/api/v2/artifacts/{id}" }).map((read) => read.params.id)
+    ).toEqual(["artifact-v"]);
   } finally {
     view.unmount();
-    read.resolve(verificationDocument());
   }
 });
 

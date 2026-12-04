@@ -7,13 +7,15 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { received, serve } from "../../__tests__/fake-server";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { AskV2, AskWithThread, Comment, CreateCommentInput } from "../../api/types";
+import type { AskV2, AskWithThread, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { questionsRead } from "../refs/reference-fixture";
-import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { AskThread, type AskThreadQuery } from "./AskThread";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -296,7 +298,13 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
 // reply composer an answered ask's has, and what it sends is a reply on that ask.
 test("a resolved ask's thread takes a reply on that ask, whichever way it was resolved", async () => {
   const user = userEvent.setup();
-  for (const kind of ["resolved", "retracted", "declined", "withdrawn"]) {
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  function ResolvedThread({ ask }: { ask: AskV2 }): ReactNode {
+    const thread = useQuery(askThreadQuery(ask.id));
+    return <AskThread ask={ask} order="oldest" thread={thread} />;
+  }
+  const kinds = ["resolved", "retracted", "declined", "withdrawn"] as const;
+  for (const [index, kind] of kinds.entries()) {
     const resolved: AskV2 = {
       ...answeredAsk,
       answer: null,
@@ -308,33 +316,43 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
       },
       state: "resolved",
     };
-    const sent: [string, CreateCommentInput][] = [];
-    const createReply: CreateReply = async (issueKey, input) => {
-      sent.push([issueKey, input]);
-      return { ...reply, body: input.body ?? "", id: `reply-${kind}` };
-    };
+    const replies: Comment[] = [];
+    serve("get", "/api/v2/asks/{id}", () => ({
+      ...read,
+      ...resolved,
+      thread: { ...read.thread, replies: [...replies] },
+    }));
+    serve("post", "/api/v2/issues/{key}/comments", ({ body }) => {
+      const created: Comment = { ...reply, body: body.body ?? "", id: `reply-${kind}` };
+      replies.push(created);
+      return created;
+    });
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-    const thread = {
-      data: { ...read, ...resolved, thread: { ...read.thread, replies: [] } },
-    } as unknown as AskThreadQuery;
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <AskThread ask={resolved} createReply={createReply} order="oldest" thread={thread} />
+          <ResolvedThread ask={resolved} />
         </QueryClientProvider>
       </MemoryRouter>
     );
 
     try {
-      await user.click(view.getByRole("textbox", { name: "Reply" }));
+      const box = (await view.findByRole("textbox", { name: "Reply" })) as HTMLTextAreaElement;
+      await user.click(box);
       await user.paste(`Still worth a look (${kind}).`);
       await user.click(view.getByRole("button", { name: "Reply" }));
-      await waitFor(() =>
-        expect(sent).toEqual([
-          ["CORE-1", { ask_id: "ask-1", body: `Still worth a look (${kind}).` }],
-        ])
+      await view.findByText(`Still worth a look (${kind}).`);
+      expect(box.value).toBe("");
+      const posts = received({ method: "post", route: "/api/v2/issues/{key}/comments" });
+      expect(posts).toHaveLength(index + 1);
+      expect(posts[index]).toEqual(
+        expect.objectContaining({
+          body: { ask_id: "ask-1", body: `Still worth a look (${kind}).` },
+          idempotencyKey: expect.any(String),
+          params: { key: "CORE-1" },
+        })
       );
     } finally {
       view.unmount();

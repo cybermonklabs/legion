@@ -5,11 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, settle } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { answerMarksPatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import {
   inboxThreadsQuery,
   myRepliesCountQuery,
@@ -21,7 +22,6 @@ import type { DispatchEvent, MyReplyRow, MyThreadsV2 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { InboxBar, type InboxFilters } from "./InboxBar";
 import type { InboxListRow } from "./list-row";
 import { MARK_ALL_REFUSED_TEXT, markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
@@ -513,32 +513,35 @@ test("a refused press's word goes once the reader narrows the list another way",
 test("a stopped press reads the list again rather than saying nothing was marked", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  answerMarksPatches().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
-  );
+  failTransport("patch", "/api/v2/me/marks", "failed fetch");
   // The count reads one row of the list and its total (`myRepliesCountQuery`), and the list reads
   // every row (`inboxThreadsQuery`): Dispatch holds both rows read.
-  const recount = spyOn(api, "listMyThreads").mockResolvedValue(threadsRead([]));
-  const reread = spyOn(api, "listEveryMyThread").mockResolvedValue(
-    threadsRead([replyRow("c1", { unread: false }), replyRow("c2", { unread: false })])
+  const readRows = [replyRow("c1", { unread: false }), replyRow("c2", { unread: false })];
+  serve("get", "/api/v2/me/threads", ({ query }) =>
+    query.state === "inbox" ? threadsRead(readRows) : countAnswer(readRows)
   );
   const { client } = renderBar([replyRow("c1"), replyRow("c2")], 2);
   try {
     await user.click(screen.getByRole("button", { name: "Mark all read" }));
     await stopTheLateWrite(client);
+    await onRealTurns(
+      () =>
+        received({ method: "get", route: "/api/v2/me/threads" }).length >= 2 &&
+        unread() === "0" &&
+        inboxCount() === "0",
+      "reread inbox threads settled"
+    );
 
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the read mark", "saved", {
-        anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-      })
+      "Dispatch has not confirmed the read mark: it may have been saved. The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread."
     );
-    expect(reread).toHaveBeenCalled();
+    expect(received({ method: "get", route: "/api/v2/me/threads" }).length).toBeGreaterThanOrEqual(
+      2
+    );
     expect(unread()).toBe("0");
     expect(inboxCount()).toBe("0");
     expect(listed()).toBe("2");
   } finally {
-    reread.mockRestore();
-    recount.mockRestore();
     realClock();
   }
 });

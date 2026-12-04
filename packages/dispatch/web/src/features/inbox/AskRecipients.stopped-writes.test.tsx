@@ -1,14 +1,21 @@
-import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-import { screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import type { Subscriber } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { AskRecipients, type AskRecipientsProps } from "./AskRecipients";
+import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -43,21 +50,69 @@ async function unsubscribePlatformPo(user: UserEvent, held: boolean) {
   );
 }
 
+/** Renders `<AskRecipients>` with every read and write served by the fake server. */
+async function renderServedRecipients({
+  props = {},
+  subscribers = [],
+}: {
+  props?: Partial<AskRecipientsProps>;
+  subscribers?: Subscriber[];
+} = {}) {
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/agents", agentsPage());
+  serve("get", "/api/v2/issues/{key}/subscribers", {
+    ...emptyPage,
+    items: subscribers,
+    total: subscribers.length,
+  });
+  serve("get", "/api/v2/artifacts/{id}/subscribers", {
+    ...emptyPage,
+    items: subscribers,
+    total: subscribers.length,
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const recipients = (drawn: Partial<AskRecipientsProps>) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+          {...drawn}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(recipients(props));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /^Reaches/ }));
+  return {
+    queryClient,
+    rerender: (next: Partial<AskRecipientsProps>) =>
+      view.rerender(recipients({ ...props, ...next })),
+    unmount: () => view.unmount(),
+    user,
+  };
+}
+
 // An unfollow or an unsubscribe the reader stopped may have been made: the card says so, and
 // that its Retry asks again under the same key, which the `DELETE` goes under as every write does.
 test("AskRecipients says an unfollow the reader stopped may have been made, not that it failed", async () => {
-  const page = await renderRecipients({
-    removeFollower: () =>
-      Promise.reject(new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch"))),
-  });
+  failTransport("delete", "/api/v2/asks/{id}/followers/{session_id}", "failed fetch");
+  const page = await renderServedRecipients();
   try {
     await unfollowFirst(page.user, true);
     await stopTheLateWrite(page.queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unfollow", "made", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the unfollow: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
     );
   } finally {
     realClock();
@@ -67,25 +122,20 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
 });
 
 test("AskRecipients says an unsubscribe the reader stopped may have been made, not that it failed", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
-  );
-  const page = await renderRecipients({
+  failTransport("delete", "/api/v2/issues/{key}/subscribers/{session_id}", "failed fetch");
+  const page = await renderServedRecipients({
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
   try {
     await unsubscribePlatformPo(page.user, true);
     await stopTheLateWrite(page.queryClient);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unsubscribe", "made", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the unsubscribe: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
     );
   } finally {
     realClock();
     page.unmount();
     page.queryClient.clear();
-    unsubscribeIssueSession.mockRestore();
   }
 });
 
@@ -147,25 +197,38 @@ async function retryTheRefusal() {
 // card as it moves. Its Retry is still that unfollow, so it takes the session off the ask it was
 // pressed on, not off the one the card shows by then.
 test("AskRecipients retries a stopped unfollow on the ask it was pressed on after the card moves to another ask", async () => {
-  const removeFollower = mock((_askId: string, _sessionId: string, _bounds: WriteBounds) =>
-    Promise.reject<void>(new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch")))
-  );
-  const page = await renderRecipients({ removeFollower });
+  failTransport("delete", "/api/v2/asks/{id}/followers/{session_id}", "failed fetch");
+  const page = await renderServedRecipients();
   try {
     await unfollowFirst(page.user, true);
     await stopTheLateWrite(page.queryClient);
-    const stoppedKey = removeFollower.mock.calls[0]?.[2].key;
-    const stopped = removeFollower.mock.calls.length;
+    const before = received({
+      method: "delete",
+      route: "/api/v2/asks/{id}/followers/{session_id}",
+    });
+    const stoppedKey = before[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const stopped = before.length;
 
     page.rerender({ askId: "ask-2" });
-    removeFollower.mockImplementation(async () => {});
+    serve("delete", "/api/v2/asks/{id}/followers/{session_id}", undefined);
     await retryTheRefusal();
+    await onRealTurns(
+      () =>
+        received({ method: "delete", route: "/api/v2/asks/{id}/followers/{session_id}" }).length ===
+          stopped + 1 && screen.queryByRole("alert") === null,
+      "retried unfollow settled"
+    );
 
-    expect(removeFollower).toHaveBeenCalledTimes(stopped + 1);
-    const again = removeFollower.mock.calls.at(-1);
-    expect(again?.[0]).toBe("ask-1");
-    expect(again?.[1]).toBe("0123456789abcdef");
-    expect(again?.[2].key).toBe(stoppedKey);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const after = received({ method: "delete", route: "/api/v2/asks/{id}/followers/{session_id}" });
+    expect(after).toHaveLength(stopped + 1);
+    expect(after.at(-1)).toEqual(
+      expect.objectContaining({
+        idempotencyKey: stoppedKey,
+        params: { id: "ask-1", session_id: "0123456789abcdef" },
+      })
+    );
   } finally {
     realClock();
     page.unmount();
@@ -176,31 +239,49 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
 // So does an unsubscribe: its Retry takes the session off the subscription of the ask it was
 // pressed on, the first issue's, not off that of the issue whose ask the card shows by then.
 test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on after the card moves to another issue's ask", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
-  );
-  const page = await renderRecipients({
+  failTransport("delete", "/api/v2/issues/{key}/subscribers/{session_id}", "failed fetch");
+  const page = await renderServedRecipients({
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
   try {
     await unsubscribePlatformPo(page.user, true);
     await stopTheLateWrite(page.queryClient);
-    const stoppedKey = unsubscribeIssueSession.mock.calls[0]?.[2].key;
-    const stopped = unsubscribeIssueSession.mock.calls.length;
+    const before = received({
+      method: "delete",
+      route: "/api/v2/issues/{key}/subscribers/{session_id}",
+    });
+    const stoppedKey = before[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const stopped = before.length;
 
     page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
-    unsubscribeIssueSession.mockResolvedValue(undefined);
+    serve("delete", "/api/v2/issues/{key}/subscribers/{session_id}", undefined);
     await retryTheRefusal();
+    await onRealTurns(
+      () =>
+        received({
+          method: "delete",
+          route: "/api/v2/issues/{key}/subscribers/{session_id}",
+        }).length ===
+          stopped + 1 && screen.queryByRole("alert") === null,
+      "retried unsubscribe settled"
+    );
 
-    expect(unsubscribeIssueSession).toHaveBeenCalledTimes(stopped + 1);
-    const again = unsubscribeIssueSession.mock.calls.at(-1);
-    expect(again?.[0]).toBe("CORE-1");
-    expect(again?.[1]).toBe("b0b0b0b0b0b0b0b0");
-    expect(again?.[2].key).toBe(stoppedKey);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const after = received({
+      method: "delete",
+      route: "/api/v2/issues/{key}/subscribers/{session_id}",
+    });
+    expect(after).toHaveLength(stopped + 1);
+    expect(after.at(-1)).toEqual(
+      expect.objectContaining({
+        idempotencyKey: stoppedKey,
+        params: { key: "CORE-1", session_id: "b0b0b0b0b0b0b0b0" },
+      })
+    );
   } finally {
     realClock();
     page.unmount();
     page.queryClient.clear();
-    unsubscribeIssueSession.mockRestore();
   }
 });

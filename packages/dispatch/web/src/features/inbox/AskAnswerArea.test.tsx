@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Ctrl/Cmd+Enter pairs and presses on controls a refusal already holds
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
@@ -7,7 +7,12 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { answeredAsk } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { received, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { Agent, AskV2, AskWithThread, Comment, CreateCommentInput } from "../../api/types";
@@ -41,42 +46,16 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-let getArchitecture: Mock<typeof api.getArchitecture>;
-let whoAmI: Mock<typeof api.whoAmI>;
-let getReferences: Mock<typeof api.getReferences>;
-let listAgents: Mock<typeof api.listAgents>;
-let getIssueCollaborators: Mock<typeof api.getIssueCollaborators>;
-let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
-let listUsers: Mock<typeof api.listUsers>;
-
 beforeEach(() => {
-  whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue(
-    referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
-  );
-  listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("get", "/api/v2/agents", agentsPage({ items: [planner], total: 1 }));
+  serve("get", "/api/v2/projects/{key}/architecture", architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components, and
   // everyone who has signed in.
-  getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-    issueCollaborators()
-  );
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
-});
-
-afterEach(() => {
-  getArchitecture.mockRestore();
-  whoAmI.mockRestore();
-  getReferences.mockRestore();
-  listAgents.mockRestore();
-  getIssueCollaborators.mockRestore();
-  getIssueSubscribers.mockRestore();
-  listUsers.mockRestore();
+  serve("get", "/api/v2/issues/{key}/collaborators", issueCollaborators());
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/users", emptyPage);
 });
 
 function ask(overrides: Partial<AskV2> = {}): AskV2 {
@@ -154,39 +133,54 @@ function shownReason(button: HTMLElement): string | null {
 }
 
 test("Ask back posts the picked session as a mention, and Answer sends a draft that names one", async () => {
-  const input = ask();
-  const posted: CreateCommentInput[] = [];
-  const answered: unknown[] = [];
-  const view = renderWithClient(
-    <AskCard
-      answerAsk={async (_id, answerInput) => {
-        answered.push(answerInput);
-        return input;
-      }}
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  let current = ask();
+  const replies: Comment[] = [];
+  serve("get", "/api/v2/asks/{id}", () => thread(current, replies));
+  serve("post", "/api/v2/issues/{key}/comments", ({ body }) => {
+    const created = comment({ body: body.body ?? "" });
+    replies.push(created);
+    return created;
+  });
+  serve("put", "/api/v2/asks/{id}/state", ({ body }) => {
+    const text = "text" in body ? (body.text ?? "") : "";
+    const selected = "selected" in body ? (body.selected ?? []) : [];
+    const answer = { at: "2026-10-08T00:02:00Z", selected, text, user: "alice" };
+    current = ask({ answer, state: "answered" });
+    return answeredAsk({ answer, id: "ask-1", state: "answered" });
+  });
+  const view = renderWithClient(<AskCard ask={current} />);
 
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Ask ");
     await userEvent.setup().click(view.getByRole("button", { name: "Ask back" }));
-    await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
+    const repliesList = await view.findByTestId("thread-ask-1");
+    await waitFor(() => expect(repliesList).toHaveTextContent(/Ask\s+@Planner/));
+    expect(field.value).toBe("");
+    expect(received({ method: "post", route: "/api/v2/issues/{key}/comments" })).toEqual([
+      expect.objectContaining({
+        body: { ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` },
+        idempotencyKey: expect.any(String),
+        params: { key: "CORE-1" },
+      }),
+    ]);
 
     // The answer keeps the picked session as the reference in its text.
     await pickPlanner(view, field, "Over to ");
     await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
-    await waitFor(() =>
-      expect(answered).toEqual([
-        { expected_edited_at: null, selected: [], text: `Over to ${PLANNER_MENTION}` },
-      ])
-    );
+    await waitFor(() => expect(view.container).toHaveTextContent(/Over to\s+@Planner/));
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
+          expected_edited_at: null,
+          selected: [],
+          state: "answered",
+          text: `Over to ${PLANNER_MENTION}`,
+        },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -195,31 +189,37 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
 // The picker must read again when it opens, even if the last registry poll is still fresh.
 test("opening the ask's @ picker reads the registry again, so a session started since the last poll is offered", async () => {
   const builder: Agent = { ...planner, session_id: "B", title: "Builder" };
-  listAgents.mockResolvedValue([planner, builder]);
+  serve("get", "/api/v2/agents", agentsPage({ items: [planner], total: 1 }), { once: true });
+  serve("get", "/api/v2/agents", agentsPage({ items: [planner, builder], total: 2 }));
   const input = ask();
+  serve("get", "/api/v2/asks/{id}", thread(input));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   // What the last poll left: the registry as it was before Builder started. It is inside the
   // query's `staleTime`, so nothing but the picker's own read goes looking for a newer one.
-  queryClient.setQueryData(["agents"], [planner]);
+  await queryClient.prefetchQuery({
+    queryFn: () => api.listAgents(),
+    queryKey: ["agents"],
+    staleTime: 60_000,
+  });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <AskCard ask={input} getAskThread={async () => thread(input)} />
+        <AskCard ask={input} />
       </QueryClientProvider>
     </MemoryRouter>
   );
 
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
-    expect(listAgents).not.toHaveBeenCalled();
+    expect(received({ method: "get", route: "/api/v2/agents" })).toHaveLength(1);
     const user = userEvent.setup();
     await user.click(field);
     await user.paste("Ask @");
     await view.findByRole("option", { name: /^Planner\b/ });
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
     await view.findByRole("option", { name: /^Builder\b/ });
+    expect(received({ method: "get", route: "/api/v2/agents" })).toHaveLength(2);
   } finally {
     view.unmount();
   }
@@ -374,19 +374,19 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
 // holds a mention, since picking one in the card that offered the choice takes the choice away.
 // The choice sends that draft, the reference in its text.
 test("Answer with it anyway sends a draft another card put a mention in", async () => {
-  const input = ask();
-  const answered: unknown[] = [];
+  let current = ask();
+  serve("get", "/api/v2/asks/{id}", () => thread(current));
+  serve("put", "/api/v2/asks/{id}/state", ({ body }) => {
+    const text = "text" in body ? (body.text ?? "") : "";
+    const selected = "selected" in body ? (body.selected ?? []) : [];
+    const answer = { at: "2026-10-08T00:02:00Z", selected, text, user: "alice" };
+    current = ask({ answer, state: "answered" });
+    return answeredAsk({ answer, id: "ask-1", state: "answered" });
+  });
   const view = renderWithClient(
     <>
-      <AskCard
-        answerAsk={async (_id, answerInput) => {
-          answered.push(answerInput);
-          return input;
-        }}
-        ask={input}
-        getAskThread={async () => thread(input)}
-      />
-      <AskCard ask={input} getAskThread={async () => thread(input)} />
+      <AskCard ask={current} />
+      <AskCard ask={current} />
     </>
   );
 
@@ -404,14 +404,25 @@ test("Answer with it anyway sends a draft another card put a mention in", async 
     await pickPlanner(view, other, "How does this fit the release plan? ");
     await user.click(anyway);
     await waitFor(() =>
-      expect(answered).toEqual([
-        {
+      expect(
+        view.queryByRole("group", { name: "Your answer reads as a question" })
+      ).not.toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(view.container).toHaveTextContent(/How does this fit the release plan\?\s+@Planner/)
+    );
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
           expected_edited_at: null,
           selected: [],
+          state: "answered",
           text: `How does this fit the release plan? ${PLANNER_MENTION}`,
         },
-      ])
-    );
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
