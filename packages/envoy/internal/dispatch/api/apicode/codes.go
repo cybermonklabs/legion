@@ -214,6 +214,7 @@ var (
 	ExcludeIssueInput                  = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
 	ExternalLinkTaken                  = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
 	ExternalProjectMismatch            = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
+	FaultPointInput                    = both("FAULT_POINT_INPUT", http.StatusBadRequest)
 	FeatureOff                         = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                        = both("FILE_MISSING", http.StatusInternalServerError)
 	FollowerForbidden                  = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)

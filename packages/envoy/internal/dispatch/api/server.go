@@ -853,6 +853,11 @@ type server struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// faults is each point the fault test hook has set on this process (PUT
+	// /api/v1/_test/faults/{point} and PUT /api/v2/_test/faults/{point}), by faultPoint: a set
+	// point fails the read it names (faultAt). None is set on a server without TestHooksEnabled,
+	// which mounts no hook.
+	faults [faultPointCount]atomic.Bool
 	// warnedUnmatchedRuns holds a warnedProductionRun for each deploy run productionApplies has
 	// asked about - one with no production job or no configured apply step - so this process asks
 	// delivery_run_warnings, which decides which process logs the warning (firstToWarn), once per

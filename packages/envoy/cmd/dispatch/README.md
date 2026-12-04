@@ -6633,6 +6633,20 @@ Each item below names a path with its method and identity, then its purpose.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
   Not mounted otherwise.
 
+- `/api/v1/_test/faults/{point}` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Make the read `{point}` names fail on the process the call reached, so its route answers the error it answers when that read really fails, its own status, code and words:
+  `event-head`, the event log's head `GET /auth/whoami` answers, which whoami then answers `503 EVENT_HEAD_READ_FAILED` (`the event log's head could not be read`);
+  `search-results`, the search routes' results read, which `GET /api/v1/search/results` then answers `500 INTERNAL` (`internal server error`), as `GET /api/v1/search` and `GET /api/v2/search-results` do.
+  `204` once set, whether or not it was set already; `400 FAULT_POINT_INPUT` for another point.
+  The point holds until a `DELETE` clears it or the process ends; a reset of the database leaves it set.
+  Not mounted otherwise.
+
+- `/api/v1/_test/faults/{point}` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Clear the point on the process the call reached, so its read answers again: `204`, whether or not it was set; `400 FAULT_POINT_INPUT` for another point.
+  Not mounted otherwise.
+
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
   One WebSocket per browser tab, serving delivery, events, and agent subscriptions.

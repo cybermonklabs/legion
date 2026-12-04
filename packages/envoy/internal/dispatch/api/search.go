@@ -1878,6 +1878,14 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return model.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
+	// The fault test hook's search-results point (faultAt) stands in for a failure of the reads
+	// once runSearch has answered, as the display read's would be: the record keeps what runSearch
+	// answered and names the failure, and the route answers it as it answers that read's. It is
+	// read here, before the page's own reads, so a search of no hit fails too.
+	if err := s.faultAt(faultSearchResults); err != nil {
+		trace.fail(ctx, err)
+		return model.SearchResponse{}, err
+	}
 	// What search made of the words, for a caller that shows a person what it did with them;
 	// answered on every path, the empty answer of a query with no lexemes included. Whether
 	// search broadened the query is no reading of the text: runSearch stamps that on the
