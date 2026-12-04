@@ -43,7 +43,7 @@
 -- the update, which strips `releaseResume` from each queued supervise start, is owed to the release
 -- before, which refuses a row that carries the key (DisallowUnknownFields), not to the roll-forward.
 -- What the drops cost is the record of each claim's step suspension and each delivery's agent: after
--- claim records no step suspension, so a start that names no agent resumes one the step preparation
+-- the roll-forward a claim records no step suspension, so a start that names no agent resumes one the step preparation
 -- had suspended, and a delivery records no agent, so a running claim that records none takes the next
 -- named start's agent, each as the release before had it.
 --

@@ -36,10 +36,8 @@ import (
 // issue has since left. The start of the issue's new step, which names its own agent, brings the
 // claim back for it (revive), as any start of the agent whose work the claim next does, so that
 // stale suspension costs the turn before it nothing. A start that names no agent — the merge, a walk
-// with no plan rows and a step of the key owner name none — does not bring such a claim back, and the
-// daemon's outbox decides it on the step the issue stands at now (startOnStepSuspension,
-// Claim.StepSuspended): it waits while that step is the claim's role's and names another agent, and
-// acts once the issue has moved to another role's step.
+// with no plan rows and a step of the key owner name none — does not bring such a claim back; the
+// outbox decides it (startOnStepSuspension).
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
 	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
@@ -82,14 +80,10 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0 || payload.RetroWake
 }
 
-// resumeOrWake is whether payload is a resume or a wake — a start that brings a claim back where it
-// stands rather than acting on a phase, an entry or a production check's look. A start that names no
-// agent and is one of these finishes on a claim the step preparation suspended (Claim.StepSuspends),
-// since it would run the session of the agent that holds the claim: the boot's rule resume
-// (RuleResume, workflow's started), a cancelled idle release's resume (ReleaseResume, the daemon's
-// releaseResume) and a wake (WakeKind, which workflow's wakeRow, PauseWakeRow and the retro wake set).
-// Each carries a mark of its own. A start that must act — an owner's step, an architect's start, a
-// walk with no plan rows, a production check's look — carries none of them.
+// resumeOrWake is whether payload is a resume or a wake, each carrying a mark of its own: the boot's
+// rule resume (RuleResume, workflow's started), a cancelled idle release's resume (ReleaseResume, the
+// daemon's releaseResume) and a wake (WakeKind, which workflow's wakeRow, PauseWakeRow and the retro
+// wake set).
 func resumeOrWake(payload record.SuperviseRequest) bool {
 	return payload.RuleResume || payload.ReleaseResume || payload.WakeKind != ""
 }
@@ -101,9 +95,8 @@ func resumeOrWake(payload record.SuperviseRequest) bool {
 // above StartedBy. A start that must act — a production check's look, an owner's step — decides on the
 // step the issue stands at now (workflow.StandingStepAgent): while that step is this role's and names
 // an agent other than the claim's session (Claim.SessionOfAnotherAgent), the start of that agent is
-// still to come and resolves the suspension (prepareClaimForStep, revive), so this start waits; once
-// the issue has moved to another role's step, or back to this role's own agent's, no start of the
-// suspended step is coming and this start acts. It reads the claim once, and the outbox calls it below
+// still to come and resolves the suspension (prepareClaimForStep, revive), so this start waits, and
+// acts otherwise. It reads the claim once, and the outbox calls it below
 // the fences that finish a start. finished is whether the row is done; a wait is an error.
 func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {

@@ -113,9 +113,10 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "by", request.By, "incarnation", m.claim.Locator.Incarnation)
 		return m.suspendOverADeadProcess(ctx, request)
 	}
-	// The flag and the deadline are the asker's own: suspendRequest hands a request a held suspension
-	// outranks (outranks) that hold's own source, which must not give the request the stop timeout
-	// too, nor hold a request whose asker reports a refusal as nothing having happened.
+	// suspendRequest may return in the request's place a held suspension that outranks it (outranks),
+	// so the flag and the deadline below are read from the asker's own request (ev), not from that
+	// returned one: the outranking hold must not lend its stop timeout to a request, nor must a
+	// request whose asker reports a refusal as nothing happening be held.
 	if ev.(RequestSuspend).NeverHold {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
@@ -216,7 +217,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 //
 // A hold already standing is replaced by the newest request, as it always was, with two
 // exceptions that keep a stronger hold's own words: a released request — the idle release's or a
-// pause's — leaves a held daemon's suspension its source and reason (the switch below keeps it), and
+// pause's — leaves a held daemon's suspension its source and reason (a plain daemon hold the switch
+// below keeps, a held step suspension suspendRequest returns unchanged before the switch), and
 // the idle release's leaves a pause's hold its pause, so that hold still fires for the pause and is
 // dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
