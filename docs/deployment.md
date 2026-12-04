@@ -1577,7 +1577,7 @@ These are the steps of the boot that read such a directory, and none of them sto
 Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
 The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
 A path or a reason a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
-An error a helper answered is cut to its first 4 KiB where the daemon reads it, and ends with `[<n> bytes cut]`, so the line that logs it says how many bytes were cut.
+An error a helper answered reaches the daemon cut where the daemon reads it: an error longer than 4 KiB keeps its first and last 2 KiB, with `[<n> bytes cut]` between them, so the line that logs it says how many bytes were cut.
 
 `legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other four, the gate among them, so it passes every state directory the boot goes on over.
 A step added to the boot that reads a directory the pane user writes joins this list and stops no boot over what it finds there.
@@ -1748,8 +1748,10 @@ What a helper logs during an act reaches the daemon's log as the act's own lines
 Any process of the pane user's can write on a helper's output, so the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
 A provision or a review clone the daemon makes in its own process, with no pane user, logs its lines within the same bound.
 A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
-The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut to its first 4 KiB and followed by `[<n> bytes cut]`, the count of bytes cut, so a pane that writes a long manifest version, path or reason makes no long line.
-What a pane's own shim sends on the worker stream in its words is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed, and a malformed frame's error; and an extension's failure is logged with each value cut and the line's `cut_bytes` naming the bytes cut.
+The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error longer than 4 KiB keeps its first and last 2 KiB, with `[<n> bytes cut]` between them, the count of bytes cut, so a pane that writes a long manifest version, path or reason makes no long line.
+An error keeps its end because a failed `jj` command ends its error with what to do about a git lock.
+What a pane's own shim sends on the worker stream is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed and its error's provider, model and code, a malformed frame's error, the delivery id that a turn's start, a prompt's result or a replayed refusal names, a tool step's name and call id, the provider and model a message answered with, the command a response names, and each model a launch's totals name.
+A refusal's code and request id, and each value of an extension's failure, are logged cut to their first 4 KiB, with the line's `cut_bytes` naming the bytes cut; and totals that the daemon refuses quote at most the first 64 bytes of a model's name.
 
 `legion controller start` keeps a state directory of its own (`$XDG_STATE_HOME/legion` by
 default).

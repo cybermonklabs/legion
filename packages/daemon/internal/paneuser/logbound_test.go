@@ -144,26 +144,45 @@ func TestALineAPaneWroteIsCutAtACharacterWithinTheBound(t *testing.T) {
 	}
 }
 
-// The error the daemon builds of what a pane-user process wrote is that text whole where it is
-// within the bound, with no word of a cut, and otherwise the part Cut keeps — ended at the start
-// of the character the bound falls inside, so it is still valid UTF-8 — followed by how many
-// bytes were cut.
-func TestAnErrorAPaneWroteIsCutAndNamesTheBytesCut(t *testing.T) {
+// The text the daemon reads into an error of what a pane-user process wrote (CutText), and the
+// error it builds of it (CutError), is that text whole where it is within the bound, with no word
+// of a cut, and otherwise both its ends: its first LineKept/2 bytes and its last LineKept/2, at
+// most LineKept in all, each cut where a character starts, so it is still valid UTF-8, with how
+// many bytes were cut between them.
+func TestAnErrorAPaneWroteKeepsBothEndsAndNamesTheBytesCut(t *testing.T) {
 	t.Parallel()
+	half := LineKept / 2
 	for _, tc := range []struct {
-		name, text, want string
+		name, text string
+		// head and tail are the two ends the cut keeps, and cut the bytes it leaves out between
+		// them: none for a text within the bound, which is kept whole.
+		head, tail string
+		cut        int
 	}{
-		{"within the bound", strings.Repeat("x", LineKept), strings.Repeat("x", LineKept)},
-		{"past the bound", strings.Repeat("x", LineKept+5), strings.Repeat("x", LineKept) + " [5 bytes cut]"},
-		// é is two bytes, so the bound falls inside the first one: the cut keeps the bytes before
-		// it and counts its two bytes with the rest.
-		{"past the bound within a character", strings.Repeat("x", LineKept-1) + strings.Repeat("é", 3), strings.Repeat("x", LineKept-1) + " [6 bytes cut]"},
+		{name: "within the bound", text: strings.Repeat("x", LineKept), head: strings.Repeat("x", LineKept)},
+		{name: "past the bound", text: strings.Repeat("a", half) + "mmmmm" + strings.Repeat("z", half),
+			head: strings.Repeat("a", half), tail: strings.Repeat("z", half), cut: 5},
+		// é is two bytes and € three, and the half of the bound falls inside each: the head ends
+		// before é and the tail begins after €, and both are counted with the bytes cut.
+		{name: "past the bound with a character across each cut", text: strings.Repeat("a", half-1) + "é" + "mmm" + "€" + strings.Repeat("z", half-2),
+			head: strings.Repeat("a", half-1), tail: strings.Repeat("z", half-2), cut: 2 + 3 + 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := CutError(tc.text).Error()
-			if got != tc.want || !utf8.ValidString(got) {
-				t.Errorf("CutError of %d bytes is %d bytes ending %q (valid UTF-8 %t), want %d bytes ending %q", len(tc.text), len(got), got[max(0, len(got)-20):], utf8.ValidString(got), len(tc.want), tc.want[max(0, len(tc.want)-20):])
+			want := tc.head
+			if tc.cut > 0 {
+				want = tc.head + fmt.Sprintf(" [%d bytes cut] ", tc.cut) + tc.tail
+			}
+			if kept := len(tc.head) + len(tc.tail); kept > LineKept || kept+tc.cut != len(tc.text) || !strings.HasPrefix(tc.text, tc.head) || !strings.HasSuffix(tc.text, tc.tail) {
+				t.Fatalf("test setup: the row keeps %d bytes and cuts %d of a text of %d, want at most %d kept from its two ends and the rest cut", kept, tc.cut, len(tc.text), LineKept)
+			}
+			got := CutText(tc.text)
+			if got != want || !utf8.ValidString(got) {
+				t.Errorf("CutText of %d bytes is %d bytes starting %q and ending %q (valid UTF-8 %t), want %d bytes starting %q and ending %q",
+					len(tc.text), len(got), got[:min(40, len(got))], got[max(0, len(got)-40):], utf8.ValidString(got), len(want), want[:min(40, len(want))], want[max(0, len(want)-40):])
+			}
+			if message := CutError(tc.text).Error(); message != got {
+				t.Errorf("CutError of %d bytes says %d bytes, want CutText's %d", len(tc.text), len(message), len(got))
 			}
 		})
 	}

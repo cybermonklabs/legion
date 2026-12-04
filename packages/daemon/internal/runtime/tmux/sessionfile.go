@@ -262,7 +262,7 @@ func skippedFor(path string, err error) string {
 // with the `of` the refusal's `no folder …` reads with, joined as a refusal names directories
 // (claim.NamedDirs). Under a pane user they are what that user's helper answered it searched, as
 // many and as long as it chose, so the words are cut as every error a helper answers is
-// (paneuser.CutError).
+// (paneuser.CutText).
 func searchedIn(searched []paneuser.SearchedDir) string {
 	named := make([]string, len(searched))
 	for i, dir := range searched {
@@ -271,7 +271,7 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 			named[i] = "of " + dir.What + " " + dir.Dir
 		}
 	}
-	return paneuser.CutError(claim.NamedDirs(named)).Error()
+	return paneuser.CutText(claim.NamedDirs(named))
 }
 
 // resumeDirs are the sessions directories a resume reads, resolved together before any of them
@@ -745,7 +745,7 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 			answer, answered = said, true
 			return nil
 		}
-		return fmt.Errorf("the carry-session helper wrote a %v line, and a carry asks for the session's bytes and answers the path it wrote", paneuser.CutError(said.Kind))
+		return fmt.Errorf("the carry-session helper wrote a %s line, and a carry asks for the session's bytes and answers the path it wrote", paneuser.CutText(said.Kind))
 	})
 	switch {
 	case err != nil:

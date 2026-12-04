@@ -4,17 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // switchTo is a Switch whose helper is the shell script body: `legion worker-shim host <op>` is
@@ -106,37 +102,18 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		t.Parallel()
 		// The end helper is the pane user's too, so what it answers it could not end is that
 		// user's to write: the op's error carries a bounded part of it and names the bytes cut.
+		// The end answered it ended nothing, so the stopped helper is still there, and the
+		// stand-in's cleanup kills it.
 		const mark = "pane-chose:"
 		const long = 1 << 20
-		dir := t.TempDir()
-		pid, legion := filepath.Join(dir, "pid"), filepath.Join(dir, "legion")
-		script := "#!/bin/sh\n" +
-			"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
-			"printf '{\"kind\":\"" + paneuser.LineDone + "\",\"error\":\"" + mark + "'\n" +
+		end := "printf '{\"kind\":\"" + paneuser.LineDone + "\",\"error\":\"" + mark + "'\n" +
 			"head -c " + strconv.Itoa(long) + " /dev/zero | tr '\\0' Q\n" +
-			"printf '\"}\\n'\n" +
-			"exit 0\n" +
-			"fi\n" +
-			"echo $$ >" + shellprefix.Literal(pid) + "\n" + paneusertest.Stops()
-		if err := execfile.Write(legion, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		host, err := paneuser.NewSwitch(paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}, []string{"PATH=" + os.Getenv("PATH")}, "", legion)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The end answered it ended nothing, so the stopped helper is still there: the row kills it.
-		t.Cleanup(func() {
-			if read, err := os.ReadFile(pid); err == nil {
-				if stopped, err := strconv.Atoi(strings.TrimSpace(string(read))); err == nil && stopped > 0 {
-					_ = syscall.Kill(stopped, syscall.SIGKILL)
-				}
-			}
-		})
+			"printf '\"}\\n'\n"
+		helper := paneusertest.StandInWithEnd(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}, end, paneusertest.Stops())
 		ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer stop()
 
-		err = hosted(t, ctx, time.Minute, host, func([]byte) error { return nil })
+		err := hosted(t, ctx, time.Minute, helper.Switch, func([]byte) error { return nil })
 
 		if err == nil {
 			t.Fatal("the op answered no error, want the end of its context and what the end answered")

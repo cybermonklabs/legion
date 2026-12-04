@@ -706,8 +706,8 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	}
 	for _, overlay := range overlays {
 		if answer := answers[overlay.Path]; !answer.Readable {
-			return fmt.Errorf("%s names %s, which the pane user %s could not read (%v): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
-				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutError(answer.Why))
+			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
+				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutText(answer.Why))
 		}
 	}
 	return nil

@@ -18,16 +18,17 @@ import (
 // relayed up to LinesRelayed, a boot step's entries named up to EntriesLogged. What it leaves out
 // it says, on the record itself or in one line once the act or the step is over, so nothing is
 // dropped in silence. An error a helper answers, or a refusal a pane's shim answers on the worker
-// stream, is cut to LineKept where the daemon reads it, and says itself what it left out
-// (CutError), so every log line, error and record that carries it is bounded too.
+// stream, keeps at most LineKept bytes where the daemon reads it, its first and its last half of
+// that bound, and says itself what it left out between them (CutText), so every log line, error
+// and record that carries it is bounded too.
 const (
 	// LineKept is how many bytes of one line a pane wrote the daemon logs: a line a helper
 	// relayed (Relay), each path or reason a helper or a pane chose that a record carries (Cut),
-	// and each error a helper or a pane's shim answered (CutError). The lines an act relays name
-	// a few paths and, at the most, a failed git's standard error joined onto one line, a few
-	// hundred bytes; 4 KiB holds those whole, as the switch keeps 4 KiB of a helper's standard
-	// error (stderrKept), while a line a pane fills to the switch's 4 MiB bound reaches the log
-	// at a thousandth of that.
+	// and each error a helper or a pane's shim answered, its first and its last half of the bound
+	// (CutText). The lines an act relays name a few paths and, at the most, a failed git's
+	// standard error joined onto one line, a few hundred bytes; 4 KiB holds those whole, as the
+	// switch keeps 4 KiB of a helper's standard error (stderrKept), while a line a pane fills to
+	// the switch's 4 MiB bound reaches the log at a thousandth of that.
 	LineKept = 4 << 10
 	// LinesRelayed is how many lines of one act the daemon relays (Relay). A provision logs a
 	// line for each transfer it tries again, each stale lock it removes and each cache object it
@@ -84,23 +85,41 @@ func CutAttrs(keysAndValues ...string) []any {
 	return attrs
 }
 
-// cutSuffix follows the message of an error CutError cut, naming the bytes it cut, as CutBytesKey
-// names them on a record: the error carries its own count into every log line, error and record
-// that reads it.
-const cutSuffix = " [%d bytes cut]"
+// cutMark stands between the two ends of a text CutText cut, naming the bytes it left out there,
+// as CutBytesKey names them on a record: the text carries its own count into every log line,
+// error and record that reads it.
+const cutMark = " [%d bytes cut] "
 
-// CutError is the error the daemon builds of text a process of the pane user wrote — the error a
-// helper's act answered, a refusal a pane's shim answered on the worker stream, or an error that
-// quotes either: its message is the part of text Cut keeps, followed, where Cut cut anything, by
-// how many bytes it cut (cutSuffix). Text within LineKept is the message whole. Each place that
-// reads such text into an error, or into the words of one, goes through it, so no log line, error
-// wrap or store write reads more of what a pane wrote than LineKept bytes.
-func CutError(text string) error {
-	kept, cut := Cut(text)
-	if cut == 0 {
-		return errors.New(text)
+// CutText is text a process of the pane user wrote — the error a helper's act answered, a refusal
+// a pane's shim answered on the worker stream, or an error that quotes either — as the daemon
+// reads it into an error, or into the words of one. Text within LineKept is that text whole.
+// Longer text keeps both its ends: its first LineKept/2 bytes, ended at the start of the character
+// the half falls inside, and its last LineKept/2 bytes, begun at the next character's start, so
+// text of valid UTF-8 stays valid, with how many bytes it left out between them (cutMark). Both
+// ends are kept because an error says what failed at its start and what to do at its end: the
+// note workspace.RunCommand adds to a failed command, after jj's standard error, which a shim's
+// own cut keeps as well (shimwire.CutAnswerError). Each place that reads such text into an error,
+// or into the words of one, goes through it, so no log line, error wrap or store write reads more
+// of what a pane wrote than LineKept bytes.
+func CutText(text string) string {
+	if len(text) <= LineKept {
+		return text
 	}
-	return fmt.Errorf("%s"+cutSuffix, kept, cut)
+	head := LineKept / 2
+	for back := 0; back < utf8.UTFMax-1 && !utf8.RuneStart(text[head]); back++ {
+		head--
+	}
+	tail := len(text) - LineKept/2
+	for ahead := 0; ahead < utf8.UTFMax-1 && !utf8.RuneStart(text[tail]); ahead++ {
+		tail++
+	}
+	return fmt.Sprintf("%s"+cutMark+"%s", text[:head], tail-head, text[tail:])
+}
+
+// CutError is the error the daemon builds of text a process of the pane user wrote: its message
+// is that text as CutText keeps it.
+func CutError(text string) error {
+	return errors.New(CutText(text))
 }
 
 // Relay is the daemon's log of the lines one act writes for it (LineLog): each line one record of

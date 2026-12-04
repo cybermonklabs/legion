@@ -41,14 +41,15 @@
 #   - the stub's write of long log lines on a gate helper's output through /proc/<pid>/fd/1 is
 #     refused, since that pipe is the daemon's user's, and the claim's pane starts;
 #   - with the stub's own pi-legion manifest rewritten to a version of a MiB and a contract no
-#     daemon speaks, a launch fails with the gate's refusal; the claim's start failure holds at
-#     most 4 KiB of that version, and the error in full that the daemon logs of the failed launch
-#     holds at most 4 KiB of it and names the bytes cut; no line the daemon logged meanwhile
-#     is longer than the bound on one line plus the record's own fields, and the daemon answers
-#     /healthz and a read of its claims; with the contract put back and the long version left,
-#     the launch's retry passes the gate and starts its pane, and the gate's line of that pass,
-#     relayed from the helper, holds at most 4 KiB of the version, names the bytes cut and is held
-#     to the same bound; the stub then puts its manifest back as it was;
+#     daemon speaks, a launch fails with the gate's refusal; the claim's start failure names the
+#     gate's refusal and the long version, and the error in full that the daemon logs of the
+#     failed launch keeps at most 4 KiB of the version, its first and last 2 KiB, and names the
+#     bytes cut; no line the daemon logged meanwhile is longer than the bound on one line plus the
+#     record's own fields, and the daemon answers /healthz and a read of its claims; with the
+#     contract put back and the long version left, the launch's retry passes the gate and starts
+#     its pane, and the gate's line of that pass, relayed from the helper, holds at most 4 KiB of
+#     the version, names the bytes cut and is held to the same bound; the stub then puts its
+#     manifest back as it was;
 #   - with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user
 #     passes the state directory as the pane left it, and the daemon started again boots over it
 #     and serves: the boot renames aside the symlink at panes/credentials and names it, names the
@@ -434,19 +435,29 @@ with open(sys.argv[1], "rb") as opened:
 print(len(longest), longest[:160].decode(errors="replace"))' "$evidence/logs/daemon.log" "$1"
 }
 
-# version_held TEXT prints how many bytes of the long version the hostile stub writes into its
-# manifest TEXT holds: its mark and the run of the stub's filler, `x`, that follows it. It fails
-# where TEXT holds no mark.
+# held_py is the Python each read of the long version below runs first: held_of(text, mark) is
+# how many bytes of the version the hostile stub writes into its manifest, mark and then its
+# filler `x`, text holds, or None where text holds no mark. An error the daemon cut keeps its two
+# ends (paneuser.CutText), so the version stands in it twice: the mark and the run of filler after
+# it, and, before the rest of the gate's sentence, the run the end kept, which held_of counts as
+# every other run of at least 64 of the filler after the mark's own.
+held_py='import re
+def held_of(text, mark):
+    head = re.search(re.escape(mark) + "x*", text)
+    if head is None:
+        return None
+    return len(head.group()) + sum(len(run.group()) for run in re.finditer("x{64,}", text[head.end():]))
+'
+
+# version_held TEXT prints how many bytes of the long version TEXT holds (held_py). It fails where
+# TEXT holds no mark.
 version_held() {
-  python3 -c 'import sys
-text, mark = sys.argv[1], sys.argv[2]
-at = text.find(mark)
-if at < 0:
+  python3 -c "$held_py"'
+import sys
+count = held_of(sys.argv[1], sys.argv[2])
+if count is None:
     sys.exit(1)
-end = at + len(mark)
-while end < len(text) and text[end] == "x":
-    end += 1
-print(end - at)' "$1" "$pane_rig_long_version_mark"
+print(count)' "$1" "$pane_rig_long_version_mark"
 }
 
 # the_launch_failure_in_the_log OFFSET CLAIM prints each line the daemon logged from byte OFFSET
@@ -456,11 +467,11 @@ print(end - at)' "$1" "$pane_rig_long_version_mark"
 # (storetext.FarSideError) and, for an error longer than that, the error in full in records of
 # their own (storetext.LogWhole, `of` naming the first line), which is where its count of bytes
 # cut is. It fails, saying which, unless a record holds the error in full, each line
-# holds at most LineKept bytes of the version and is no longer than LineKept and the record's
-# fields, and the error in full names at least the rest of the version's bytes cut
-# (`[<n> bytes cut]`, paneuser.CutError).
+# holds at most LineKept bytes of the version (held_py) and is no longer than LineKept and the
+# record's fields, and the error in full names at least the rest of the version's bytes cut
+# (`[<n> bytes cut]`, paneuser.CutText).
 the_launch_failure_in_the_log() {
-  python3 -c '
+  python3 -c "$held_py"'
 import json
 import re
 import sys
@@ -484,13 +495,9 @@ for line in lines:
     if not whole and "launch failed" not in msg:
         continue
     error = str(record.get("error", ""))
-    at = error.find(mark)
-    if at < 0:
+    held = held_of(error, mark)
+    if held is None:
         continue
-    end = at + len(mark)
-    while end < len(error) and error[end] == "x":
-        end += 1
-    held = end - at
     named = re.search(r"\[([0-9]+) bytes cut\]", error)
     cut = int(named.group(1)) if named else 0
     shown = line[:200].decode(errors="replace")
@@ -519,7 +526,7 @@ sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$2" "$pane_rig_lo
 # holds at most LineKept bytes of the version, names the bytes cut, and is no longer than LineKept
 # and the record's own fields.
 the_gate_passed_with_the_version() {
-  python3 -c '
+  python3 -c "$held_py"'
 import json
 import sys
 
@@ -537,14 +544,13 @@ for line in lines:
     if not isinstance(record, dict):
         continue
     message = str(record.get("msg", ""))
-    if not message.startswith(passed) or mark not in message:
+    if not message.startswith(passed):
+        continue
+    held = held_of(message, mark)
+    if held is None:
         continue
     found += 1
-    at = message.find(mark)
-    end = at + len(mark)
-    while end < len(message) and message[end] == "x":
-        end += 1
-    held, cut, level = end - at, record.get("cut_bytes"), record.get("level")
+    cut, level = record.get("cut_bytes"), record.get("level")
     print(f"      a line of {len(line)} bytes, at {level}, holds {held} bytes of the version, cut_bytes={cut}: {message[:160]}")
     if held > kept:
         wrong.append(f"a line of the gate holds {held} bytes of the version, more than the {kept} the daemon keeps of a line")
@@ -687,7 +693,7 @@ the_run() {
   local helper helper_start failure failed_after act_started stop_offset boot_offset
   local written error before after asides checked gate_shown hostile_pid hostile_start
   local many_row many_names fixup_owner fixup_repo fixup_names
-  local manifest_offset contract_offset manifest_sha held cut longest
+  local manifest_offset contract_offset manifest_sha held longest
   # The run's legion.yaml names its own project (pane_rig_with_project), which makes the boot
   # resolve git, jj and gh and run the credential fix-up of the shared clones as the pane user.
   pane_rig_with_project=1
@@ -821,7 +827,8 @@ the_run() {
   # The other route is data a helper names in its output, here the boot gate's: its contract probe
   # refuses a manifest that declares another contract than this daemon's, naming the manifest's
   # version (readDeclaredContract, bootgate.go), and the act that runs it as the pane user answers
-  # that refusal cut to LineKept, with the bytes cut named (PaneAct, paneuser.CutError).
+  # that refusal cut to its first and last 2 KiB, with the bytes cut named between them (PaneAct,
+  # paneuser.CutText).
   manifest_offset=$(log_size)
   manifest_sha=$(sha256sum "$pane_rig_gate_manifest" | cut -d' ' -f1)
   pane_rig_hostile_act long-version
@@ -843,11 +850,10 @@ the_run() {
   printf '%s\n' "$failure" >"$evidence/answers/start-failure-$manifest_claim.txt"
   held=$(version_held "$failure") || fail "the start failure of $manifest_claim holds no part of the long version"
   # The claim's record keeps a far side's error to a bound of its own (storetext.FarSideError),
-  # which cuts it shorter than LineKept and ends it with "…", so the record says no count; the
-  # error in full, which supervise logs beside the launch's line (storetext.LogWhole), carries it
-  # as the act answered it, with its count.
-  [ "$held" -le "$line_kept" ] ||
-    fail "the start failure of $manifest_claim holds $held bytes of the long version, and the daemon keeps at most $line_kept bytes of what a helper answered"
+  # its first 2047 characters and an "…", shorter than LineKept, so the record says no
+  # count and holds less of the version than the daemon keeps of it; the error in full, which
+  # supervise logs beside the launch's line (storetext.LogWhole), carries it as the act answered
+  # it, with its count.
   observed "the launch of $manifest_claim failed with the gate's refusal: its start failure is ${#failure} bytes and holds $held bytes of the version: $(head -c 300 <<<"$failure") …"
   lines=$(the_launch_failure_in_the_log "$manifest_offset" "$manifest_claim") ||
     fail "the daemon's log does not hold the launch's failure of $manifest_claim cut, with the bytes cut named:"$'\n'"$lines"

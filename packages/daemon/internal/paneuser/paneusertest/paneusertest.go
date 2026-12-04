@@ -1,10 +1,11 @@
 // Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
-// shell script of the test's own, run as the test's own user (StandIn), and the two helpers every
-// act that waits on the pane user is held to — one the pane user stopped with SIGSTOP (Stops), and
-// one that writes a line with no end (WritesAnEndlessLine) — with the short bound such a row gives
-// the op it sends (Bound) and the reads of its verdict: the act answered within that bound
-// (Ended), it failed naming the op and the bound (NamesTheBound), its helper is gone (Gone), and
-// what it said of a long text the helper wrote is cut to the bound (CutToTheBound).
+// shell script of the test's own, run as the test's own user (StandIn, or StandInWithEnd for a row
+// whose end op is a script of its own too), and the two helpers every act that waits on the pane
+// user is held to — one the pane user stopped with SIGSTOP (Stops), and one that writes a line
+// with no end (WritesAnEndlessLine) — with the short bound such a row gives the op it sends
+// (Bound) and the reads of its verdict: the act answered within that bound (Ended), it failed
+// naming the op and the bound (NamesTheBound), its helper is gone (Gone), and what it said of a
+// long text the helper wrote is cut to the bound (CutToTheBound).
 package paneusertest
 
 import (
@@ -87,17 +88,28 @@ const (
 // reads the daemon's real end of a helper that will not stop.
 func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 	t.Helper()
-	dir := t.TempDir()
-	h := &Helper{pids: filepath.Join(dir, "pid")}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("this test binary: %v", err)
 	}
+	return StandInWithEnd(t, account,
+		"export "+endEnv+"=1 "+graceEnv+"="+procgroup.StopGraceNow().String()+" "+delayEnv+"="+procgroup.WaitDelayNow().String()+"\n"+
+			"exec "+shellprefix.Literal(self)+"\n",
+		body)
+}
+
+// StandInWithEnd is StandIn whose end op is the shell script end rather than the real one, for a
+// row that reads what the daemon makes of an end helper's answer: the end is the pane user's too.
+// The helper exits once end has run, with end's status, so end never runs into body.
+func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *Helper {
+	t.Helper()
+	dir := t.TempDir()
+	h := &Helper{pids: filepath.Join(dir, "pid")}
 	legion := filepath.Join(dir, "legion")
 	script := "#!/bin/sh\n" +
 		"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
-		"export " + endEnv + "=1 " + graceEnv + "=" + procgroup.StopGraceNow().String() + " " + delayEnv + "=" + procgroup.WaitDelayNow().String() + "\n" +
-		"exec " + shellprefix.Literal(self) + "\n" +
+		end +
+		"exit\n" +
 		"fi\n" +
 		"echo $$ >" + shellprefix.Literal(h.pids) + "\n" + body
 	if err := execfile.Write(legion, []byte(script), 0o700); err != nil {
@@ -240,8 +252,8 @@ func (h *Helper) pid() (int, bool) {
 
 // CutToTheBound fails t unless said — an error the daemon answered, or a value it logged, that
 // carries a text a process of the pane user wrote, mark followed by a run of fill, wrote bytes of
-// ASCII in all — carries at most paneuser.LineKept bytes of that text and names the bytes it cut,
-// as paneuser.CutError cuts it.
+// ASCII in all — carries at most paneuser.LineKept bytes of that text, its start among them, and
+// names the bytes it cut, as paneuser.CutText cuts it.
 func CutToTheBound(t *testing.T, said, mark, fill string, wrote int) {
 	t.Helper()
 	cut := fmt.Sprintf("[%d bytes cut]", wrote-paneuser.LineKept)

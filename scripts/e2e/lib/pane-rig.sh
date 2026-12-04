@@ -55,9 +55,11 @@
 # every condition it reads as it was observed (`observed`), and the first one that does not hold
 # ends the run non-zero, naming it (`fail`).
 #
-# Three inputs it may set before the run: pane_rig_legion, a `legion` it built at a path it had to
-# name beforehand; pane_rig_settings, settings of its own for this run's legion.yaml; and
-# pane_rig_with_project, which has that legion.yaml name the run's project under `projects`.
+# Five inputs it may set before the run: pane_rig_legion, a `legion` it built at a path it had to
+# name beforehand; pane_rig_settings, settings of its own for this run's legion.yaml;
+# pane_rig_with_project, which has that legion.yaml name the run's project under `projects`;
+# pane_rig_print_logs, which prints the end of each of the run's logs when the run does not pass;
+# and pane_rig_keep_pgpassword_out, which gives the daemon no PGPASSWORD.
 #
 # Everything the run starts is its own, and is ended by the pid it was started with or the socket
 # it was made on (pane_rig_teardown): the daemon, its private tmux server, the outer tmux server,
@@ -108,6 +110,9 @@ pane_rig_credentials=''
 # The pi-legion manifest the boot gate reads (pane_rig_daemon): under a pane user, the one that
 # user's own profile holds.
 pane_rig_gate_manifest=''
+# Where below a HOME the plugins of its Oh My Pi profile stand, each in a directory of its own:
+# the directory the gate's manifests are written in and read from.
+pane_rig_plugins=.omp/plugins/node_modules/@sjawhar
 # The daemon's whole environment, NAME=VALUE each (pane_rig_daemon_environment).
 pane_rig_environment=()
 # The daemon's own credentials, which no pane may hold: the URL of the run's own database, the
@@ -118,12 +123,16 @@ daemon_dsn=''
 daemon_pgpassword=''
 errands_token=''
 
-# The three inputs a caller sets before it calls the run, each empty for the run's own default:
+# The five inputs a caller sets before it calls the run, each empty for the run's own default:
 # pane_rig_legion, a `legion` the caller built at a path it had to name beforehand (a sudo rule's,
 # pane_rig_build); pane_rig_settings, settings of the caller's own written into this run's
-# legion.yaml at its top level, one line each (pane_rig_write_config); and pane_rig_with_project,
+# legion.yaml at its top level, one line each (pane_rig_write_config); pane_rig_with_project,
 # which, set, has that legion.yaml name the run's own project under `projects`, with the
-# `github_apps` a file that names projects must name (pane_rig_write_config).
+# `github_apps` a file that names projects must name (pane_rig_write_config); and the two the run
+# reads only where it uses them, so they are given no default here: pane_rig_print_logs, which,
+# set, prints the end of each log of a run that did not pass (pane_rig_cleanup), and
+# pane_rig_keep_pgpassword_out, which, set, gives the daemon no PGPASSWORD, so its database's
+# password is the one its own ~/.pgpass holds (pane_rig_daemon).
 pane_rig_legion=''
 pane_rig_settings=()
 pane_rig_with_project=''
@@ -383,15 +392,15 @@ pane_rig_services() {
   pass
 }
 
-# pane_rig_daemon [PANE_USER] writes the stub Oh My Pi, the plugin manifests its boot gate reads,
-# this run's legion.yaml and the daemon's operator bearer, starts the outer tmux server and
-# `legion start` inside it, and waits for the daemon to answer. With PANE_USER,
-# `runtime.tmux.pane_user` names that user, the gate's manifests are the ones that user's own
-# profile holds — the gate runs as that user through the operator's sudo rule and reads them
-# there, and the caller installed them as that user's own, as an operator installs a pane user's
-# plugins (pane_user_box_provision), so this run writes none — and every directory the run made
-# above what a pane reads is opened for that user to walk down. pane_rig_gate_manifest is the
-# pi-legion manifest the gate reads, from then on.
+# pane_rig_daemon [PANE_USER] writes the stub Oh My Pi, this run's legion.yaml and the daemon's
+# operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the
+# daemon to answer. With no PANE_USER it writes the plugin manifests the boot gate reads under the
+# daemon's own HOME. With PANE_USER, `runtime.tmux.pane_user` names that user, the gate's
+# manifests are the ones that user's own profile holds — the gate runs as that user through the
+# operator's sudo rule and reads them there, and the caller installed them as that user's own, as
+# an operator installs a pane user's plugins (pane_user_box_provision), so this run writes none —
+# and every directory the run made above what a pane reads is opened for that user to walk down.
+# pane_rig_gate_manifest is the pi-legion manifest the gate reads, from then on.
 pane_rig_daemon() {
   local gate_home
   pane_user=${1:-}
@@ -408,13 +417,15 @@ pane_rig_daemon() {
   if [ -n "$pane_user" ]; then
     gate_home=$(pane_rig_home_of "$pane_user") ||
       fail "$pane_user is the pane user, and this box has no such account: $gate_home"
-    pane_rig_gate_manifest=$gate_home/.omp/plugins/node_modules/@sjawhar/pi-legion/package.json
+  else
+    gate_home=$daemon_home
+    pane_rig_write_plugin_manifests "$gate_home"
+  fi
+  pane_rig_gate_manifest=$gate_home/$pane_rig_plugins/pi-legion/package.json
+  if [ -n "$pane_user" ]; then
     [ -r "$pane_rig_gate_manifest" ] ||
       fail "the pane user $pane_user's own profile holds no pi-legion manifest this run can read at $pane_rig_gate_manifest, and its caller installs one there"
     note "the gate reads $pane_rig_gate_manifest, the pane user's own: $(stat -c '%U %a' "$pane_rig_gate_manifest")"
-  else
-    pane_rig_write_plugin_manifests "$daemon_home"
-    pane_rig_gate_manifest=$daemon_home/.omp/plugins/node_modules/@sjawhar/pi-legion/package.json
   fi
   keep_port daemon_keeper daemon_port
   daemon_url=http://127.0.0.1:$daemon_port
@@ -1093,7 +1104,7 @@ with open(path, "w", encoding="utf-8") as writing:
 # as root, under the pane user's, which it then gives to that user.
 pane_rig_write_plugin_manifests() {
   local home=$1 plugins contract
-  plugins=$home/.omp/plugins/node_modules/@sjawhar
+  plugins=$home/$pane_rig_plugins
   contract=$(bash "$root/scripts/daemon-contract.sh") ||
     fail "scripts/daemon-contract.sh did not print the daemon API contract this checkout speaks"
   mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy" ||

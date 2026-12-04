@@ -439,7 +439,7 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 	case act.answer.Error != "" && ctx.Err() != nil:
 		// A helper told to stop at the bound answers what its stop did, in its own words, which
 		// name no bound: the act failed because the bound passed.
-		return act.answer, fmt.Errorf("%w: %v", context.Cause(ctx), paneuser.CutError(act.answer.Error))
+		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error))
 	case act.answer.Error != "":
 		return act.answer, paneuser.CutError(act.answer.Error)
 	}
@@ -467,7 +467,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 		return fmt.Errorf("read a line of the %s act: %w", a.op, err)
 	}
 	if a.answered {
-		return fmt.Errorf("the %s helper wrote a %v line after it had answered", a.op, paneuser.CutError(line.Kind))
+		return fmt.Errorf("the %s helper wrote a %s line after it had answered", a.op, paneuser.CutText(line.Kind))
 	}
 	if err := a.readable(line); err != nil {
 		return err
@@ -634,10 +634,10 @@ func (a *paneActRun) tookOfAnActThatAsksNothing(line paneuser.ActLine) error {
 }
 
 // outOfOrder ends the act on a line it did not expect. It names the op and the line's kind,
-// which the helper wrote and so is cut (paneuser.CutError), and nothing else the line carried: a
+// which the helper wrote and so is cut (paneuser.CutText), and nothing else the line carried: a
 // token line's own answer is a secret, and so is anything a helper could put in a line's text.
 func (a *paneActRun) outOfOrder(kind, why string) error {
-	return fmt.Errorf("the %s helper wrote a %v line and %s", a.op, paneuser.CutError(kind), why)
+	return fmt.Errorf("the %s helper wrote a %s line and %s", a.op, paneuser.CutText(kind), why)
 }
 
 func (a *paneActRun) unlock() {

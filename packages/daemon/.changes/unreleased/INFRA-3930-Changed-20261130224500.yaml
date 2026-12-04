@@ -87,10 +87,15 @@ body: |-
     act of the daemon's past that act's bound. What the daemon logs of what a pane or its helper
     wrote is bounded as well: each line, path or reason is cut to its first 4 KiB, with
     `cut_bytes` naming how many bytes were cut; each error a helper answers, and each refusal,
-    prompt failure or malformed frame's error a pane's shim sends on the worker stream, is cut
-    to its first 4 KiB where the daemon reads it, followed by `[<n> bytes cut]` naming how many
-    bytes were cut, so a pane that writes a long manifest version, path or reason makes no long
-    line; one act relays at most 100 of its helper's lines, and then logs one warning whose
+    prompt failure or malformed frame's error a pane's shim sends on the worker stream, reaches
+    the daemon cut where the daemon reads it: an error longer than 4 KiB keeps its first and last
+    2 KiB, with `[<n> bytes cut]` between them, so a failed `jj` command's last words on a git
+    lock are kept, and a pane that writes a long manifest version, path or reason makes no long
+    line. Every other text a pane's shim sends that the daemon logs or keeps is cut the same way:
+    a prompt failure's provider, model and code, a delivery id, a tool step's name and call id,
+    the model a message answered with, the command a response names and the models a launch's
+    totals name; a refusal's code and request id are logged cut to their first 4 KiB with
+    `cut_bytes`. One act relays at most 100 of its helper's lines, and then logs one warning whose
     `dropped_lines` says how many more it dropped; and one boot step names at most 10 entries it
     passed over or renamed aside, and counts the rest in one line with `unnamed_entries`.
     `docs/deployment.md` ("Running panes as their own user") has the whole of it, with the list of
