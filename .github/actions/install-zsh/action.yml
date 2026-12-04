@@ -31,8 +31,8 @@ runs:
         # The SHA-256 pins come from Ubuntu's signed noble release index (main/binary-arm64/Packages.gz).
         while read -r name digest; do
           file="$dir/$name"
-          # Curl's retry delay can extend past its retry limit. Cap the full download at 119 s.
-          timeout --kill-after=1s 118s bash -c 'ci_tools_curl "$@"' _ "$file" 60 "$pool/$name" \
+          # A 10 s attempt leaves time for curl's first retry within the 22 s limit.
+          timeout --kill-after=1s 22s bash -c 'ci_tools_curl "$@"' _ "$file" 10 "$pool/$name" \
             --proto '=https' --proto-redir '=https' || {
             printf '::error::Could not download %s from %s (exit %s).\n' "$name" "$pool" "$?" >&2
             exit 1
