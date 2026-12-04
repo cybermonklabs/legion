@@ -1,11 +1,15 @@
 {
-  "commit": "db2f36fd8acbf81b5112d80292758999eb50855d",
-  "recordedAt": "2026-12-01T12:43:06.043Z",
+  "commit": "a6d47df3b789f166efca133e982afc50f316ec73",
+  "recordedAt": "2026-12-04T20:53:51.880Z",
   "states": {
     "conversation loaded at 390×844": {
       "controls": [
         {
           "name": "Answer",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1 alice",
           "role": "button"
         },
         {
@@ -49,6 +53,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Reply",
           "role": "button"
         },
@@ -65,14 +73,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -83,10 +83,6 @@
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -105,22 +101,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -134,14 +114,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         },
         {
@@ -429,6 +401,10 @@
     "conversation with the Outline sheet open at 390×844": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Close",
           "role": "button"
         },
@@ -473,6 +449,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Send",
           "role": "button"
         },
@@ -489,14 +469,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -507,10 +479,6 @@
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -529,22 +497,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -558,14 +510,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         },
         {
@@ -893,6 +837,10 @@
     "spec loaded at 390×844": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
           "role": "button"
         },
@@ -917,6 +865,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -929,24 +881,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -965,22 +905,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -994,14 +918,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -1153,7 +1069,7 @@
           "text": "Because you said"
         },
         {
-          "ids": ["SPEC_WORDS.because"],
+          "ids": [],
           "text": "because:"
         },
         {
@@ -1221,11 +1137,11 @@
           "text": "no check"
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "ids": [],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "ids": [],
           "text": "No decision shaped this statement."
         },
         {
@@ -1321,6 +1237,10 @@
           "role": "button"
         },
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
           "role": "button"
         },
@@ -1349,6 +1269,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Unknown 44",
           "role": "button"
         },
@@ -1361,24 +1285,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -1397,22 +1309,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -1426,14 +1322,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -1485,8 +1373,8 @@
           "text": "83 more checks elsewhere"
         },
         {
-          "ids": [],
-          "text": "All 44"
+          "ids": ["VERIFICATION_WORDS.all"],
+          "text": "All"
         },
         {
           "ids": [],
@@ -1505,7 +1393,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head"],
           "text": "Commit"
         },
         {
@@ -1534,10 +1422,6 @@
         },
         {
           "ids": [],
-          "text": "Met 0"
-        },
-        {
-          "ids": [],
           "text": "No check serves this statement."
         },
         {
@@ -1547,10 +1431,6 @@
         {
           "ids": ["VERIFICATION_WORDS.states.not_met"],
           "text": "Not met"
-        },
-        {
-          "ids": [],
-          "text": "Not met 0"
         },
         {
           "ids": ["CONTROL_LABELS.not_requested"],
@@ -1592,10 +1472,6 @@
         },
         {
           "ids": [],
-          "text": "Unknown 44"
-        },
-        {
-          "ids": [],
           "text": "Verification"
         },
         {
@@ -1620,6 +1496,10 @@
         },
         {
           "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1 alice",
           "role": "button"
         },
         {
@@ -1659,6 +1539,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Unknown 44",
           "role": "button"
         },
@@ -1671,24 +1555,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -1707,22 +1579,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -1736,14 +1592,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -1795,8 +1643,8 @@
           "text": "83 more checks elsewhere"
         },
         {
-          "ids": [],
-          "text": "All 44"
+          "ids": ["VERIFICATION_WORDS.all"],
+          "text": "All"
         },
         {
           "ids": [],
@@ -1819,7 +1667,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head"],
           "text": "Commit"
         },
         {
@@ -1856,10 +1704,6 @@
         },
         {
           "ids": [],
-          "text": "Met 0"
-        },
-        {
-          "ids": [],
           "text": "more · 11,965 words"
         },
         {
@@ -1877,10 +1721,6 @@
         {
           "ids": ["VERIFICATION_WORDS.states.not_met"],
           "text": "Not met"
-        },
-        {
-          "ids": [],
-          "text": "Not met 0"
         },
         {
           "ids": ["CONTROL_LABELS.not_requested"],
@@ -1938,10 +1778,6 @@
         },
         {
           "ids": [],
-          "text": "Unknown 44"
-        },
-        {
-          "ids": [],
           "text": "Up to date"
         },
         {
@@ -1964,6 +1800,10 @@
     },
     "plan loaded at 390×844": {
       "controls": [
+        {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
         {
           "name": "Chart",
           "role": "button"
@@ -1993,6 +1833,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Steps",
           "role": "button"
         },
@@ -2001,24 +1845,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -2037,22 +1869,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -2066,14 +1882,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -2289,7 +2097,7 @@
           "text": "Details"
         },
         {
-          "ids": ["PLAN_WORDS.no_size"],
+          "ids": [],
           "text": "No size"
         },
         {
@@ -2321,6 +2129,10 @@
     "plan as Steps at 390×844": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Chart",
           "role": "button"
         },
@@ -2349,6 +2161,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Steps",
           "role": "button"
         },
@@ -2357,24 +2173,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -2393,22 +2197,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -2422,14 +2210,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -2825,6 +2605,10 @@
     "plan with a chart row pressed at 390×844": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
           "role": "button"
         },
@@ -2849,6 +2633,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -2861,24 +2649,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -2897,22 +2673,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -2926,14 +2686,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -3085,7 +2837,7 @@
           "text": "Because you said"
         },
         {
-          "ids": ["SPEC_WORDS.because"],
+          "ids": [],
           "text": "because:"
         },
         {
@@ -3153,11 +2905,11 @@
           "text": "no check"
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "ids": [],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "ids": [],
           "text": "No decision shaped this statement."
         },
         {
@@ -3245,6 +2997,10 @@
           "role": "button"
         },
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Change",
           "role": "button"
         },
@@ -3285,6 +3041,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Reply",
           "role": "button"
         },
@@ -3293,24 +3053,12 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
         {
           "name": "",
           "role": "main"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -3329,22 +3077,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -3358,14 +3090,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         },
         {
@@ -3589,6 +3313,10 @@
           "role": "button"
         },
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Comment",
           "role": "button"
         },
@@ -3653,6 +3381,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Question",
           "role": "button"
         },
@@ -3689,14 +3421,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -3717,10 +3441,6 @@
           "role": "navigation"
         },
         {
-          "name": "alice",
-          "role": "option"
-        },
-        {
           "name": "Backlog",
           "role": "option"
         },
@@ -3737,22 +3457,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -3766,14 +3470,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         },
         {
@@ -4177,6 +3873,10 @@
     "spec loaded at 1440×900": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Conversation",
           "role": "button"
         },
@@ -4221,6 +3921,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -4241,14 +3945,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -4259,10 +3955,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -4281,22 +3973,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -4310,14 +3986,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -4509,7 +4177,7 @@
           "text": "Because you said"
         },
         {
-          "ids": ["SPEC_WORDS.because"],
+          "ids": [],
           "text": "because:"
         },
         {
@@ -4597,11 +4265,11 @@
           "text": "no check"
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "ids": [],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "ids": [],
           "text": "No decision shaped this statement."
         },
         {
@@ -4717,6 +4385,10 @@
           "role": "button"
         },
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Conversation",
           "role": "button"
         },
@@ -4765,6 +4437,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -4785,14 +4461,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -4803,10 +4471,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -4825,22 +4489,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -4854,14 +4502,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -4949,8 +4589,8 @@
           "text": "83 more checks elsewhere"
         },
         {
-          "ids": [],
-          "text": "All 44"
+          "ids": ["VERIFICATION_WORDS.all"],
+          "text": "All"
         },
         {
           "ids": [],
@@ -4973,7 +4613,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head"],
           "text": "Commit"
         },
         {
@@ -5022,10 +4662,6 @@
         },
         {
           "ids": [],
-          "text": "Met 0"
-        },
-        {
-          "ids": [],
           "text": "No check serves this statement."
         },
         {
@@ -5035,10 +4671,6 @@
         {
           "ids": ["VERIFICATION_WORDS.states.not_met"],
           "text": "Not met"
-        },
-        {
-          "ids": [],
-          "text": "Not met 0"
         },
         {
           "ids": ["CONTROL_LABELS.not_requested"],
@@ -5100,10 +4732,6 @@
         },
         {
           "ids": [],
-          "text": "Unknown 44"
-        },
-        {
-          "ids": [],
           "text": "Verification"
         },
         {
@@ -5132,6 +4760,10 @@
         },
         {
           "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1 alice",
           "role": "button"
         },
         {
@@ -5187,6 +4819,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -5207,14 +4843,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -5225,10 +4853,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -5247,22 +4871,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -5276,14 +4884,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -5371,8 +4971,8 @@
           "text": "83 more checks elsewhere"
         },
         {
-          "ids": [],
-          "text": "All 44"
+          "ids": ["VERIFICATION_WORDS.all"],
+          "text": "All"
         },
         {
           "ids": [],
@@ -5399,7 +4999,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head"],
           "text": "Commit"
         },
         {
@@ -5456,10 +5056,6 @@
         },
         {
           "ids": [],
-          "text": "Met 0"
-        },
-        {
-          "ids": [],
           "text": "negative control"
         },
         {
@@ -5473,10 +5069,6 @@
         {
           "ids": ["VERIFICATION_WORDS.states.not_met"],
           "text": "Not met"
-        },
-        {
-          "ids": [],
-          "text": "Not met 0"
         },
         {
           "ids": ["CONTROL_LABELS.not_requested"],
@@ -5554,10 +5146,6 @@
         },
         {
           "ids": [],
-          "text": "Unknown 44"
-        },
-        {
-          "ids": [],
           "text": "Up to date"
         },
         {
@@ -5584,6 +5172,10 @@
     },
     "plan loaded at 1440×900": {
       "controls": [
+        {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
         {
           "name": "Chart",
           "role": "button"
@@ -5629,6 +5221,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -5649,14 +5245,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -5667,10 +5255,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -5689,22 +5273,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -5718,14 +5286,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -5997,7 +5557,7 @@
           "text": "Keys"
         },
         {
-          "ids": ["PLAN_WORDS.no_size"],
+          "ids": [],
           "text": "No size"
         },
         {
@@ -6053,6 +5613,10 @@
     "plan as Steps at 1440×900": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Chart",
           "role": "button"
         },
@@ -6097,6 +5661,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -6117,14 +5685,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -6135,10 +5695,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -6157,22 +5713,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -6186,14 +5726,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -6661,6 +6193,10 @@
     "plan with a chart row pressed at 1440×900": {
       "controls": [
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Chart",
           "role": "button"
         },
@@ -6705,6 +6241,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Spec",
           "role": "button"
         },
@@ -6725,14 +6265,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -6743,10 +6275,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -6765,22 +6293,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -6794,14 +6306,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         }
       ],
@@ -7073,7 +6577,7 @@
           "text": "Keys"
         },
         {
-          "ids": ["PLAN_WORDS.no_size"],
+          "ids": [],
           "text": "No size"
         },
         {
@@ -7137,6 +6641,10 @@
           "role": "button"
         },
         {
+          "name": "Assignee of VIEWS-1 alice",
+          "role": "button"
+        },
+        {
           "name": "Change",
           "role": "button"
         },
@@ -7193,6 +6701,10 @@
           "role": "button"
         },
         {
+          "name": "Priority of VIEWS-1 Priority",
+          "role": "button"
+        },
+        {
           "name": "Reply",
           "role": "button"
         },
@@ -7213,14 +6725,6 @@
           "role": "button"
         },
         {
-          "name": "Assignee of VIEWS-1",
-          "role": "combobox"
-        },
-        {
-          "name": "Priority of VIEWS-1",
-          "role": "combobox"
-        },
-        {
           "name": "Status",
           "role": "combobox"
         },
@@ -7231,10 +6735,6 @@
         {
           "name": "App",
           "role": "navigation"
-        },
-        {
-          "name": "alice",
-          "role": "option"
         },
         {
           "name": "Backlog",
@@ -7253,22 +6753,6 @@
           "role": "option"
         },
         {
-          "name": "P0",
-          "role": "option"
-        },
-        {
-          "name": "P1",
-          "role": "option"
-        },
-        {
-          "name": "P2",
-          "role": "option"
-        },
-        {
-          "name": "P3",
-          "role": "option"
-        },
-        {
           "name": "Retro",
           "role": "option"
         },
@@ -7282,14 +6766,6 @@
         },
         {
           "name": "Triage",
-          "role": "option"
-        },
-        {
-          "name": "Unassigned",
-          "role": "option"
-        },
-        {
-          "name": "Unset",
           "role": "option"
         },
         {
