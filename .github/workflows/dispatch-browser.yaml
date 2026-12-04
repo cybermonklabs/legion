@@ -704,11 +704,12 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-    # 240 + 37 = 277 s, which is 4 min 37 s, so 5 min.
-    # The contracts build and report gate are new and not yet included in this measurement.
-    timeout-minutes: 5
+    # 240 + 37 = 277 s was the measured budget before the contracts build and the report gate.
+    # 20 min is a ceiling for the first run that measures those two steps; the budget set from
+    # that run's measured steps replaces it.
+    timeout-minutes: 20
     env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
