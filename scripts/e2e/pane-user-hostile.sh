@@ -41,10 +41,11 @@
 # (StopGrace + WaitDelay), the second it waits for the helper to exit before ending it, the end
 # op's bound of a minute, the two seconds it gives its own sudo once continued, and the second it
 # waits where it kills that sudo (paneuser.Switch's Host and finish). And a boot probe of the pane
-# user (self-test, then can-read) whose helper a pane ended before it answered or finished is one
-# warning, and the boot goes on; each launch then runs the probe again before its pane starts, and
-# is refused with the probe's reason until a run answers with no fault and finishes (launchProbe,
-# bootreads.go). The proof prints each condition as observed:
+# user (self-test, then can-read) whose helper a pane ended before it answered or finished, or
+# whose self-test helper's /proc entry the daemon could not read, is one warning, and the boot
+# goes on; each launch then runs the probe again before its pane starts, and is refused with the
+# probe's reason until a run answers with no fault, finishes and reads its self-test helper's
+# /proc entry (launchProbe, bootreads.go). The proof prints each condition as observed:
 #
 #   - the stub planted each entry, as the pane user;
 #   - a launch whose gate helper the stub stopped with SIGSTOP fails at that bound: the claim's
@@ -174,8 +175,9 @@ boot_spare=58
 # The daemon's own words for the two warnings of a boot this run reads, and for a launch's refusal:
 # the warning of a credential fix-up as the pane user that did not finish
 # (paneUserActs.ConfigureCloneCredential, paneacts.go), the warning of a boot probe of the pane
-# user that ended before it answered or finished (launchProbe.warning, bootreads.go), and the
-# start of the refusal of each launch until a run of that probe answers with no fault and finishes
+# user that ended before it answered or finished, or could not read its self-test helper's /proc
+# entry (launchProbe.warning, bootreads.go), and the start of the refusal of each launch until a
+# run of that probe answers with no fault, finishes and reads that entry
 # (launchProbe.beforeLaunch), which the reason of the run it waited on follows.
 fixup_unfinished="legion daemon: the boot's credential fix-up as the pane user did not finish"
 probe_unanswered="legion daemon: the boot probe of the pane user ended before it answered or finished"

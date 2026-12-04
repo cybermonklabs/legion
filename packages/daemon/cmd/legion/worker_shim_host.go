@@ -155,8 +155,10 @@ type hostSession struct {
 	// replies is each line the daemon wrote after its request. An op that asks the daemon a
 	// question while it runs reads its answer here: the `workspace` op asks the daemon for the
 	// repository's store lock, for a checkout place and for a GitHub token, writing each question
-	// as an answer line of its own. An op that asks nothing never reads this, so a line written
-	// to a helper running one of those waits until that op is over.
+	// as an answer line of its own. The self-test reads one line here, whatever it holds, as the
+	// daemon's release of it once the daemon has read its /proc entry (selfTest). An op that asks
+	// nothing and waits for no release never reads this, so a line written to a helper running
+	// one of those waits until that op is over.
 	replies <-chan json.RawMessage
 	// stop ends this helper's context, and with it the process group of every child an op
 	// started: an act whose exchange with the daemon broke — a reply that never came, a question
@@ -215,11 +217,17 @@ func (s *hostSession) finish(done paneuser.ActLine, broke, err error) error {
 	return s.say(done)
 }
 
-// selfTest answers who this helper is: the ids and groups the sudo rule gave it, its pid, which
-// the daemon reads /proc/<pid>/stat of to prove hidepid is off, and the names of the environment
-// it received, so boot sees which names sudo's env_delete or env_check dropped. It answers the
-// names alone and never a value: the pane environment carries the operator's own variables.
-func (s *hostSession) selfTest(context.Context, paneuser.Request) error {
+// selfTest answers who this helper is: the ids and groups the sudo rule gave it, its pid, and the
+// names of the environment it received, so boot sees which names sudo's env_delete or env_check
+// dropped. It answers the names alone and never a value: the pane environment carries the
+// operator's own variables.
+//
+// It then holds, answering nothing more, until the daemon's one reply line, the end of its input
+// or the request's deadline, and exits 0 on whichever comes first: the daemon reads
+// /proc/<pid>/stat of the pid it answered while this helper still runs (paneuser.HostOneHeld),
+// the read supervision makes of every pane, and a helper that exited at its answer would leave
+// the daemon a pid that is gone.
+func (s *hostSession) selfTest(ctx context.Context, _ paneuser.Request) error {
 	groups, err := os.Getgroups()
 	if err != nil {
 		return fmt.Errorf("read this process's groups: %w", err)
@@ -232,7 +240,14 @@ func (s *hostSession) selfTest(context.Context, paneuser.Request) error {
 		}
 	}
 	slices.Sort(names)
-	return s.say(paneuser.SelfTestAnswer{UID: os.Getuid(), GID: os.Getgid(), Groups: groups, PID: os.Getpid(), Names: names})
+	if err := s.say(paneuser.SelfTestAnswer{UID: os.Getuid(), GID: os.Getgid(), Groups: groups, PID: os.Getpid(), Names: names}); err != nil {
+		return err
+	}
+	select {
+	case <-s.replies:
+	case <-ctx.Done():
+	}
+	return nil
 }
 
 // canRead answers, for each path of the request and in its order, whether a read of it as this

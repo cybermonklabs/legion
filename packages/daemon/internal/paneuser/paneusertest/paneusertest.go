@@ -1,11 +1,13 @@
 // Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
 // shell script of the test's own, run as the test's own user (StandIn, or StandInWithEnd for a row
-// whose end op is a script of its own too), and the two helpers every act that waits on the pane
-// user is held to — one the pane user stopped with SIGSTOP (Stops), and one that writes a line
-// with no end (WritesAnEndlessLine) — with the short bound such a row gives the op it sends
-// (Bound) and the reads of its verdict: the act answered within that bound (Ended), it failed
-// naming the op and the bound (NamesTheBound), its helper is gone (Gone) or gone and reaped
-// (Reaped), and what it said of a long text the helper wrote is cut to the bound (CutToTheBound).
+// whose end op is a script of its own too), the self-test's helper that answers its own pid
+// (AnswersItsOwnPID), and the two helpers every act that waits on the pane user is held to — one
+// the pane user stopped with SIGSTOP (Stops), and one that writes a line with no end
+// (WritesAnEndlessLine) — with the short bound such a row gives the op it sends (Bound) and the
+// reads of its verdict: the act answered within that bound (Ended), it failed naming the op and
+// the bound (NamesTheBound), a process still runs (Running), the helper is gone (Gone) or gone and
+// reaped (Reaped), and what it said of a long text the helper wrote is cut to the bound
+// (CutToTheBound).
 package paneusertest
 
 import (
@@ -185,6 +187,17 @@ func WritesAnEndlessLine(lines ...string) string {
 	return written(lines) + "trap '' PIPE\nwhile :; do printf x 2>/dev/null; sleep 0.05; done\n"
 }
 
+// AnswersItsOwnPID is a helper that reads its request and answers answer, as the self-test's
+// helper does, with the pid of its own process in place of answer's: with no sudo, the process the
+// switch started, whose /proc entry a row reads. It then runs then, the rest of its script. The
+// line is answer as JSON with a pid of 0, which sed puts the shell's own pid ($$) in place of.
+func AnswersItsOwnPID(answer paneuser.SelfTestAnswer, then string) string {
+	answer.PID = 0
+	// A SelfTestAnswer holds ints, strings and slices of them alone, which always marshal.
+	line, _ := json.Marshal(answer)
+	return "read -r _ || exit 1\n{\n" + written([]string{string(line)}) + "} | sed 's/\"pid\":0/\"pid\":'$$'/'\n" + then
+}
+
 // written is the script that writes lines, one a line.
 func written(lines []string) string {
 	var script strings.Builder
@@ -229,11 +242,7 @@ func (h *Helper) Gone(t *testing.T) {
 	if !ok {
 		t.Fatal("the stand-in helper never ran: it wrote no pid")
 	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return
-	}
-	if state := StateOf(stat); !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+	if state, running := Running(pid); running {
 		t.Errorf("the stand-in helper, pid %d, is still there (state %.1s) after its act answered", pid, state)
 	}
 }
@@ -265,6 +274,18 @@ func ReapedAt(t *testing.T, what, pids string) {
 // since a name may hold one.
 func StateOf(stat []byte) string {
 	return strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+}
+
+// Running is what pid's /proc/<pid>/stat gives after its name (StateOf), and whether that process
+// still runs: not where the read fails or gives no state, nor where the process has exited and
+// waits to be reaped (Z) or is dead (X).
+func Running(pid int) (state string, ok bool) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", false
+	}
+	state = StateOf(stat)
+	return state, state != "" && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X")
 }
 
 // pidIn is the pid written to the file pids, and false where none is.

@@ -26,8 +26,11 @@ import (
 // worker_shim_host.go), which is the one command the operator's sudo rule admits.
 const (
 	// OpSelfTest answers who the helper is: its uid, its gid, its groups, its pid and the names
-	// of the environment it received (SelfTestAnswer). Boot runs it to prove the sudo rule works
-	// and that sudo dropped none of the pane environment.
+	// of the environment it received (SelfTestAnswer), and then holds until the daemon's one
+	// reply, the end of its input or its deadline, so that the daemon reads the helper's own
+	// /proc/<pid>/stat while that helper still runs (HostOneHeld). Boot runs it to prove the sudo
+	// rule works, that sudo dropped none of the pane environment and that this host shows the
+	// daemon that user's processes.
 	OpSelfTest = "self-test"
 	// OpCanRead answers, for each path of a CanReadRequest, whether the pane user may read it
 	// (CanReadAnswer). Boot runs it over the daemon's own keys, each of which must be unreadable.
@@ -824,11 +827,13 @@ func (e *unendedError) Error() string {
 const refusedStatus = 1
 
 // Unanswered is whether err, the error of a Host call, is one a process of the pane user's can
-// cause by ending or stopping the op's helper before it answered, rather than a refusal of the
-// run: the op's bound or its caller's end cut it short (context.DeadlineExceeded, a BoundError,
-// context.Canceled); the helper did not exit when told to stop and was ended (errEnded), or could
-// not be (unendedError); the process this daemon started died of a signal; or it exited with a
-// status other than refusedStatus.
+// cause by ending or stopping the op's helper before it answered, or after it answered and before
+// it finished, rather than a refusal of the run: the op's bound or its caller's end cut it short
+// (context.DeadlineExceeded, a BoundError, context.Canceled); the helper did not exit when told to
+// stop and was ended (errEnded), or could not be (unendedError); the process this daemon started
+// died of a signal; or it exited with a status other than refusedStatus. The self-test's helper
+// still runs after its answer, until the daemon's reply (HostOneHeld), so a pane can end it there
+// too.
 //
 // A pane runs as the pane user, so it may signal, stop or kill that user's helper at any moment,
 // and every end it can make is one of these. The process this daemon starts is sudo, which no
@@ -987,15 +992,37 @@ type AnsweredError struct{ text string }
 func (e *AnsweredError) Error() string { return e.text }
 
 // HostOne runs op through sw with request, as Host does, and reads the one line the op answers as
-// a T: the self-test, run, find-session and end ops each answer exactly one. A second line ends
-// the op (ErrSecondAnswer), as a line that is no T does with the decode's error, and an op that
-// ended with no line is ErrNoAnswer, each naming the op. An answer that carries an error of its
+// a T: the run, find-session and end ops each answer exactly one. A second line ends the op
+// (ErrSecondAnswer), as a line that is no T does with the decode's error, and an op that ended
+// with no line is ErrNoAnswer, each naming the op. An answer that carries an error of its
 // helper's own (failure) is the op's error, an AnsweredError. The helper is the pane user's,
 // which writes as much as it likes, so that error and the decode's, which quotes what the helper
 // wrote, are cut (CutError) here, the one place every such read goes through. It answers the T it
 // read, the zero T where it read none, beside the error, so a caller still reads what an answer
 // that failed carried.
 func HostOne[T any](ctx context.Context, sw Switch, op string, request any) (T, error) {
+	return hostOne[T](ctx, sw, op, request, nil)
+}
+
+// HostOneHeld is HostOne for an op whose helper holds after its one answer until the daemon
+// replies, the self-test (OpSelfTest): it runs held on the T it decoded, inside the answer
+// function and so while the helper still runs, and then sends the one reply line, `{}`, that
+// releases the helper, through a Replies it binds to the op (WithReplies). Everything else is
+// HostOne's: a second line, a line that is no T, no line at all, and an answered failure each
+// end the op as they do there. A reply it cannot write is a helper that has gone, which the
+// helper's end reports, or a switch that binds no Replies, a test's stand-in that runs no helper,
+// so the send's error is not the op's error.
+func HostOneHeld[T any](ctx context.Context, sw Switch, op string, request any, held func(T)) (T, error) {
+	release := &Replies{}
+	return hostOne(WithReplies(ctx, release), sw, op, request, func(answer T) {
+		held(answer)
+		_ = release.Send(struct{}{})
+	})
+}
+
+// hostOne is the one body of HostOne and HostOneHeld: then, where it is not nil, runs on the T
+// the line decoded into, inside the answer function, before the helper's output has ended.
+func hostOne[T any](ctx context.Context, sw Switch, op string, request any, then func(T)) (T, error) {
 	var answer T
 	answered := false
 	err := sw.Host(ctx, op, request, func(line []byte) error {
@@ -1005,6 +1032,9 @@ func HostOne[T any](ctx context.Context, sw Switch, op string, request any) (T, 
 		answered = true
 		if err := json.Unmarshal(line, &answer); err != nil {
 			return fmt.Errorf("read what the %s helper answered: %w", op, CutError(err.Error()))
+		}
+		if then != nil {
+			then(answer)
 		}
 		return nil
 	})

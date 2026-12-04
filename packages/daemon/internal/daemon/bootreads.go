@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -46,7 +45,8 @@ type bootReads struct {
 	sandbox                               sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
-	// answered or finished (launchProbe.warning).
+	// answered or finished, or could not read its self-test helper's /proc entry
+	// (launchProbe.warning).
 	warnings []string
 }
 
@@ -226,9 +226,10 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
-	// A boot probe of the pane user that ended before it answered or finished is the one warning
-	// of the runtime's reads: logged here as the boot reads it, and printed by `legion config
-	// check`.
+	// A boot probe of the pane user that proved nothing, because it ended before it answered or
+	// finished or this daemon could not read its self-test helper's /proc entry, is the one
+	// warning of the runtime's reads: logged here as the boot reads it, and printed by `legion
+	// config check`.
 	if r.tmux.unproven != nil {
 		warning := r.tmux.unproven.warning()
 		log.Warn(warning)
@@ -298,8 +299,9 @@ type tmuxReads struct {
 	// the capability reads; nil where the deployment names no pane user.
 	pane *paneuser.Deployment
 	// unproven is the probe each launch under the pane user runs again before its pane starts,
-	// where the boot's own ended or was stopped before it answered or finished (probedPaneUser);
-	// nil where it answered with no fault and finished, and with no pane user.
+	// where the boot's own ended or was stopped before it answered or finished, or could not read
+	// its self-test helper's /proc entry (probedPaneUser); nil where it answered with no fault,
+	// finished and read that entry, and with no pane user.
 	unproven *launchProbe
 }
 
@@ -342,9 +344,10 @@ type tmuxReads struct {
 // operator's sudo rule works and once to prove the daemon's own keys are unreadable and the
 // panes' overlays readable (paneUserProbe). Under a pane user that second run replaces
 // checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
-// A probe a pane ended or stopped before it answered refuses nothing: readTmux answers the probe
-// each launch then runs again (tmuxReads.unproven), and readBoot logs that end as one warning
-// (probedPaneUser).
+// A probe a pane ended or stopped before it answered or finished, or whose self-test helper's
+// /proc entry the daemon could not read while that helper ran, refuses nothing: readTmux answers
+// the probe each launch then runs again (tmuxReads.unproven), and readBoot logs that end as one
+// warning (probedPaneUser).
 //
 // Whether there is a pane user is runtime.tmux.pane_user's alone: every step here that reads one,
 // the account the name rule runs with and the skip of checkRoleConfigFiles among them, reads it
@@ -449,8 +452,9 @@ func thisHost() paneUserHost {
 
 // paneUserRead is the pane user whole as readTmux reads it (paneUserHost.deployment): the
 // deployment, and unproven, the probe each launch under that user runs again before its pane
-// starts, where the boot's own ended or was stopped before it answered or finished
-// (probedPaneUser); nil where the boot's probe answered with no fault and finished.
+// starts, where the boot's own ended or was stopped before it answered or finished, or could not
+// read its self-test helper's /proc entry while that helper ran (probedPaneUser); nil where the
+// boot's probe answered with no fault, finished and read that entry.
 type paneUserRead struct {
 	pane     *paneuser.Deployment
 	unproven *launchProbe
@@ -478,17 +482,18 @@ func readPaneUser(cfg config.Config, environ []string, lookup func(string) (stri
 }
 
 // probedPaneUser is pane once the boot's probe has run through its switch (paneUserProbe). Where
-// the probe answered with no fault and finished it is pane alone. Where sudo refused the rule, or
-// the probe answered a fault — another user, a variable sudo dropped, a key of the daemon's that
-// user reads — it is the probe's refusal, which stops the boot and fails `legion config check`.
-// Where a helper of the probe ended or was stopped before it answered or finished
-// (unansweredProbe), which a pane running as that user can make happen and which so proves no
-// fault, it is pane with the probe each launch runs again before its pane starts (launchProbe):
-// the boot goes on, logging that end as one warning, and no pane starts on a setup no probe has
-// proven. Which of the two a failed run is, is read first from what its helper answered, since a
-// fault it answered refuses however it then ended, and otherwise from how it ended
-// (paneuser.Unanswered), which says why no pane can make a clean rule read as refused, nor a
-// refused one read as ended.
+// the probe answered with no fault, finished and read its self-test helper's /proc entry it is
+// pane alone. Where sudo refused the rule, or the probe answered a fault — another user, a /proc
+// mounted to hide that user's processes, a variable sudo dropped, a key of the daemon's that user
+// reads — it is the probe's refusal, which stops the boot and fails `legion config check`. Where
+// a helper of the probe ended or was stopped before it answered or finished, or the daemon could
+// not read the self-test helper's /proc entry while it ran (unansweredProbe), which a pane running
+// as that user can make happen and which so proves no fault, it is pane with the probe each
+// launch runs again before its pane starts (launchProbe): the boot goes on, logging that end as
+// one warning, and no pane starts on a setup no probe has proven. Which of the two a failed run
+// is, is read first from what its helper answered, since a fault it answered refuses however it
+// then ended, and otherwise from how it ended (paneuser.Unanswered), which says why no pane can
+// make a clean rule read as refused, nor a refused one read as ended.
 func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRead, error) {
 	err := probe.run(context.Background())
 	var unanswered *unansweredProbe
@@ -504,8 +509,10 @@ func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRea
 // unansweredProbe is the probe's error where a helper of its ended or was stopped before it
 // answered, or answered with no fault and then ended before it finished (paneuser.Unanswered):
 // the op's bound passed, a signal ended it, or it exited with a status of its own that no refusal
-// of sudo's is. A pane runs as the pane user and can end or stop that user's helper at any
-// moment, so such an end proves no fault of the setup.
+// of sudo's is; and where the self-test's helper answered with no fault and finished, and the
+// daemon could not read that helper's /proc/<pid>/stat while it ran (selfTest). A pane runs as
+// the pane user and can end or stop that user's helper at any moment, so such an end, or a read
+// it made fail, proves no fault of the setup.
 type unansweredProbe struct{ err error }
 
 func (e *unansweredProbe) Error() string { return e.err.Error() }
@@ -513,12 +520,13 @@ func (e *unansweredProbe) Error() string { return e.err.Error() }
 func (e *unansweredProbe) Unwrap() error { return e.err }
 
 // launchProbe is the boot probe as each launch under the pane user runs it again, where the boot's
-// own ended or was stopped before it answered or finished (probedPaneUser). A launch runs it
-// before its pane starts and is refused with its reason — an end, as at the boot, or the fault it
-// answered, as the boot would have been refused — until a run answers with no fault and
-// finishes. From then on no launch runs it again: what it proves is the operator's setup, the
-// sudo rule, this host's /proc and the modes of the daemon's own keys, none of which a pane can
-// change.
+// own ended or was stopped before it answered or finished, or could not read its self-test
+// helper's /proc entry while that helper ran (probedPaneUser). A launch runs it before its pane
+// starts and is refused with its reason — an end or a read that failed, as at the boot, or the
+// fault it answered, as the boot would have been refused — until a run answers with no fault,
+// finishes and reads that entry. From then on no launch runs it again: what it proves is the
+// operator's setup, the sudo rule, this host's /proc and the modes of the daemon's own keys, none
+// of which a pane can change.
 //
 // Launches that ask while a run is in flight wait together for the one run that starts once it
 // ends, as launches share the runs of the boot gate (sharedGate). Each run holds each of its two
@@ -548,23 +556,25 @@ func newLaunchProbe(probe paneUserProbe, why error) *launchProbe {
 	return l
 }
 
-// beforeLaunch is nil once a run of the probe has answered with no fault and finished, and
-// otherwise the refusal of the launch that asked, with the reason the run it waited on gave.
+// beforeLaunch is nil once a run of the probe has answered with no fault, finished and read its
+// self-test helper's /proc entry, and otherwise the refusal of the launch that asked, with the
+// reason the run it waited on gave.
 func (l *launchProbe) beforeLaunch(ctx context.Context) error {
 	if l.proven.Load() {
 		return nil
 	}
 	if err := l.runs.run(ctx); err != nil {
-		return fmt.Errorf("no run of the boot probe of the pane user %s has answered with no fault and finished, so each launch runs it again before its pane starts and is refused until one does: %w", l.probe.account.Name, err)
+		return fmt.Errorf("no run of the boot probe of the pane user %s has answered with no fault, finished and read its self-test helper's /proc entry, so each launch runs it again before its pane starts and is refused until one does: %w", l.probe.account.Name, err)
 	}
 	return nil
 }
 
 // warning is the one line the boot logs, and `legion config check` prints, of a boot probe that
-// ended or was stopped before it answered or finished: what ended which op, and that each launch
-// runs the probe again.
+// ended or was stopped before it answered or finished, or whose self-test helper's /proc entry
+// the daemon could not read while that helper ran: what ended which op, or which read failed, and
+// that each launch runs the probe again.
 func (l *launchProbe) warning() string {
-	return "legion daemon: the boot probe of the pane user ended before it answered or finished, which a pane can make happen and which proves no fault, so the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault and finishes (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
+	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
 }
 
 // defaultPaneProbeBound bounds a helper run of the probe where the configuration names no
@@ -578,18 +588,21 @@ const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployme
 
 // paneUserProbe is the boot's one read through the pane user's own switch, which both boot and
 // `legion config check` make (readTmux): one `self-test`, which proves the operator's sudo rule
-// works and that sudo dropped none of the pane environment, and one `can-read`, which proves
-// that the pane user reads none of the daemon's own keys and every overlay a pane names.
+// works, that sudo dropped none of the pane environment and that this host shows the daemon that
+// user's processes, and one `can-read`, which proves that the pane user reads none of the
+// daemon's own keys and every overlay a pane names.
 //
 // It runs before the daemon has written anything, so an operator learns of a rule that is not
 // there, of a key the pane user can read, and of an overlay it cannot, from `legion config
 // check` rather than from a pane that will not start. Where a pane ended or stopped a run of it
-// before it answered or finished, each launch runs it again before its pane starts (launchProbe).
+// before it answered or finished, or the daemon could not read the self-test helper's /proc
+// entry while it ran, each launch runs it again before its pane starts (launchProbe).
 //
 // readProc reads a file of /proc: os.ReadFile at boot, and a test's own for the rows that stand
-// in for a kernel that hides one user's processes from another. groups answers the groups the
-// kernel counts this daemon a member of: daemonGroups at boot, and a test's own for the rows that
-// stand in for a /proc mount whose `gid=` names one group or another.
+// in for a /proc mount and for a kernel that refuses the daemon a read of the helper's own
+// /proc/<pid>/stat. groups answers the groups the kernel counts this daemon a member of:
+// daemonGroups at boot, and a test's own for the rows that stand in for a /proc mount whose
+// `gid=` names one group or another.
 type paneUserProbe struct {
 	host     paneuser.Switch
 	account  paneuser.Account
@@ -642,22 +655,37 @@ func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context,
 }
 
 // selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
-// user, a kernel that hides that user's processes from the daemon, and a pane-environment name
-// that did not survive sudo. A helper that answered no line, or more than one, is refused too. A
-// line it cannot read is cut where it is read (paneuser.HostOne): the decode's error quotes a
-// number the helper wrote whole, as long as the helper wrote it. A helper that ended or was
-// stopped before it answered (paneuser.Unanswered) proves none of these, and is an
-// unansweredProbe.
+// user, a /proc mounted to hide that user's processes from the daemon (refuseHiddenProcesses),
+// and a pane-environment name that did not survive sudo. A helper that answered no line, or more
+// than one, is refused too. A line it cannot read is cut where it is read (paneuser.HostOne): the
+// decode's error quotes a number the helper wrote whole, as long as the helper wrote it. A helper
+// that ended or was stopped before it answered (paneuser.Unanswered) proves none of these, and
+// is an unansweredProbe.
+//
+// The helper holds after its answer until the daemon replies (paneuser.HostOneHeld), and in that
+// time the daemon reads the helper's own /proc/<pid>/stat, the read supervision makes of every
+// pane it watches. A read that fails is an unansweredProbe too, and refuses no boot: a pane can
+// make it fail by ending the helper before it, and a host that hides the pane user's processes
+// from the daemon while /proc/self/mountinfo shows no hidepid option, such as one whose Linux
+// security module refuses the read, makes it fail as well, so each launch then runs the probe
+// again and is refused until a read succeeds (launchProbe).
 //
 // A fault the helper answered refuses whatever the helper did after its line: a pane can stop
 // or kill the helper once it has answered, which makes how the helper ended read as unanswered,
 // and takes back nothing the helper answered. An answer with no fault whose helper did not then
-// finish is a run that did not finish all the same, and an unansweredProbe: the boot proves the
-// setup only by a run whose every op answered whole with no fault and finished.
+// finish is a run that did not finish all the same, and an unansweredProbe, judged before the
+// read: the boot proves the setup only by a run whose every op answered whole with no fault and
+// finished, and whose read of the self-test helper's stat succeeded.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
 	ctx, done := p.opBound(ctx, paneuser.OpSelfTest)
 	defer done()
-	answer, err := paneuser.HostOne[selfTestLine](ctx, p.host, paneuser.OpSelfTest, nil)
+	// read is the error of the read of the helper's own /proc/<pid>/stat, which the held answer
+	// makes while the helper still runs. HostOneHeld runs held on the answer it returns, and an
+	// op that ended with no error answered one line that decoded, so held ran wherever err is nil.
+	var read error
+	answer, err := paneuser.HostOneHeld(ctx, p.host, paneuser.OpSelfTest, nil, func(answered selfTestLine) {
+		_, read = p.readProc(fmt.Sprintf("/proc/%d/stat", answered.PID))
+	})
 	if err != nil && !paneuser.Unanswered(err) {
 		switch {
 		case errors.Is(err, paneuser.ErrNoAnswer):
@@ -679,13 +707,17 @@ func (p paneUserProbe) selfTest(ctx context.Context) error {
 		}
 		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user ended before it answered: %w", p.account.Name, err)}
 	}
+	if read != nil {
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user answered with no fault and finished, and this daemon could not read /proc/%d/stat, the entry of that helper's own pid, while the helper ran: %w. A pane can make that read fail by ending the helper before it; so can a host that hides the pane user's processes from the daemon with no `hidepid` option, such as a Linux security module that refuses the read. Supervision reads /proc/<pid>/stat of every pane it watches: on such a host it would read a pane whose entry the daemon cannot see as gone and relaunch its claim over a running agent, and would fail every check of a pane whose read is refused",
+			p.account.Name, answer.PID, read)}
+	}
 	return nil
 }
 
-// selfTestLine is the self-test's one answer as the probe reads it (paneuser.HostOne): the answer,
-// and whether the helper's line decoded into it whole, which is what the probe judges for a fault
-// however the helper ended after it (selfTest). A line that does not decode leaves whole false,
-// whatever part of the answer the decode filled before it failed.
+// selfTestLine is the self-test's one answer as the probe reads it (paneuser.HostOneHeld): the
+// answer, and whether the helper's line decoded into it whole, which is what the probe judges for
+// a fault however the helper ended after it (selfTest). A line that does not decode leaves whole
+// false, whatever part of the answer the decode filled before it failed.
 type selfTestLine struct {
 	paneuser.SelfTestAnswer
 	whole bool
@@ -701,8 +733,8 @@ func (l *selfTestLine) UnmarshalJSON(line []byte) error {
 
 // refuseSelfTestFault refuses what answer, a self-test answer the helper wrote whole, says is at
 // fault: a helper that ran as root, as the daemon's own user or as another user than the pane
-// user, a /proc that hides that user's processes (refuseHiddenProcesses), and a name of the pane
-// environment that did not arrive (refuseDroppedNames).
+// user, a /proc mounted to hide that user's processes (refuseHiddenProcesses), and a name of the
+// pane environment that did not arrive (refuseDroppedNames).
 func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error {
 	switch {
 	case answer.UID == 0:
@@ -712,39 +744,37 @@ func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error
 	case answer.UID != p.account.UID:
 		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and `legion worker-shim host` ran as uid %d: %s", p.account.Name, p.account.UID, answer.UID, paneUserSudoRule)
 	}
-	if err := p.refuseHiddenProcesses(answer.PID); err != nil {
+	if err := p.refuseHiddenProcesses(); err != nil {
 		return err
 	}
 	return p.refuseDroppedNames(answer.Names)
 }
 
-// refuseHiddenProcesses refuses a host whose /proc does not show the daemon a pane user's
-// process. Supervision reads /proc/<pid>/stat and /proc/<pid>/cmdline of every pane it watches
-// (the tmux runtime's verify), so under `hidepid` a daemon would read every pane as gone and
-// relaunch its claim over a process that is still running.
+// refuseHiddenProcesses refuses a host whose /proc is mounted to hide a pane user's processes
+// from the daemon. Supervision reads /proc/<pid>/stat and /proc/<pid>/cmdline of every pane it
+// watches (the tmux runtime's verify), and counts only a read that answers no such file or no
+// such process as a pane that is gone (processGone): under `hidepid` a daemon would read a pane
+// whose entry it cannot see as gone and relaunch its claim over a process that is still running,
+// and would fail every check of a pane whose read is refused.
 //
-// pid is the helper's own, which the self-test answered. A read that is refused is the answer:
-// `hidepid=1` leaves the directory there and lets no other user read it. A pid that is not there
-// at all says nothing — the helper has done its one op and may already have exited — so the
-// setting itself is read instead, from the options the daemon's own /proc is mounted with
-// (hidepidOptions), and judged as the kernel judges a read of another user's process (proc(5)):
+// It reads the setting alone, from the options the daemon's own /proc is mounted with
+// (hidepidOptions), beside the groups the kernel counts the daemon a member of, and reads no
+// process of the pane user's: no pane can change the daemon's own mount or its groups, and a
+// pane can make a read of its user's processes fail by ending the process whose entry the daemon
+// reads. It judges the setting as the kernel judges a read of another user's process (proc(5)):
 // every `hidepid` but `0` (`off`) hides it, unless the daemon is a member of the group `gid=`
 // names, which is group 0 where the mount prints no `gid=`; under `hidepid=ptraceable` no group
 // does, since the kernel then shows a process only to a caller that may trace it. A mountinfo
-// this host does not answer leaves the boot alone: a read the daemon cannot make is no proof of
-// anything, and a refusal here stops a deployment that may be perfectly good.
-func (p paneUserProbe) refuseHiddenProcesses(pid int) error {
+// this host does not answer refuses nothing: a read the daemon cannot make is no proof of
+// anything, and a refusal here stops a deployment that may be perfectly good. A host that hides
+// that user's processes with no `hidepid` option is met by the read of the self-test helper's own
+// stat instead (selfTest).
+func (p paneUserProbe) refuseHiddenProcesses() error {
 	hidden := func(how, remedy string) error {
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and this host's /proc hides that user's processes from the daemon (%s): supervision reads /proc/<pid>/stat of every pane it watches, so each would be read as gone and its claim relaunched over a running agent. %s",
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and this host's /proc hides that user's processes from the daemon (%s): supervision reads /proc/<pid>/stat of every pane it watches, so it would read a pane whose entry the daemon cannot see as gone and relaunch its claim over a running agent, and would fail every check of a pane whose read is refused. %s",
 			p.account.Name, how, remedy)
 	}
 	const remedy = "Mount /proc with hidepid=0, or with a `gid=` naming a group the daemon's own user is in"
-	switch _, err := p.readProc(fmt.Sprintf("/proc/%d/stat", pid)); {
-	case err == nil:
-		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return hidden(err.Error(), remedy)
-	}
 	mountinfo, err := p.readProc("/proc/self/mountinfo")
 	if err != nil {
 		return nil
@@ -1026,7 +1056,8 @@ type CheckedNATS struct {
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
 // and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
-// stopped before it answered or finished, which refuses nothing at boot either (probedPaneUser):
+// stopped before it answered or finished, or could not read its self-test helper's /proc entry,
+// which refuses nothing at boot either (probedPaneUser):
 // the check reads the probe by the boot's rule, refusing where sudo refused the rule or the probe
 // answered a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and

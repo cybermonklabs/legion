@@ -16,8 +16,9 @@ import (
 // The daemon has two uses, both under a pane user: the boot gate as each launch runs it again
 // before its pane starts (prepareTmux's launchGate: the overlays' check of every role under each
 // overlay's run op, then the load probe under launchProbeBound), and the boot probe of the pane
-// user where the boot's own ended before it answered or finished (launchProbe.runs: self-test and
-// can-read, each under paneUserProbe.opBound, until a run answers with no fault and finishes).
+// user where the boot's own proved nothing (launchProbe.runs: self-test and can-read, each under
+// paneUserProbe.opBound, until a run answers with no fault, finishes and reads the self-test
+// helper's /proc entry).
 //
 // A run is no one launch's: it runs on a context of its own, so a launch that gives up (its own
 // ctx ended) ends no run another launch waits on, and the run ends once every launch waiting on

@@ -3,7 +3,9 @@ package paneuser_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // switchTo is a Switch whose helper is the shell script body: `legion worker-shim host <op>` is
@@ -122,4 +125,63 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		}
 		paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(mark)+long)
 	})
+}
+
+// heldSpell is how long held waits before it reads: a reply the daemon sent before held ran would
+// reach a helper that makes its file of the replies within milliseconds of reading it.
+const heldSpell = 500 * time.Millisecond
+
+// HostOneHeld reads the one answer of a helper that holds after it until the daemon replies, as
+// the self-test's helper does: held runs on that answer while the helper still runs and before
+// any reply has reached it, which is when the daemon reads the helper's own /proc entry, and then
+// one reply reaches the helper, which releases it, and the op ends with no error. The helper here
+// answers its own pid and waits for a reply; it then closes its output, so the op's read of it
+// ends, and keeps the reply and every further line the daemon writes until its input ends, in a
+// file it makes only once it has read the reply, so the row reads that exactly one came.
+//
+// Held waits heldSpell and then reads that the file is not there yet, which a reply sent before
+// held ran would have made. The read of the helper's stat alone could not tell: with no sudo the
+// helper is the switch's own child, which /proc shows until the op reaps it, after it exited too.
+func TestHostOneHeldRunsHeldWhileTheHelperRunsAndReleasesItWithOneReply(t *testing.T) {
+	t.Parallel()
+	kept := filepath.Join(t.TempDir(), "replies")
+	host := switchTo(t, paneusertest.AnswersItsOwnPID(paneuser.SelfTestAnswer{},
+		"read -r reply || exit 3\n"+
+			"exec >&-\n"+
+			"{ printf '%s\\n' \"$reply\"; cat; } >"+shellprefix.Literal(kept)+"\n"))
+	// state and running are what paneusertest.Running read of the helper inside held, and replied
+	// whether the file the helper makes once it read a reply was there by then.
+	var state string
+	var running, replied bool
+	var answer paneuser.SelfTestAnswer
+	err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+		var err error
+		answer, err = paneuser.HostOneHeld(context.Background(), host, paneuser.OpSelfTest, nil, func(answered paneuser.SelfTestAnswer) {
+			time.Sleep(heldSpell)
+			_, missing := os.Stat(kept)
+			replied = !errors.Is(missing, fs.ErrNotExist)
+			state, running = paneusertest.Running(answered.PID)
+		})
+		return err
+	})
+
+	if err != nil {
+		t.Fatalf("the held op answered %v, want the helper released by the reply and no error", err)
+	}
+	if answer.PID <= 0 {
+		t.Fatalf("the held op read the pid %d, want the helper's own", answer.PID)
+	}
+	if replied {
+		t.Errorf("the helper had read a reply %s into held, want held run before any reply is sent", heldSpell)
+	}
+	if !running {
+		t.Errorf("held read the helper's /proc/%d/stat as %q, want a helper that still runs", answer.PID, state)
+	}
+	replies, err := os.ReadFile(kept)
+	if err != nil {
+		t.Fatalf("read what the helper kept of the daemon's replies: %v", err)
+	}
+	if string(replies) != "{}\n" {
+		t.Errorf("the helper was written %q after its request, want one reply line, {}", replies)
+	}
 }

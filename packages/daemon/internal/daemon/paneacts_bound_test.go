@@ -130,8 +130,10 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), cfg: cfg, lookup: func(string) (string, bool) { return "", false }}
 			return probe.keys(ctx)
 		}},
-		// The probe each launch runs again where the boot's ended before it answered or finished
-		// (launchProbe): the first of its two acts, the self-test, which a stopped helper holds.
+		// The probe each launch runs again where the boot's ended before it answered or finished,
+		// or could not read its self-test helper's /proc entry, until a run answers with no fault,
+		// finishes and reads that entry (launchProbe): the first of its two acts, the self-test,
+		// which a stopped helper holds.
 		{"a launch runs the boot probe again", paneuser.OpSelfTest, func(t *testing.T, pane *paneuser.Deployment) error {
 			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), readProc: os.ReadFile, groups: daemonGroups}
 			return newLaunchProbe(probe, errors.New("the boot's own run of the probe ended before it answered")).beforeLaunch(ctx)

@@ -1521,6 +1521,17 @@ directory a pane reads is given that group:
    anything, before anything is started: all but a symlink in `state_dir`'s own path, which the
    boot meets only as it makes its directories.
 
+The process limit is the operator's too.
+Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
+A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
+No read the daemon makes tells that apart from any other fork that failed, so the boot probe does not try to refuse it.
+Give the pane user a process limit of its own, below the one it shares with the daemon, so that a pane that reaches it fails its own forks and not the daemon's; the daemon sets no such limit itself.
+One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d` (`legion-pane hard nproc <n>`), which `pam_limits` applies to every helper and pane sudo starts as that user: on Debian 13, whose `/etc/pam.d/sudo` holds `session required pam_limits.so`, a process started through `sudo -n -E -u legion-pane` reads that limit as `Max processes` in `/proc/self/limits`, and `unlimited` without the line.
+It applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.
+So after the change, read `Max processes` in `/proc/<pid>/limits` of a pane's process, one of those `ps -u legion-pane` lists.
+The limit is `RLIMIT_NPROC`, which counts every task of that user on the host, threads among them (getrlimit(2)), and a Go build or an Oh My Pi session starts many: set `<n>` above what the panes start together and below the process limit of the daemon's own cgroup.
+A systemd scope or a cgroup whose `pids.max` holds the pane user's processes alone does the same, where the host places the pane user's processes in it.
+
 State the daemon made before the key was set belongs to the daemon's user, and the pane user's
 helper may not write it.
 Boot and `legion config check` refuse such a deployment: a shared clone, an issue's workspace or
@@ -1681,8 +1692,13 @@ A Claude Code claim is carried at no point: its sessions stand under the state d
 moved with neither user.
 
 Boot proves the rule works before it starts anything.
-It runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, a `/proc/<pid>/stat` of that user's the daemon cannot read or a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), which would have supervision read every pane as gone, and a name of the pane environment that did not arrive.
-It then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
+It runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), and a name of the pane environment that did not arrive.
+Under such a `/proc`, supervision, which reads `/proc/<pid>/stat` of every pane it watches, would read a pane whose entry the daemon cannot see as gone and relaunch its claim, and would fail every check of a pane whose read is refused.
+The `hidepid` refusal reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's.
+The self-test's helper then waits for one reply from the daemon, and before the daemon replies it reads that helper's own `/proc/<pid>/stat`, the read supervision makes of every pane it watches.
+A read that fails stops no boot, since a pane can make it fail by ending the helper first.
+A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
+Where the self-test proves the setup, it then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
 NATS seed or service token file the file or the environment names, `operator_token_file`, the
 database password file (`passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the client key
@@ -1694,14 +1710,14 @@ The same call checks that the pane user can read each `pi_config_files`, `role_c
 experiment-arm overlay, which replaces the daemon's own read of them.
 
 A pane runs as the pane user, so it can kill or stop the probe's helper before the helper answers or finishes.
-That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer or finish and how it ended, and goes on.
-A fault the helper already answered — another uid, a hidden `/proc`, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
-An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch runs the probe again until every op answers whole with no fault and finishes.
-Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault and finishes, so no pane starts on a setup that no probe has proven.
+That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer or finish and how it ended, or the read of the helper's `/proc/<pid>/stat` that failed, and goes on.
+A fault the helper already answered — another uid, a `/proc` mounted with a hiding `hidepid`, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch runs the probe again until every op answers whole with no fault and finishes, and the read of the self-test helper's `/proc/<pid>/stat` succeeds.
+Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, finishes and reads that `/proc/<pid>/stat`, so no pane starts on a setup that no probe has proven.
 A run that answers a fault refuses its launch, naming the fault, as the boot would have refused.
-Once a run has answered with no fault and finished, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
+Once a run has answered with no fault, finished and read that `/proc/<pid>/stat`, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
 Launches that ask while a run is in flight wait together for the one run that starts once it ends, as they do for the boot gate.
-`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended without proving the setup.
+`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended, or the read of its `/proc/<pid>/stat` failed, without proving the setup.
 
 The daemon tells sudo's refusal from a pane's end of the helper by how the process it started ended.
 That process is sudo, whose real and saved uids are root's or the daemon's user's, so no process of the pane user's can signal it.
@@ -1759,7 +1775,7 @@ The acts, the op each sends and its bound:
   It holds that load probe under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group; the boot logs a run it ends there and goes on, and a launch it ends there fails, naming that bound.
   The op's own bound, one hour, comes first only where `slow_command_timeout_seconds` is 59 minutes or more.
 
-- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`), and each launch's run of both again where the boot's ended before it answered or finished: one minute each, or `slow_command_timeout_seconds` where that is less.
+- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`), and each launch's run of both again where the boot's ended before it answered or finished or could not read its self-test helper's `/proc/<pid>/stat`: one minute each, or `slow_command_timeout_seconds` where that is less, the self-test helper's wait for the daemon's reply among it.
   A launch whose run of the probe one of these bounds ends fails, naming the op and that bound, and the next launch runs the probe again.
 
 - Each command of the boot's model-fallback read and each role overlays' check (`run`, at the boot and at each launch): two minutes, which holds the minute each such command is given of its own.

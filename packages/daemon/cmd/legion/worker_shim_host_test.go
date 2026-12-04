@@ -147,6 +147,44 @@ func oneAnswer(t *testing.T, h *helper, answer any) {
 	}
 }
 
+// heldSpell is how long a row watches a helper's output after the self-test's answer: a helper
+// that exited at its answer ends its output within milliseconds, and one that holds for the
+// daemon's reply ends it never.
+const heldSpell = 500 * time.Millisecond
+
+// heldSelfTest reads the self-test's one answer line into answer and fails t unless, that line
+// written, the helper still runs, since the self-test holds until the daemon replies or its input
+// ends (selfTest) and the daemon reads its /proc/<pid>/stat while it does: its output stays open
+// for heldSpell. It then runs release, which how names, and fails t unless the helper then ends its
+// output with nothing more written and exits 0.
+func (h *helper) heldSelfTest(answer *paneuser.SelfTestAnswer, how string, release func() error) {
+	h.t.Helper()
+	line, err := h.output.ReadString('\n')
+	if err != nil {
+		code, said := h.ended()
+		h.t.Fatalf("the self-test wrote %q and its output ended (%v); it exited %d with the standard error %q, want one answer line", line, err, code, said)
+	}
+	if err := json.Unmarshal([]byte(line), answer); err != nil {
+		h.t.Fatalf("read the answer %q: %v", line, err)
+	}
+	rest := make(chan []string, 1)
+	go func() { rest <- h.answers() }()
+	select {
+	case lines := <-rest:
+		h.t.Fatalf("the self-test's output ended at its answer, after the lines %q, want the helper held until the daemon replies or its input ends", lines)
+	case <-time.After(heldSpell):
+	}
+	if err := release(); err != nil {
+		h.t.Fatalf("release the self-test (%s): %v", how, err)
+	}
+	if lines := testwait.Receive(h.t, "the self-test's output to end once "+how, rest); len(lines) != 0 {
+		h.t.Errorf("the self-test wrote %q once %s, want nothing more", lines, how)
+	}
+	if code, said := h.ended(); code != 0 {
+		h.t.Errorf("the self-test exited %d with the standard error %q once %s, want 0", code, said, how)
+	}
+}
+
 // body is request as a Request's Body, which is what the daemon's switch writes there.
 func body(t *testing.T, request any) json.RawMessage {
 	t.Helper()
@@ -208,7 +246,9 @@ func waitForTheGroupToGo(t *testing.T, pids []int) {
 // on its standard input: who it is (self-test), whether this user may read a path (can-read),
 // what a program printed and exited with (run), and, of the workspace op, the act the request
 // names, which the review row reads. The helper is alone here — the daemon's end is the switch,
-// which the round-trip below runs — so each row writes the request itself.
+// which the round-trip below runs — so each row writes the request itself. The self-test's
+// helper still runs after its answer, while the daemon reads its /proc entry, and exits 0 once
+// the daemon replies, or once its input ends with no reply, writing nothing more.
 func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	t.Parallel()
 
@@ -219,7 +259,10 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 		h.ask(paneuser.Request{Op: paneuser.OpSelfTest, Path: os.Getenv("PATH")})
 
 		var answer paneuser.SelfTestAnswer
-		oneAnswer(t, h, &answer)
+		h.heldSelfTest(&answer, "the daemon replied", func() error {
+			_, err := h.input.Write([]byte("{}\n"))
+			return err
+		})
 
 		if answer.UID != os.Getuid() || answer.GID != os.Getgid() {
 			t.Errorf("the self-test answers uid %d gid %d, want %d and %d", answer.UID, answer.GID, os.Getuid(), os.Getgid())
@@ -251,6 +294,15 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 				t.Errorf("the self-test answers the value %q, and it answers names alone", value)
 			}
 		}
+	})
+
+	t.Run("self-test whose input ends with no reply", func(t *testing.T) {
+		t.Parallel()
+		h := startHelper(t, hostEnviron(t), paneuser.OpSelfTest)
+		h.ask(paneuser.Request{Op: paneuser.OpSelfTest, Path: os.Getenv("PATH")})
+
+		var answer paneuser.SelfTestAnswer
+		h.heldSelfTest(&answer, "its input ended with no reply", h.input.Close)
 	})
 
 	t.Run("can-read", func(t *testing.T) {
@@ -555,22 +607,24 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	t.Run("self-test", func(t *testing.T) {
 		t.Parallel()
-		var got [][]byte
-		if err := host.Host(t.Context(), paneuser.OpSelfTest, nil, lines(&got)); err != nil {
+		// The helper holds after its answer until the daemon replies (paneuser.HostOneHeld), and
+		// the daemon reads its /proc/<pid>/stat in that time, as the boot probe does: under the
+		// Job's sudo that is a process of the pane user's.
+		var read error
+		answer, err := paneuser.HostOneHeld(t.Context(), host, paneuser.OpSelfTest, nil, func(answer paneuser.SelfTestAnswer) {
+			_, read = os.ReadFile(fmt.Sprintf("/proc/%d/stat", answer.PID))
+		})
+		if err != nil {
 			t.Fatalf("the self-test op: %v", err)
-		}
-		if len(got) != 1 {
-			t.Fatalf("the self-test answered %d lines, want one", len(got))
-		}
-		var answer paneuser.SelfTestAnswer
-		if err := json.Unmarshal(got[0], &answer); err != nil {
-			t.Fatalf("read the answer %q: %v", got[0], err)
 		}
 		if answer.UID != account.UID || answer.GID != account.GID {
 			t.Errorf("the helper ran as uid %d gid %d, want the pane user %s, uid %d gid %d", answer.UID, answer.GID, account.Name, account.UID, account.GID)
 		}
 		if answer.PID <= 0 {
 			t.Errorf("the self-test answers the pid %d", answer.PID)
+		}
+		if read != nil {
+			t.Errorf("the daemon could not read the self-test helper's /proc/%d/stat while that helper held: %v", answer.PID, read)
 		}
 	})
 
@@ -666,14 +720,11 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	t.Run("the daemon's own keys reach no helper", func(t *testing.T) {
 		t.Parallel()
-		// What the helper itself was given, as it read its own environment.
-		var got [][]byte
-		if err := host.Host(t.Context(), paneuser.OpSelfTest, nil, lines(&got)); err != nil {
+		// What the helper itself was given, as it read its own environment. The self-test's
+		// helper holds after its answer until the daemon's reply, which HostOneHeld sends.
+		answer, err := paneuser.HostOneHeld(t.Context(), host, paneuser.OpSelfTest, nil, func(paneuser.SelfTestAnswer) {})
+		if err != nil {
 			t.Fatalf("the self-test op: %v", err)
-		}
-		var answer paneuser.SelfTestAnswer
-		if err := json.Unmarshal(got[0], &answer); err != nil {
-			t.Fatalf("read the answer %q: %v", got[0], err)
 		}
 		for _, name := range theDaemonsKeys {
 			if slices.Contains(answer.Names, name) {
@@ -693,7 +744,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			[]byte("#!/bin/sh\ntr '\\000' '\\n' </proc/$PPID/environ\necho ---\ntr '\\000' ' ' </proc/$PPID/cmdline\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		got = nil
+		var got [][]byte
 		request := paneuser.RunRequest{Argv: []string{filepath.Join(reads, "reads-its-parent")}, Dir: where}
 		if err := host.Host(t.Context(), paneuser.OpRun, request, lines(&got)); err != nil {
 			t.Fatalf("the run op: %v", err)
