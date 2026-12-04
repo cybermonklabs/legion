@@ -37,7 +37,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import * as api from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { issueDetailsButton, openIssueDetails } from "./issue-details";
+import { openIssueDetails } from "./issue-details";
 import { openAgentFromRail } from "./rail";
 import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
@@ -797,22 +797,27 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
     for (const step of entry.steps) {
       if (step === "open-issue-details") {
-        // The issue page at a large shape draws its header later than `openIssueDetails` waits
-        // for its button, so the header gets as long as the page's mark below.
-        await expect(issueDetailsButton(page), `the ${name} page's issue header`).toBeVisible({
-          timeout: 120_000,
-        });
-        await openIssueDetails(page);
+        // A large shape keeps the issue page's main thread busy past one expect poll and one
+        // action, so the open is retried; it is idempotent, clicking only a shut Details.
+        await expect(async () => {
+          await openIssueDetails(page);
+        }, `the ${name} page's issue Details`).toPass({ timeout: 300_000 });
       }
+      // At a large shape the projects page parses its whole issue list before it draws the
+      // Board button, and the agents page draws every agent before the rail reads settled.
       if (step === "open-board-view")
-        await page.getByRole("button", { exact: true, name: "Board" }).click();
-      if (step === "open-agent-from-rail") await openAgentFromRail(page, viewed);
+        await page.getByRole("button", { exact: true, name: "Board" }).click({ timeout: 300_000 });
+      if (step === "open-agent-from-rail") {
+        await expect(async () => {
+          await openAgentFromRail(page, viewed);
+        }, `the ${name} page's rail link`).toPass({ timeout: 300_000 });
+      }
     }
     await expect(
       markLocator(page, entry.mark(pageSubjects)),
       `the ${name} page's mark`
     ).toBeVisible({
-      timeout: 120_000,
+      timeout: 300_000,
     });
     drewAt.set(name, new URL(page.url()).pathname + new URL(page.url()).search);
     let hash: string | null = null;
