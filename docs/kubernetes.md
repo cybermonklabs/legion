@@ -6959,7 +6959,7 @@ reconnected`, covers that gap: first after 3 minutes down, then every 3 minutes 
 At boot an unreachable NATS or Dispatch delays the boot instead of exiting, retried one second doubling to one minute, forever, logged at warn as `boot probe failed
 transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
-A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`fault.TLSAlert`).
+A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In` in `packages/envoy/tlsalert`).
 The daemon also stops at boot if it cannot verify the NATS or Dispatch certificate, or if the NATS port sends a line other than `INFO` first.
 At every Dispatch boot probe, `fault.DispatchTransport` also refuses an `https` URL on a plain-HTTP port or on a port that speaks neither TLS nor HTTP.
 During catch-up, these Dispatch refusals stop the boot instead of skipping the root.
