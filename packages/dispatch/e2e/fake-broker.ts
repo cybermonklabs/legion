@@ -37,8 +37,8 @@ import { harnessPorts } from "./harness-ports";
 // to (an absolute URL, which e2e/broker-approval.e2e.ts points at a record on the real broker,
 // e2e/run-broker.sh), a machine login's row none. It also answers `POST /v1/oauth/introspect`,
 // the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
-// a token minted by e2e/fake-broker-token.ts is live with the answer it carries, and every other
-// token is not. It verifies no caller: the token the server presents,
+// a token in the format described by e2e/fake-broker-token.ts gets back the answer it carries,
+// and every other token is inactive. It verifies no caller: the token the server presents,
 // e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.

@@ -10,9 +10,8 @@
  * `round-robin-proxy.test.ts` and `plain-http-proxy.test.ts` start, the fake Envoy of
  * `fake-envoy.test.ts`, and the processes `local-instance-support.test.ts` starts through its
  * `Supervisor`. Two subprocesses a row can wait for run outside it, as stated edges. One is the
- * psql of `e2e/psql.ts` (the rows and hooks of `psql-session.test.ts`, and the scratch databases
- * of `replace-blocks-guard.test.ts`),
- * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
+ * psql of `e2e/psql.ts` (the rows and hooks of `psql-session.test.ts`), whose `sqlAt`
+ * `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
  * psql would reach past `e2e/__tests__/`. Another is the shared runner's `ps` on a machine with
  * no `/proc`, which runs with no bound. Linux lists its processes under `/proc` and never runs
  * that `ps`.
@@ -35,17 +34,14 @@
  * The readings behind `short`, `listing` and `generation` are the largest cost lines of the
  * five-run whole-lane checks recorded on the issue that set these bounds, at heads 32078f86 through
  * a691dbe5, each run `bun test --parallel --timeout 60000 e2e/__tests__` under nine busy loops,
- * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Three readings are older, and
- * each names the run it came from: the driver's 3.59 s and the listing's 76.20 s and 78.4 s. A
- * later run may read more: a bound holds while it stays at least three times the largest reading
- * of its kind, and that is what a reader of a new run checks. The reading behind `twoStackBuild`
- * was taken from cold, on a pod with four cores.
+ * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Two listing readings are older,
+ * and each names the run it came from. Later runs can be slower: a bound holds while it is at
+ * least three times the largest reading of its kind. The reading behind `twoStackBuild` was
+ * taken from cold, on a pod with four cores.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`
- *   probes, and the harness and import children, read 7.39 s or less; so do the driver of
- *   `replace-blocks-guard.test.ts` and its psql and tail, at most 3.59 s (in the check at
- *   dc68da15 on 2026-11-15), 0.803 s and 0.19 s.
+ *   probes, and the harness and import children, read 7.39 s or less.
  * - `listing`, against 113.61 s, one of four listings started at once, in a whole-lane run under
  *   nine busy loops, three per CPU, on a pod of 3 CPUs, on 2026-11-16; against 76.20 s, the
  *   largest of the 22 listings of two such runs on 2026-11-15; and against 78.4 s, the spec's
@@ -97,9 +93,6 @@ import {
   rowLimitFor,
   runBounded as runChild,
 } from "@legion/test-fixtures/bounded-run";
-
-// Kept while replace-blocks-guard.test.ts still imports it from here.
-export { masked } from "@legion/test-fixtures/bounded-run";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 

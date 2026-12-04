@@ -10,6 +10,16 @@
 # FLEET_SINCE, from which the three hours run, and FLEET_COMMIT, the commit they count for.
 # WINDOW_START, which only the check's negative control sets, is the start of the three hours: the
 # look then skips the test of the fleet's commit and the wait for it.
+# It refuses WINDOW_START with FLEET_SINCE.
+#
+# MERGE_SHA is 40 hex digits, and omitting LOGGING_PROJECT exits 2.
+# No bearer is needed: /healthz is the only request it sends to Dispatch.
+# Times are UTC to the second (YYYY-MM-DDTHH:MM:SSZ).
+# gh and gcloud use their signed-in accounts.
+# From this directory, the first look is:
+#   DISPATCH_URL=https://dispatch.example.com MERGE_SHA="$merge_commit" \
+#     LOGGING_PROJECT="$logging_project" bash ./priorities-production.sh
+# Add the values printed by the previous look when running it again.
 #
 # A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
 # MERGE_SHA by GitHub's compare (`identical` or `ahead`); the three hours from FLEET_SINCE must have
@@ -33,8 +43,8 @@
 # it read, where the next three start, so an earlier look's value for the fleet's commit that is
 # past the announcement stands.
 #
-# Output: for each form, `the full read: p90 N ms over M reads, at most 200 ms` or `..., over 200
-# ms` and `the full read: smallest S bytes, largest L bytes`, the same two for `the summary`, and
+# Output: the counts of route lines and of GETs answered 200, then each form's p90 over M reads,
+# whether it is at most or over 200 ms, and the smallest and largest response sizes in bytes.
 # `<form>: M reads, fewer than 200` for a form the three hours hold fewer than 200 reads of. A look
 # that waits for the fleet's three hours ends on `production's fleet serves <commit>, and its three
 # hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with
@@ -48,9 +58,12 @@
 # Exit codes: 0 both forms at most 200 ms over at least 200 reads each; 1 a form over 200 ms; 2 the
 # look cannot measure (an input unset or malformed, no answer from /healthz, a log read that
 # failed, an announcement of the fleet's commit whose entry holds no time as Logging writes one, a
-# line of the route without its fields); 3 a look that waits (a fleet that does not carry the
-# merge or serves no one commit, a compare GitHub does not answer, three hours still to come, or a
-# form with fewer than 200 reads). Exit 1 comes before exit 3.
+# line of the route without status, elapsed_ms or bytes); 3 a look that waits (a fleet that does
+# not carry the merge or serves no one commit, a compare GitHub does not answer, three hours still
+# to come, or a form with fewer than 200 reads). Exit 1 comes before exit 3.
+#
+# `bun test ./priorities-production.test.ts` runs it against local stand-ins of curl, gh, gcloud
+# and date.
 
 set -euo pipefail
 set +x

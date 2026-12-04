@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # The shell drivers' one Dispatch request function, dispatch_request, and the two production
 # looks' common steps: input checks, the bearer and scratch directory, and the fleet and log reads.
-# Sourced, never run. Input checks for the looks exit the calling script with 2; a check that names
-# its usage calls the driver's own `usage`.
+# Sourced, never run. A missing input or command stops a look with exit 2.
+# `read_bearer` unsets both credential variables after reading the bearer without printing it.
 
 # dispatch_request OUT URL [options]: write the answer's body to OUT, print the write-out format
 # on stdout (default %{http_code}, 000 if no answer came), and return curl's status.
