@@ -26,7 +26,7 @@ func TestScanJSXTrialsOncePerLessThan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("depth %d, closer %q: %v", depth, closer, err)
 			}
-			if len(s.specs) != 1 || s.specs[0].Value != "./real" || s.specs[0].Form != "import-call" {
+			if len(s.specs) != 1 || s.specs[0].Value != "./real" || s.specs[0].Form != FormImportCall {
 				t.Fatalf("depth %d, closer %q: specs %+v, want one import-call of ./real", depth, closer, s.specs)
 			}
 		}

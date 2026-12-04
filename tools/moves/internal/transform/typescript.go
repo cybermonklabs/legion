@@ -436,7 +436,7 @@ func (s *specPass) rewrite(file string, src []byte, specs []Specifier) ([]byte, 
 // names other targets than the new paths is refused.
 func (s *specPass) specifier(file string, src []byte, sp Specifier) (string, error) {
 	v := parseSpecValue(sp.Value)
-	url := sp.Form == "new-url"
+	url := sp.Form == FormNewURL
 	_, fileMoves := s.moved[file]
 	dir := path.Dir(newPath(s.moved, file))
 	targets := s.old.resolve(path.Dir(file), v, url)

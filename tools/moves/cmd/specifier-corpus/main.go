@@ -344,13 +344,13 @@ func readBlobsBatch(ctx context.Context, r *gitx.Repo, items []listItem) (map[st
 }
 
 type specifierJSON struct {
-	Set    string `json:"set"`
-	Commit string `json:"commit"`
-	Path   string `json:"path"`
-	Start  int    `json:"start"`
-	End    int    `json:"end"`
-	Form   string `json:"form"`
-	Text   string `json:"text"`
+	Set    string                  `json:"set"`
+	Commit string                  `json:"commit"`
+	Path   string                  `json:"path"`
+	Start  int                     `json:"start"`
+	End    int                     `json:"end"`
+	Form   transform.SpecifierForm `json:"form"`
+	Text   string                  `json:"text"`
 }
 
 type refusedJSON struct {
@@ -490,7 +490,7 @@ type fileKey struct {
 type specKey struct {
 	Start int
 	End   int
-	Form  string
+	Form  transform.SpecifierForm
 	Text  string
 }
 
@@ -501,15 +501,15 @@ type fileRecords struct {
 }
 
 type rawRecord struct {
-	Set        string `json:"set"`
-	Commit     string `json:"commit"`
-	Path       string `json:"path"`
-	Start      int    `json:"start"`
-	End        int    `json:"end"`
-	Form       string `json:"form"`
-	Text       string `json:"text"`
-	Refused    string `json:"refused"`
-	Diagnostic string `json:"diagnostic"`
+	Set        string                  `json:"set"`
+	Commit     string                  `json:"commit"`
+	Path       string                  `json:"path"`
+	Start      int                     `json:"start"`
+	End        int                     `json:"end"`
+	Form       transform.SpecifierForm `json:"form"`
+	Text       string                  `json:"text"`
+	Refused    string                  `json:"refused"`
+	Diagnostic string                  `json:"diagnostic"`
 }
 
 func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
@@ -565,7 +565,7 @@ func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
 
 func sortSpecs(s []specKey) {
 	slices.SortFunc(s, func(a, b specKey) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), strings.Compare(a.Form, b.Form), strings.Compare(a.Text, b.Text))
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), cmp.Compare(a.Form, b.Form), strings.Compare(a.Text, b.Text))
 	})
 }
 

@@ -33,7 +33,7 @@ func TestScanSpecifiersDecodesEscapes(t *testing.T) {
 			t.Errorf("specs[%d].Value = %q, want %q", i, specs[i].Value, want)
 		}
 	}
-	if specs[4].Quote != '`' || specs[4].Form != "require" {
+	if specs[4].Quote != '`' || specs[4].Form != transform.FormRequire {
 		t.Errorf("specs[4] = %+v, want backtick require", specs[4])
 	}
 }
@@ -114,7 +114,7 @@ func TestScanSpecifiersImportTypeInTypeLists(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
 			}
-			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != "import-type" {
+			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != transform.FormImportType {
 				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-type\"}", specs)
 			}
 		})
@@ -132,10 +132,13 @@ func TestScanSpecifiersSourceOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanSpecifiers error: %v", err)
 	}
-	want := []struct{ value, form string }{
-		{"./a", "import-type"}, {"./b", "require"},
-		{"./c", "import-type"}, {"./d", "mock-module"},
-		{"./e", "import-type"}, {"./f", "new-url"},
+	want := []struct {
+		value string
+		form  transform.SpecifierForm
+	}{
+		{"./a", transform.FormImportType}, {"./b", transform.FormRequire},
+		{"./c", transform.FormImportType}, {"./d", transform.FormMockModule},
+		{"./e", transform.FormImportType}, {"./f", transform.FormNewURL},
 	}
 	if len(specs) != len(want) {
 		t.Fatalf("got %d specs, want %d: %+v", len(specs), len(want), specs)
@@ -169,7 +172,7 @@ func TestScanSpecifiersKeywordNames(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
 			}
-			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != "import-call" {
+			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != transform.FormImportCall {
 				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-call\"}", specs)
 			}
 		})

@@ -1,0 +1,240 @@
+package transform
+
+func (s *tsScanner) isTypeAnnotationColon(prev tsToken) bool {
+	if len(s.stack) > 0 {
+		top := s.stack[len(s.stack)-1]
+		// In an object literal, only the ")" of a method's or an arrow's parameters comes before
+		// the ":" of a type (its return type); every other ":" is a property's.
+		if top.open == '{' && !top.braceBlock && !top.typeBody && !top.braceClassBody {
+			return prev.kind == tokRParen
+		}
+	}
+	if prev.isWord(s.src, "default") {
+		return false
+	}
+	// A "!" before ":" is that of a definite assignment (let x!: T).
+	if prev.kind == tokRParen || prev.kind == tokQuestion || prev.kind == tokRBracket || prev.kind == tokRBrace || prev.kind == tokBang {
+		return true
+	}
+	if prev.kind == tokIdent {
+		if len(s.stack) > 0 {
+			top := s.stack[len(s.stack)-1]
+			if top.open == '(' || top.typeBody || top.braceClassBody {
+				return true
+			}
+		}
+		if s.prevPrev.isWord(s.src, "const") || s.prevPrev.isWord(s.src, "let") || s.prevPrev.isWord(s.src, "var") {
+			return true
+		}
+		// In a block, a name after "," before ":" is a declarator of a declaration list
+		// (let a: A, b: B).
+		if s.prevPrev.kind == tokComma && (len(s.stack) == 0 || s.stack[len(s.stack)-1].braceBlock) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *tsScanner) isInsideTypeContext() bool {
+	for i := len(s.stack) - 1; i >= 0; i-- {
+		if s.stack[i].typeBody || s.stack[i].inParenOfType {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeGenericCallTypeArgs reports whether the "<" just before afterLT opens the type
+// arguments of an expression, as TypeScript 5.9.3 reads them in a TypeScript file
+// (parseTypeArgumentsInExpression).
+func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
+	if s.js {
+		return false
+	}
+	next, ok := s.skipTypeArguments(afterLT)
+	return ok && canFollowTypeArguments(s.src, next)
+}
+
+// skipTypeArguments reads a type argument list from afterLT, just past its "<", to the ">" that
+// closes it, and returns the token after that ">". ok is false where a token that no type
+// argument list holds comes first, and where the ">" starts ">=", which TypeScript reads again
+// as an operator.
+func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
+	tmp := tsScanner{tsState: tsState{pos: afterLT, inType: true, typeAngleDepth: 1}, src: s.src, trialDepth: 1}
+	angleDepth := 1
+	bracketDepth := 0
+	for angleDepth > 0 {
+		tok, err := tmp.nextToken()
+		if err != nil || tok.kind == tokEOF {
+			return tsToken{}, false
+		}
+		switch tok.kind {
+		case tokLParen, tokLBracket, tokLBrace:
+			bracketDepth++
+		case tokRParen, tokRBracket, tokRBrace:
+			if bracketDepth == 0 {
+				return tsToken{}, false
+			}
+			bracketDepth--
+		case tokLT:
+			if bracketDepth == 0 {
+				angleDepth++
+				tmp.typeAngleDepth++
+			}
+		case tokGT:
+			if bracketDepth == 0 {
+				angleDepth--
+				tmp.typeAngleDepth--
+			}
+		case tokSemi:
+			if bracketDepth == 0 {
+				return tsToken{}, false
+			}
+		case tokOtherPunct:
+			if bracketDepth == 0 {
+				raw := string(s.src[tok.start:tok.end])
+				if raw != "|" && raw != "&" && raw != "-" {
+					return tsToken{}, false
+				}
+			}
+		}
+	}
+	if tmp.pos < len(s.src) && s.src[tmp.pos] == '=' {
+		return tsToken{}, false
+	}
+	next, err := tmp.nextToken()
+	if err != nil {
+		return tsToken{}, false
+	}
+	return next, true
+}
+
+// canFollowTypeArguments reports whether next, the token after a type argument list, keeps the
+// list one, as TypeScript 5.9.3 decides (canFollowTypeArgumentsInExpression):
+// a call's "(" or template does, as does a line break, a binary operator or a token that starts
+// no expression; "<", ">", "+" and "-" do not.
+func canFollowTypeArguments(src []byte, next tsToken) bool {
+	switch next.kind {
+	case tokLParen, tokNoSubTemplate, tokTemplateHead:
+		return true
+	case tokLT, tokGT:
+		return false
+	}
+	raw := string(src[next.start:next.end])
+	if raw == "+" || raw == "-" {
+		return false
+	}
+	if next.newLine {
+		return true
+	}
+	switch next.kind {
+	case tokIdent:
+		return next.isWord(src, "in") || next.isWord(src, "instanceof") || next.isWord(src, "as") || next.isWord(src, "satisfies")
+	case tokString, tokNumber, tokLBrace, tokLBracket, tokBang, tokPlusPlus, tokMinusMinus:
+		return false
+	case tokOtherPunct:
+		return raw != "~" && raw != "@"
+	}
+	return true
+}
+
+// inAnyType reports whether the scanner reads a type: at a type's own level or in a type list,
+// type arguments or parameters, or an assertion's type, whose "(", "{" and template
+// substitutions open types too.
+func (s *tsScanner) inAnyType() bool {
+	return s.inType || s.typeAngleDepth > 0
+}
+
+// atTypeLevel reports whether the scanner reads a type at that type's own level: the type of an
+// annotation, a type alias, an implements clause, or an as or satisfies expression, which
+// started in the innermost open bracket or outside every bracket, so the declaration or the
+// expression goes on after it. Type arguments, and a bracket that a type opened (a tuple, an
+// object type, a parenthesized or function type), are not that level.
+func (s *tsScanner) atTypeLevel() bool {
+	if !s.inType || s.typeAngleDepth > 0 {
+		return false
+	}
+	if len(s.stack) == 0 {
+		return true
+	}
+	top := s.stack[len(s.stack)-1]
+	return !top.prevInType && !top.typeBody
+}
+
+// enterType starts a type at the current level: expr says whether it is the type of an as or
+// satisfies expression, which goes on with an operator after the type, rather than that of a
+// declaration, after which a line break can end the statement.
+func (s *tsScanner) enterType(expr bool) {
+	s.inType = true
+	s.typeExpr = expr
+	s.condPending = 0
+	s.condOpen = 0
+}
+
+// completesType reports whether a type can end at tok: a name, other than a word that takes a
+// type after it, a literal, a closing bracket, or the ">" of type arguments. asserts is a name
+// here: TypeScript reads `asserts x` only where x is on asserts's line.
+func completesType(src []byte, tok tsToken) bool {
+	switch tok.kind {
+	case tokIdent:
+		if tok.propName {
+			return true
+		}
+		switch string(src[tok.start:tok.end]) {
+		case "keyof", "typeof", "readonly", "infer", "unique", "is", "extends", "new",
+			"abstract", "as", "satisfies", "implements":
+			return false
+		}
+		return true
+	case tokString, tokNumber, tokNoSubTemplate, tokTemplateTail, tokRParen, tokRBracket, tokRBrace, tokGT:
+		return true
+	}
+	return false
+}
+
+// isExpressionOperator reports whether tok is a binary operator that no type holds: every one but
+// | and &, with in and instanceof.
+func (s *tsScanner) isExpressionOperator(tok tsToken) bool {
+	switch tok.kind {
+	case tokSlash, tokStar, tokGT:
+		return true
+	case tokOtherPunct:
+		raw := string(s.src[tok.start:tok.end])
+		return raw != "|" && raw != "&"
+	case tokIdent:
+		return tok.isWord(s.src, "in") || tok.isWord(s.src, "instanceof")
+	}
+	return false
+}
+
+// endTypeAtLineBreak ends, before the token after a line break is read, the type read at its own
+// level where the type can end at the token before the line break and the token after it does
+// not go on with the type: TypeScript reads no type arguments, array type, extends clause or type
+// predicate across a line break. After the type of a declaration that token starts a statement;
+// after the type of an as or satisfies expression, a name, a literal or an opening bracket starts
+// one, and an operator goes on with the expression.
+func (s *tsScanner) endTypeAtLineBreak() {
+	if !s.atTypeLevel() || !completesType(s.src, s.prev) {
+		return
+	}
+	c := s.src[s.pos]
+	if s.typeExpr {
+		switch c {
+		case '(', '[', '{', '"', '\'', '`', '@', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		default:
+			if !isIdentStart(s.src, s.pos) {
+				return
+			}
+		}
+		s.inType = false
+		s.stmtStart = true
+		return
+	}
+	switch c {
+	case '|', '&', '.', '?', ':', '=', ',', ';', ')', ']', '}', '>':
+		return
+	}
+	s.inType = false
+	s.regexAllowed = true
+	s.stmtStart = true
+}
