@@ -10,10 +10,4 @@ The channel-server process mints one client instance id when it starts and sends
 
 Its bundles inline `@legion/cipher-client` with the rest of the workspace, so the bundled `dispatch` command, `envoy-send` and the channel server all take a Dispatch or listener credential from the secrets broker when no bearer is configured; `scripts/build-inputs.txt` lists that package, since a change there changes this build.
 
-For a slash command accepted as a direct Send, `src/user-turn-router.ts` reports `ran` or `refused` in the terminal reply.
-The first reply for a command still running carries no outcome.
-Once that command finishes, its follow-up reply carries the result.
-A reply sent under a replacement session's id keeps its body and follow-up setting but does not report an outcome for the old session.
-A `!` line remains a user turn in Claude Code, and an Aside does not report a command outcome.
-
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
