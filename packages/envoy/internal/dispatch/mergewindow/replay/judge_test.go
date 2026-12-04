@@ -108,6 +108,7 @@ func TestJudgeLeavesAStackedHoldersRankUnchecked(t *testing.T) {
 	rec := judgeRecord(true)
 	seven := 7
 	rec.Pulls[1].Stacks = []StackAt{{At: rec.Pulls[1].Opened, Number: &seven, Trunk: "main"}}
+	rec.Pulls[2].Bases = []BaseAt{{At: rec.Pulls[2].Opened, Ref: rec.Pulls[1].HeadRef}}
 	if err := rec.Validate(); err != nil {
 		t.Fatalf("the record: %v", err)
 	}
@@ -386,6 +387,203 @@ func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
 				return b.Base == tc.wantBase && slices.Contains(b.Questions, wantQ)
 			}) {
 				t.Errorf("Collect's merges did not ask %+v at base %s; got bases %+v", wantQ, short(tc.wantBase), needed.Bases)
+			}
+		})
+	}
+}
+
+// A pull request based on the default branch with no open pull request based on its head branch
+// is judged as its own run whatever its stack read (read, unread, or none), unless a stack read
+// names another trunk. With an open pull request based on its head branch, the judge keeps
+// leaving its line unchecked.
+func TestJudgeDecidesALoneStackLayerOnMain(t *testing.T) {
+	t.Parallel()
+	seven := 7
+	head := recSHA('b')
+	res := &Result{Posts: []Post{{
+		At: at(time.Minute), Head: head, Method: http.MethodPost, Conclusion: "success",
+		Verdict: &mergewindow.HeadVerdict{
+			Head: head, Conclusion: "success",
+			PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Free}},
+		},
+	}}}
+
+	for _, tc := range []struct {
+		name          string
+		setup         func(*Record)
+		wantChecked   int
+		wantUnchecked string
+	}{
+		{
+			name: "unread stack, no layer above",
+			setup: func(rec *Record) {
+				rec.Unread = []Unread{{Fact: "the stack of #1", Pull: 1, Kind: UnreadStack, From: at(0), To: at(time.Hour)}}
+			},
+			wantChecked: 2,
+		},
+		{
+			name: "unread stack, open layer above",
+			setup: func(rec *Record) {
+				rec.Pulls[2].Bases = []BaseAt{{At: rec.Pulls[2].Opened, Ref: rec.Pulls[0].HeadRef}}
+				rec.Unread = []Unread{{Fact: "the stack of #1", Pull: 1, Kind: UnreadStack, From: at(0), To: at(time.Hour)}}
+			},
+			wantUnchecked: "the stack of #1 not read: the judge follows no stack",
+		},
+		{
+			name: "unread stack, closed layer above",
+			setup: func(rec *Record) {
+				rec.Pulls[2].Bases = []BaseAt{{At: rec.Pulls[2].Opened, Ref: rec.Pulls[0].HeadRef}}
+				rec.Pulls[2].States = []StateAt{{At: rec.Pulls[2].Opened, State: "open"}, {At: at(0), State: "closed"}}
+				rec.Unread = []Unread{{Fact: "the stack of #1", Pull: 1, Kind: UnreadStack, From: at(0), To: at(time.Hour)}}
+			},
+			wantChecked: 2,
+		},
+		{
+			name: "read stack on main, no layer above",
+			setup: func(rec *Record) {
+				rec.Pulls[0].Stacks = []StackAt{{At: rec.Pulls[0].Opened, Number: &seven, Trunk: "main"}}
+			},
+			wantChecked: 2,
+		},
+		{
+			name: "read stack on another trunk, no layer above",
+			setup: func(rec *Record) {
+				rec.Pulls[0].Stacks = []StackAt{{At: rec.Pulls[0].Opened, Number: &seven, Trunk: "release"}}
+			},
+			wantUnchecked: "#1 is a layer of GitHub stack 7 on release: the judge follows no stack",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := judgeRecord(true)
+			tc.setup(rec)
+			if err := rec.Validate(); err != nil {
+				t.Fatalf("the record: %v", err)
+			}
+			j := Judge(rec, res)
+			if len(j.Breaks) > 0 {
+				t.Errorf("the judge found breaks %+v, want none", j.Breaks)
+			}
+			if tc.wantUnchecked == "" {
+				if j.Checked < tc.wantChecked || len(j.Unchecked) > 0 {
+					t.Errorf("the judge checked %d and left %+v unchecked, want >= %d checked and none unchecked",
+						j.Checked, j.Unchecked, tc.wantChecked)
+				}
+				return
+			}
+			if len(j.Unchecked) != 1 || j.Unchecked[0].Rule != "" || j.Unchecked[0].Pull != 1 || j.Unchecked[0].Reason != tc.wantUnchecked {
+				t.Errorf("the judge left %+v unchecked, want one unchecked on #1 with reason %q", j.Unchecked, tc.wantUnchecked)
+			}
+		})
+	}
+}
+
+// A pull request with no writer's approval submitted by the moment, no queue place, and its
+// reviews and queue read is not ready whatever its push time or state: R4 decides a merge pair
+// against it as not listed rather than leaving it unchecked. Unread reviews, an unread queue, or
+// a standing writer's approval keep leaving readiness unchecked while its push time is unread.
+func TestMergesDecidesUnapprovedPullWithUnreadPushTimeNotReady(t *testing.T) {
+	t.Parallel()
+	base0, head1, head2, mergeCommit := recSHA('a'), recSHA('1'), recSHA('2'), recSHA('c')
+	p1, p2 := 1, 2
+	mergedAt := at(30 * time.Minute)
+	pushAt := at(29*time.Minute + 55*time.Second)
+	enteredAt := at(20 * time.Minute)
+
+	makeRecord := func(t *testing.T, reviews []Review, unread []Unread) *Record {
+		t.Helper()
+		rec := &Record{
+			Version: RecordVersion, Repo: "o/r", From: at(0), To: at(time.Hour), DefaultBranch: "main",
+			Main: []MainAt{{At: at(-2 * time.Hour), SHA: base0}, {At: pushAt, SHA: mergeCommit}},
+			Issues: []Issue{
+				{Key: "KK-1", Project: "KK", Number: 1, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p1, Rank: "a"}}},
+				{Key: "KK-2", Project: "KK", Number: 2, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p2, Rank: "b"}}},
+			},
+			Pulls: []Pull{
+				{
+					Number: 1, HeadRef: "b1", Opened: at(-time.Hour),
+					States:      []StateAt{{At: at(-time.Hour), State: "open"}},
+					Heads:       []HeadAt{{At: at(-time.Hour), SHA: head1}},
+					Bases:       []BaseAt{{At: at(-time.Hour), Ref: "main"}},
+					Reviews:     reviews,
+					Attribution: []AttributionAt{{At: at(-time.Hour), Issue: "KK-1"}},
+				},
+				{
+					Number: 2, HeadRef: "b2", Opened: at(-time.Hour),
+					States:      []StateAt{{At: at(-time.Hour), State: "open"}, {At: mergedAt, State: "merged"}},
+					Heads:       []HeadAt{{At: at(-time.Hour), SHA: head2}},
+					Bases:       []BaseAt{{At: at(-time.Hour), Ref: "main"}},
+					Reviews:     []Review{{ID: 2, Author: "alice", State: "APPROVED", Commit: head2, SubmittedAt: at(6 * time.Minute), WriteAccess: true}},
+					Queue:       []QueueStay{{Entered: enteredAt, Left: &mergedAt, Reason: "merged"}},
+					Attribution: []AttributionAt{{At: at(-time.Hour), Issue: "KK-2"}},
+					MergeCommit: mergeCommit,
+				},
+			},
+			Commits: []string{base0, head1, head2, mergeCommit},
+			Paths:   []string{"a.txt"},
+			Answers: []BaseAnswers{
+				{
+					Base:  0,
+					Added: [][3]int{{0, 2, 1}},
+					Other: []Answer{{Question: [3]int{0, 2, 1}, Verdict: conflicts.VerdictConflict, Files: []int{0}, FileCount: 1}},
+				},
+			},
+			AnswerSets: []AnswerSet{{Commit: recSHA('f'), Method: conflicts.MethodVersion, Bases: []int{0}}},
+			Unread:     unread,
+		}
+		if err := rec.Validate(); err != nil {
+			t.Fatalf("the record: %v", err)
+		}
+		return rec
+	}
+
+	pushUnread := Unread{Fact: "the push time of #1", Pull: 1, Kind: UnreadState, From: at(0), To: at(time.Hour)}
+	for _, tc := range []struct {
+		name          string
+		reviews       []Review
+		unread        []Unread
+		wantUnchecked bool
+	}{
+		{
+			name:          "no review, unread push time",
+			unread:        []Unread{pushUnread},
+			wantUnchecked: false,
+		},
+		{
+			name:          "non-writer approval, unread push time",
+			reviews:       []Review{{ID: 1, Author: "bob", State: "APPROVED", Commit: head1, SubmittedAt: at(5 * time.Minute), WriteAccess: false}},
+			unread:        []Unread{pushUnread},
+			wantUnchecked: false,
+		},
+		{
+			name:          "no review, unread reviews",
+			unread:        []Unread{pushUnread, {Fact: "the reviews of #1", Pull: 1, Kind: UnreadReviews, From: at(0), To: at(time.Hour)}},
+			wantUnchecked: true,
+		},
+		{
+			name:          "no review, unread queue",
+			unread:        []Unread{pushUnread, {Fact: "the queue of #1", Pull: 1, Kind: UnreadQueue, From: at(0), To: at(time.Hour)}},
+			wantUnchecked: true,
+		},
+		{
+			name:          "writer approval, unread push time",
+			reviews:       []Review{{ID: 1, Author: "alice", State: "APPROVED", Commit: head1, SubmittedAt: at(5 * time.Minute), WriteAccess: true}},
+			unread:        []Unread{pushUnread},
+			wantUnchecked: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := makeRecord(t, tc.reviews, tc.unread)
+			got := Merges(rec, &Result{})
+			if !tc.wantUnchecked {
+				if len(got) != 0 {
+					t.Errorf("Merges returned %+v, want none (not ready)", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Merged != 2 || got[0].Broken != 1 || !strings.Contains(got[0].Unchecked, pushUnread.Fact) {
+				t.Errorf("Merges returned %+v, want one unchecked pair (#2 against #1) naming %q", got, pushUnread.Fact)
 			}
 		})
 	}

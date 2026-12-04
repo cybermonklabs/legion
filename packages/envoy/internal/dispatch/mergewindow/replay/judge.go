@@ -95,21 +95,24 @@ type Unchecked struct {
 //     attributed it to nothing yet, or the issue did not exist yet;
 //   - the conflict answers: the record's answer at the default branch's head then.
 //
-// A pull request's readiness is not read where the record holds its state, its reviews, the
-// queue while it is not ready by an approval, or, with an approval standing, its checks at the
-// head unread, or where it needs a forward-merge answer the record lacks. Rule (e) reads as a
-// pull request's unread facts those the record holds unread of its state, its reviews, Dispatch's
-// attribution of it and the issue that names, and, where an approval stands at its head, its
-// checks there, and its rank where it is not read: an unread queue place or stack withholds no
-// success (R4 lands queued work; R7 judges a lone pull request on the default branch without a
-// stack), and an unread conflict answer is an answer the record lacks, which leaves the checks
-// that need it unchecked.
+// A pull request with no writer's approval submitted by then, no queue place, and its reviews and
+// queue read is not ready, whatever its state or push time. Otherwise its readiness is not read
+// where the record holds its state, its reviews, the queue while it is not ready by an approval,
+// or, with an approval standing, its checks at the head unread, or where it needs a forward-merge
+// answer the record lacks. Rule (e) reads as a pull request's unread facts those the record holds
+// unread of its state, its reviews, Dispatch's attribution of it and the issue that names, and,
+// where an approval stands at its head, its checks there, and its rank where it is not read: an
+// unread queue place or stack withholds no success (R4 lands queued work; R7 judges a lone pull
+// request on the default branch without a stack), and an unread conflict answer is an answer the
+// record lacks, which leaves the checks that need it unchecked.
 //
 // For each pull request line of a post's structured verdict, of a pull request based on the
-// default branch and in no GitHub stack, it checks a Held line by (a) and (c) and a Free line by
-// (b); for each post, (d) and (e). A shared head is judged at the ranks of its top ready pull
-// requests, as R6 judges it. A check that needs a fact or an answer the record does not hold, a
-// line of a pull request in a GitHub stack, with its stack unread, or based on another branch, and
+// default branch judged as its own run (no open pull request based on its head branch and no stack
+// read naming another trunk, whatever its stack read), it checks a Held line by (a) and (c) and a
+// Free line by (b); for each post, (d) and (e). A shared head is judged at the ranks of its top
+// ready pull requests, as R6 judges it. A check that needs a fact or an answer the record does not
+// hold, a line of a pull request based on another branch, one with an open pull request based on
+// its head branch whose stack is read or unread, one whose stack read names another trunk, and
 // every line of a post that matched no structured verdict, are Unchecked, with the reason.
 func Judge(rec *Record, res *Result) Judgement { return judge(rec, res, nil) }
 
@@ -191,6 +194,9 @@ func (j *judging) unchecked(rule Rule, k int, post *Post, n int, reason string) 
 }
 
 // line checks one pull request line of post k: a Held line by (a) and (c), a Free line by (b).
+// A pull request based on the default branch with no open pull request based on its head branch
+// and no stack read naming another trunk is judged as its own run; any other stack layer or
+// pull request based on another branch is left Unchecked because the judge follows no stack.
 func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullRequestVerdict) {
 	if line.Kind != mergewindow.Held && line.Kind != mergewindow.Free {
 		return
@@ -238,8 +244,9 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 			c.open = append(c.open, q.stack+": the judge follows no stack's ranks")
 		}
 		c.need(q.ready, q.readyUnread, fmt.Sprintf("the holder #%d is not ready: %s", q.n, q.basis))
-		// A holder in a stack may hold at the rank of a ready layer above it (R7), which the judge
-		// does not follow, so its own rank decides nothing: the check stays open, as in holderOf.
+		// A holder with an open layer above it (or based on another branch) in a stack may hold at
+		// the rank of a ready layer above it (R7), which the judge does not follow, so its own rank
+		// decides nothing: the check stays open, as in holderOf.
 		if unread == "" && q.stack == "" {
 			above, rankUnread := aboveAny(q, ranks)
 			c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) ranks above none of %s", q.n, rankText(q.rank), ranksText(ranks)))
@@ -334,7 +341,8 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 		}
 		above, rankUnread := aboveAny(q, []*pullFacts{r})
 		if q.stack != "" {
-			// A layer of a stack may count at the rank of a ready layer above it (R7).
+			// A stack layer with an open layer above it (or based on another branch) may count at
+			// the rank of a ready layer above it (R7).
 			above, rankUnread = false, cmp.Or(rankUnread, q.stack+": the judge follows no stack's ranks")
 		}
 		if !above && rankUnread == "" {
@@ -410,12 +418,13 @@ func (j *judging) newSuccess(k int, post *Post, m *moment, wasSuccess bool) {
 // facts, rebuilt once. needed, where set (Collect), is told each conflict question and
 // forward-merge pair a lookup at base finds the record holds no answer for.
 type moment struct {
-	rec    *Record
-	at     time.Time
-	base   string
-	pulls  map[int]*pullFacts
-	all    []*pullFacts
-	needed *neededBuilder
+	rec       *Record
+	at        time.Time
+	base      string
+	pulls     map[int]*pullFacts
+	all       []*pullFacts
+	openBases map[string]bool
+	needed    *neededBuilder
 }
 
 func newMoment(rec *Record, at time.Time, needed *neededBuilder) *moment {
@@ -441,7 +450,9 @@ type pullFacts struct {
 	queueUnread        string
 	rank               mergewindow.DeliveryRank
 	// trunk is the branch it lands on, "" where its stack is unread and it is based on another
-	// branch; stack says why it is no lone pull request ("" for one).
+	// branch; stack says why it is not judged as its own run ("" for a pull request with no stack,
+	// or one based on the default branch with no open pull request based on its head branch and no
+	// stack read naming another trunk).
 	trunk, stack string
 	// unread is the facts the record holds unread at its moment that (e) reads.
 	unread []string
@@ -473,6 +484,39 @@ func (m *moment) open() []*pullFacts {
 	return m.all
 }
 
+// hasLayerAbove is whether any pull request open at m is based on headRef (other than the default
+// branch). It reads each pull request's Opened, States and Bases directly so facts can call it
+// without recursing into open.
+func (m *moment) hasLayerAbove(headRef string) bool {
+	if headRef == "" || headRef == m.rec.DefaultBranch {
+		return false
+	}
+	if m.openBases == nil {
+		m.openBases = map[string]bool{}
+		for i := range m.rec.Pulls {
+			p := &m.rec.Pulls[i]
+			if m.at.Before(p.Opened) || len(p.Bases) == 0 {
+				continue
+			}
+			state := "open"
+			if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, m.at); ok {
+				state = v.State
+			}
+			if state != "open" {
+				continue
+			}
+			base := p.Bases[0].Ref
+			if v, ok := last(p.Bases, func(v BaseAt) time.Time { return v.At }, m.at); ok {
+				base = v.Ref
+			}
+			if base != m.rec.DefaultBranch {
+				m.openBases[base] = true
+			}
+		}
+	}
+	return m.openBases[headRef]
+}
+
 // unreadOf is the fact of the first Unread of kind whose span holds m and that match accepts,
 // "" for none.
 func (m *moment) unreadOf(kind string, match func(Unread) bool) string {
@@ -487,7 +531,8 @@ func (m *moment) unreadOf(kind string, match func(Unread) bool) string {
 func (m *moment) facts(s PullState) *pullFacts {
 	rec, n := m.rec, s.Number
 	f := &pullFacts{n: n, s: s, open: s.State == "open"}
-	if p, ok := rec.Pull(n); ok && s.Queued {
+	p, _ := rec.Pull(n)
+	if p != nil && s.Queued {
 		for _, stay := range p.Queue {
 			if !stay.Entered.After(m.at) && (stay.Left == nil || m.at.Before(*stay.Left)) {
 				f.entered = stay.Entered
@@ -509,6 +554,8 @@ func (m *moment) facts(s PullState) *pullFacts {
 	switch {
 	case s.Queued && f.queueUnread == "":
 		f.ready, f.basis = true, "queued"
+	case !s.Queued && len(approvals) == 0 && reviewsUnread == "" && f.queueUnread == "":
+		f.basis = "no approval by a writer"
 	case stateUnread != "":
 		f.readyUnread = stateUnread
 	case s.Draft:
@@ -523,15 +570,22 @@ func (m *moment) facts(s PullState) *pullFacts {
 	}
 
 	f.rank = m.rank(n)
+	loneOnMain := func() bool {
+		return s.Base == rec.DefaultBranch && (p == nil || !m.hasLayerAbove(p.HeadRef))
+	}
 	switch stack := m.unreadOf(UnreadStack, byPull); {
 	case stack != "":
-		f.stack = stack + " not read"
 		if s.Base == rec.DefaultBranch {
 			f.trunk = s.Base
 		}
+		if !loneOnMain() {
+			f.stack = stack + " not read"
+		}
 	case s.Stack != nil && s.Stack.Number != nil:
-		f.stack = fmt.Sprintf("#%d is a layer of GitHub stack %d on %s", n, *s.Stack.Number, s.Stack.Trunk)
 		f.trunk = s.Stack.Trunk
+		if s.Stack.Trunk != rec.DefaultBranch || !loneOnMain() {
+			f.stack = fmt.Sprintf("#%d is a layer of GitHub stack %d on %s", n, *s.Stack.Number, s.Stack.Trunk)
+		}
 	default:
 		f.trunk = s.Base
 	}
