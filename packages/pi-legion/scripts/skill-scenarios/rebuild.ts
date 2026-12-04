@@ -13,13 +13,27 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { issueProject } from "@legion/contracts";
+import {
+  DEFAULT_ISSUE_READ_EVENTS,
+  IDEMPOTENCY_KEY_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_PLANS_DEFAULT_COUNT } from "@legion/contracts/dispatch-tools";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import { outage } from "@legion/contracts/http-status";
+import { bodyWasCut, carriedItem } from "@legion/envoy-client/delivery";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { applyRebuildPatch, caseGit } from "./case-patch";
-import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
+import {
+  type DispatchCredentials,
+  dispatchGet,
+  outRefusal,
+  parseInstant,
+  resolveDispatch,
+} from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
@@ -59,6 +73,7 @@ export const CASE_MOMENTS = [
   "retro-closed",
   "retro-merged",
   "child-status",
+  "planning",
 ] as const;
 
 const CaseWorldFields = z.strictObject({
@@ -66,13 +81,31 @@ const CaseWorldFields = z.strictObject({
   moment: z.enum(CASE_MOMENTS),
   phase: z.enum(["retro", "merging"]).optional(),
   steps: z.array(nonEmpty).nonempty(),
-  pull: z.strictObject({
-    number: z.number().int().positive(),
-    base: nonEmpty,
-    baseCommit: commitId,
-    head: nonEmpty,
-  }),
-  anchors: z.array(nonEmpty).nonempty(),
+  // Required at every moment but planning (CaseWorld): an owner's turn before its first plan has
+  // no pull request yet.
+  pull: z
+    .strictObject({
+      number: z.number().int().positive(),
+      base: nonEmpty,
+      baseCommit: commitId,
+      head: nonEmpty,
+    })
+    .optional(),
+  anchors: z.array(nonEmpty).nonempty().optional(),
+  /** `stored` hands the launcher the stored task text (`runStagedCase`); absent hands it none. */
+  task: z.literal("stored").optional(),
+  /** The one fact a rebuilt case changed, in one sentence: data for the judge's input. */
+  fact: nonEmpty.optional(),
+  /** The issue whose architect the owner is, where that is not `issue.key`. */
+  owner: issueKey.optional(),
+  /** The issues whose first plan the real turn wrote; `[issue.key]` when absent. */
+  plans: z
+    .array(issueKey)
+    .nonempty()
+    .refine((keys) => new Set(keys).size === keys.length, {
+      message: "world.plans must name each issue once",
+    })
+    .optional(),
   github: z.array(GhRoute),
   dispatch: z
     .array(z.strictObject({ path: ReadPath, body: JsonText }))
@@ -108,22 +141,43 @@ const CaseWorldFields = z.strictObject({
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-);
+).superRefine(({ moment, pull, anchors }, context) => {
+  if (moment === "planning") return;
+  if (pull === undefined) {
+    context.addIssue({
+      code: "custom",
+      path: ["pull"],
+      message: `world.pull is required at the ${moment} moment`,
+    });
+  }
+  if (anchors === undefined) {
+    context.addIssue({
+      code: "custom",
+      path: ["anchors"],
+      message: `world.anchors is required at the ${moment} moment`,
+    });
+  }
+});
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
-export const RebuildCase = z.strictObject({
-  id: ScratchName,
-  issue: z.strictObject({
-    key: issueKey,
-    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-  }),
-  commit: commitId,
-  patch: nonEmpty.optional(),
-  at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
-  dispatchReads: z.array(ReadPath).default([]),
-  world: CaseWorld,
-});
+export const RebuildCase = z
+  .strictObject({
+    id: ScratchName,
+    issue: z.strictObject({
+      key: issueKey,
+      repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    }),
+    commit: commitId,
+    patch: nonEmpty.optional(),
+    at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    dispatchReads: z.array(ReadPath).default([]),
+    world: CaseWorld,
+  })
+  .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
+    path: ["world", "plans"],
+    message: "world.plans must hold issue.key",
+  });
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
 const ReadAnswer = {
@@ -138,8 +192,8 @@ const RecordedRead = z.union([
 ]);
 type RecordedRead = z.infer<typeof RecordedRead>;
 
-/** The Job's trusted step reads `task` only to check the case's role and moment against its row;
- * `runStagedCase` hands it to no launcher. */
+/** The Job's trusted step reads `task` to check the case's role and moment against its row;
+ * `runStagedCase` hands it to the launcher only when `world.task` is `stored`. */
 const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,
@@ -153,7 +207,7 @@ const StagedCase = z.strictObject({
 });
 type StagedCase = z.infer<typeof StagedCase>;
 
-type Environment = Readonly<Record<string, string | undefined>>;
+export type Environment = Readonly<Record<string, string | undefined>>;
 /** Makes a detached checkout of commit in directory, with no remote. */
 type Checkout = (commit: string, directory: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
@@ -162,9 +216,18 @@ type Staging = {
   delete: (object: string) => Promise<void>;
 };
 
+/** The reads a capture goes on to make, from the answers it holds so far: every path wanted, read
+ * or not. The capture reads each one it has not read and asks again, until nothing is new. */
+type FollowReads = (answers: readonly RecordedRead[]) => readonly string[];
+
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
+  dispatch: (
+    env: Environment,
+    paths: readonly string[],
+    at: string,
+    follow?: FollowReads
+  ) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
   staging: Staging;
@@ -260,6 +323,182 @@ function readTask(transcript: string, selected: string, cut: string): string {
   return task;
 }
 
+const WHOAMI = "/api/v1/whoami";
+
+/**
+ * The answer `GET /api/v1/whoami` gives a read-only token cut at `at`, as the capture's own is,
+ * with no identity in it, neither the rebuilding session's nor the agent's. A planning case's
+ * bundle serves it. Each read command of the dispatch CLI reads whoami first and reads at the cut
+ * it names (`readAtCut`, envoy-client's dispatch-commands/as-of.ts): it sends `as_of` with each
+ * read of a route that holds history, which the replay stand-in takes for the captured read, and
+ * it leaves out each part only a route with no history answers (the issue's references, the
+ * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
+ * command reads whoami, so the agent's writes go out as before.
+ */
+function cutWhoami(at: string): RecordedRead {
+  return {
+    path: WHOAMI,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      kind: "agent",
+      owner: null,
+      service: null,
+      session: null,
+      project: null,
+      scopes: ["read"],
+      cut: at,
+      sign_in_required: false,
+    }),
+  };
+}
+
+/** A read's path and query as the dispatch CLI builds them (`DispatchClient`'s `#url`,
+ * envoy-client's dispatch-http.ts): each segment URI-encoded, then each query member in order,
+ * as `URLSearchParams` writes it. */
+function cliRoute(
+  segments: readonly string[],
+  query: Readonly<Record<string, string | number | boolean>> = {}
+): string {
+  const url = new URL(
+    segments.map((segment) => encodeURIComponent(segment)).join("/"),
+    "http://x/"
+  );
+  for (const [name, value] of Object.entries(query)) url.searchParams.set(name, String(value));
+  return `${url.pathname}${url.search}`;
+}
+
+/** The members of a captured issue read that the fixed reads of a planning case follow. */
+const FollowedIssue = z.looseObject({
+  last_seq: z.number().int().nonnegative(),
+  parent: z.string().min(1).nullish(),
+  artifacts: z
+    .array(
+      z.looseObject({
+        id: z.string().min(1),
+        kind: z.string(),
+        versions: z.array(z.looseObject({ number: z.number().int() })).nullish(),
+      })
+    )
+    .nullish(),
+});
+type FollowedIssue = z.infer<typeof FollowedIssue>;
+
+/** The events of a captured events page, as far as `eventTextsWhole` reads them. */
+const EventsPage = z.array(
+  z.looseObject({ type: z.string(), issue_key: z.string().nullish(), payload: z.unknown() })
+);
+
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The body of the issue read of `route`, or the refusal of a read that holds no issue at the
+ * case's time. */
+function issueBodyOf(route: string, read: RecordedRead | undefined): string {
+  if (read === undefined) throw new DispatchRefusal(`Dispatch GET ${route} was not captured`);
+  if (read.status !== 200)
+    throw new DispatchRefusal(`Dispatch GET ${route} answered ${read.status}`);
+  if (!("body" in read)) {
+    throw new DispatchRefusal(`Dispatch GET ${route} answered with a non-UTF-8 body`);
+  }
+  return read.body;
+}
+
+/** The whole comment or message each event of a captured events page carries in part, read as
+ * `eventTextsWhole` reads it (`wholeCarriedBody`, envoy-client's delivery.ts): a comment by its
+ * id, an issue's message under its issue. A message of no issue is read through a session, which
+ * no issue read names, so it is not read. */
+function carriedBodyReads(read: RecordedRead | undefined): string[] {
+  if (read === undefined || read.status !== 200 || !("body" in read)) return [];
+  const events = EventsPage.safeParse(parsedJson(read.body));
+  if (!events.success) return [];
+  return events.data.flatMap((event) => {
+    if (!bodyWasCut(event.payload)) return [];
+    const item = carriedItem({ ...event, issue_key: event.issue_key ?? null });
+    if (item === undefined) return [];
+    if (item.resource === "comment") return [cliRoute(["api", "v1", "comments", item.id])];
+    return item.issueKey === null
+      ? []
+      : [cliRoute(["api", "v1", "issues", item.issueKey, "messages", item.id])];
+  });
+}
+
+/**
+ * The fixed reads of a planning case (`FollowReads`): what every owner may read before its first
+ * plan, at the case's cut, for each issue of `world.plans` and for `world.owner`, each path as the
+ * dispatch CLI of this repository sends it, from the answers captured so far.
+ *
+ * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
+ *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
+ *   the whole of each comment or message an event carries in part (`carriedBodyReads`);
+ * - its comments, as `dispatch read --ref dispatch://<KEY>/comments` reads them (`getComments`);
+ * - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists
+ *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
+ *   document's text (`docRead`), or the latest version of a file or a picture (`readUploadedFile`);
+ * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
+ * - for an issue of `world.plans`, the documents list `dispatch artifact --issue <KEY>` reads
+ *   before an upload (`artifactCommand`'s `listIssueArtifacts`);
+ * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none.
+ *
+ * An issue read of the walk that holds no issue at the cut refuses the case, as the case's own
+ * issue read does.
+ */
+function planningReads(input: RebuildCase, answers: readonly RecordedRead[]): string[] {
+  const byPath = new Map(answers.map((read) => [read.path, read]));
+  const paths: string[] = [];
+  // The issue as captured, or undefined while its read is not captured yet.
+  const issueReads = (key: string): FollowedIssue | undefined => {
+    const route = cliRoute(["api", "v1", "issues", key]);
+    paths.push(route, cliRoute(["api", "v1", "issues", key, "comments"]));
+    const read = byPath.get(route);
+    if (read === undefined) return undefined;
+    const issue = FollowedIssue.safeParse(parsedJson(issueBodyOf(route, read)));
+    if (!issue.success) throw new DispatchRefusal(`Dispatch GET ${route} answered no issue`);
+    const events = cliRoute(["api", "v1", "issues", key, "events"], {
+      after: Math.max(0, issue.data.last_seq - DEFAULT_ISSUE_READ_EVENTS),
+      limit: DEFAULT_ISSUE_READ_EVENTS,
+    });
+    paths.push(events, ...carriedBodyReads(byPath.get(events)));
+    return issue.data;
+  };
+  const planned: readonly string[] = input.world.plans ?? [input.issue.key];
+  const owner = input.world.owner === undefined ? [] : [input.world.owner];
+  const walked = new Set<string>();
+  for (const key of new Set([...planned, ...owner])) {
+    const issue = issueReads(key);
+    if (planned.includes(key)) paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
+    const project = issueProject(key);
+    if (project !== undefined) {
+      paths.push(
+        cliRoute(["api", "v1", "projects", project, "plans"], {
+          planned_or_rated: true,
+          limit: DISPATCH_PLANS_DEFAULT_COUNT,
+        })
+      );
+    }
+    if (issue === undefined) continue;
+    for (const { id, kind, versions } of issue.artifacts ?? []) {
+      const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
+      paths.push(
+        kind === "file" || kind === "image"
+          ? cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)])
+          : cliRoute(["api", "v1", "artifacts", id, "text"])
+      );
+    }
+    let parent = issue.parent;
+    while (parent != null && !walked.has(parent)) {
+      walked.add(parent);
+      parent = issueReads(parent)?.parent;
+    }
+  }
+  return paths;
+}
+
 export async function rebuild(
   input: RebuildCase,
   output: string,
@@ -272,8 +511,11 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    const { baseCommit } = input.world.pull;
-    const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
+    const baseCommit = input.world.pull?.baseCommit;
+    const commits =
+      baseCommit === undefined || baseCommit === input.commit
+        ? [input.commit]
+        : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
     const issue = `/api/v1/issues/${input.issue.key}`;
@@ -283,16 +525,13 @@ export async function rebuild(
       dispatch = await deps.dispatch(
         env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
-        input.at
+        input.at,
+        input.world.moment === "planning" ? (answers) => planningReads(input, answers) : undefined
       );
-      const issueRead = dispatch.find((read) => read.path === issue);
-      if (issueRead === undefined)
-        throw new DispatchRefusal(`Dispatch GET ${issue} was not captured`);
-      if (issueRead.status !== 200)
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered ${issueRead.status}`);
-      if (!("body" in issueRead))
-        throw new DispatchRefusal(`Dispatch GET ${issue} answered with a non-UTF-8 body`);
-      issueBody = issueRead.body;
+      issueBody = issueBodyOf(
+        issue,
+        dispatch.find((read) => read.path === issue)
+      );
     } catch (error) {
       await record({
         event: "dispatch",
@@ -305,6 +544,9 @@ export async function rebuild(
       .object({ resolved_repo: z.string().nullable() })
       .parse(JSON.parse(issueBody));
     checkRepository(resolved_repo ?? "(none)");
+    if (input.world.moment === "planning" && !dispatch.some((read) => read.path === WHOAMI)) {
+      dispatch = [...dispatch, cutWhoami(input.at)];
+    }
     const overrides = input.world.dispatch;
     if (overrides?.length) {
       const byPath = new Map(dispatch.map((read) => [read.path, read]));
@@ -482,38 +724,121 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   }
 }
 
+/** Every plans read's path (`GET /api/v1/projects/{key}/plans`). Its route holds no history
+ * (`asOfNoHistory`, packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_plans+get.go):
+ * Dispatch refuses it a token that carries a cut, and an `as_of` too. */
+const PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+/** A document's live text (`GET /api/v1/artifacts/{id}/text`), which the dispatch CLI reads with
+ * `Dispatch-Asks: 1` (`#liveText`, envoy-client's dispatch-http.ts): the form Dispatch serves
+ * depends on it. */
+const LIVE_TEXT_ROUTE = /^\/api\/v1\/artifacts\/[^/?]+\/text(?:\?|$)/;
+
+/** `fetch` with `Dispatch-Asks: 1` beside the request's own headers. */
+function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set(DISPATCH_ASKS_HEADER, "1");
+  return fetch(url, { ...init, headers });
+}
+
+/** How the stage reads Dispatch at the case's time (`SKILL_REBUILD_AS_OF`): `broker`, the default,
+ * on the secrets broker's read-only token cut at `at`, or `query`, on the session's own
+ * credential with `as_of=<at>` in each read's query. */
+export function captureMode(env: Environment): "broker" | "query" {
+  const mode = env.SKILL_REBUILD_AS_OF;
+  if (mode === undefined || mode === "") return "broker";
+  if (mode === "query") return "query";
+  // The value is not quoted: a token pasted into the wrong variable would be printed.
+  throw new Error(
+    "SKILL_REBUILD_AS_OF takes query, which reads Dispatch with as_of in each read's query; leave it unset to read on the broker's read-only token cut at the case's time"
+  );
+}
+
+/** `route` with each pair of its query named `name` taken out, the others kept as written, and
+ * the values of the pairs taken out. */
+function withoutQueryMember(route: string, name: string): { route: string; values: string[] } {
+  const mark = route.indexOf("?");
+  if (mark === -1) return { route, values: [] };
+  const kept: string[] = [];
+  const values: string[] = [];
+  for (const pair of route.slice(mark + 1).split("&")) {
+    const [entry] = new URLSearchParams(pair);
+    if (entry?.[0] === name) values.push(entry[1]);
+    else if (pair !== "") kept.push(pair);
+  }
+  return { route: `${route.slice(0, mark)}${kept.length ? `?${kept.join("&")}` : ""}`, values };
+}
+
+/** `route` with `name=value` set in its query: each pair of that name taken out, the others kept
+ * as written, and the pair added last, encoded as `URLSearchParams` encodes it, as the CLI does. */
+function withQueryMember(route: string, name: string, value: string): string {
+  const rest = withoutQueryMember(route, name).route;
+  return `${rest}${rest.includes("?") ? "&" : "?"}${new URLSearchParams({ [name]: value })}`;
+}
+
 /**
- * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
- * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
- * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
- * 404 is kept because a path can be absent at the cut, an outage is recorded as unavailable,
- * and any other status is refused.
+ * Each path read at production Dispatch at the case's time `at`, then each path `follow` names from
+ * the answers held, until it names none unread. By default the reads go on the broker's read-only
+ * token cut at `at`, which is the one input naming the cut; with `SKILL_REBUILD_AS_OF=query`
+ * (`captureMode`) they go on the session's own credential, each with `as_of=<at>` added to its
+ * query and its answer recorded under the path without it. Dispatch writes `Dispatch-As-Of` on a
+ * 2xx or a 304 only (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must
+ * name the cut; a 404 is kept because a path can be absent at the cut, an outage is recorded as
+ * unavailable, and any other status is refused.
+ *
+ * A plans read (`PLANS_ROUTE`) holds no history and is refused any cut, so it reads the present in
+ * both modes, with `until=<at>` set in its query, which keeps the issues closed before the case's
+ * time: on the broker's read-only token with no cut, or on the session's own credential. Its
+ * answer names no cut, so none is required, and it is recorded under the path as the CLI sends it.
  */
 export async function captureDispatch(
   env: Environment,
   paths: readonly string[],
-  at: string
+  at: string,
+  follow?: FollowReads
 ): Promise<RecordedRead[]> {
   const cut = parseInstant(at);
   if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
-  const { url, credential } = await resolveDispatch(
-    {
-      ...env,
-      AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
-      DISPATCH_BROKER_TOKEN_FILE: undefined,
-      DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
-      DISPATCH_TOKEN_BROKER_READ: "1",
-      DISPATCH_TOKEN_BROKER_AS_OF: at,
-      PERSON_SIGNIN_TRADE: "off",
-    },
-    process.cwd()
-  );
-  const answers: RecordedRead[] = [];
-  for (const route of paths) {
-    const response = await dispatchGet(credential, fetch, `${url}${route}`);
+  const query = captureMode(env) === "query";
+  const resolve = (asOf: string | undefined) =>
+    resolveDispatch(
+      query
+        ? env
+        : {
+            ...env,
+            AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
+            DISPATCH_BROKER_TOKEN_FILE: undefined,
+            DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+            DISPATCH_TOKEN_BROKER_READ: "1",
+            DISPATCH_TOKEN_BROKER_AS_OF: asOf,
+            PERSON_SIGNIN_TRADE: "off",
+          },
+      process.cwd()
+    );
+  const atCut = await resolve(at);
+  // The broker's token with no cut is traded only for a plans read, at the first one.
+  let present: DispatchCredentials | undefined;
+  const capture = async (route: string): Promise<RecordedRead> => {
+    const plans = PLANS_ROUTE.test(route);
+    if (plans && !query) present ??= await resolve(undefined);
+    const { url, credential } = plans && present !== undefined ? present : atCut;
+    const sent = plans
+      ? withQueryMember(route, "until", at)
+      : query
+        ? withQueryMember(route, "as_of", at)
+        : route;
+    const response = await dispatchGet(
+      credential,
+      LIVE_TEXT_ROUTE.test(route) ? fetchWithAsks : fetch,
+      `${url}${sent}`
+    );
     const { status } = response;
     if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
-    if ((status >= 200 && status < 300) || status === 304) {
+    const answered = (status >= 200 && status < 300) || status === 304;
+    if (!answered && status !== 404) {
+      throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
+    }
+    // A plans read answers the present, bounded by until, and names no cut.
+    if (answered && !plans) {
       const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
       if (answeredAt === null) {
         throw new DispatchRefusal(
@@ -525,19 +850,26 @@ export async function captureDispatch(
           `GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`
         );
       }
-    } else if (status !== 404) {
-      throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
     }
-    answers.push(
-      RecordedRead.parse({
-        path: route,
-        status,
-        contentType: response.headers.get("content-type") ?? "text/plain",
-        ...recordedBody(new Uint8Array(await response.arrayBuffer())),
-      })
-    );
+    return RecordedRead.parse({
+      path: route,
+      status,
+      contentType: response.headers.get("content-type") ?? "text/plain",
+      ...recordedBody(new Uint8Array(await response.arrayBuffer())),
+    });
+  };
+  const answers: RecordedRead[] = [];
+  for (const route of paths) answers.push(await capture(route));
+  if (follow === undefined) return answers;
+  const read = new Set(paths);
+  for (;;) {
+    const next = [...new Set(follow(answers))].filter((route) => !read.has(route));
+    if (next.length === 0) return answers;
+    for (const route of next) {
+      read.add(route);
+      answers.push(await capture(route));
+    }
   }
-  return answers;
 }
 
 const SESSION_QUERY = `
@@ -636,23 +968,63 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
-async function serviceStandIn(
-  directory: string,
-  service: string,
-  reads: readonly RecordedRead[] = []
-) {
+/** What the Dispatch stand-in replays: the bundle's reads and the case's cut. */
+type DispatchReplay = { reads: readonly RecordedRead[]; at: string };
+
+/**
+ * Dispatch's two round trips, by path (packages/envoy/internal/dispatch/api/markdown_round_trip.go),
+ * which write nothing and read no row: each answers `{markdown}`, the text Dispatch would store
+ * for the text it is given, inline or a file's bytes in base64. `dispatch artifact` asks one before
+ * each upload of a markdown document and refuses the upload when it is not answered
+ * (`storedTextCheck`, envoy-client's dispatch-commands/stored-text.ts). The stand-in answers the
+ * text as given, and the file's bytes as UTF-8; it makes none of the route's refusals.
+ */
+const ROUND_TRIPS: Readonly<Record<string, z.ZodType<string>>> = {
+  "/api/v1/markdown/round-trip": z
+    .looseObject({ markdown: z.string().default("") })
+    .transform(({ markdown }) => markdown),
+  "/api/v1/markdown/file-round-trip": z
+    .looseObject({ file: z.base64().default("") })
+    .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
+};
+
+async function serviceStandIn(directory: string, service: string, replay?: DispatchReplay) {
   const log = path.join(directory, `${service}-writes.jsonl`);
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
-  const byPath = new Map(reads.map((read) => [read.path, read]));
+  // Only the Dispatch stand-in keeps a record of its reads.
+  const readLog = path.join(directory, `${service}-reads.jsonl`);
+  if (replay !== undefined) await writeFile(readLog, "", { mode: 0o600, flag: "wx" });
+  const byPath = new Map((replay?.reads ?? []).map((read) => [read.path, read]));
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const route = `${pathname}${search}`;
+      const recordRead = async (status: number, captured: boolean) => {
+        if (replay === undefined) return;
+        await append(readLog, {
+          at: new Date().toISOString(),
+          method: request.method,
+          path: route,
+          status,
+          captured,
+        });
+      };
       if (request.method === "GET" || request.method === "HEAD") {
-        const answer = byPath.get(route);
-        if (!answer)
+        // A read command reads at the cut `cutWhoami` names, with `as_of` in its query: the
+        // captured read is the route without it. An `as_of` naming another time, or named twice,
+        // keeps the route as sent, which no capture holds (ReadPath refuses `as_of`).
+        const asOf = withoutQueryMember(route, "as_of");
+        const [named] = asOf.values;
+        const atCut =
+          replay !== undefined &&
+          asOf.values.length === 1 &&
+          named !== undefined &&
+          parseInstant(named) === parseInstant(replay.at);
+        const answer = byPath.get(atCut ? asOf.route : route);
+        if (!answer) {
+          await recordRead(404, false);
           return Response.json(
             {
               error: `no captured ${service} read for this route`,
@@ -660,26 +1032,49 @@ async function serviceStandIn(
             },
             { status: 404 }
           );
+        }
+        await recordRead(answer.status, true);
+        const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
+        // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
+        const namesCut =
+          atCut &&
+          replay !== undefined &&
+          (noBody || (answer.status >= 200 && answer.status < 300));
         return new Response(
-          request.method === "HEAD" ||
-            answer.status === 204 ||
-            answer.status === 205 ||
-            answer.status === 304
+          request.method === "HEAD" || noBody
             ? null
             : "body" in answer
               ? answer.body
               : Buffer.from(answer.bodyBase64, "base64"),
           {
             status: answer.status,
-            headers: { "content-type": answer.contentType },
+            headers: {
+              "content-type": answer.contentType,
+              ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            },
           }
+        );
+      }
+      const body = await request.text();
+      const roundTrip =
+        replay === undefined || request.method !== "POST" ? undefined : ROUND_TRIPS[pathname];
+      const stored = roundTrip?.safeParse(parsedJson(body));
+      if (stored?.success) {
+        await recordRead(200, true);
+        // Dispatch's keyed layer names the request's key back on each answer of a write route,
+        // and the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
+        const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+        return Response.json(
+          // The route answers "" for a text Go's strings.TrimSpace empties.
+          { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
+          { headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
         );
       }
       await append(log, {
         at: new Date().toISOString(),
         method: request.method,
         path: route,
-        body: await request.text(),
+        body,
       });
       return Response.json(
         {
@@ -696,7 +1091,9 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** No stored task, bundle, credential or production URL reaches the launcher. */
+/** No bundle, credential or production URL reaches the launcher, and no stored task unless the
+ * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
+ * its own scratch, outside the run's record, that holds it and goes with the scratch. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -719,8 +1116,8 @@ export async function runStagedCase(
   await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
   const servers: Server<undefined>[] = [];
-  const start = async (service: string, reads?: readonly RecordedRead[]) => {
-    const server = await serviceStandIn(directory, service, reads);
+  const start = async (service: string, replay?: DispatchReplay) => {
+    const server = await serviceStandIn(directory, service, replay);
     servers.push(server);
     return server.url.origin;
   };
@@ -737,7 +1134,7 @@ export async function runStagedCase(
     const bin = path.join(scratch, "bin");
     await mkdir(home);
     await mkdir(bin);
-    const dispatch = await start("dispatch", staged.dispatch);
+    const dispatch = await start("dispatch", { reads: staged.dispatch, at: staged.at });
     const envoy = await start("envoy");
     const daemon = await start("daemon");
     // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
@@ -747,7 +1144,7 @@ export async function runStagedCase(
       path.join(directory, "fixtures.json"),
       JSON.stringify({
         routes: staged.world.github,
-        current: staged.world.pull.number,
+        current: staged.world.pull?.number,
         repo: REPOSITORY,
       }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }
@@ -757,6 +1154,10 @@ export async function runStagedCase(
       `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(gh)} gh "$@"\n`,
       { mode: 0o700 }
     );
+    const taskFile = path.join(scratch, "task.txt");
+    if (staged.world.task === "stored") {
+      await writeFile(taskFile, staged.task, { mode: 0o600, flag: "wx" });
+    }
     await launch(cwd, {
       PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
       HOME: home,
@@ -774,6 +1175,7 @@ export async function runStagedCase(
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_ALLOW_PROTOCOL: "file",
       SKILL_SCENARIO_RUN: directory,
+      ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
     });
   } finally {
     for (const server of servers) server.stop(true);
@@ -839,6 +1241,8 @@ async function main(): Promise<void> {
   if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
     throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
   }
+  // A mode the stage does not take is refused before anything is fetched.
+  captureMode(process.env);
   const sessionEnv = {
     PATH: process.env.PATH,
     PGSERVICEFILE: required(process.env, "SKILL_REBUILD_PG_SERVICE_FILE"),

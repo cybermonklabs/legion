@@ -6,8 +6,12 @@
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
-Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
-The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, and requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`.
+The tool sends only `GET` requests to Dispatch, and reads each at the case's time (`at`, at most six fractional digits) in one of two modes:
+
+- By default, set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`. The tool trades a read-only Dispatch token cut at `at`.
+- In a pod whose projected token the broker does not trade, set `SKILL_REBUILD_AS_OF=query` beside the session's own Dispatch settings (`DISPATCH_URL` with `DISPATCH_TOKEN_FILE` or `DISPATCH_TOKEN`). The tool trades nothing, adds `as_of=<at>` to the query of each read, and records the answer under the path without it. The tool refuses any other value of `SKILL_REBUILD_AS_OF`.
+
+In both modes every 2xx or 304 answer must name the cut in `Dispatch-As-Of`, except the plans read below.
 It refuses a case if the issue returns 404, but keeps a 404 for any other read. It records outages as `unavailable` and refuses other unsuccessful statuses.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
@@ -42,13 +46,40 @@ Keep the case JSON outside the checkout:
 
 `session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn.
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
-List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, since the token sets the cut.
+List any other Dispatch GET paths the scenario needs, including their exact queries but without `as_of`, since the tool sets the cut.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, lane output, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
+Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry.
+Optional `world.task: "stored"` gives the launcher the stored task text (see the Job below); without it the launcher gets none.
+
+`world.moment` `planning` is a Legion owner's turn just before it wrote the first version of its issue's plan; its role is `architect`.
+A planning case may leave out `world.pull` and `world.anchors`; every other moment requires both.
+`issue.key` is the planned issue, the one whose repository the tool checks.
+Optional `world.owner` is the issue whose architect the owner is, when it is not `issue.key`.
+Optional `world.plans` lists the issues whose first plan the turn wrote, each once; it must hold `issue.key`, and is `[issue.key]` when absent.
+For a planning case the tool also captures, at the cut, the reads an owner can make before its first plan, for each issue of `world.plans` and for `world.owner`.
+Each path is the one this repository's `dispatch` command sends:
+
+- `dispatch read --issue <KEY>`: the issue, the page of its 10 newest events (`/events?after=<last_seq-10>&limit=10`), and each comment (`/api/v1/comments/<id>`) or issue message (`/api/v1/issues/<KEY>/messages/<id>`) that an event carries in part.
+- The issue's comments (`/api/v1/issues/<KEY>/comments`).
+- `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`, read with `Dispatch-Asks: 1` as the command reads it), or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
+- `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
+- For an issue of `world.plans`, its documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload.
+- The issue read and the comments of each ancestor, following `parent` up to an issue that has none. An ancestor that is not an issue at the cut refuses the case.
+
+Dispatch refuses the plans route any cut, because the route keeps no history.
+So the tool reads each `/api/v1/projects/<PROJECT>/plans` path in the present, with `until=<at>` set in the query it sends, which keeps the issues closed before the case's time.
+By default it reads that path with the broker's read-only token with no cut; in the query mode, with the session's own settings.
+It requires no `Dispatch-As-Of` for that answer and records it under the path without `until`.
+The ratings and counts in that answer are as Dispatch holds them when the tool reads them, not as they were at `at`.
+
+A planning case's bundle also answers `GET /api/v1/whoami` as Dispatch answers a read-only token cut at `at`, with no identity in it.
+Each read command of `dispatch` reads whoami first and then reads at the cut it names: it adds `as_of=<at>` to each read of a route that keeps history, and leaves out the parts that only a route without history answers (the issue's references, the reference graph, coverage, whether a session runs), printing `Left out at <at>: …` and `left out at <at>` in their place.
+`dispatch` reads whoami for no write, so the agent's writes go out as before.
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -57,7 +88,7 @@ Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
-The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
+The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
 It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
@@ -77,11 +108,16 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 
 The launcher runs in a detached checkout whose `origin` is a bare repository (`remote.git`) in the run's record directory.
 The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links. It unlinks that copy before starting the launcher. The agent gets the task that the head's label daemon writes for the case's moment.
+For a case whose `world.task` is `stored`, the launcher's `SKILL_REBUILD_TASK_FILE` names a file in the run's scratch directory, outside its record, that holds the stored task text with mode 0600; the file is deleted with the scratch directory when the launcher ends.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
 The stand-ins log Dispatch, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, the rig's `gh` stand-in logs CLI calls to `calls.jsonl`, and `remote.git`'s hook logs each pushed ref to `pushes.log` without sending it anywhere.
 Writes do not update the historical reads or reach upstream services.
+The Dispatch stand-in logs each `GET` and `HEAD` to `dispatch-reads.jsonl` as `{at, method, path, status, captured}`, with the path as sent; `captured` is false exactly for a read it answered 404 `REBUILD_NOT_CAPTURED`.
+A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.
+It answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), with the given text, or the file's bytes as UTF-8, as the markdown Dispatch would store, so `dispatch artifact` goes on to its upload; it logs each to `dispatch-reads.jsonl` and not as a write.
+It makes none of the round trips' refusals, and answers a text Dispatch would store spelled differently with the text unchanged.
 `rebuilt-from.json` names the case before checkout and records the run's `head` once checkout and any patch finish, alongside the digest of the exact case bundle it received.
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
