@@ -8,3 +8,5 @@ body: |-
   pointer the person cannot follow from where the text is shown still needs its link. The fixes
   AskGate gives for a claim about the person's words, and for a claim about what the team runs
   today, ask for the same words beside the link.
+custom:
+    Issue: pr6999
