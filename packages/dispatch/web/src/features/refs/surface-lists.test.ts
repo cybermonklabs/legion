@@ -109,6 +109,11 @@ const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionFie
  *  it. */
 const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
 
+/** The shared components' own textarea (`components/Field.tsx`). Its one `<textarea>` is the
+ *  primitive a box is drawn with, rather than a box of its own, so the walk reads no box out of
+ *  it; a mount of it (`<Textarea>`) is a box's textarea, as a plain one is. */
+const TEXTAREA_PRIMITIVE = "packages/dispatch/web/src/components/Field.tsx";
+
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
@@ -141,7 +146,7 @@ const SHARED_FIELD_ELEMENTS: readonly string[] = ["MentionField", "MentionCompos
 /** What a box is made of: the plain textarea of a box that takes no picker, an editor that
  *  hosts the picker, and a mount of the shared field. */
 const WRITING_CONSTRUCTS: readonly Construct[] = [
-  { calls: [], elements: ["textarea"], name: "a textarea element" },
+  { calls: [], elements: ["textarea", "Textarea"], name: "a textarea element" },
   EDITOR_MOUNT,
   { calls: [], elements: SHARED_FIELD_ELEMENTS, name: "a mount of the shared field" },
 ];
@@ -634,9 +639,15 @@ interface Site {
 }
 
 /** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
+ *  (`SHARED_FIELD`), the shared textarea's (`TEXTAREA_PRIMITIVE`) and the editor library's entry
+ *  point (`EDITOR_LIBRARY`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
+  .filter(
+    (tree) =>
+      tree.fileName !== SHARED_FIELD &&
+      tree.fileName !== TEXTAREA_PRIMITIVE &&
+      tree.fileName !== EDITOR_LIBRARY
+  )
   .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
