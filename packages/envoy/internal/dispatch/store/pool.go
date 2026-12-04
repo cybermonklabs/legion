@@ -248,12 +248,14 @@ type Conn interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	Begin(ctx context.Context) (pgx.Tx, error)
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-	// BeginRead opens a transaction with options that marks no hold and takes no BeforeCommit
-	// step, for a statement the caller sent outside any transaction that a decorator sends in a
+	// BeginRead opens a read-only transaction that marks no hold and takes no BeforeCommit step,
+	// for a statement the caller sent outside any transaction that a decorator sends in a
 	// transaction of its own and ends itself: the transaction is no caller's, so it leaves the
-	// caller's mark and step as the statement sent alone leaves them. No method of Pool calls
-	// it, and a decorator returns rows, a row or a batch's results of it, never the transaction.
-	BeginRead(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	// caller's mark and step as the statement sent alone leaves them, and Postgres refuses every
+	// write in it, so no write commits outside the caller's own transactions through it. No method
+	// of Pool calls it, and a decorator returns rows, a row or a batch's results of it, never the
+	// transaction.
+	BeginRead(ctx context.Context) (pgx.Tx, error)
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 	AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error
 	AcquireAllIdle(ctx context.Context) []*pgxpool.Conn
@@ -332,7 +334,7 @@ func (p *Pool) checkContext(ctx context.Context, method string) error {
 }
 
 // baseConn is a pgx pool's own Conn, the one a Pool's decorators wrap. Its Begin and BeginTx track
-// the transaction they open; its BeginRead opens one that nothing tracks.
+// the transaction they open; its BeginRead opens a read-only one that nothing tracks.
 type baseConn struct {
 	*pgxpool.Pool
 }
@@ -360,10 +362,10 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	return &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}, nil
 }
 
-// BeginRead opens a transaction with options, as pgx opens it: it marks no hold and takes no
+// BeginRead opens a read-only transaction, as pgx opens it: it marks no hold and takes no
 // BeforeCommit step.
-func (c baseConn) BeginRead(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return c.Pool.BeginTx(ctx, options)
+func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
+	return c.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 }
 
 // SharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,

@@ -242,8 +242,13 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 		"a router with no store": func(*testing.T) AppContextOptions { return AppContextOptions{} },
 		"a database that stopped answering": func(t *testing.T) AppContextOptions {
 			database := storetest.Open(t)
+			// whoami reads the event head through the event horizon's pool (api.Deps.Horizon), which
+			// main declares beside the shared pool and closes itself: both are closed, so no pool the
+			// read can take a connection from answers.
+			horizon := store.NewPurposePool(database.Pool, events.HorizonPurpose)
+			horizon.Close()
 			testwait.Returns(t, "the database pool to close before whoami reads the event head", database.Pool.Close)
-			return AppContextOptions{Store: database}
+			return AppContextOptions{Store: database, Horizon: horizon}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

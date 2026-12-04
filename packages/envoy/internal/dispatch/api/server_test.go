@@ -496,7 +496,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
-	listen, horizon := processPurposePools(t, database.Pool)
+	listen, horizon := processPurposePools(t, database.Pool, atEnd)
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
 		documentPersistence = options.persistence(database)
@@ -656,13 +656,15 @@ func directServer(deps Deps) *server {
 
 // processPurposePools are the listener pool and the event horizon pool a test server is given, as
 // cmd/dispatch gives its own (api.Deps.Listen, docs.Deps.Dedicated and Horizon), beside pool and
-// closed after t ends.
-func processPurposePools(t testing.TB, pool *store.Pool) (listen, horizon *store.PurposePool) {
+// closed once the server is done (atEnd, buildTestServer's): after t ends for a registered server,
+// and at its stop for a stoppable one, so a server stopped inside a template's Fill leaves no
+// connection of them on the template.
+func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (listen, horizon *store.PurposePool) {
 	t.Helper()
 	listen = store.NewPurposePool(pool, store.Purpose{Name: pglisten.DialPoolName, Size: pglisten.DialPoolSize})
 	horizon = store.NewPurposePool(pool, events.HorizonPurpose)
-	t.Cleanup(listen.Close)
-	t.Cleanup(horizon.Close)
+	atEnd(listen.Close)
+	atEnd(horizon.Close)
 	return listen, horizon
 }
 

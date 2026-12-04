@@ -54,7 +54,7 @@ func (c recordingConn) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
 	return nil, errRecorded
 }
 
-func (c recordingConn) BeginRead(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+func (c recordingConn) BeginRead(context.Context) (pgx.Tx, error) {
 	c.record("BeginRead")
 	return nil, errRecorded
 }

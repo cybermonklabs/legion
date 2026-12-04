@@ -65,9 +65,6 @@ type decorator struct {
 	inner store.Conn
 }
 
-// readAtCut is the options of each transaction that the decorator opens of its own under a cut.
-var readAtCut = pgx.TxOptions{AccessMode: pgx.ReadOnly}
-
 // CheckContext refuses method under a context that carries a cut, and answers nil under one that
 // carries none. The decorator asks it before it hands out a connection or copies, and
 // store.Hijack and store.Dedicated ask it, through the pool, before they dial a connection of their
@@ -92,7 +89,7 @@ func (d decorator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	if err != nil {
 		return nil, err
 	}
-	tx, err := d.inner.BeginRead(ctx, readAtCut)
+	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +112,7 @@ func (d decorator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	if err != nil {
 		return errRow{err: err}
 	}
-	tx, err := d.inner.BeginRead(ctx, readAtCut)
+	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -132,7 +129,7 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tx, err := d.inner.BeginRead(ctx, readAtCut)
+	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -152,7 +149,7 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	tx, err := d.inner.BeginRead(ctx, readAtCut)
+	tx, err := d.inner.BeginRead(ctx)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -190,8 +187,8 @@ func (d decorator) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 }
 
 // BeginRead is inner's: the decorator binds what it sends in the transaction itself.
-func (d decorator) BeginRead(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return d.inner.BeginRead(ctx, options)
+func (d decorator) BeginRead(ctx context.Context) (pgx.Tx, error) {
+	return d.inner.BeginRead(ctx)
 }
 
 func (d decorator) Acquire(ctx context.Context) (*pgxpool.Conn, error) {

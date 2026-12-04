@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // docsTestParallelism is how many of this package's tests run at once when the command line names
@@ -269,6 +270,6 @@ func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 func testVersioned(t testing.TB, database *store.Store) *PgVersioned {
 	t.Helper()
 	versioned := NewPgVersioned(database)
-	t.Cleanup(versioned.Close)
+	testcleanup.Add(t, versioned.Close)
 	return versioned
 }

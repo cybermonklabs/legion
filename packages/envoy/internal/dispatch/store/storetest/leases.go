@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // LeasePoolSize is the size of the lease pool a test opens (LeaseCallers): the server's own,
@@ -29,7 +30,7 @@ var testLeaseCallers atomic.Uint64
 func LeaseCallers(t testing.TB, pool *store.Pool) *store.LeaseCallers {
 	t.Helper()
 	leases := store.NewPurposePool(pool, store.Purpose{Name: "test leases", Size: LeasePoolSize})
-	t.Cleanup(leases.Close)
+	testcleanup.Add(t, leases.Close)
 	callers, err := store.NewLeaseCallers(leases, LeasePoolSize)
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -62,7 +63,7 @@ var listenerPurpose = store.Purpose{Name: "test listener", Size: 1}
 func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Conn, error) {
 	t.Helper()
 	listen := store.NewPurposePool(pool, listenerPurpose)
-	t.Cleanup(listen.Close)
+	testcleanup.Add(t, listen.Close)
 	return func(ctx context.Context) (*pgx.Conn, error) {
 		return store.Hijack(ctx, pool, listen)
 	}
@@ -74,7 +75,7 @@ func Listener(t testing.TB, pool *store.Pool) func(ctx context.Context) (*pgx.Co
 func Dedicated(t testing.TB, pool *store.Pool) func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	t.Helper()
 	listen := store.NewPurposePool(pool, listenerPurpose)
-	t.Cleanup(listen.Close)
+	testcleanup.Add(t, listen.Close)
 	return func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 		return store.Dedicated(ctx, pool, listen, applicationName)
 	}
