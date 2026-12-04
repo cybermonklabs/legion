@@ -136,6 +136,9 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// launchedMu guards slotFences and the state of each entry.
+	launchedMu sync.Mutex
+	slotFences map[slotKey]*slotFence
 	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
@@ -545,6 +548,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -758,12 +762,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; and a failed launch's suspension of its Sandbox (suspendFailedLaunch), whose one
-// request is the suspension patch, which waits an overloaded server out for no longer than this:
-// its record of the daemon's end reads the pod store alone, so no read of the pod shares the bound.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }
@@ -1033,6 +1035,12 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 		},
 	}
 }
+
+// launcherOf is the launcher that serves slot, named as a role in the pod template.
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
+
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
 
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.

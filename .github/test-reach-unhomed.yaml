@@ -160,8 +160,6 @@ unhomed:
     row: "test-value-md 7.16 codex-real.test.ts: keep, claude-envoy; INFRA-5796"
   - finding: "variable: packages/daemon/internal/api/claims_owed_tree_size_test.go: LEGION_OWED_TIMING"
     row: "test-value-md 9.21 TestClaimOwedTimingOnAChainOf1024Issues: tool, a Benchmark function in a file of its own; INFRA-5797"
-  - finding: "variable: packages/daemon/internal/api/real_github_test.go: LEGION_REAL_GITHUB"
-    row: "test-value-md 3.23 TestRealGitHubCredentialSurface (devbox-tests-md section 3): gone; INFRA-5797"
   - finding: "variable: packages/daemon/internal/daemon/approved_version_news_live_test.go: LEGION_E2E_NATS_URL"
     row: "test-value-md 8.5 approved-version-news.sh part one (delete) and 8.6 its part two (tool), whose drivers share this file; INFRA-5797"
   - finding: "variable: packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go: APPROVED_VERSION_NEWS_MODEL_KEY_FILE"
