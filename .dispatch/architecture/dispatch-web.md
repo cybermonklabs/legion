@@ -4,7 +4,7 @@ parent: legion
 depends_on: [dispatch-server, contracts]
 paths: [packages/dispatch]
 ---
-The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. An ask among those items is drawn with its state and its latest answer, where the check read them (`features/search/AskHitStatus.tsx`).
+The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. The list shows each ask's state and a link to the original ask.
 
 `components/ControlRow.tsx` draws one line that never wraps or gets taller when a reader filters or selects rows.
 Pages pass typed slots for search, the switch (`SegmentedControl`), Filter and Clear filters, chips, actions, a hint, columns, the display menu, More and the main action, in that order.
