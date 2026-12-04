@@ -5790,6 +5790,54 @@ def generate_runs_read_check(filters: dict, quantifier: str) -> bool:
     return False
 
 
+def ci_filters_certain_globs(data, files: list) -> list:
+    """The globs the ci-filters gate declares that the computed ci_filters filter is certain to
+    hold as written, on any tree: the wildcard reads of that gate (verbatim_globs), which
+    compute_filters puts first among the filter's positives exactly as the gate declares them
+    (its `globs`), so go list and the //ci: lines move nothing about them. A plain-path read is not
+    one of these: it reaches the filter compressed from the files it names (compute_filters'
+    `compressed`), so a file added or removed beside it could change the pattern. The Read is kept,
+    for its `but`."""
+    gate = next((g for g in data.GATES if g.filter == CI_FILTERS_FILTER and not g.step), None)
+    if gate is None:
+        return []
+    verbatim = verbatim_globs(gate, own_workspace_modules(files))
+    return [r for r in gate.reads if r.glob in verbatim]
+
+
+def generate_early_fast_path(data, files: list) -> bool:
+    """Whether the generate mode can leave the read check to the ci-filters job before the parse
+    is handed any file (the fast path, decided before the go commands). True when the change
+    creates no file, or every created file matches a glob the ci_filters filter is certain to hold
+    (ci_filters_certain_globs) that no `!` pattern of that filter can cut into: the file is not a
+    Go test file - the only glob-form `!` pattern a computed filter can hold is the test-file
+    exclusion negation_patterns writes (`!<dir>/**/*_test.go` and `!**/*_test.go`), and its other
+    `!` patterns, negation_patterns' per-path ones and compute_filters' own-workspace-module ones,
+    each name one file the filter's reads leave out, while a created file a certain glob matches is
+    read as the files already under it are; no EXCLUDED filter's `!` patterns are this filter's -
+    and the glob's own `but` does not leave the file out. Created files unknown (None) is no early
+    decision: the slow path falls open on it as now (generate_runs_read_check). Prints the
+    fast-path line, saying it was decided before the go commands, and returns True, or returns
+    False and prints nothing."""
+    created = generate_created_files()
+    if created is None:
+        return False
+    certain = ci_filters_certain_globs(data, files)
+    for path in created:
+        if path.endswith(TEST_SUFFIX) or not any(
+                glob_regex(r.glob).fullmatch(path)
+                and not any(glob_regex(b).fullmatch(path) for b in r.but) for r in certain):
+            return False
+    if created:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the {len(created)} "
+              f"created file(s) all match a pattern the {CI_FILTERS_FILTER} filter is certain to "
+              f"hold, decided before the go commands")
+    else:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the change creates "
+              f"no file, decided before the go commands")
+    return True
+
+
 def check() -> int:
     # The mode check-ci-filters.sh was called in: `check`, every refusal; `write`, the same run with
     # rule 8's refusal replaced by its remedy, writing each PUSH_WORKFLOWS workflow's on.push.paths;
@@ -5815,9 +5863,18 @@ def check() -> int:
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
-    # Hand the background parse the files now the table has loaded, so it reads them beside the
-    # walk's go commands below; the read check joins it where it uses the reads (go_test_reads).
-    if _PARSE is not None:
+    # In the generate mode, decide the fast path before the parse is handed any file wherever a
+    # sound early decision exists (generate_early_fast_path): the change creates no file, or every
+    # created file matches a pattern the ci_filters filter is certain to hold. Then the parse is
+    # never submitted and its process is ended at once (stop_parse), so it uses no CPU, and the
+    # read check is left to the ci-filters job below. Every other case keeps the present path: hand
+    # the parse the files now the table has loaded, so it reads them beside the walk's go commands
+    # below, and decide at the end (generate_runs_read_check); the read check joins the parse where
+    # it uses the reads (go_test_reads).
+    early_fast = mode == "generate" and generate_early_fast_path(data, files)
+    if early_fast:
+        stop_parse()
+    elif _PARSE is not None:
         _PARSE.submit(files, scanned_go_files(data, files))
     session = EARLY or Session()
     # The listed blocks need the workspace's node_modules and Bun, which the changes job installs
@@ -5872,7 +5929,12 @@ def check() -> int:
     # its problem as it did before this mode skipped it (generate_runs_read_check). check_dead_patterns
     # (rule 9) stays here always, since a file a //ci:reads line or a gate read names may be deleted
     # outside that filter, where only the generate mode's own run sees the pattern go dead.
-    if mode != "generate" or generate_runs_read_check(filters, quantifier):
+    if early_fast:
+        # The fast path was decided before the go commands (generate_early_fast_path): the read
+        # check is left to the ci-filters job and the parse was never submitted, so none of the
+        # parse's reads reach the inputs and there is nothing to drain.
+        pass
+    elif mode != "generate" or generate_runs_read_check(filters, quantifier):
         check_declared_reads(data, session, expander, files, unreduced, problems)
     elif _PARSE is not None:
         # The generate mode leaves the read check to the ci-filters job (the fast path): it uses
