@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -49,6 +50,36 @@ func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreat
 	return slices.DeleteFunc(creates, func(create testnats.ConsumerCreate) bool {
 		return !strings.HasSuffix(create.Subject, "."+verifyWatchFilter)
 	})
+}
+
+// verifyWatchConsumer is the name of the consumer of the verify requests' watch, nats.go's ordered
+// consumer: the one consumer of the CI bucket's stream that reads the verify keys alone
+// (verifyWatchFilter), beside the listener's watch of every key. A listing that fails fails the
+// test, so one that read nothing is never taken for a stream with no such consumer.
+func (h *harness) verifyWatchConsumer() string {
+	h.t.Helper()
+	js, err := jetstream.New(h.bus.Connection(), testnats.RequestTimeout(h.t))
+	if err != nil {
+		h.t.Fatalf("JetStream: %v", err)
+	}
+	stream, err := js.Stream(h.natsGiveUp, "KV_"+bus.CIStateBucket)
+	if err != nil {
+		h.t.Fatalf("read the CI bucket's stream: %v", err)
+	}
+	lister := stream.ListConsumers(h.natsGiveUp)
+	var names []string
+	for info := range lister.Info() {
+		if info.Config.FilterSubject == verifyWatchFilter {
+			names = append(names, info.Name)
+		}
+	}
+	if err := lister.Err(); err != nil {
+		h.t.Fatalf("list the CI bucket's consumers: %v", err)
+	}
+	if len(names) != 1 {
+		h.t.Fatalf("the CI bucket's stream carries %d consumers of the verify requests (%v), want the watch's one", len(names), names)
+	}
+	return names[0]
 }
 
 // ciBucket is a handle on the CI bucket as it is now.
@@ -303,6 +334,11 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 	}
 }
 
+// restartReconnectWait is the wait nats.go makes between two rounds of the restart test's client's
+// reconnect attempts, in place of the bus's second (bus.WithReconnectWait): the test waits for the
+// reconnect it needs and never reads how long it took.
+const restartReconnectWait = 20 * time.Millisecond
+
 // After the NATS server restarts, the watch goes on: a request written after the restart is listed,
 // and no new watch is made for the reconnect. nats.go's ordered consumer, which the server lost with
 // the restart, is created again resuming at the record after the last one it delivered, past the
@@ -310,13 +346,28 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	h := newVerifyHarnessOn(t, verdictAppID, uri)
+	h := newVerifyHarnessOn(t, verdictAppID, uri, bus.WithReconnectWait(restartReconnectWait))
 	before := verifyHead(1)
 	h.waitListed(before, h.mustPutVerifyRequest(h.ciBucket(), before, 1))
 	creates := h.followVerifyCreates()
+	conn := h.bus.Connection()
+	// Read before the stop: the server loses the watch's consumer, and its sequences, as it stops.
+	gap := testnats.OrderedConsumerGap(t, conn, "KV_"+bus.CIStateBucket, h.verifyWatchConsumer())
+	reconnected := conn.StatusChanged(nats.CONNECTED)
 
 	server.Stop(t)
 	server.Start(t)
+	testwait.Receive(t, "the client's reconnect to the restarted server", reconnected)
+	conn.RemoveStatusListener(reconnected)
+	// nats.go makes the lost consumer again from its heartbeat check (nats.go v1.55.0 js.go:2546),
+	// and only at the second check after the restart, since the record delivered before it marked
+	// the subscription active: 10 to 20 s on. The heartbeat sent here, one past the consumer's last
+	// delivery, has nats.go's gap check make it instead (js.go:2584-2585) once the subscription
+	// reads it. Both call the same reset, tryResetOrderedConsumer, which makes the consumer again by
+	// resetOrderedConsumer(jsi.sseq + 1), at the record after the last the watch delivered. It is
+	// sent once the client has reconnected, so the restart and the reconnect are the server's and
+	// nats.go's own.
+	gap.Send(t, conn)
 	after := verifyHead(2)
 	revision := testwait.Until(t, "a write of a verify request once the server is back", func() (uint64, bool) {
 		kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)

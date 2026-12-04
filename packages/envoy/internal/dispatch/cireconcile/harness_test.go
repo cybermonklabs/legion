@@ -159,10 +159,10 @@ func newVerifyHarness(t *testing.T, verdict string) *harness {
 }
 
 // newVerifyHarnessOn is newVerifyHarness on the NATS server at uri: a test that stops and starts
-// its server passes one of its own (testnats.Start).
-func newVerifyHarnessOn(t *testing.T, verdict, uri string) *harness {
+// its server passes one of its own (testnats.Start). Any options are its client's (newHarnessOn).
+func newVerifyHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
-	h := newHarnessOn(t, verdict, uri)
+	h := newHarnessOn(t, verdict, uri, options...)
 	h.verify = true
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.startListener()
@@ -192,12 +192,14 @@ func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri.
-func newHarnessOn(t *testing.T, verdict, uri string) *harness {
+// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. Any options are added to
+// the harness's client after its own, so a test that restarts its server can shorten nats.go's wait
+// between reconnect attempts (bus.WithReconnectWait).
+func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
