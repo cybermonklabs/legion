@@ -83,11 +83,12 @@ const ROW_TEXTS: readonly EditedText[] = ["description"];
 /**
  * The priorities themselves: one row per priority in the one order, with the counts that say
  * what is happening under each. A reader who may write a priority adds one, writes its
- * description and drags its order here, and renames it on its own page, which its title links
- * to; every reader opens a row, which shows the whole of that priority's description. The work
- * advancing a priority is listed on that priority's own page, so this tab draws one table and
- * the keys that walk and open its rows (`j`, `k`, `o`, Enter) are this table's alone; it selects
- * no row, so `x` is none of its keys. The reader's own texts kept beside a priority's description
+ * description and moves it in the order here - by a drag, by the keys of its grip, or by its
+ * Move up and Move down - and renames it on its own page, which its title links to; every reader
+ * opens a row, which shows the whole of that priority's description. The work advancing a
+ * priority is listed on that priority's own page, so this tab draws one table and the keys that
+ * walk and open its rows (`j`, `k`, `o`, Enter) are this table's alone; it selects no row, so
+ * `x` is none of its keys. The reader's own texts kept beside a priority's description
  * (`ChangedMeanwhile`) stand beside its row, or above the table while the view leaves the row
  * out.
  *
@@ -119,8 +120,8 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const items = useMemo(() => buildPriorityItems(rows), [rows]);
   const order = useMemo(() => items.map((item) => item.priority.id), [items]);
   // A drag writes the place the reader can see. Under another sort, a grouping or a page of
-  // rows that is not the whole order, where a row lands is not where it was dropped, so the
-  // handle is not drawn at all.
+  // rows that is not the whole order, where a row lands is not where it was dropped, so neither
+  // the handle nor its Move up and Move down is drawn at all.
   const canReorder =
     view.grouping.length === 0 &&
     view.sorting.length === 1 &&
@@ -207,6 +208,20 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     },
     [move, order]
   );
+  // The press's own click focuses its button (`focusedPress`), which stands in the moved row, so
+  // the focus goes with the row to its new place once the read after the write draws it there:
+  // React draws a moved row by moving its node, and gives the focus back to the node it moved.
+  const onPressMove = useCallback(
+    (item: PriorityItem, by: -1 | 1) => {
+      // A drop lands only on a drawn row, so the press takes its neighbour from the rows the
+      // table draws: this page, after the search, the filters and the sort.
+      const shown = table.getRowModel().rows;
+      const place = shown.findIndex((row) => row.id === item.priority.id);
+      const onto = place === -1 ? undefined : shown[place + by];
+      if (onto !== undefined) move(item, onto.id);
+    },
+    [move, table]
+  );
   const keptDescription = useCallback(
     (id: string, held: string) => kept(id, "description", held),
     [kept]
@@ -235,6 +250,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
       onKeep: keepDescription,
       onMove,
       onOpen,
+      onPressMove,
       openId,
     }),
     [
@@ -249,6 +265,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
       onDragEnd,
       onMove,
       onOpen,
+      onPressMove,
       openId,
     ]
   );
