@@ -58,6 +58,13 @@ export type AdmittingMove = (
   follow: (() => Promise<void>) | undefined,
 ) => (() => Promise<void>) | undefined
 
+/**
+ * Wraps each connection's credential move so that it records, once it lands, the id it admits the
+ * connection as: the id the session had as the move began, which a later `/clear` or `/new` does
+ * not change. Each server wraps its first connection's move and each one a reopen dials in its
+ * place (`channelReopener`). A connection that presents no broker token has no move to wrap, and
+ * `admission` is then undefined.
+ */
 export function admittingMoves(
   admission: SessionAdmission | undefined,
   identity: SessionIdentity,

@@ -39,9 +39,12 @@ export type ChannelConnection = InboundConnection
  */
 export interface ChannelTopics {
   follow(topic: string): void
+  /** Stop following the given topics, or every topic when the list is empty. */
   unfollow(topics: readonly string[]): void
   topics(): readonly string[]
+  /** True once the connection held now is closed for good. */
   isClosed(): boolean
+  /** Drain the connection held now; never rejects. */
   close(): Promise<void>
 }
 

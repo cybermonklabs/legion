@@ -95,6 +95,7 @@ declare module "claude-code" {
    *  `effort` going down; the rest is pinned. */
   export type TurnStepInput = {
     readonly turnId: string
+    /** The step's position in the turn, from 0. */
     readonly index: number
     readonly model: string
     readonly effort?: TurnEffort
@@ -390,6 +391,7 @@ declare module "claude-code" {
       sleep: (ms: number, options?: SleepOptions) => Promise<void>
     }
     readonly store: {
+      /** The value under `key`, or undefined when it is unset. */
       get: (key: string) => Promise<unknown>
       /** Sets `key` to `value`, which must be JSON data: `get` reads back
        *  `JSON.parse(JSON.stringify(value))`. Rejects a function, a cycle, or a store past

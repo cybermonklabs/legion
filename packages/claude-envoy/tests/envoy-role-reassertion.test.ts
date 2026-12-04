@@ -575,6 +575,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
   const roleFile = roleStateFile(stateDirectory, "ses_current")
 
   try {
+    // 1. The session holds the old role, and a heartbeat's claim of it is out, unanswered.
     await session.rememberRole(OLD)
     await oldClaimAsked.promise
 
@@ -588,6 +589,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     await Promise.race([remembering, window.promise])
     clearTimeout(timer)
 
+    // 3. The old claim is refused: another live session holds that role.
     const readsBeforeRefusal = interestReads
     oldClaim.resolve({ claimed: false, holder: "ses_newer" })
 
@@ -598,6 +600,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
       "the heartbeat's next interest read",
     )
 
+    // 5. The new role's record is on disk.
     await remembering
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_current",
