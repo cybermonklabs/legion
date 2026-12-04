@@ -1,5 +1,5 @@
 # The ci_router_outputs_test filter's gate: what job test reads.
-GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms", f"{SCRIPTS}/ci-router-outputs.test.sh", [
+GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs each run starts", f"{SCRIPTS}/ci-router-outputs.test.sh", [
     (f"{SCRIPTS}/ci_router_outputs.py", "the script under test"),
     (f"{SCRIPTS}/lane-verdicts.py", "the harness runs it over the env ci.yaml's statement step evaluates to and holds its "
                                     "decisions to the outputs"),
@@ -7,6 +7,23 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
                                     "beside the script"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output through it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci_ok_classes.py and ci-ok-classes.sh run it"),
+    (f"{SCRIPTS}/ci-scope.sh", "the changes job's scope step, which ci_router_outputs.py runs in its run root on every "
+                               "event, so the outputs, the jobs and the run each case reads are the selector's"),
+    (f"{SCRIPTS}/ci-job-graph.jq", "ci-scope.sh runs it for a request's closure and its refusal"),
+    (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests"),
+    (".github/wait-in-place-producers.yaml", "ci_router_outputs.py places it in its run root, and the inventory case "
+                                             "walks each closure through it"),
+    (f"{SCRIPTS}/testdata/ci-scope/**", "the stand-in gh ci_router_outputs.py puts first on PATH, the pulls API answers it "
+                                        "serves and the fixture jobs the cases add to a copy of ci.yaml"),
+    (".github/workflows/ci-job-*.yaml", "--steps, --all-steps and --concurrency read the jobs of the workflow each job of "
+                                        "ci.yaml calls, and the inventory reads every step of each"),
+    (".github/workflows/browser-image.yaml", "the workflow ci.yaml's browser-image calls, whose build job's concurrency "
+                                             "group --concurrency --job reads"),
+    (".github/workflows/dispatch-browser.yaml", "the workflow ci.yaml's dispatch-browser calls, whose steps --all-steps "
+                                                "reads"),
+    (".github/workflows/docs-site.yaml", "the workflow ci.yaml's docs calls, whose steps --all-steps reads"),
+    (".github/workflows/worker-image.yaml", "the workflow ci.yaml's worker-image calls, which --all-steps reads beside "
+                                            "every other a job of ci.yaml calls"),
     (f"{SCRIPTS}/ci-filters-generate.sh", "the harness runs a copy of it to write the fallback file its fall-open "
                                           "cases evaluate the list over"),
     (".github/ci-gates/*.py", "the filter names the script reads (--filters) are the gates' names, which the changes "

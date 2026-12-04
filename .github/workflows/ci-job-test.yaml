@@ -601,14 +601,22 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
 
-      # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: the lane
-      # labels and a label that names nothing, full-ci among them. After the fetch above: the filter names are the
-      # computed filters'.
-      - name: Test the router outputs' label terms
+      # The changes job's outputs, the run name, the concurrency groups and the jobs each run
+      # starts, evaluated from ci.yaml itself: pull requests with every old lane label, merge groups,
+      # scheduled runs, requests, refusals and a failed changes. After the fetch above: the filter
+      # names are the computed filters'.
+      - name: Test the router outputs and the jobs each run starts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_outputs_test"')
         env:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
+
+      # The changes job's scope step, which reads a request's job and four values, over fixture
+      # roots with a stand-in gh that serves captured answers of the pulls API, so it reads no
+      # network and no token.
+      - name: Test the dispatch selector (a stand-in GitHub)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_scope_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-scope.test.sh .github/scripts/ci-scope.test.sh
 
       # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
       # packages/envoy/go.work pin the same version, so the check switches no toolchain in either

@@ -75,7 +75,11 @@
 #      <x> selected its own job, as dispatch-references' holds the preview off a run whose full
 #      lane runs (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
 #      paths; the same rule refuses one whose <x> is no output of the changes job, since
-#      needs.changes.outputs.<x> is then empty on every run and the term always holds,
+#      needs.changes.outputs.<x> is then empty on every run and the term always holds. Nor does a
+#      test of the scope step's two request outputs, requested_jobs and refusal, which a job's
+#      dispatch term reads (`!needs.changes.outputs.requested_jobs ||
+#      contains(needs.changes.outputs.requested_jobs, '"<job>"')`): neither carries a filter's
+#      verdict, as ref_is_main carries none,
 #   4. a run: line of a job of ci.yaml, or of a job of a workflow ci.yaml calls - which is where
 #      such a job's steps are - that starts a go command (test, vet, build, run, list, install,
 #      generate) no Run of a gate on that job claims and no exact entry's step holds, or a
@@ -134,10 +138,14 @@
 #      "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >>
 #      "$GITHUB_OUTPUT"` with no `if:`, since an expression's `==` and `!=` ignore case and read
 #      refs/heads/Main as main where the shell's `=` does not; a pr-title job that is missing, since nothing else
-#      reports that check on a pull request or a merge group, or whose `if:` is any but `${{
-#      !github.event.pull_request.draft }}`, since GitHub names a job it skips by its name
-#      expression's literal text, so a dispatch and a scheduled run must run it to name it
-#      pr-title (dispatch) and pr-title (schedule); a
+#      reports that check on a pull request or a merge group, whose `needs:` is any but `changes`,
+#      or whose `if:` is any but `${{ !cancelled() && !github.event.pull_request.draft &&
+#      (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' &&
+#      !needs.changes.outputs.requested_jobs) }}`, since GitHub names a job it skips by its name
+#      expression's literal text, so a dispatch of main, the release comparison and a scheduled
+#      run must run it to name it pr-title (dispatch) and pr-title (schedule), a pull request and a
+#      merge group whose changes failed must still run it, and a request, a refusal and a dispatch
+#      whose changes did not succeed must not; a
 #      private-names job that is missing, since the merge queue gets that check from it alone,
 #      whose `if:` is any but `(github.event_name == 'merge_group' && github.run_attempt == '1') ||
 #      github.event_name == 'schedule'`, or whose `name:` is any but `${{ github.event_name ==
@@ -332,25 +340,38 @@
 #      computed filter (no file of .github/ci-gates declares it), naming the output and the
 #      reference. Such an output is empty on every run, which reads as a filter that never
 #      matched: the job it gates would be skipped on every change it selects, and nothing else
-#      here would say so. The one other reference an output may carry is the every-job term's
-#      `steps.scope.outputs.every_job`, written by the job's scope step, which
-#      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
-#      verdict: an output that reads it alone is true only on a run that selects every job. Its
-#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
-#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
-#      right after the every-job term: read elsewhere it would select another job on a dispatch that
-#      runs that job alone. Also
-#      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
-#      with `${{ steps.scope.outputs.every_job && `, since one written with an older
-#      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
-#      of a branch. The one name no filter holds that an output may read is the paths
+#      here would say so. Every filter-backed output opens with its own flag, `${{
+#      steps.scope.outputs.<its name> && 'true' || `, the scope step's output of its own name, and
+#      then reads its own filter, `steps.filter.outputs.<its name>` (held back on a pull request,
+#      for a slow suite, by `github.event_name != 'pull_request' &&` before it), and no other step's
+#      output: one opened with an older term (the every-job term `${{ steps.scope.outputs.every_job
+#      && `, or `github.event_name == 'workflow_dispatch' && 'true'`) selects its job on every run
+#      that selects every job or every dispatch of a branch, a request of another job among them;
+#      one that reads another output of the scope step (the release comparison's two_builds_alone
+#      among them), or another filter's verdict, selects its job where the step or the filter
+#      selects another. The scope step, which ci-router-outputs.test.sh and ci-scope.test.sh run and
+#      hold to what it selects, is a step of id `scope` that is no paths-filter step and runs
+#      `.github/scripts/ci-scope.sh`. The outputs that are no flag each have one exact value:
+#      tool_fallback `${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) &&
+#      'true' || steps.filter.outputs.tool_fallback }}`, the one output that reads the step of id
+#      `schedule`, which has no `if:` and the one `run:` `[ "$GITHUB_EVENT_NAME" != schedule ] ||
+#      echo every_job=true >> "$GITHUB_OUTPUT"`, and stands after the ref step and before the .git
+#      cache restore and the checkout, so a scheduled run whose restore, checkout or a later step
+#      fails still starts both fallbacks; filter_verdicts `${{ steps.scope.outputs.every_job && '{}'
+#      || toJSON(steps.filter.outputs) }}`; and requested_jobs `${{ steps.scope.outputs.requested_jobs
+#      }}` and refusal `${{ steps.scope.outputs.refusal }}`, the scope step's values alone, which the
+#      job must hand on, since each job's dispatch term and the verdict read them (ref_is_main is
+#      rule 7's). The one name no filter holds that an output may read is the paths
 #      filter's own `changes`, the list of the filters that matched, in the output
-#      matched_filters alone, which must be exactly `${{ steps.scope.outputs.every_job && 'all' ||
-#      steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}`
-#      - a list that is not `all` on a run whose filter step is skipped, or on one whose filters
+#      matched_filters alone, which must be exactly `${{ steps.scope.outputs.matched_filters ||
+#      !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' ||
+#      steps.filter.outputs.changes }}` - a list that is not `all` on a run whose filter step is
+#      skipped (one that selects every job, and an accepted request), or on one whose filters
 #      fell open, whose fallback file holds no filter a step reads out of the list, skips there
-#      every step it gates, and #5309's `github.event_name == 'workflow_dispatch'` term, `all` on
-#      every dispatch, runs every step on a dispatch of a branch whose diff reaches few - in a job
+#      every step it gates; one that is `all` on a refused request, whose filter generation can
+#      still fall open, turns a selection output on there; and #5309's `github.event_name ==
+#      'workflow_dispatch'` term, `all` on every dispatch, runs every step on a dispatch of a branch
+#      whose diff reaches few - in a job
 #      whose one step of id `generate` runs the generation (ci-filters-generate.sh writes
 #      every_filter=true to that step's outputs when it writes the fallback file), while every
 #      filter's name is letters, digits, `_` and `-` (which JSON writes as they are) and no two
@@ -559,6 +580,68 @@
 #      of the job the check names, so such a check never gets a result; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
+#  28. a job of ci.yaml whose wait steps - each step of it, or of a job of the workflow it calls
+#      that runs under it, whose env: sets WAIT_IN_PLACE_PRODUCERS, space-separated job ids of
+#      ci.yaml - name other producers than .github/wait-in-place-producers.yaml's entry for it,
+#      naming the job, both lists and the file: a request of the job starts the producers the
+#      file names (.github/scripts/ci-job-graph.jq#prerequisites), so a wait step without its
+#      entry waits, on a request, for a producer nothing started, and an entry without its step
+#      starts a producer nothing waits for. Also a key or a producer of the file that is no job id
+#      of ci.yaml, an entry that is not a list of job ids, a key with an empty list, and a file
+#      that is missing, that the YAML parser refuses or that holds no mapping (an empty one is
+#      `{}`), since the scope step's selector reads it on every request
+#      (ci_workflow_rules.check_wait_producers).
+#  29. a job of ci.yaml that a dispatch could start where it should not
+#      (ci_workflow_rules.check_request_conditions): a job a request may name starts on a
+#      successful request of it and on no other dispatch, and every other job is skipped on every
+#      dispatch. Which jobs a request may name, and each request's closure, are read by running
+#      .github/scripts/ci-job-graph.jq, the program the scope step's selector runs, over ci.yaml
+#      and the producers file: every job but those its dispatch_reason refuses (changes, ci-ok,
+#      cancel-started and pr-title by name, and each whose `if:` admits no workflow_dispatch) and
+#      those whose closure holds one. The `if:` of each of those, one CI_OK_EXEMPT names included,
+#      is split as the program splits a condition, at its top-level `||`, then `&&`, and each
+#      conjunct, its enclosing parentheses off and its spaces collapsed, is one of a closed list:
+#      exactly one start gate, its own flag `needs.changes.outputs.<own> == 'true'` (an output in
+#      rule 19's flag shape that no other such job tests), bare or inside today's fail-open term
+#      `(needs.changes.result != 'success' || needs.changes.outputs.<own> == 'true')`, or the
+#      dispatch term with its own id `(github.event_name != 'workflow_dispatch' ||
+#      needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs ||
+#      contains(needs.changes.outputs.requested_jobs, '"<id>"')))`; and beside it `!cancelled()`,
+#      `always()`, `!github.event.pull_request.draft`, rule 12's rerun term, the bare dispatch term
+#      `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')`, and
+#      `needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too (the two
+#      fallbacks' tool_fallback) beside the dispatch term with its own id, which is then its start
+#      gate: a request of the job writes every flag its closure tests, and a request of the other
+#      job leaves this one's dispatch term false. It refuses, naming the job, the conjunct and the
+#      list: a top-level `||`; any other conjunct (a negated output test, a term no dispatch
+#      passes, an event test of another shape); a test of an output that is no flag (ref_is_main,
+#      and the other outputs rule 19 holds to one value), or of a step gate - a flag a job reads by
+#      name outside its `if:` (lint's go_notices, dispatch-two-builds' dispatch_two_builds_go),
+#      which an accepted request of any job writes true - own or shared, naming the job that reads
+#      it; a shared flag's test without the dispatch term with the job's own id; no start gate, or
+#      two; `!cancelled()` or `always()` without a dispatch term, which would start the job on a
+#      dispatch whose scope step published its flag and whose changes then failed; the fail-open
+#      term without the bare dispatch term; the dispatch term with an id on a job that does not
+#      need changes; and a job whose one gate is that term, whose `if:` holds a status function
+#      and that needs a job but changes, which would start beside that need skipped on the release
+#      comparison. Read on a passing release comparison (two-builds-previous and no job) as GitHub
+#      decides - a flag test holds there only for dispatch_two_builds and dispatch_two_builds_go,
+#      which the scope step writes there, every other conjunct of the list holds, and only an
+#      `if:` with no status function needs each of its needs but changes to start there - a job
+#      that starts there but lint, priority-conflicts and dispatch-two-builds, the work jobs of run
+#      47314027746, is refused, naming it and the release comparison. A job that dispatch_reason
+#      does not refuse and whose closure holds a job it refuses is not reached by the list, and
+#      must be one GitHub skips on every dispatch: one whose closure holds a job refused by name,
+#      or no job, is refused; it must reach a job refused by its `if:` through `needs:` alone,
+#      since the producers file is no `needs:` edge (one refused only through a producer is
+#      refused, naming the job and the producer); and where its `if:` holds a status function but
+#      a bare success() (`!cancelled()`, `always()`, `failure()`, `cancelled()`), which turns off
+#      GitHub's implicit success() over its needs, it must hold a top-level `needs.<id>.result !=
+#      'skipped'` for a job <id> of its `needs:` on that path, else it is refused, naming the
+#      status function and the refused need. A job with a form the list lacks adds the form to the
+#      list in its own pull request. A ci.yaml whose `on:` holds neither workflow_dispatch nor
+#      workflow_call, through which a dispatched caller runs it, never runs on a dispatch, and
+#      this rule reads none of its jobs.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -777,10 +860,11 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25 and
-# 27 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25,
+# 27, 28 and 29 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
 # itself, the merge-group one and the ci-results one reading .github/workflows itself, the
-# ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
+# ci-results one .dispatch/spec too, the producers one and the request one the producers file
+# too, the request one running .github/scripts/ci-job-graph.jq with jq; ci_report_rule.py: rule 26, given
 # the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the

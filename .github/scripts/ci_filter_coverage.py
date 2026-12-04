@@ -1224,24 +1224,56 @@ def check_filter_inputs(workflows: dict, problems: list[Annotation]) -> None:
 
 # A `steps.<id>.outputs.<name>` of an output of the changes job: which step's verdict it hands on.
 STEP_OUTPUT_REF = re.compile(r"steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)")
-# The every-job term every output carries
-# (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job):
-# the changes job's scope step writes every_job, which is no filter's verdict and the one other
-# step output an output may read. ci-router-outputs.test.sh runs that step and holds what it
-# selects; this rule holds that the job has the step and that every output reads it.
+# The changes job's scope step, which runs the selector SCOPE_RUN: on a scheduled run and on a
+# dispatch it writes, under the name of each output it turns on, that output's flag, and on any
+# other event nothing (.github/scripts/ci-scope.sh's header says what it writes on which run).
+# ci-scope.test.sh and ci-router-outputs.test.sh run it and hold what it selects; this rule holds
+# that the job has the step and that every filter-backed output opens with its own flag
+# (flag_term), the one step output beside its filter's verdict such an output may read.
 SCOPE_STEP_ID = "scope"
-SCOPE_OUTPUT = "every_job"
-# How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
-# filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
-EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
-# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
-# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-# The two outputs that select the job and its Go step may read it, and only as their second term,
-# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
-TWO_BUILDS_OUTPUT = "two_builds_alone"
-TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
-TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+SCOPE_RUN = ".github/scripts/ci-scope.sh"
+# The paths filter step whose verdicts the outputs hand on, as each output's own value names it.
+FILTER_STEP_ID = "filter"
+
+
+def flag_term(name: str) -> str:
+    """How the filter-backed output <name> opens: the scope step's output of the same name, its
+    flag, then `'true' ||` and the paths filter's verdict of that name, held back on a pull request
+    for a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request)."""
+    return f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{name} && 'true' || "
+
+
+# The step before the checkout that writes every_job on a scheduled run alone, so that a scheduled
+# run whose .git cache restore, checkout or a later step fails still starts the two fallbacks, which
+# start by their flag and `!cancelled()` beside the jobs that fail open, as they did when the scope
+# step stood there (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+# FALLBACK_OUTPUT alone reads it, in its one value FALLBACK_VALUE; it stands after REF_STEP_ID, so a
+# ref step that failed skips it, and before the CHECKOUT_ACTIONS steps.
+SCHEDULE_STEP_ID = "schedule"
+SCHEDULE_OUTPUT = "every_job"
+SCHEDULE_RUN = '[ "$GITHUB_EVENT_NAME" != schedule ] || echo every_job=true >> "$GITHUB_OUTPUT"'
+FALLBACK_OUTPUT = "tool_fallback"
+FALLBACK_VALUE = (f"${{{{ (steps.{SCOPE_STEP_ID}.outputs.{FALLBACK_OUTPUT} || steps.{SCHEDULE_STEP_ID}.outputs."
+                  f"{SCHEDULE_OUTPUT}) && 'true' || steps.{FILTER_STEP_ID}.outputs.{FALLBACK_OUTPUT} }}}}")
+CHECKOUT_ACTIONS = ("actions/cache/restore@", "actions/checkout@")
+# The paths filter's verdicts whole, which ci-ok.sh reads, or `{}` on a run the scope step selects
+# every job on, whose filter step is skipped.
+VERDICTS_OUTPUT = "filter_verdicts"
+VERDICTS_VALUE = (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.every_job && '{{}}' || "
+                  f"toJSON(steps.{FILTER_STEP_ID}.outputs) }}}}")
+# The scope step's two outputs of a request, each the step's value alone: requested_jobs, the
+# closure of an accepted request as a JSON list ([] on a refused one, empty on every run that is
+# no request), which each job's dispatch term (`contains(needs.changes.outputs.requested_jobs,
+# '"<job>"')`) and the verdict read, and refusal, why a request was refused, which the verdict
+# reads. Neither is a filter's verdict, so no condition that tests one gates on a filter
+# (gated_filters), and the changes job must hand both on.
+REQUEST_OUTPUTS = {
+    "requested_jobs": (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.requested_jobs }}}}",
+                       "the closure of an accepted request, which each job's dispatch term and the verdict read, "
+                       "empty on every run that is no request"),
+    "refusal": (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.refusal }}}}",
+                "why a request was refused, which the verdict reads and every selection output is off beside"),
+}
 
 
 def handed_on(document: dict) -> set:
@@ -1259,24 +1291,29 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     on every run otherwise, which reads as a filter that never matched. A reference to a
     paths-filter step that reads no generated file is passed over here, since rule 21 refuses that
     step. REF_OUTPUT is no filter's verdict: check_ci_ok holds it and the one step that writes it.
-    Nor is the every-job term's SCOPE_STEP_ID.SCOPE_OUTPUT, which a step of the job must write,
-    and which an output may read only beside a filter's verdict. The job must have that step, one
-    of id SCOPE_STEP_ID that is no paths-filter step, and every output but REF_OUTPUT opens with
-    EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
-    'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
-    main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
-    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
-    them with, and any other read of it is refused, since it would select another job on a
-    dispatch that runs the two-build job alone.
+
+    The job must have one step of id SCOPE_STEP_ID that is no paths-filter step and runs
+    SCOPE_RUN, and every filter-backed output opens with its own flag (flag_term) and reads its own
+    filter, `steps.<the filter step>.outputs.<its own name>`, and no other step's output: one
+    opened with the every-job term of an older tree selects its job on every run that selects
+    every job, a request of another job among them, one with `github.event_name ==
+    'workflow_dispatch' && 'true'` on every dispatch of a branch, one that reads another output of
+    the scope step (the release comparison's two_builds_alone among them) on a run that selects
+    another job, and one that reads another filter's verdict on a change to another job's reads.
+    The outputs that are no flag each have one exact value: FALLBACK_OUTPUT, the one output that
+    reads SCHEDULE_STEP_ID, whose step has the one `run:` SCHEDULE_RUN, no `if:`, and stands after
+    REF_STEP_ID and before the CHECKOUT_ACTIONS steps; VERDICTS_OUTPUT; and REQUEST_OUTPUTS, which
+    the job must hand on. Each is refused here; no other rule of this check sees them.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
     list that is not `all` on a run whose filter step is skipped, or on one whose filters fell
-    open, skips there every step it gates, and one that is `all` on every dispatch (#5309's
+    open, skips there every step it gates, one that is `all` on every dispatch (#5309's
     `github.event_name == 'workflow_dispatch'` term) runs every step on a dispatch of a branch
-    whose diff reaches few. The fall-open term reads the generate step's every_filter output, so
-    the job must have that step: one of id GENERATE_STEP_ID that runs GENERATE_RUN.
+    whose diff reaches few, and one that is `all` on a refused request, whose filter generation
+    may still fall open, turns a selection output on there. The fall-open term reads the generate
+    step's every_filter output, so the job must have that step: one of id GENERATE_STEP_ID that
+    runs GENERATE_RUN.
 
     No filter may have a name the action writes another output under: `changes`, its list, and
     `<filter>_count` and `<filter>_files`, each other filter's count and (under list-files) files
@@ -1284,17 +1321,18 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     name, and the output would hand on whichever it wrote last. GENERATE_SCRIPT's fallback file
     also leaves out `changes`, so a job gated on a filter of that name would be skipped there."""
     job = (document.get("jobs") or {}).get("changes") or {}
-    steps = job.get("steps") or []
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
     ids = [str(s.get("id", "")) for s in steps if s.get("id")]
     filter_steps = {str(s.get("id", "")): s for s in filter_input_steps(job)}
-    if job and (SCOPE_STEP_ID not in ids or SCOPE_STEP_ID in filter_steps):
-        problems.append(error(WORKFLOW, f"the changes job has no step of id {SCOPE_STEP_ID} that writes "
-                                        f"{SCOPE_OUTPUT}, the every-job term `{EVERY_JOB_TERM}` every output but "
-                                        f"{REF_OUTPUT} opens with: without it a run that should select every job "
-                                        f"selects no job by that term, and an output written instead with "
-                                        f"`github.event_name == 'workflow_dispatch'` selects every job on every "
-                                        f"dispatch of a branch, whatever its diff touches; give the job the step "
-                                        f"\"Read whether this run selects every job\""))
+    scope = [s for s in steps if str(s.get("id", "")) == SCOPE_STEP_ID]
+    if job and (len(scope) != 1 or SCOPE_STEP_ID in filter_steps
+                or str(scope[0].get("run", "")).strip() != SCOPE_RUN):
+        problems.append(error(WORKFLOW, f"the changes job has no one step of id {SCOPE_STEP_ID} that runs "
+                                        f"`{SCOPE_RUN}`, the selector that writes the flag each filter-backed "
+                                        f"output opens with (`{flag_term('<name>')}`): without it a scheduled "
+                                        f"run and a dispatch select no job by that flag, and no request is read; "
+                                        f"give the job the step \"Read what a scheduled run or a dispatch "
+                                        f"selects\", after the checkout"))
     outputs = job.get("outputs") or {}
     for name in sorted(filters):
         if name == LIST_SOURCE:
@@ -1311,14 +1349,16 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                      f"that name too, so an output reading "
                                                      f"steps.filter.outputs.{name} hands on whichever it wrote last"))
     if LIST_OUTPUT in outputs:
-        value = " ".join(str(outputs[LIST_OUTPUT]).split())
+        value = squash(str(outputs[LIST_OUTPUT]))
         if value != LIST_OUTPUT_VALUE:
             problems.append(error(WORKFLOW, f"the changes job's output {LIST_OUTPUT} is {value}, and it must be "
                                             f"exactly {LIST_OUTPUT_VALUE}: the paths filter's list of the filters "
-                                            f"that matched, all on a run that selects every job, whose filter step "
-                                            f"is skipped, and all on a run whose filters fell open, whose file holds "
-                                            f"no filter a step reads out of the list, so that every step it gates "
-                                            f"runs there, while a dispatch of a branch hands on its own list"))
+                                            f"that matched, all on a run the scope step selects every job on and on "
+                                            f"an accepted request, whose filter step is skipped, and all on a run "
+                                            f"whose filters fell open, whose file holds no filter a step reads out "
+                                            f"of the list, so that every step it gates runs there, but never on a "
+                                            f"refused request, while a pull request and a merge group hand on their "
+                                            f"own list"))
         generate = [s for s in steps if str(s.get("id", "")) == GENERATE_STEP_ID]
         if len(generate) != 1 or str(generate[0].get("run", "")).strip() != GENERATE_RUN:
             problems.append(error(WORKFLOW, f"the changes job's output {LIST_OUTPUT} reads "
@@ -1341,55 +1381,101 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                 problems.append(error(GATES_DIR, f"the files of {GATES_DIR} declare filters {', '.join(sorted(names))}, "
                                                  f"one name in different cases: GitHub's contains() ignores case, so a "
                                                  f"step reading one of them out of {LIST_OUTPUT} runs when any matched"))
+    if job:
+        for output, (value, why) in REQUEST_OUTPUTS.items():
+            if output not in outputs:
+                problems.append(error(WORKFLOW, f"the changes job has no output {output}: give it `{output}: {value}`, "
+                                                f"the scope step's value alone, {why}"))
+    exact = {FALLBACK_OUTPUT: (FALLBACK_VALUE, "the scope step's flag, or the schedule step's every_job, written "
+                                               "before the checkout, so a scheduled run whose checkout or a later "
+                                               "step fails still starts the two fallbacks, then the paths filter's "
+                                               "verdict of its name"),
+             VERDICTS_OUTPUT: (VERDICTS_VALUE, "the paths filter's verdicts whole, or {} on a run the scope step "
+                                               "selects every job on, whose filter step is skipped"),
+             **{output: (value, f"the scope step's value alone, {why}")
+                for output, (value, why) in REQUEST_OUTPUTS.items()}}
     for output, expression in outputs.items():
-        if output == REF_OUTPUT:
+        if output in (REF_OUTPUT, LIST_OUTPUT):
             continue
-        text = str(expression).strip()
-        if not text.startswith(EVERY_JOB_TERM):
-            problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with the every-job "
-                                            f"term `{EVERY_JOB_TERM}`, so a run that should select every job does not "
-                                            f"select its job by that step, and a term of its own (an older "
-                                            f"`github.event_name == 'workflow_dispatch' && 'true'`) selects it on "
-                                            f"every dispatch of a branch whatever its diff touches; open it with "
-                                            f"that term, as every other output does"))
+        text = squash(str(expression))
         refs = STEP_OUTPUT_REF.findall(str(expression))
-        # A filter step's outputs read whole (filter_verdicts' toJSON(steps.filter.outputs)) are its verdicts too.
-        read_steps = re.findall(r"steps\.([A-Za-z0-9_-]+)\.outputs\b", str(expression))
-        if ((SCOPE_STEP_ID, SCOPE_OUTPUT) in refs and SCOPE_STEP_ID not in filter_steps
-                and not any(step_id in filter_steps for step_id in read_steps)):
-            problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
-                                            f"steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} and no filter's verdict, so "
-                                            f"it is true only on a run that selects every job and false on every "
-                                            f"pull request, merge group and dispatch of a branch; give it the "
-                                            f"filter it stands for after the every-job term"))
+        if output in exact:
+            want, why = exact[output]
+            if text != want:
+                problems.append(error(WORKFLOW, f"the changes job's output {output} is {text}, and it must be exactly "
+                                                f"{want}: {why}"))
+            for step_id, name in refs:
+                if (step_id in filter_steps and reads_generated_file(filter_steps[step_id]) and name not in filters
+                        and text == want):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{step_id}.outputs.{name}, and {GENERATED_FILE} hold no "
+                                                    f"filter {name}, since no file of .github/ci-gates declares one, so "
+                                                    f"the output is empty on every run"))
+            continue
+        if not text.startswith(flag_term(output)):
+            problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with its own flag "
+                                            f"`{flag_term(output)}`, so a scheduled run and a dispatch whose scope step "
+                                            f"turns {output} on do not select its job by it, and an older term in its "
+                                            f"place (the every-job term `${{{{ steps.{SCOPE_STEP_ID}.outputs.every_job && "
+                                            f"`, or `github.event_name == 'workflow_dispatch' && 'true'`) selects it on "
+                                            f"every run that selects every job or every dispatch of a branch, a request "
+                                            f"of another job among them; open it with that term, as every other output "
+                                            f"does"))
         for step_id, name in refs:
-            if output == LIST_OUTPUT and name == LIST_SOURCE and step_id in filter_steps:
-                continue  # the action's list, held above
-            if output == LIST_OUTPUT and step_id == GENERATE_STEP_ID and name == EVERY_FILTER_OUTPUT:
-                continue  # the fall-open term, held above with the step that writes it
             if step_id not in ids:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and the job has no step {step_id}, "
                                                 f"so the output is empty on every run"))
-            elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
-                continue
-            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
-                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+            elif step_id == SCOPE_STEP_ID and step_id not in filter_steps:
+                if name != output:
                     problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
-                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
-                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
-                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
-                                                    f"previous build runs that job alone"))
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{name}, which is not its own flag: "
+                                                    f"an output reads the scope step's output of its own name alone, "
+                                                    f"so a run that step selects another job on (every_job's, or the "
+                                                    f"release comparison's two_builds_alone) does not select "
+                                                    f"{output}'s job beside it"))
+            elif step_id == SCHEDULE_STEP_ID and step_id not in filter_steps:
+                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                f"steps.{SCHEDULE_STEP_ID}.outputs.{name}, which only "
+                                                f"{FALLBACK_OUTPUT} may read, as `{FALLBACK_VALUE}`: the schedule step "
+                                                f"writes every_job on every scheduled run, before the checkout, for the "
+                                                f"two fallbacks alone"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
                                                 f"dorny/paths-filter step of the job, so it writes no filter's verdict "
                                                 f"and the output is empty on every run"))
+            elif name != output:
+                problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                f"steps.{step_id}.outputs.{name}, another filter's verdict: an output "
+                                                f"reads the filter of its own name, the one its flag stands for, so the "
+                                                f"scope step and the paths filter turn on the same job by it"))
             elif reads_generated_file(filter_steps[step_id]) and name not in filters:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and {GENERATED_FILE} hold no filter "
                                                 f"{name}, since no file of .github/ci-gates declares one, so the output "
                                                 f"is empty on every run"))
+        if not any(step_id in filter_steps and name == output for step_id, name in refs):
+            problems.append(error(WORKFLOW, f"the changes job's output {output} reads no verdict of its own filter, "
+                                            f"steps.{FILTER_STEP_ID}.outputs.{output}, so it is true only on a run whose "
+                                            f"scope step turns it on and false on every pull request and merge group; "
+                                            f"give it the filter it stands for after its flag"))
+    schedule = [i for i, s in enumerate(steps) if str(s.get("id", "")) == SCHEDULE_STEP_ID]
+    if schedule or FALLBACK_OUTPUT in outputs:
+        ref = [i for i, s in enumerate(steps) if str(s.get("id", "")) == REF_STEP_ID]
+        later = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(CHECKOUT_ACTIONS)]
+        if (len(schedule) != 1 or "if" in steps[schedule[0]]
+                or str(steps[schedule[0]].get("run", "")).strip() != SCHEDULE_RUN):
+            problems.append(error(WORKFLOW, f"the changes job holds {len(schedule)} step(s) with id {SCHEDULE_STEP_ID}, "
+                                            f"and must hold exactly one, with no `if:` and `run: {SCHEDULE_RUN}`: it "
+                                            f"writes the every_job that {FALLBACK_OUTPUT} reads on a scheduled run "
+                                            f"alone"))
+        elif not ref or ref[0] > schedule[0] or any(i < schedule[0] for i in later):
+            problems.append(error(WORKFLOW, f"the changes job's step {SCHEDULE_STEP_ID} must stand after its step "
+                                            f"{REF_STEP_ID} and before its .git cache restore and its checkout "
+                                            f"({', '.join(CHECKOUT_ACTIONS)}): a ref step that failed skips it, as it "
+                                            f"skipped the scope step there, and a scheduled run whose restore or "
+                                            f"checkout fails has written every_job already, so both fallbacks start"))
 
 
 GATE_REF = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)")
@@ -1419,14 +1505,17 @@ LIST_OUTPUT = "matched_filters"
 # every_filter on FAIL-OPEN and FORCED), which holds no filter a step reads out of the list.
 GENERATE_STEP_ID = "generate"
 EVERY_FILTER_OUTPUT = "every_filter"
-# The list, opened with the every-job term as every other output is: a run that selects every job
-# hands on `all`, as does a run whose filters fell open, while a dispatch of a branch hands on the
-# list its filter step wrote over its diff with its merge base with main, as a merge group's does
-# (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
-LIST_OUTPUT_VALUE = (f"{EVERY_JOB_TERM}'all' || steps.{GENERATE_STEP_ID}.outputs.{EVERY_FILTER_OUTPUT} "
-                     f"== 'true' && 'all' || steps.filter.outputs.changes }}}}")
 # The name dorny/paths-filter writes its list under, which it writes only while no filter has it.
 LIST_SOURCE = "changes"
+# The list, read first off the scope step, which writes `all` on a run that selects every job and
+# on an accepted request, whose filter step is skipped; then `all` on a run whose filters fell open
+# but a refused request (whose filter generation still runs, and may fall open, while every
+# selection output stays off); else the list the filter step wrote over the change, a pull
+# request's and a merge group's
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
+LIST_OUTPUT_VALUE = (f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{LIST_OUTPUT} || !steps.{SCOPE_STEP_ID}.outputs.refusal "
+                     f"&& steps.{GENERATE_STEP_ID}.outputs.{EVERY_FILTER_OUTPUT} == 'true' && 'all' || "
+                     f"steps.{FILTER_STEP_ID}.outputs.{LIST_SOURCE} }}}}")
 # A condition that names the list at all, in any spelling (an input's `matched-filters`, an
 # index, another case), before or after its caller's values are put in.
 LIST_MENTION = re.compile(r"matched[_-]filters", re.I)
@@ -1449,14 +1538,18 @@ def gated_filters(condition: str) -> list:
     """The filters a condition, resolved to ci.yaml's expressions, gates on: each output of the
     changes job it tests, which carries the one filter of its name, and each filter a `contains`
     reads out of LIST_OUTPUT. LIST_OUTPUT itself is no filter, and is not one of them, nor is an
-    output the condition tests only for not being 'true' (NOT_TRUE_REF). Rules 2 and 3 and the
+    output the condition tests only for not being 'true' (NOT_TRUE_REF), nor one of the scope
+    step's REQUEST_OUTPUTS, which a job's dispatch term reads (`!needs.changes.outputs.requested_jobs
+    || contains(needs.changes.outputs.requested_jobs, '"<job>"')`) and which carry no filter's
+    verdict, as REF_OUTPUT carries none. Rules 2 and 3 and the
     gate checks of check_table read a step's or a job's gate through this, so the two shapes a gate
     takes are read the same there. ci-ok's classes are not read through this: ci-ok-classes.jq
     counts an output tested for not being 'true' too, so a job whose if: carries such a test is in
     none of ci-ok's classes, ci-ok.sh fails its result, and check_ci_ok refuses it. A job
     CI_OK_EXEMPT names, as dispatch-references is, is outside that reading."""
     tested = NOT_TRUE_REF.sub("", condition)
-    return [name for name in GATE_REF.findall(tested) if name != LIST_OUTPUT] + LIST_GATE.findall(condition)
+    return ([name for name in GATE_REF.findall(tested) if name != LIST_OUTPUT and name not in REQUEST_OUTPUTS]
+            + LIST_GATE.findall(condition))
 
 
 def list_refusals(condition: str, path: str, job_id: str, step) -> list:
@@ -2704,7 +2797,8 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
 # a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
 # run but a dispatch of any ref other than exactly refs/heads/main. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
+# a draft's, a request's and a refusal's, and a dispatch's whose changes did not succeed
+# (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
 # carries a name of its own. A draft's run skips it, leaves the name
 # unevaluated, and its check run carries the expression's text, which is no pr-title either; a
 # dispatch once did the same, and its check run was named by the expression's literal text
@@ -2722,8 +2816,8 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # for the branches refs/heads/Main and refs/heads/MAIN, which git accepts. The step writes
 # is_main=true only for exactly refs/heads/main, and the changes job hands it on as
 # REF_OUTPUT; a dispatch whose changes job wrote nothing (it failed) is no dispatch of main
-# either. pr-title needs no job, so it cannot read that output, and its name carries the event
-# alone: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read;
+# either. pr-title's name carries the event alone, so that it is evaluated the same whatever
+# changes wrote: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read;
 # a scheduled run carries no pull request either, so it is `pr-title (schedule)`
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 # What keeps a skipped pr-title from posting a pass named pr-title is that its name is an
@@ -2748,9 +2842,15 @@ DISPATCH_NAMES = {
     "pr-title": ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
                  "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"),
 }
-# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
-# evaluated on a dispatch and a scheduled run too.
-PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
+# pr-title's one `if:` and its one `needs:`: every event this file runs on, a draft's pull request
+# apart, so its name is evaluated on a dispatch of main, the release comparison and a scheduled run
+# too; `!cancelled()`, so it runs on a pull request and a merge group whose changes failed or was
+# skipped, a merge group's re-run attempt among them, which its refusing step must reach; and on a
+# dispatch only after changes succeeded and named no request, so a request and a refusal start no
+# pr-title (dispatch), and a dispatch whose changes failed starts no work job.
+PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' "
+               "|| needs.changes.result == 'success' && !needs.changes.outputs.requested_jobs) }}")
+PR_TITLE_NEEDS = "changes"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries: it runs after a failed verdict (always()), on no dispatch but one of exactly
 # refs/heads/main, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -2923,9 +3023,17 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     title = jobs.get("pr-title")
     if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
-                                        f"named pr-title (dispatch), not the name expression's literal text, which "
-                                        f"GitHub writes for a job it skips"))
+                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch of main, the release "
+                                        f"comparison and a scheduled run too and its check run is named pr-title "
+                                        f"(dispatch) or pr-title (schedule), not the name expression's literal text, "
+                                        f"which GitHub writes for a job it skips, on a pull request and a merge group "
+                                        f"whose changes failed, and on no request, no refusal and no dispatch whose "
+                                        f"changes did not succeed"))
+    if isinstance(title, dict) and title.get("needs") not in (PR_TITLE_NEEDS, [PR_TITLE_NEEDS]):
+        carried = f"carries `needs: {title['needs']}`" if "needs" in title else "carries no `needs:`"
+        problems.append(error(WORKFLOW, f"job pr-title {carried}: give it `needs: {PR_TITLE_NEEDS}`, the one job "
+                                        f"whose result and requested_jobs its `if:` reads, so that it is skipped on a "
+                                        f"request and a refusal"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
@@ -4260,6 +4368,11 @@ def check() -> int:
     check_filter_inputs(rules.directory_workflows(), problems)
     rules.check_push_conditions(documents, problems)
     rules.check_rerun_guard(document, problems)
+    # Rule 28: the producers file names, for each job, the producers its wait steps wait for.
+    rules.check_wait_producers(documents, problems)
+    # Rule 29: a job a request may name starts on a request of it and on no other dispatch, and
+    # every other job is skipped on every dispatch.
+    rules.check_request_conditions(document, problems)
     rules.check_cache_round_trip(documents, problems)
     rules.check_race_fill_packages(data.RACE_FILLS, problems)
     rules.check_race_fill_scripts(data.RACE_FILL_SCRIPTS, problems)
