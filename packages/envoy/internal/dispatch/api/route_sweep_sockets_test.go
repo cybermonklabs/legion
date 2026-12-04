@@ -156,13 +156,13 @@ var sweepOrders = []struct {
 }{{"alice first", true}, {"bob first", false}}
 
 // sweepSocketRows is the subtest of each socket row (sweepSockets), each on a world of its own, all
-// at once, as many as slots holds.
-func sweepSocketRows(t *testing.T, slots sweepSlots) {
+// at once, as many as slots holds, each world's access service account service.
+func sweepSocketRows(t *testing.T, slots sweepSlots, service *sweepAccessService) {
 	var rows sync.WaitGroup
 	for _, key := range slices.Sorted(maps.Keys(sweepSockets)) {
 		rows.Go(func() {
 			slots.run(t, key, func(t *testing.T) {
-				world := newSweepWorld(t, true)
+				world := newSweepWorld(t, true, service)
 				call := sweepSockets[key](t, world)
 				judge := &sweepJudge{world: world, markers: world.sweepMarkers()}
 				sockets := world.sockets(t)

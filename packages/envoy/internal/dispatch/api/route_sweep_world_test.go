@@ -68,12 +68,13 @@ const (
 // The sweep world's projects, sessions and words.
 const (
 	// sweepTarget is the private project no reader may read. Only sweep-full holds it.
-	sweepTarget   = "TGT"
-	sweepGuest    = "sweep-guest@example.com"
-	sweepGroup    = "sweep-keepers"
+	sweepTarget = "TGT"
+	// sweepGuest is the person TGT's access list names, whose access the access reads answer.
+	sweepGuest = "sweep-guest@example.com"
+	// sweepGroup is the access group TGT's access list names.
+	sweepGroup = "sweep-keepers"
+	// sweepNewOwner is the person the ownership transfer of a fresh project names its owner.
 	sweepNewOwner = "sweep-owner@example.com"
-	sweepNoPerson = "sweep-absent@example.com"
-	sweepNoGroup  = "sweep-absent"
 	// sweepListed is the public project every reader reads: its access list names rlsListed, the
 	// limited reader.
 	sweepListed = rlsList
@@ -294,18 +295,39 @@ type sweepWorldOptions struct {
 	// identity, when set, makes the sign-in of the server and of its document service on the
 	// world's database, in place of the test header identity.
 	identity func(database *store.Store) identity.Identity
-	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
+	// oidc, when set, verifies a workload's service-account token (Deps.OIDC) in place of
+	// service's verifier, and the world holds no accessService.
 	oidc ServiceTokenVerifier
+	// service is the access service account of the run of the sweep that builds the world, whose
+	// verifier the world's server checks service-account tokens with where oidc is unset, and from
+	// whose issuer the world mints its own accessService token.
+	service *sweepAccessService
 	// recordWrites makes the clone record the statements that write each table a judge's digests
 	// read, before its server starts (recordSweepWrites).
 	recordWrites bool
 }
 
-// newSweepWorld is a world of its own on a clone of sweep-full where full is set, else of
-// sweep-visible, with a deployment's own route table.
-func newSweepWorld(t *testing.T, full bool) *sweepWorld {
+// sweepAccessService is the access service account of one run of the sweep: the issuer of its
+// tokens and the verifier of them, made once for the run (newSweepAccessService) and shared by
+// every world the run builds, since each issuer is a key, a server and a discovery fetch.
+type sweepAccessService struct {
+	issuer   *serviceTokenIssuer
+	verifier ServiceTokenVerifier
+}
+
+// newSweepAccessService makes the access service account of a run of the sweep, whose issuer
+// serves until t ends.
+func newSweepAccessService(t *testing.T) *sweepAccessService {
 	t.Helper()
-	return newSweepWorldOn(t, sweepWorldOptions{full: full})
+	issuer := newServiceTokenIssuer(t)
+	return &sweepAccessService{issuer: issuer, verifier: issuer.verifier(t)}
+}
+
+// newSweepWorld is a world of its own on a clone of sweep-full where full is set, else of
+// sweep-visible, with a deployment's own route table and service as its access service account.
+func newSweepWorld(t *testing.T, full bool, service *sweepAccessService) *sweepWorld {
+	t.Helper()
+	return newSweepWorldOn(t, sweepWorldOptions{full: full, service: service})
 }
 
 // newSweepWorldOn is a world of its own on a clone of the template options names, seeding each
@@ -368,9 +390,8 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	}
 	verifier := options.oidc
 	if verifier == nil {
-		issuer := newServiceTokenIssuer(t)
-		verifier = issuer.verifier(t)
-		world.accessService = sweepBearer("the access service account", issuer.mint(t, serviceTokenAudience))
+		verifier = options.service.verifier
+		world.accessService = sweepBearer("the access service account", options.service.issuer.mint(t, serviceTokenAudience))
 	}
 	config := rlsServerConfig{
 		embedder: world.embedder, broker: world.broker, clock: world.clock,

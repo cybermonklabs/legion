@@ -277,13 +277,16 @@ func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	for _, field := range sweepHiddenRowResiduals {
 		t.Logf("hidden-row residual: %s: %s", field.path, field.reason)
 	}
-	t.Run("inventory", sweepInventory)
-	t.Run("sight", sweepSight)
+	service := newSweepAccessService(t)
+	t.Run("inventory", func(t *testing.T) { sweepInventory(t, service) })
+	t.Run("sight", func(t *testing.T) { sweepSight(t, service) })
 	slots := make(sweepSlots, sweepWorldsAtOnce)
 	var parts sync.WaitGroup
-	parts.Go(func() { t.Run("mounts", func(t *testing.T) { sweepMountRows(t, slots) }) })
-	parts.Go(func() { t.Run("sockets", func(t *testing.T) { sweepSocketRows(t, slots) }) })
-	parts.Go(func() { t.Run("hidden rows change no answer", func(t *testing.T) { compareHiddenRowWorlds(t, slots) }) })
+	parts.Go(func() { t.Run("mounts", func(t *testing.T) { sweepMountRows(t, slots, service) }) })
+	parts.Go(func() { t.Run("sockets", func(t *testing.T) { sweepSocketRows(t, slots, service) }) })
+	parts.Go(func() {
+		t.Run("hidden rows change no answer", func(t *testing.T) { compareHiddenRowWorlds(t, slots, service) })
+	})
 	parts.Wait()
 }
 
@@ -308,8 +311,8 @@ func (s sweepSlots) run(t *testing.T, name string, f func(t *testing.T)) {
 	t.Run(name, f)
 }
 
-// sweepInventory is the inventory subtest.
-func sweepInventory(t *testing.T) {
+// sweepInventory is the inventory subtest, on a world whose access service account is service.
+func sweepInventory(t *testing.T, service *sweepAccessService) {
 	table := sweepMounts(t)
 	t.Logf("a deployment with the test hooks off mounts %d routes at /api/v1 (%d GET, %d writes) and %d at /api/v2 (%d GET, %d writes): %d mounts, beside %d sockets (%s), and GET /ws/live serves %d views (%s); the test hooks add %d rows",
 		table.reads[apiV1]+table.writes[apiV1], table.reads[apiV1], table.writes[apiV1],
@@ -355,7 +358,7 @@ func sweepInventory(t *testing.T) {
 			len(staleSockets), sweepDocumentSocketPattern, strings.Join(staleSockets, "\n\t"))
 	}
 
-	world := newSweepWorld(t, true)
+	world := newSweepWorld(t, true, service)
 	for _, key := range slices.Sorted(maps.Keys(requests)) {
 		call := requests[key](t, world)
 		if call.hidden == nil {
@@ -462,9 +465,10 @@ func sweepInventory(t *testing.T) {
 // LIST control and each hidden item, and proves each reader reads every control and no hidden item,
 // and each control credential reads the items it is the control of. The LIST issues of each parent
 // chain are controls, and its TGT issue a hidden item. Each hidden item is first read as the owner,
-// so a read that finds nothing finds a row that is there.
-func sweepSight(t *testing.T) {
-	world := newSweepWorld(t, true)
+// so a read that finds nothing finds a row that is there. Its world's access service account is
+// service.
+func sweepSight(t *testing.T, service *sweepAccessService) {
+	world := newSweepWorld(t, true, service)
 	target, own := world.targetItems(), world.ownRuleItems()
 	var hidden []sweepItem
 	for _, kind := range sweepItemKinds {

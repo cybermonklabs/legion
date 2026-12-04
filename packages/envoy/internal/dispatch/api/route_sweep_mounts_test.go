@@ -1429,8 +1429,8 @@ var sweepReaderNames = map[string]string{
 //
 // The worlds of every family run at once, as many as slots holds, each a subtest that a goroutine
 // of its own runs rather than a parallel subtest, so none waits for the test binary's -parallel
-// slots, which the package's other tests hold too.
-func sweepMountRows(t *testing.T, slots sweepSlots) {
+// slots, which the package's other tests hold too. Each world's access service account is service.
+func sweepMountRows(t *testing.T, slots sweepSlots, service *sweepAccessService) {
 	table := sweepMounts(t)
 	requests := sweepRequests()
 	routes := map[string]apiRoute{}
@@ -1457,7 +1457,7 @@ func sweepMountRows(t *testing.T, slots sweepSlots) {
 					last := min(first+family.perWorld, len(mounts))
 					worlds.Go(func() {
 						slots.run(t, fmt.Sprintf("world of mounts %d to %d", first+1, last), func(t *testing.T) {
-							world := newSweepWorldOn(t, sweepWorldOptions{full: true, recordWrites: true})
+							world := newSweepWorldOn(t, sweepWorldOptions{full: true, recordWrites: true, service: service})
 							if family.reads {
 								world.seedMarkerRows(t)
 							}

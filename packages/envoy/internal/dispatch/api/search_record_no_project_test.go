@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -87,17 +88,14 @@ func TestASearchOfNoProjectIsSeenByItsMakerAndAReaderOfEveryProject(t *testing.T
 		}
 	}
 
-	by := model.Actor{Kind: "user", ID: rlsOwner}
-	if err := access.WriteWithBucket(ctx, w.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+	w.accessWrite(t, "make HUSH and VEIL public", func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
 		for _, project := range []string{rlsHush, rlsVeil} {
-			if _, _, err := access.SetVisibility(ctx, tx, bucket, w.deps.Events, project, model.ProjectPublic, by); err != nil {
+			if _, _, err := access.SetVisibility(ctx, tx, bucket, broker, project, model.ProjectPublic, by); err != nil {
 				return fmt.Errorf("make %s public: %w", project, err)
 			}
 		}
 		return nil
-	}); err != nil {
-		t.Fatalf("the visibility writes: %v", err)
-	}
+	})
 	every := sorted("alice's", "bob's", "the shared token's")
 	if got := routeReads(rlsMember); !slices.Equal(got, every) {
 		t.Errorf("with no project private, bob reads %v of the three searches of no project through the route, want %v", got, every)

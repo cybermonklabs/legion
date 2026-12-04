@@ -288,6 +288,11 @@ var eventSubjectMembers = map[string]string{
 // the whole is "is not true" rather than "not". The members and the types are this file's
 // constants.
 var servedEventsSQL = func() string {
+	// nonEmptyString is the test that the payload's member is a string other than "".
+	nonEmptyString := func(member string) string {
+		name := sqlStringList([]string{member})
+		return "jsonb_typeof(e.payload->" + name + ") = 'string' and e.payload->>" + name + " <> ''"
+	}
 	types := map[string][]string{}
 	for eventType, member := range eventSubjectMembers {
 		types[member] = append(types[member], eventType)
@@ -296,11 +301,11 @@ var servedEventsSQL = func() string {
 	for _, member := range slices.Sorted(maps.Keys(types)) {
 		name := sqlStringList([]string{member})
 		subjects = append(subjects, "(e.type in ("+sqlStringList(slices.Sorted(slices.Values(types[member])))+")"+
-			" and jsonb_typeof(e.payload->"+name+") = 'string' and e.payload->>"+name+" <> ''"+
+			" and "+nonEmptyString(member)+
 			" and not exists (select 1 from issues subject where subject.key = e.payload->>"+name+"))")
 	}
 	subjects = append(subjects, "(e.type = 'message.accepted'"+
-		" and jsonb_typeof(e.payload->'session_id') = 'string' and e.payload->>'session_id' <> ''"+
+		" and "+nonEmptyString("session_id")+
 		" and not public.dispatch_session_visible(e.payload->>'session_id'))")
 	return "\n\t\tand (" + strings.Join(subjects, " or ") + ") is not true"
 }()

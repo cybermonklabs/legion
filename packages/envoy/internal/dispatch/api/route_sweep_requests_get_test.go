@@ -19,15 +19,17 @@ import (
 
 // The ids of their kind no row of the sweep world holds, which a missing twin names in its hidden
 // item's place: a session nobody runs, a repository no project names, a word no text holds, a
-// document slug no owner holds and a deploy run of TGT's repository nobody stored. An issue's twin
-// is rlsMissingIssue, a project's rlsMissingProject and a uuid's missingUUID, as the row-security
-// tests name theirs.
+// document slug no owner holds, a deploy run of TGT's repository nobody stored, a person nobody
+// registered and a group nobody made. An issue's twin is rlsMissingIssue, a project's
+// rlsMissingProject and a uuid's missingUUID, as the row-security tests name theirs.
 const (
 	sweepMissingSession = "ses_absent0001"
 	sweepMissingRepo    = "acme/absent"
 	sweepMissingWord    = "okapi"
 	sweepMissingSlug    = "absent"
 	sweepMissingRun     = "7099"
+	sweepMissingPerson  = "sweep-absent@example.com"
+	sweepMissingGroup   = "sweep-absent"
 )
 
 // sweepFreshRuns is the id the deploy runs a GET that writes is made fresh for are numbered from,
@@ -66,16 +68,18 @@ var sweepBrokerGETMounts = map[string]bool{
 }
 
 // The read drive's credential pairs cannot manage members, own the project or answer as the
-// access service. The sweep gives each of these routes a control that can read its answer.
-var sweepAccessGETMounts = map[string]bool{
-	"GET /api/v1/access/projects/{key}":        true,
-	"GET /api/v2/access-answers/{key}":         true,
-	"GET /api/v1/access/person":                true,
-	"GET /api/v2/access/person":                true,
-	"GET /api/v1/members":                      false,
-	"GET /api/v2/members":                      false,
-	"GET /api/v1/projects/{key}/access/tokens": false,
-	"GET /api/v2/projects/{key}/access/tokens": false,
+// access service. The sweep gives each of these routes a control that can read its answer: each
+// mount's value is the $name that takes the place of its target's $person where the control is the
+// access service, and empty where it is rlsOwner's browser (sweepGET).
+var sweepAccessGETMounts = map[string]string{
+	"GET /api/v1/access/projects/{key}":        "$accessProjectPerson",
+	"GET /api/v2/access-answers/{key}":         "$accessProjectPerson",
+	"GET /api/v1/access/person":                "$accessPerson",
+	"GET /api/v2/access/person":                "$accessPerson",
+	"GET /api/v1/members":                      "",
+	"GET /api/v2/members":                      "",
+	"GET /api/v1/projects/{key}/access/tokens": "",
+	"GET /api/v2/projects/{key}/access/tokens": "",
 }
 
 // sweepGETRequests is the request builder of every GET row of the table with its test hooks on,
@@ -84,15 +88,12 @@ var sweepAccessGETMounts = map[string]bool{
 func sweepGETRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	for mount, drive := range readRowDrives {
-		service, access := sweepAccessGETMounts[mount]
+		person, access := sweepAccessGETMounts[mount]
 		if sweepBrokerGETMounts[mount] || access {
 			drive.status = http.StatusOK
 		}
+		service := person != ""
 		if service {
-			person := "$accessProjectPerson"
-			if strings.HasSuffix(mount, "/access/person") {
-				person = "$accessPerson"
-			}
 			drive.target = strings.ReplaceAll(drive.target, "$person", person)
 		}
 		requests[mount] = sweepGET(drive, nil, service)
@@ -171,7 +172,7 @@ func (w *sweepWorld) getValues() map[string]sweepValue {
 	values := map[string]sweepValue{
 		"session":             {value: sweepTargetSession, missing: sweepMissingSession},
 		"person":              {value: rlsOwner},
-		"accessPerson":        {value: url.QueryEscape(w.hidden.accessPerson), id: w.hidden.accessPerson, missing: url.QueryEscape(sweepNoPerson), missingID: sweepNoPerson},
+		"accessPerson":        {value: url.QueryEscape(w.hidden.accessPerson), id: w.hidden.accessPerson, missing: url.QueryEscape(sweepMissingPerson), missingID: sweepMissingPerson},
 		"accessProjectPerson": {value: url.QueryEscape(w.hidden.accessPerson)},
 		"project":             {value: sweepTarget, missing: rlsMissingProject},
 		"relatedProject":      {value: sweepTarget, missing: rlsMissingProject},

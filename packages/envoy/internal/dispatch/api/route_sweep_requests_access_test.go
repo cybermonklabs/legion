@@ -13,9 +13,9 @@ import (
 // an access grant or a fresh target without giving any reader access to TGT.
 func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 	prefix := versionPrefix(version)
-	accessMethod, people := http.MethodPatch, "people"
+	accessMethod, person := http.MethodPatch, "/people/"
 	if version == apiV2 {
-		accessMethod, people = http.MethodPut, "persons"
+		accessMethod, person = http.MethodPut, "/persons/"
 	}
 	requests := map[string]sweepRequest{}
 	add := func(method, path string, status int, hidden, missing func(*testing.T, *sweepWorld) sweepSend) {
@@ -43,7 +43,6 @@ func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 		func(*testing.T, *sweepWorld) sweepSend { return project(rlsMissingProject, "", owner) })
 
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		person := "/" + people + "/"
 		add(method, "/projects/{key}/access"+person+"{email}", http.StatusOK,
 			func(t *testing.T, w *sweepWorld) sweepSend {
 				email := sweepGuestEmail()
@@ -52,18 +51,20 @@ func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 				}
 				return project(sweepTarget, person+email, nil)
 			},
-			func(*testing.T, *sweepWorld) sweepSend { return project(rlsMissingProject, person+sweepNoPerson, nil) })
+			func(*testing.T, *sweepWorld) sweepSend {
+				return project(rlsMissingProject, person+sweepMissingPerson, nil)
+			})
 
 		add(method, "/projects/{key}/access/groups/{name}", http.StatusOK,
 			func(t *testing.T, w *sweepWorld) sweepSend {
-				group := w.newAccessGroup(t)
+				group := tourAccessGroup(t, w.tour)
 				if method == http.MethodDelete {
 					listOnProject(t, w.database, sweepTarget, "group", group)
 				}
 				return project(sweepTarget, "/groups/"+group, nil)
 			},
 			func(*testing.T, *sweepWorld) sweepSend {
-				return project(rlsMissingProject, "/groups/"+sweepNoGroup, nil)
+				return project(rlsMissingProject, "/groups/"+sweepMissingGroup, nil)
 			})
 
 		status := http.StatusNoContent
@@ -77,13 +78,13 @@ func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 		}
 		add(method, "/access-groups/{name}", status,
 			func(t *testing.T, w *sweepWorld) sweepSend {
-				group := w.newAccessGroup(t)
+				group := tourAccessGroup(t, w.tour)
 				listOnProject(t, w.database, sweepTarget, "group", group)
 				return groupSend(group)
 			},
 			// The group is visible to full members. Compare against a group with the same owner
 			// but no grant on TGT rather than testing whether the reader can tell groups apart.
-			func(t *testing.T, w *sweepWorld) sweepSend { return groupSend(w.newAccessGroup(t)) })
+			func(t *testing.T, w *sweepWorld) sweepSend { return groupSend(tourAccessGroup(t, w.tour)) })
 	}
 
 	member := func(email string) sweepSend {
@@ -95,7 +96,7 @@ func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 			listOnProject(t, w.database, sweepTarget, "person", email)
 			return member(email)
 		},
-		func(*testing.T, *sweepWorld) sweepSend { return member(sweepNoPerson) })
+		func(*testing.T, *sweepWorld) sweepSend { return member(sweepMissingPerson) })
 
 	add(http.MethodDelete, "/projects/{key}/access/tokens/{id}", http.StatusNoContent,
 		func(t *testing.T, w *sweepWorld) sweepSend {
@@ -110,13 +111,6 @@ func sweepAccessWrites(version apiVersion) map[string]sweepRequest {
 }
 
 func sweepGuestEmail() string { return sweepWord + "-" + uuid.NewString() + "@example.com" }
-
-func (w *sweepWorld) newAccessGroup(t *testing.T) string {
-	t.Helper()
-	name := uuid.NewString()
-	w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/access-groups/"+name, accessGroupInput{Members: []string{}}, http.StatusOK)
-	return name
-}
 
 func (w *sweepWorld) newAccessProject(t *testing.T) string {
 	t.Helper()

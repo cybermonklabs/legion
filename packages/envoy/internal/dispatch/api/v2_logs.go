@@ -309,9 +309,8 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 
 // readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
 // it and who may see it, and the count of every event its filters keep that the request's viewer
-// is served, the page's total: the count and the page leave out the same events — events whose
-// subject is a hidden issue and message.accepted events of an unseen session (servedEventsCondition)
-// — so a page holds limit events wherever more of the total follow.
+// is served, the page's total: the count and the page leave out the same events
+// (servedEventsCondition), so a page holds limit events wherever more of the total follow.
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {

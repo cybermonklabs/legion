@@ -985,15 +985,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, withP0)
 			case "bearer":
 				expectRefused(t, route, "anonymous")
-				expectRefused(t, route, "cookie")
 				if route.Caller.Kind == callerAccessAccount {
 					expectRuleRefusal(t, route, "cookie")
-					expectRefused(t, route, "bearer")
 					expectRuleRefusal(t, route, "bearer")
-					expectRefused(t, route, personal)
 					expectRuleRefusal(t, route, personal)
 					expectAdmitted(t, route, service)
 				} else {
+					expectRefused(t, route, "cookie")
 					expectAdmitted(t, route, "bearer")
 				}
 			}

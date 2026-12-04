@@ -606,7 +606,7 @@ func OpenFromTemplate(t testing.TB, key, from string, seed func(databaseURL stri
 	source := templates.byKey[from]
 	templates.Unlock()
 	if source == nil {
-		t.Fatalf("storetest.OpenFromTemplate: the template %q is made from the template %q, which no test of this binary has asked for: make %q first, with OpenFrom or OpenFromTemplate", key, from, from)
+		t.Fatalf("storetest.OpenFromTemplate: the template %q is made from the template %q, which no test of this binary has asked for: make %q first, with Open, OpenFrom, OpenFilled or OpenFromTemplate", key, from, from)
 	}
 	<-source.made
 	if source.err != nil {

@@ -332,10 +332,9 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 }
 
 // readEvents reads one page of owner's event log, an issue's or a document's, as options names it
-// and who may see it. Each statement leaves out the events its reader is not served — events whose
-// subject is a hidden issue and message.accepted events of an unseen session (servedEventsCondition)
-// — before it orders and limits, so a page holds limit events wherever more that reader is served
-// follow.
+// and who may see it. Each statement leaves out the events its reader is not served
+// (servedEventsCondition) before it orders and limits, so a page holds limit events wherever more
+// that reader is served follow.
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
 	var predicate, ownerValue string
 	switch {

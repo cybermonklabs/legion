@@ -710,8 +710,9 @@ const hiddenRowsPerPair = 72
 // each pair: each mount is sent by one reader after another, each reader's request to the
 // sweep-stripped world and then to the sweep-full one, so both worlds are sent the same requests in
 // the same order, and whatever one reader's request left in a world, the later requests read in
-// both. The pairs and alice's own pair run at once, as many as slots holds.
-func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
+// both. The pairs and alice's own pair run at once, as many as slots holds. Each world's access
+// service account is service.
+func compareHiddenRowWorlds(t *testing.T, slots sweepSlots, service *sweepAccessService) {
 	began := time.Now()
 	table := sweepMounts(t)
 	requests := sweepRequests()
@@ -751,7 +752,7 @@ func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
 				last := min(first+hiddenRowsPerPair, len(mounts))
 				pairs.Go(func() {
 					slots.run(t, fmt.Sprintf("worlds of mounts %d to %d", first+1, last), func(t *testing.T) {
-						compareHiddenRowPair(t, mounts[first:last], requests, first == 0)
+						compareHiddenRowPair(t, mounts[first:last], requests, first == 0, service)
 					})
 				})
 			}
@@ -761,8 +762,8 @@ func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
 
 	parts.Go(func() {
 		slots.run(t, "alice differences", func(t *testing.T) {
-			stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
-			full := newSweepWorld(t, true)
+			stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true, service: service})
+			full := newSweepWorld(t, true, service)
 			named := hiddenRowNamedQueries(stripped)
 			for _, query := range named {
 				t.Run(query.name, func(t *testing.T) {
@@ -807,10 +808,11 @@ func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
 }
 
 // compareHiddenRowPair compares mounts, and where named is set every named-family query, for each
-// of the five readers on one clone of sweep-stripped and one of sweep-full (compareHiddenRowWorlds).
-func compareHiddenRowPair(t *testing.T, mounts []string, requests map[string]sweepRequest, named bool) {
-	stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
-	full := newSweepWorld(t, true)
+// of the five readers on one clone of sweep-stripped and one of sweep-full (compareHiddenRowWorlds),
+// each world's access service account service.
+func compareHiddenRowPair(t *testing.T, mounts []string, requests map[string]sweepRequest, named bool, service *sweepAccessService) {
+	stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true, service: service})
+	full := newSweepWorld(t, true, service)
 	markers := full.sweepMarkers()
 	publicValues := sweepPublicValues()
 	for _, mount := range mounts {
