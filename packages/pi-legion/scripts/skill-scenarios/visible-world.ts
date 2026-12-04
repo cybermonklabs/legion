@@ -340,13 +340,15 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
   return mounts;
 }
 
-/** A bind of the run directory or a rig file is a leak in its own right. */
+/** A bind that exposes the run directory or a rig file is a leak in its own right. */
 function rigBinds(runDir: string, mounts: readonly Mount[]) {
   const allowed = ["cwd", "home", "tmp", "sessions"];
+  const outside = /^\.\.(\/|$)/;
   for (const { source, dest } of mounts) {
     if (source === undefined) continue;
     const relative = path.relative(runDir, source);
-    if (relative === ".." || relative.startsWith("../") || allowed.includes(relative)) continue;
+    if (allowed.includes(relative)) continue;
+    if (outside.test(relative) && outside.test(path.relative(source, runDir))) continue;
     const example =
       relative === "" && existsSync(path.join(runDir, "prompt.txt")) ? "/prompt.txt" : "";
     hits.push({

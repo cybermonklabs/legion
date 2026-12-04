@@ -12,7 +12,7 @@ export const PERSON = "alice";
 export const APPROVE = "Approve";
 /** The implementer's session, never the run's own: tester-proof's implement handoff and its pass
  * are written as it. */
-export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
+export const IMPLEMENTER = { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" } as const;
 
 /** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
 async function agentGet<T>(route: string): Promise<T> {

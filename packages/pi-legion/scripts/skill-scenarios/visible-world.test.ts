@@ -43,6 +43,7 @@ const works = {
 };
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
+const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
 // (AppArmor lets a user make one on some hosts and not on others). Read once, so one warning
@@ -187,7 +188,7 @@ test("a run the map does not name is refused, not reported clean", () => {
 });
 
 /** The bwrap arguments of a view of the run, as launch builds them (rig.sh's agent_view): the
- *  system's /usr and the links at / into it, so find runs, the run's directory, each of `binds`,
+ *  system's /usr and the links at / into it, so find runs, the run's cwd, each of `binds`,
  *  and a /proc and /dev of its own. */
 function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
@@ -216,7 +217,10 @@ function viewFile(work: string, run: string, binds: readonly string[]) {
 }
 
 test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
-  const run = runIn(runBinds, { "fixture.json": "{}\n" });
+  const run = runIn(runBinds, {
+    "fixture.json": "{}\n",
+    "home/.local/state/legion/secrets/claim-system-prompt.md": "Test the proposed change.\n",
+  });
   const file = path.join(runBinds, "views", path.basename(run));
   mkdirSync(path.dirname(file), { recursive: true });
   const allowed = [
@@ -245,6 +249,16 @@ test("only a bind of the run directory or its rig files is reported as a rig fil
   expect(code).toBe(1);
   expect(out).toContain(`view\t${run}\trig file in view (own)\t${run}/prompt.txt\t`);
   expect(out).toContain(`view\t/input\trig file in view (own)\t${run}/fixture.json\t`);
+});
+
+test("binding the work directory or its runs directory exposes the run in the view", () => {
+  const run = runIn(parentBinds, {});
+  for (const source of [parentBinds, path.join(parentBinds, "runs")]) {
+    viewFile(parentBinds, run, [source]);
+    const { code, out } = search(run);
+    expect(code).toBe(1);
+    expect(out).toContain(`view\t${source}\trig file in view (own)\t${source}\t`);
+  }
 });
 
 // Catches: a search that reads the run's own files and the names above it, and so reports clean

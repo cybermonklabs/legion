@@ -27,7 +27,6 @@ import { ownGroup, untilExecDone } from "../../../../scripts/e2e/lib/own-group";
 import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { RIG_WORLD } from "./rig-world";
@@ -183,10 +182,9 @@ const childEnv = {
 /** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it. It is
  * the one place this file gives a child childEnv with childCwd, so a child that gets the test's
  * HOME gets childCwd with it: every such child starts through it, but jj in a fixture's workspace,
- * which runs in that workspace (workspaceParent), and the pane workerPane builds, whose processes
- * this file does not start. The other children of this file do not get the test's HOME: the key
- * command, the libpq probe and the model stand-in pass no environment, so they run under the
- * caller's own HOME, where mise reads the caller's config as its global config. runProcess's child
+ * which runs in that workspace (workspaceParent). The key command, the libpq probe and the model
+ * stand-in pass no environment, so they run under the caller's HOME, where mise reads the caller's
+ * config as its global config. runProcess's child
  * gets PATH and SKILL_SCENARIO_RUN alone, and runs sleep, not a mise shim. The model stand-in row's
  * omp turn gets its profile's HOME and the system's PATH alone, in a workspace under this file's
  * work directory. The kept-notice row's rig.sh runs take the caller's whole environment, in this
@@ -2463,6 +2461,26 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
   });
 
+  test("launch passes the system prompt by its path in the agent's HOME", () => {
+    const relative = "home/.local/state/legion/secrets/claim-system-prompt.md";
+    const prompt = "Test the proposed change.\n".repeat(8_000);
+    const { code, read, run } = launchRun("", {}, ({ run }) => {
+      const file = path.join(run, relative);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, prompt, { mode: 0o600 });
+      writeFileSync(path.join(run, "system-args"), `--append-system-prompt '${file}'`);
+    });
+    expect(code).toBe(0);
+    expect(read("seen")).toContain(`--append-system-prompt ${run}/${relative} --session-dir `);
+    expect(read("launch.sh")).not.toContain("Test the proposed change.");
+    expect(read(relative)).toBe(prompt);
+    expect(viewOf(read("view")).binds).toContainEqual({
+      mode: "--bind",
+      source: `${run}/home`,
+      dest: `${run}/home`,
+    });
+  });
+
   // Catches: an agent that runs in the caller's own scope with no memory cap. A shell that holds an
   // endless command substitution (an unquoted here-document whose backticks run `yes`) grows its
   // omp without bound, and in the caller's scope the kernel's kill can take the caller's session
@@ -3189,8 +3207,8 @@ describe("cmd_batch", () => {
 // workspace, and the implementer's branch of the issue on it.
 describe("worker_fixture", () => {
   function build() {
-    const run = freshDir("worker_fixture-run");
-    mkdirSync(path.join(run, "cwd"));
+    const run = path.join(freshDir("worker_fixture"), "0123456789abcdef");
+    mkdirSync(path.join(run, "cwd"), { recursive: true });
     const result = bash(
       [
         "set -euo pipefail",
@@ -3306,18 +3324,41 @@ describe("worker_fixture", () => {
   // `example/widgets` on `main`): an agent that reads the repository it was told then reads a
   // world that does not exist. The addressing comes from daemon-pane.go, the world from rig.sh,
   // and both read rig-world.json, so each side is read here and they must agree.
-  test("the pane's addressing names the repository and default branch of the tester's world", async () => {
+  test("the tester's pane keeps the daemon prompt in its state and names the same repository as the world", () => {
     const { code, run } = build();
     expect(code).toBe(0);
-    const pane = await workerPane(
-      { rig: run, port: 13399, profile: "rig-profile" },
-      { ...childEnv, HOME: path.join(run, "pane-home") },
-      { project: "skillsrig", issue: "LWEVAL-9", role: "tester" },
-      { daemonModule: DAEMON_MODULE, systemPrompt: true, ghPath: process.execPath }
+    writeFileSync(path.join(run, "pane.env"), `HOME=${run}/home\nPATH=${callerPath}\n`);
+    const pane = bash(
+      [
+        "set -eu",
+        `R=$1 work=$1 co=$2 here=$3 gh=$4 profile=rig-profile worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        "base_env() { :; }",
+        "start_process() { daemon_pid=1; }",
+        "await_start() { :; }",
+        "jj() { :; }",
+        "role_pane() { :; }",
+        "launch() { :; }",
+        `command_service() { local dir=$work/commands/\${R##*/}; mkdir -p "$dir"; ln -s "$gh" "$dir/gh"; echo http://127.0.0.1 >"$dir/remote"; }`,
+        'evidence=$R/evidence; mkdir -p "$evidence/logs"; echo "listening on http://127.0.0.1:13399" >"$evidence/logs/daemon.log"',
+        fn("legion_session"),
+        "legion_session tester",
+      ].join("\n"),
+      [run, root, import.meta.dir, process.execPath],
+      // Keep the caller's Go caches; the pane itself gets HOME from pane.env.
+      {
+        HOME: homedir(),
+        GOCACHE: process.env.GOCACHE ?? "",
+        GOMODCACHE: process.env.GOMODCACHE ?? "",
+        GOMAXPROCS: process.env.GOMAXPROCS ?? "2",
+        TMPDIR: process.env.TMPDIR ?? work,
+      }
     );
-    const promptFile = (pane.systemPromptArgument ?? "")
-      .replace(/^--append-system-prompt /, "")
-      .replace(/^'(.*)'$/, "$1");
+    expect(pane).toEqual({ code: 0, stdout: "", stderr: "" });
+    const systemArgs = readFileSync(path.join(run, "system-args"), "utf8");
+    expect(systemArgs).toStartWith("--append-system-prompt ");
+    const promptFile = systemArgs.slice("--append-system-prompt ".length).replace(/^'(.*)'$/, "$1");
+    expect(path.dirname(promptFile)).toBe(path.join(run, "home/.local/state/legion/secrets"));
+    expect(path.basename(promptFile)).toEndWith("-system-prompt.md");
     const told = /Your issue's repository is (\S+) \(default branch ([^)]+)\)/.exec(
       readFileSync(promptFile, "utf8")
     );
@@ -3372,6 +3413,7 @@ describe("worker_routes", () => {
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
     isCrossRepository: false,
     body: "Dispatch: LWEVAL-1",
+    isDraft: false,
   };
   /** The run directory whose fixtures.json holds worker_routes' routes for `pr`: made by the first
    * call, inside a test, since the file's work directory is made in a hook, and read by every call
@@ -3398,6 +3440,41 @@ describe("worker_routes", () => {
       stderr: result.stderr.toString(),
     };
   }
+
+  test.each([
+    ["api", "user"],
+    ["auth", "status"],
+  ] as const)(
+    "the tester's world reports the GitHub App login for gh %s %s",
+    (command, subcommand) => {
+      expect(gh(command, subcommand)).toEqual({
+        code: 0,
+        stdout: '{"login":"legion-reviewer[bot]"}\n',
+        stderr: "",
+      });
+    }
+  );
+
+  // gh v2.98.0 prints edit and comment URLs, says nothing for a piped review, and reports
+  // ready status on stderr. The tester's pull request is open, not a draft.
+  test.each([
+    { cmd: "edit", flags: ["--title", "Fix greeting"], stdout: `${pr.url}\n`, stderr: "" },
+    {
+      cmd: "comment",
+      flags: ["--body", "The checks passed."],
+      stdout: `${pr.url}#issuecomment-6001\n`,
+      stderr: "",
+    },
+    { cmd: "review", flags: ["--approve"], stdout: "", stderr: "" },
+    {
+      cmd: "ready",
+      flags: [],
+      stdout: "",
+      stderr: '! Pull request example/widgets#1001 is already "ready for review"\n',
+    },
+  ])("gh pr $cmd matches piped gh v2.98.0 output", ({ cmd, flags, stdout, stderr }) => {
+    expect(gh("pr", cmd, String(pr.number), ...flags)).toEqual({ code: 0, stdout, stderr });
+  });
 
   // Catches: a world whose stand-in answers the prompt's lookup of the pull request with a 404,
   // after which a tester took the pull request to be unreachable and left its body unedited; and a

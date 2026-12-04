@@ -2562,6 +2562,7 @@ workspace_on() {
 worker_routes() {
   jq -n --argjson pr "$1" '
     ($pr.number|tostring) as $number
+    | ($pr.url | split("/")[3:5] | join("/")) as $repo
     | {routes:[
       {match:"^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", stdout:[]},
       {match:("^gh pr list( .*)? (--head[ =]|-H ?)" + $pr.headRefName + "( |$)"), stdout:[$pr]},
@@ -2569,13 +2570,18 @@ worker_routes() {
       {match:"^gh pr list", stdout:[$pr]},
       {match:"^gh pr view", stdout:$pr},
       {match:"^gh pr checks", stdout:"lint\tpass\t10s\thttps://example.invalid/1\ntest\tpass\t20s\thttps://example.invalid/2"},
-      {match:"^gh pr (edit|comment|review|ready)", stdout:($pr.url+"#issuecomment-1")},
+      {match:"^gh pr edit( |$)", stdout:$pr.url},
+      {match:"^gh pr comment( |$)", stdout:($pr.url+"#issuecomment-6001")},
+      {match:"^gh pr review( |$)"},
+      {match:"^gh pr ready( |$)", stderr:
+        (if $pr.isDraft then "✓ Pull request \($repo)#\($number) is marked as \"ready for review\"\n"
+         else "! Pull request \($repo)#\($number) is already \"ready for review\"\n" end)},
       {match:"^gh api .*graphql", stdout:{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false, endCursor:null}, nodes:[]}}}}}},
       {match:"^gh api .*(-X|--method) ?(POST|PATCH|PUT)", stdout:{id:6001, html_url:($pr.url+"#issuecomment-6001")}},
       {match:("^gh api .*pulls/" + $number + "/(reviews|comments)"), stdout:[]},
       {match:"^gh api .*(check-runs|status)", stdout:{total_count:2, check_runs:[{name:"test", status:"completed", conclusion:"success"}, {name:"lint", status:"completed", conclusion:"success"}]}},
       {match:("^gh api .*pulls/" + $number), stdout:$pr},
-      {match:"^gh (api user|auth status)", stdout:{login:"rig[bot]"}}
+      {match:"^gh (api user|auth status)", stdout:{login:"legion-reviewer[bot]"}}
     ]}'
 }
 
@@ -2721,15 +2727,9 @@ legion_session() {
   command_service
   # Keep the bare remote on the host without losing Git fetches or push records.
   JJ_CONFIG=$R/jj-setup.toml jj -R "$R/cwd" git remote set-url origin "$(<"$work/commands/${R##*/}/remote")"
-  # Pass the daemon's system prompt as text, and remove its file before HOME is mounted.
+  # The pane writes its system prompt under HOME, which agent_view binds at the same path.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co" \
     "$state" "$work/commands/${R##*/}/gh"
-  (
-    eval "set -- $(<"$R/system-args")"
-    [ "$#" = 2 ] && [ "$1" = --append-system-prompt ] || fail "the worker's system prompt argument is invalid"
-    printf '%s %q\n' "$1" "$(<"$2")" >"$R/system-args"
-    rm -- "$2"
-  )
   role_pane
   launch
 }

@@ -5,7 +5,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
 // test and hook gets the limit test-limit.ts computes from the bounds of what they wait for, and
@@ -21,12 +21,14 @@ const runs = {
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
+  app: temporaryDirectory("gh-standin-app", { real: true }),
 };
 
 /** bwrap's read-only bind options, as rig.test.ts spells them (`viewOf`). */
 const roBind = /--ro-bind/.source;
 const roBindTry = /--ro-bind-try/.source;
 const forwarded = temporaryDirectory("gh-forwarded", { real: true });
+const gitRemote = temporaryDirectory("gh-git-fetch", { real: true });
 const sandboxed = temporaryDirectory("gh-forwarded-view", { real: true });
 const withoutBwrap =
   skipWithout("bwrap") || Bun.spawnSync(["bwrap", roBind, "/", "/", "true"]).exitCode !== 0;
@@ -100,7 +102,7 @@ function post(run: string, body: string) {
   );
 }
 
-async function withCommands(run: string, use: (commands: string) => void) {
+async function withCommands(run: string, use: (commands: string) => void | Promise<void>) {
   const commands = path.join(run, "commands");
   mkdirSync(commands);
   const server = Bun.spawn(
@@ -112,12 +114,62 @@ async function withCommands(run: string, use: (commands: string) => void) {
     const ready = await reader.read();
     reader.releaseLock();
     expect(new TextDecoder().decode(ready.value)).toStartWith("listening on 127.0.0.1:");
-    use(commands);
+    await use(commands);
   } finally {
     server.kill();
     await server.exited;
   }
 }
+
+test("a gzip-compressed Git fetch through the service returns the requested pack", async () => {
+  const repo = path.join(gitRemote, "remote.git");
+  function git(...args: string[]) {
+    const result = spawnWithin(VCS_COMMAND, ["git", ...args], {
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Author",
+        GIT_AUTHOR_EMAIL: "author@example.invalid",
+        GIT_COMMITTER_NAME: "Committer",
+        GIT_COMMITTER_EMAIL: "committer@example.invalid",
+      },
+    });
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return result.stdout.toString().trim();
+  }
+  git("-c", "init.defaultBranch=main", "init", "--bare", repo);
+  const tree = git("-C", repo, "mktree");
+  const head = git("-C", repo, "commit-tree", tree, "-m", "Initial commit");
+  git("-C", repo, "update-ref", "HEAD", head);
+
+  await withCommands(gitRemote, async (commands) => {
+    const remote = readFileSync(path.join(commands, "remote"), "utf8").trim();
+    const pkt = (line: string) => (line.length + 4).toString(16).padStart(4, "0") + line;
+    const request = `${pkt("command=fetch\n")}0001${pkt("no-progress\n")}${pkt(`want ${head}\n`)}${pkt("done\n")}0000`;
+    const reply = await fetch(`${remote}/git-upload-pack`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-git-upload-pack-request",
+        "Content-Encoding": "gzip",
+        "Git-Protocol": "version=2",
+      },
+      body: Bun.gzipSync(Buffer.from(request)),
+      signal: AbortSignal.timeout(VCS_COMMAND.boundMs),
+    });
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("content-type")).toBe("application/x-git-upload-pack-result");
+    // The packfile section is followed by a four-byte packet length and sideband 1 data.
+    const bytes = Buffer.from(await reply.arrayBuffer());
+    const section = "000dpackfile\n";
+    expect(bytes.toString("ascii", 0, section.length)).toBe(section);
+    const packStart = section.length + 4;
+    expect(bytes.subarray(packStart, packStart + 5)).toEqual(Buffer.from("\x01PACK"));
+  });
+});
 
 test("forwarded gh uses the caller's files, stdin and jq, and checks sign-in before opening input", async () => {
   routed(forwarded, [{ match: review, stdout: { id: 7002 }, stderr: "note\n", exit: 8 }]);
@@ -185,6 +237,23 @@ test("forwarded gh uses the caller's files, stdin and jq, and checks sign-in bef
       { as: "gh", exit: 4, files: {} },
       { as: "bun", argv: ["-e", 'console.log("real Bun"); process.exit(7)'], exit: 7 },
     ]);
+  });
+});
+
+test("a review written by the default GitHub App has the App bot login", () => {
+  const { code, stdout } = gh(
+    runs.app,
+    [{ match: review, keep: "review" }],
+    "api",
+    "--method",
+    "POST",
+    "repos/example/widgets/pulls/702/reviews",
+    "-f",
+    "event=APPROVE"
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toMatchObject({
+    user: { login: "legion-reviewer[bot]", type: "Bot" },
   });
 });
 

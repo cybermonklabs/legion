@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { constants } from "node:os";
 import { basename } from "node:path";
 
-// The launcher supplies the address when installing this file.
+// gh-service.ts writes the address into the installed script.
 declare const endpoint: string;
 
 export type InputRequest = { read: string } | { filter: string; input: string };
@@ -30,7 +29,7 @@ async function input(request: InputRequest): Promise<InputReply> {
 async function call(): Promise<CommandReply> {
   const socket = new WebSocket(endpoint.replace(/^http:/, "ws:"));
   const { promise, resolve, reject } = Promise.withResolvers<CommandReply>();
-  socket.addEventListener("open", () => socket.send(JSON.stringify({ argv, cwd: process.cwd() })));
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ argv })));
   socket.addEventListener("error", () => reject(new Error("cannot connect to command service")));
   socket.addEventListener("close", () =>
     reject(new Error("command service closed the connection"))
@@ -62,8 +61,7 @@ async function main() {
       stdout: "inherit",
       stderr: "inherit",
     });
-    const exit =
-      (await child.exited) ?? 128 + (constants.signals[child.signalCode ?? "SIGTERM"] ?? 0);
+    const exit = await child.exited;
     process.exitCode = exit;
     const response = await fetch(endpoint, {
       method: "POST",

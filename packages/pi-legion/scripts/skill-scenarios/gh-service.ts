@@ -5,7 +5,7 @@ import type { ServerWebSocket } from "bun";
 import { z } from "zod";
 import type { CommandReply, InputReply, InputRequest } from "./command-client";
 
-const invocation = z.object({ argv: z.array(z.string()), cwd: z.string() });
+const invocation = z.object({ argv: z.array(z.string()) });
 const record = z.object({ at: z.iso.datetime(), argv: z.array(z.string()), exit: z.int() });
 const inputReply = z.union([z.object({ text: z.string() }), z.object({ error: z.string() })]);
 
@@ -41,13 +41,14 @@ async function answer(socket: ServerWebSocket<Call>, argv: string[]) {
     child.stderr.text(),
     child.exited,
   ]);
-  socket.send(JSON.stringify({ stdout, stderr, exit: exit ?? 1 } satisfies CommandReply));
+  socket.send(JSON.stringify({ stdout, stderr, exit } satisfies CommandReply));
 }
 
 // Keep the tester's bare remote and its push hook on the host. Git serves only this repository
 // and only its smart HTTP endpoints; the per-run URL also gates the command calls.
 async function git(request: Request, url: URL, operation: string) {
   const body = new Uint8Array(await request.arrayBuffer());
+  const encoding = request.headers.get("content-encoding");
   const child = Bun.spawn(["git", "http-backend"], {
     env: {
       PATH: process.env.PATH,
@@ -60,6 +61,7 @@ async function git(request: Request, url: URL, operation: string) {
       QUERY_STRING: url.search.slice(1),
       CONTENT_TYPE: request.headers.get("content-type") ?? "",
       CONTENT_LENGTH: String(body.byteLength),
+      ...(encoding === null ? {} : { HTTP_CONTENT_ENCODING: encoding }),
       HTTP_GIT_PROTOCOL: request.headers.get("git-protocol") ?? "",
       REMOTE_USER: "git",
     },

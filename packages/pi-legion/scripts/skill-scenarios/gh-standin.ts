@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-// Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
-// $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
-// through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
-// sent anywhere.
+// Answers a skill scenario's `gh` calls, either directly on PATH or through gh-service.ts.
+// Through the service, the caller still reads files and stdin and runs jq in its own view.
+// Each call is recorded to $SKILL_SCENARIO_RUN/calls.jsonl (argv, input, exit status and any
+// pull request body it kept). The first route in $SKILL_SCENARIO_RUN/fixtures.json whose
+// regex matches "gh <argv...>" gives the answer. No request goes to GitHub.
 // A signed-out fixture instead answers before reading a command's input, as gh does.
 //
 // A call no route matches is the rig's fault, never GitHub's answer: it prints
@@ -338,7 +338,7 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? "rig[bot]";
+const login = fixtures.login ?? "legion-reviewer[bot]";
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??

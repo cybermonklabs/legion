@@ -115,7 +115,7 @@ const implementRecord = {
   issue_key: "LWEVAL-1",
   phase: "implement",
   version: 1,
-  author: { kind: "session", id: "rig-implementer" },
+  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
   created_at: "2026-09-30T17:20:00.123456Z",
   body: JSON.stringify({ head }),
 };
