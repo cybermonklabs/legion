@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,11 +20,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stalledRoleKV is a role bucket whose claim read does not answer: a Get blocks until the test
-// ends, the way a legacy nats.go KV call waits out the JetStream MaxWait on a bus that has stopped
-// answering. Every other call goes to the real bucket. So only the route's own budget can end a
-// request that reads the claim: a route bounded by its budget answers once that budget is spent,
-// and one that waited the call out would not answer before the test ends.
+// stalledRoleKV is a role bucket whose claim read does not answer: a Get, and a read from the
+// stream's leader (NewestFromLeader, bus.LeaderReads), which GET /v1/roles/<role> reads the claim
+// with (leaderRoleClaims), block until the test ends, the way a legacy nats.go KV call waits out
+// the JetStream MaxWait on a bus that has stopped answering; the leader read heeds no context, so
+// only the bound the route reads under (bus.BoundedOn) ends it. Every other call goes to the real
+// bucket. So only the route's own budget can end a request that reads the claim: a route bounded
+// by its budget answers once that budget is spent, and one that waited the call out would not
+// answer before the test ends.
 type stalledRoleKV struct {
 	nats.KeyValue
 	started  chan<- struct{}
@@ -37,6 +41,10 @@ func (kv stalledRoleKV) Get(key string) (nats.KeyValueEntry, error) {
 	}
 	<-kv.released
 	return nil, errors.New("the role bucket's read never answered")
+}
+
+func (kv stalledRoleKV) NewestFromLeader(_ context.Context, key string) (nats.KeyValueEntry, error) {
+	return kv.Get(key)
 }
 
 type roleBudgetResponse struct {
