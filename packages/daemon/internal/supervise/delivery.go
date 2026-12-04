@@ -2579,8 +2579,8 @@ func (c Claim) sentAgain(d Delivery) bool {
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
 // names the session that was left behind and why in the words the claim recorded, and then the
-// two things that outlive a session: the issue's branch, and the handoff records its phases wrote
-// on the Dispatch issue.
+// two things that outlive a session: the branch of the delivery's task (d.BranchOf(c.Issue)), and
+// the handoff records the issue's phases wrote on the Dispatch issue.
 //
 // The controller works no checkout and has no architect, so it is told neither: its sentence
 // (controllerAbandonedTask) names the session it replaces and why, and says that Envoy messages
