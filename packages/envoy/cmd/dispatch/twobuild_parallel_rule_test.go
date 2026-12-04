@@ -35,8 +35,8 @@ func TestEveryTwoBuildTestCallsParallelOrSaysWhyNot(t *testing.T) {
 // delivery durables. previous-60de74e9deec.txt is the previous release,
 // 60de74e9deec4bd95d3b11e6efc097ec19223efe, standing by beside this tree. same-f3f6e061f920.txt is
 // this tree's own build at f3f6e061f920ef824361ed5f8a89dcd0a8d0f435 standing by beside itself,
-// which is the same-build pairing of the merge group's dispatch-two-builds-same job (capture.sh
-// writes that file as same.txt; the name here carries the commit it was captured at).
+// which is the same-build pairing of the merge group's dispatch-two-builds-same job. capture.sh
+// names each file by the commit of the build that stood by.
 //
 // Over each file's text the matcher answers true for deliveryDurables. It answers false over a copy
 // with the delivery-events line removed, a copy whose lines name only legion-state-events, a copy

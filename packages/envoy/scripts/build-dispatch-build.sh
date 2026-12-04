@@ -3,9 +3,11 @@
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It makes no worktree or branch. The server and its web
 # app take the steps the commit's image build takes (packages/envoy/docker/Dockerfile): the
-# contracts' Go codegen, `bun run build:web`, and `go build -buildvcs=false` of ./cmd/dispatch with
-# `-X main.buildCommit` (plus `bun install --frozen-lockfile` in archive mode). The image does not
-# build the `dispatch` command: the script builds the contracts bundle, then runs the commit's own
+# contracts' Go codegen, `bun run build:web`, and `go build` of ./cmd/dispatch with
+# `-X main.buildCommit` (plus `bun install --frozen-lockfile` in archive mode). The script adds
+# `-buildvcs=false`, so a build in the checkout carries no VCS stamp either, as the archive copy's
+# and the image's carry none: neither holds a .git. The image does not build the `dispatch`
+# command: the script builds the contracts bundle, then runs the commit's own
 # build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a commit that needs another Go
 # toolchain gets it.
 #
@@ -31,11 +33,10 @@
 #   the compiled server packages from Go's build cache: Go keys each compile made without
 #   -trimpath on its package's directory, so a compile in the archive copy is not one `go test` in
 #   the checkout can reuse, and -trimpath would not help, since it adds itself to each compile's
-#   key and `go test` compiles without it.
-#   `-buildvcs=false` keeps the binary free of VCS stamps and git reads, matching the archive and
-#   image builds. The script never mutates git state; after the build, `git status --porcelain`
-#   must still print nothing, or the script fails, names each changed path with how to restore it,
-#   restores nothing itself, and writes no COMMIT.
+#   key and `go test` compiles without it. The script never mutates git state; after the build,
+#   `git status --porcelain` must still print nothing, or the script fails, names each changed path
+#   with its status code, restores nothing itself, and writes no COMMIT. Restore a tracked path with
+#   `git checkout HEAD -- <path>`, and remove an untracked one (`??`).
 # - Archive mode runs in every other case (a commit other than HEAD, a dirty working tree, or no
 #   `node_modules`; at HEAD the note names each condition that failed). It extracts `git archive`
 #   into <dir>/src, runs `bun install --frozen-lockfile` there, runs the same build steps, copies
@@ -86,44 +87,41 @@ join_by() {
   printf '%s' "$result"
 }
 
-format_porcelain_paths() {
-  local limit=$1
-  shift
-  local -a paths=()
-  local line
-  for line in "$@"; do
-    paths+=("${line:3}")
-  done
-  local total=${#paths[@]}
-  if ((limit > 0 && total > limit)); then
-    local shown
-    shown=$(join_by ', ' "${paths[@]:0:limit}")
-    printf '%s (and %d more)' "$shown" $((total - limit))
+# dirty_paths [limit]: prints the paths `git status --porcelain` lists in the checkout, each with
+# its status code, comma-joined, and nothing for a clean checkout. Given a limit, it prints that
+# many and counts the rest as "(and N more)".
+dirty_paths() {
+  local limit=${1:-} status
+  status=$(git -C "$root" status --porcelain) || return
+  [[ -n "$status" ]] || return 0
+  local -a lines
+  mapfile -t lines <<<"$status"
+  if [[ -n "$limit" ]] && ((${#lines[@]} > limit)); then
+    printf '%s (and %d more)' "$(join_by ', ' "${lines[@]:0:limit}")" $((${#lines[@]} - limit))
   else
-    join_by ', ' "${paths[@]}"
+    join_by ', ' "${lines[@]}"
   fi
 }
 
 build_parts() {
-  local src=$1
+  local tree=$1
 
-  (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
+  (cd -- "$tree/packages/contracts" && bun run gen:go && bun run build) ||
     fail "the contracts build (gen:go, build) of $sha failed."
-  (cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
-  [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
-  cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
-  local cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
+  (cd -- "$tree/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+  [[ -f "$tree/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
+  cp -R -- "$tree/packages/dispatch/web/dist" "$out/web"
+  local cli_script=$tree/packages/envoy-client/scripts/build-dispatch-cli.sh
   [[ -f "$cli_script" ]] ||
     fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
-  # -buildvcs=false keeps the checkout build free of git stamps and git reads, matching the
-  # archive copy (which carries no .git) and the image build.
-  (cd -- "$src/packages/envoy" &&
+  # -buildvcs=false: no VCS stamp, as the archive copy and the image hold no .git to stamp from.
+  (cd -- "$tree/packages/envoy" &&
     GOTOOLCHAIN=auto go build -buildvcs=false -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
-  local dispatch_dir=$src/packages/envoy/internal/dispatch
+  local dispatch_dir=$tree/packages/envoy/internal/dispatch
   mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
   cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
   cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
@@ -197,10 +195,9 @@ if [[ "$sha" != "$head_sha" ]]; then
   note "mode: archive ($commit ($sha) is not HEAD $head_sha)"
 else
   reasons=()
-  status_out=$(git -C "$root" status --porcelain)
-  if [[ -n "$status_out" ]]; then
-    mapfile -t status_lines <<<"$status_out"
-    reasons+=("working tree is not clean ($(format_porcelain_paths 5 "${status_lines[@]}"))")
+  dirty=$(dirty_paths 5)
+  if [[ -n "$dirty" ]]; then
+    reasons+=("working tree is not clean ($dirty)")
   fi
   if [[ ! -d "$root/node_modules" ]]; then
     reasons+=("$root/node_modules is absent")
@@ -232,11 +229,9 @@ fi
 if [[ "$mode" == checkout ]]; then
   note "building $commit ($sha) in checkout $root"
   build_parts "$root"
-  post_status=$(git -C "$root" status --porcelain)
-  if [[ -n "$post_status" ]]; then
-    mapfile -t post_lines <<<"$post_status"
-    post_paths=$(format_porcelain_paths 0 "${post_lines[@]}")
-    fail "building $sha in checkout $root left changes in the working tree: $post_paths. This script restores nothing itself. Restore each changed path with: git checkout HEAD -- <path>."
+  post_dirty=$(dirty_paths)
+  if [[ -n "$post_dirty" ]]; then
+    fail "building $sha in checkout $root left changes in the working tree: $post_dirty. This script restores nothing itself: restore each tracked path with git checkout HEAD -- <path>, and remove each untracked (??) one."
   fi
 else
   note "building $commit ($sha) in $out/src"

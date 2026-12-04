@@ -609,7 +609,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		// may update a durable another process holds. The row does not read that timer, so it waits
 		// out two passes of it.
 		t.Logf("the fleet reads schema version %d, so the %s holds no hold: the row waits out %v for two of its reconciliation passes", fleet.minVersion, builds.previousName(), reconcileWindow)
-		time.Sleep(reconcileWindow)
+		testwait.Span(t, reconcileWindow, "no state of the test reaches the previous build's reconciliation timer, which runs in that build's own process, so the row waits out two of its passes")
 		settled = "after two reconciliation passes of the previous build with both builds running"
 	}
 	requireBusSettings(t, js, baseline, settled)

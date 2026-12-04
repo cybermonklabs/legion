@@ -1816,25 +1816,24 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It makes no worktree or branch, and builds each part as that commit's own
 image build does: the contracts' `gen:go` and `build`, `bun run build:web`, the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -buildvcs=false ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch` with
+`GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The script adds `-buildvcs=false`,
+so a build in the checkout carries no VCS stamp either, as the archive copy's and the image's carry
+none.
 
 The script chooses between two modes after its refusals and prints one note on stderr naming the
 mode taken (and, in archive mode at `HEAD`, each condition that failed):
 
-- **Checkout mode** builds in the repository checkout itself, with no `git archive` and no second
-  `bun install`. The script takes it only when all three hold: the resolved commit equals `HEAD`,
-  `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file), and
-  `node_modules` is a directory at the repository root. Building in the checkout avoids a second
-  install and lets a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuse the
-  compiled server packages from Go's build cache: Go keys each compile made without `-trimpath` on
-  its package's directory, so a compile in the archive copy is not one `go test` in the checkout
-  can reuse, and `-trimpath` would not help, since it adds itself to each compile's key and
-  `go test` compiles without it.
-  `-buildvcs=false` keeps the binary free of VCS stamps and git reads, matching the archive and
-  image builds. The build must leave the checkout as `HEAD` has it: after the build,
-  `git status --porcelain` must still print nothing, or the script fails, names each path with how
-  to restore it (`git checkout HEAD -- <path>`), restores nothing itself, and writes no `COMMIT`.
+- **Checkout mode** builds in the repository checkout itself. The script takes it only when all
+  three hold: the resolved commit equals `HEAD`, `git status --porcelain` prints nothing (no
+  staged, unstaged, or untracked non-ignored file), and `node_modules` is a directory at the
+  repository root. It makes no copy and no second `bun install`, and a later
+  `go test -tags twobuild ./cmd/dispatch` in the checkout reuses the server's compile from Go's
+  build cache. The build must leave the checkout as `HEAD` has it: after the build,
+  `git status --porcelain` must still print nothing, or the script fails, names each path with its
+  status code, restores nothing itself, and writes no `COMMIT`. Restore a tracked path with
+  `git checkout HEAD -- <path>`, and remove an untracked one (`??`). The script's header gives the
+  reasons.
 - **Archive mode** runs in every other case (a commit other than `HEAD`, a dirty working tree, or
   absent `node_modules`). It extracts `git archive <commit>` into `<dir>/src`, runs
   `bun install --frozen-lockfile` there, runs the same build steps, copies the parts out, and
