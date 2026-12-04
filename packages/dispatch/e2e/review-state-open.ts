@@ -40,7 +40,9 @@ import {
   REVIEW_AGENT_PICTURE_SLUG,
   REVIEW_AGENT_REPLY,
   REVIEW_AGENT_SESSION,
+  REVIEW_ARCHITECTURE_MODEL,
   REVIEW_ARCHITECTURE_REPO,
+  REVIEW_UNATTACHED_TITLE,
   type ReviewSeed,
   type ReviewWrites,
   type ScannedRouteState,
@@ -64,18 +66,6 @@ const reviewAgent: FakeSession = {
   session_id: REVIEW_AGENT_SESSION,
   title: "Review agent",
 };
-
-/** The architecture model `prepareArchitecture` serves: one component the corpus's work is
- *  attached to, under a parent, as `e2e/architecture.e2e.ts`'s model nests Web under Platform. */
-const ARCHITECTURE_MODEL = {
-  "dispatch.md": "---\ntitle: Dispatch\n---\nThe issue tracker and its dashboard.\n",
-  "web.md":
-    "---\ntitle: Web\nparent: dispatch\npaths: [packages/dispatch/web]\n---\nThe dashboard.\n",
-};
-
-/** The corpus's one issue `prepareArchitecture` leaves unattached, so the Unassigned list draws
- *  it (`e2e/workspace.ts`). */
-const UNATTACHED_TITLE = "Snooze an Inbox row until tomorrow";
 
 /** The writes a state may ask of the server, each through the server's interfaces. */
 export const reviewWrites: ReviewWrites = {
@@ -219,11 +209,15 @@ export const reviewWrites: ReviewWrites = {
           },
           {
             kind: "tool-result",
+            // `toolName` too: the live view drops a result frame that names no tool
+            // (`isRenderableFrame`, `web/src/features/agent-view/conversation.ts`), and the call
+            // would then read "running…" for ever.
             result: {
               at: 2_500,
               isError: false,
               output: "export const reviewRoutes = [];",
               toolCallId: "review-read",
+              toolName: "read",
             },
             seq: 3,
             v: 1,
@@ -241,7 +235,7 @@ export const reviewWrites: ReviewWrites = {
     await seedFakeGithub({
       [REVIEW_ARCHITECTURE_REPO]: {
         contents: "read",
-        files: ARCHITECTURE_MODEL,
+        files: REVIEW_ARCHITECTURE_MODEL,
         installation_id: 7681,
       },
     });
@@ -253,7 +247,7 @@ export const reviewWrites: ReviewWrites = {
     // The corpus's root issues on Web but one, which the Unassigned list draws; a child
     // inherits its parent's component, as `e2e/architecture.e2e.ts`'s child does.
     const roots = (await listIssues("CORE")).filter(
-      (issue) => issue.parent === null && issue.title !== UNATTACHED_TITLE
+      (issue) => issue.parent === null && issue.title !== REVIEW_UNATTACHED_TITLE
     );
     for (const issue of roots) {
       await patchIssue(issue.key, { components: { ids: ["web"], mode: "explicit" } });

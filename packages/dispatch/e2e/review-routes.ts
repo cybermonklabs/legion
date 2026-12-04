@@ -19,16 +19,20 @@
  *  on the test's own page. The visual review runs in a container that carries no `psql` binary,
  *  and a bun unit test imports this module, so it imports only modules that reach no `./psql`,
  *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
- *  `waitForRouteSettled` and the states assert with - `./two-builds-routes`'s route paths,
- *  `./board-drag`'s mouse drag, `./delivery-chart`'s timeline chart helpers, and the Inbox's
+ *  `waitForRouteSettled` and the states assert with - `node:crypto`'s hash of the architecture
+ *  model, `./two-builds-routes`'s route paths, `./board-drag`'s mouse drag, `./delivery-chart`'s
+ *  timeline chart helpers, `./live-views`'s locator of the live view in front, and the Inbox's
  *  locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's writes to
  *  the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements, so no module
  *  that writes is imported here. */
+import { createHash } from "node:crypto";
+
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import { mouseDrag } from "./board-drag";
 import { chartReading, clickShape, FAILURE_501 } from "./delivery-chart";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow } from "./inbox-pane";
+import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the review layers' seed makes, which a route's path is built from. */
@@ -1355,8 +1359,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
 
 /** Every `issue-*` entry but `issue-conversation`: the pages that draw the issue header, the
  *  issue margin and the issue palette as `issue-conversation` draws them (W2, table 1), so the
- *  states of those parts name each in their `coversOn`. `issue-steps` and `issue-collaborators`
- *  draw them too (W2) and join this list when they become entries. */
+ *  states of those parts name each in their `coversOn`. */
 const OTHER_ISSUE_PAGES: readonly string[] = [
   "issue-dashboard",
   "issue-spec",
@@ -1364,20 +1367,23 @@ const OTHER_ISSUE_PAGES: readonly string[] = [
   "issue-artifacts",
   "issue-activity",
   "issue-plan",
+  "issue-steps",
   "issue-verification",
   "issue-decisions",
+  "issue-collaborators",
   "issue-artifact",
 ];
 
 /** The issue tabs whose shortcut list is `issue-conversation`'s (W2, table 1); the document tabs'
- *  list is `issue-spec`'s. `issue-steps` and `issue-collaborators` join it when they become
- *  entries. */
+ *  list is `issue-spec`'s. */
 const ISSUE_SHORTCUT_PAGES: readonly string[] = [
   "issue-activity",
   "issue-artifacts",
   "issue-children",
+  "issue-collaborators",
   "issue-dashboard",
   "issue-decisions",
+  "issue-steps",
 ];
 
 /** Opens the issue header's Details - the disclosure after the header's actions
@@ -2120,11 +2126,11 @@ const issueVerificationStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
-/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1).
- *  `agent-live` and `agent-artifact` draw it too (W2) and join this list when they become reviewed
- *  entries. */
+/** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1). */
 const GENERIC_PALETTE_PAGES: readonly string[] = [
   "answers",
+  "agent-artifact",
+  "agent-live",
   "broadcast",
   "broadcasts",
   "credentials-machine",
@@ -2141,9 +2147,10 @@ const GENERIC_PALETTE_PAGES: readonly string[] = [
 ];
 
 /** Every page whose shortcut list is the generic list `answers/shortcuts-open` hosts (W2,
- *  table 1). `agent-live` and `agent-artifact` draw it too (W2) and join this list when they
- *  become reviewed entries. */
+ *  table 1). */
 const GENERIC_SHORTCUT_PAGES: readonly string[] = [
+  "agent-artifact",
+  "agent-live",
   "broadcast",
   "broadcasts",
   "credentials-machine",
@@ -2719,6 +2726,311 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/delivery/DrillDown.tsx"],
   },
 ];
+
+/** The live view's "What the message box does" (`MessageBoxHelp.tsx`), which carries
+ *  `aria-haspopup="dialog"`. */
+function agentHelpButton(page: Page): Locator {
+  return frontLiveView(page).getByTestId("agent-help");
+}
+
+/** The live view's context ring (`ContextRing.tsx`), drawn once the session has reported how full
+ *  its window is, which carries `aria-haspopup="dialog"`. */
+function contextRingButton(page: Page): Locator {
+  return frontLiveView(page).getByTestId("agent-context-ring");
+}
+
+/** The live view's message box (`AgentThread.tsx`), one field that opens two pickers: by the
+ *  picker each selector names it for, as the opener rows read a picker field once per picker. */
+const AGENT_REFERENCES_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="references"]`;
+const AGENT_SLASH_COMMANDS_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="slash-commands"]`;
+
+/** The `agent-live` states: the live view's own openers, each drawn by the replay
+ *  `ReviewWrites.prepareAgentLive` publishes (W2, W4). Its palette and shortcut list are the
+ *  generic ones, `priority/search-open` and `answers/shortcuts-open`. */
+const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The live view's one question mark under the message box (`MessageBoxHelp.tsx`).
+    covers: [`${FRONT_LIVE_VIEW} button[data-testid="agent-help"]`],
+    name: "help-open",
+    open: async (page) => {
+      await pressTrigger(agentHelpButton(page));
+    },
+    opened: (page) =>
+      frontLiveView(page).getByRole("dialog", { exact: true, name: "What the message box does" }),
+    opens: ["features/agent-view/MessageBoxHelp.tsx"],
+    trigger: agentHelpButton,
+  },
+  {
+    // The live view's one context ring, beside the question mark (`ContextRing.tsx`).
+    covers: [`${FRONT_LIVE_VIEW} button[data-testid="agent-context-ring"]`],
+    name: "context-open",
+    open: async (page) => {
+      await pressTrigger(contextRingButton(page));
+    },
+    opened: (page) =>
+      frontLiveView(page).getByRole("dialog", { exact: true, name: "Context window" }),
+    opens: ["components/ContextRing.tsx"],
+    trigger: contextRingButton,
+  },
+  {
+    // Every tool call's fold (`AgentThread.tsx`'s `ToolCall`): one component, drawn for each call
+    // a turn holds.
+    covers: [`${FRONT_LIVE_VIEW} [data-testid="agent-tool-call"] > button[aria-expanded]`],
+    name: "tool-call-open",
+    open: async (page) => {
+      await frontLiveView(page).getByTestId("agent-tool-call").getByRole("button").click();
+    },
+    opened: (page) => frontLiveView(page).getByTestId("agent-tool-result"),
+    opens: [],
+  },
+  {
+    // The message box's references (`ReferenceTriggers.tsx`), which a typed `@` opens.
+    covers: [AGENT_REFERENCES_FIELD],
+    focusInWitness: true,
+    name: "message-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(AGENT_REFERENCES_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, AGENT_REFERENCES_FIELD),
+    opens: ["features/agent-view/ReferenceTriggers.tsx"],
+  },
+  {
+    // The same box's slash commands (`AgentThread.tsx`'s `SlashCommands`), which a `/` at the
+    // start of the message opens, as `e2e/agent-view.e2e.ts` opens them.
+    covers: [AGENT_SLASH_COMMANDS_FIELD],
+    focusInWitness: true,
+    name: "slash-commands-open",
+    open: async (page) => {
+      const field = page.locator(AGENT_SLASH_COMMANDS_FIELD);
+      await expect(field).toBeVisible();
+      await field.focus();
+      await field.pressSequentially("/");
+    },
+    opened: (page) =>
+      page.locator(
+        `html:has([role="listbox"][aria-label="Slash commands"]) ${AGENT_SLASH_COMMANDS_FIELD}:focus`
+      ),
+    opens: ["features/agent-view/AgentThread.tsx"],
+  },
+];
+
+/** The `agent-artifact` states: its document header, which no other page draws the same (an
+ *  agent link, and no Correct title, Remove or Name version), and its Versions section (W2,
+ *  table 2). Its picture has no click handler (`ArtifactBlobView`), so it opens nothing and the
+ *  settled row scans it; its palette and shortcut list are the generic ones. */
+const agentArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
+    covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
+    name: "version-options-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page
+          .getByTestId("artifact-header")
+          .getByRole("button", { exact: true, name: "Version Current" })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "agent-artifact/version-options-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The Versions section's one "Show all versions" (`ArtifactDetails.tsx`), drawn where a
+    // version is unnamed, as the picture `uploadAgentPicture` sends is.
+    covers: ['section[aria-label^="Versions for "] button[aria-expanded]'],
+    name: "all-versions-open",
+    open: async (page) => {
+      await page
+        .getByRole("region", { name: /^Versions for / })
+        .getByRole("button", { exact: true, expanded: false, name: "Show all versions" })
+        .click();
+    },
+    opened: (page) =>
+      page.getByRole("region", { name: /^Versions for / }).getByRole("button", {
+        exact: true,
+        expanded: true,
+        name: "Show named versions",
+      }),
+    opens: [],
+  },
+];
+
+/** The details of the component a state of `project-architecture` opened
+ *  (`ComponentDetails.tsx`). */
+function componentDetails(page: Page): Locator {
+  return page.getByTestId("component-details");
+}
+
+/** Opens the details of Web, the review model's leaf, by its keys (`ArchitecturePage.tsx`): `j`
+ *  focuses the first row, Dispatch, and `o` opens its children, which puts the focus on their
+ *  first row, Web, a row with no children, where `o` opens its details. */
+async function openWebDetails(page: Page): Promise<Locator> {
+  await page.keyboard.press("j");
+  await expect(page.locator('article[data-component-row="dispatch"]')).toBeFocused();
+  await page.keyboard.press("o");
+  await expect(page.locator('article[data-component-row="web"]')).toBeFocused();
+  await page.keyboard.press("o");
+  const details = componentDetails(page);
+  await expect(details.getByRole("heading", { exact: true, level: 2, name: "Web" })).toBeVisible();
+  return details;
+}
+
+/** The Unassigned list (`AttachmentLists.tsx`). */
+function unassignedList(page: Page): Locator {
+  return page.getByTestId("unassigned-list");
+}
+
+/** Opens the Unassigned list from the scope line's "N unassigned" and waits for the row of the
+ *  issue `ReviewWrites.prepareArchitecture` leaves unattached. */
+async function openUnassigned(page: Page): Promise<Locator> {
+  await page
+    .getByTestId("architecture-scope")
+    .getByRole("button", { name: /^\d+ unassigned$/ })
+    .click();
+  const row = unassignedList(page)
+    .locator('li[data-testid^="attachment-"]')
+    .filter({ hasText: REVIEW_UNATTACHED_TITLE });
+  await expect(row).toBeVisible();
+  return row;
+}
+
+/** The reason field an unassigned row's "Not architectural…" opens (`AttachmentLists.tsx`,
+ *  `MentionField.tsx`). */
+const ARCHITECTURE_REASON_FIELD =
+  '[data-testid="unassigned-list"] textarea[data-picker-field~="references"]';
+
+/** The `project-architecture` states: its palette and shortcut list, which no other page draws
+ *  the same (W2, table 2), and the openers of the component details and the Unassigned list,
+ *  which the page draws only once a state opens them (W2). */
+const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: [
+      // The rail's Search button on `project-architecture` (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened with the keys `j` and `o` (`ArchitecturePage.tsx`), which press no element the opener inventory reads.",
+    },
+    name: "component-open",
+    open: async (page) => {
+      await openWebDetails(page);
+    },
+    opened: (page) =>
+      componentDetails(page).filter({
+        has: page.getByRole("heading", { exact: true, level: 2, name: "Web" }),
+      }),
+    opens: [],
+  },
+  {
+    // The details' one "Show N done" (`ComponentDetails.tsx`, `DisclosureToggle`), the only
+    // disclosure of the section outside its work rows.
+    covers: ['[data-testid="component-details"] > div > button[aria-expanded]'],
+    name: "done-shown",
+    open: async (page) => {
+      const details = await openWebDetails(page);
+      await details.getByRole("button", { expanded: false, name: /^Show \d+ done$/ }).click();
+    },
+    opened: (page) =>
+      componentDetails(page).getByRole("list", { exact: true, name: "Done work on Web" }),
+    opens: [],
+  },
+  {
+    // Every work row's "Expand children of KEY" (`ComponentDetails.tsx`'s `WorkRow`): one
+    // component, drawn for each issue of the details' work.
+    covers: [
+      '[data-testid="component-details"] li[data-testid^="work-"] > div > button[aria-expanded]',
+    ],
+    name: "children-expanded",
+    // The seeded issue's row, whose one child the review corpus writes.
+    open: async (page) => {
+      const details = await openWebDetails(page);
+      await details
+        .locator('li[data-testid^="work-"]')
+        .filter({ hasText: "Local testing workflow for Dispatch" })
+        .getByRole("button", { expanded: false, name: /^Expand children of / })
+        .click();
+    },
+    opened: (page) =>
+      componentDetails(page)
+        .getByRole("list", { name: /^Children of [A-Z]+-\d+$/ })
+        .filter({ hasText: "Seed the local corpus" }),
+    opens: [],
+  },
+  {
+    covers: {
+      none: 'Opened by the scope line\'s "N unassigned" (`ArchitecturePage.tsx`), a toggle button (`aria-pressed`) that is not an opener element.',
+    },
+    name: "view-open",
+    open: async (page) => {
+      await openUnassigned(page);
+    },
+    opened: (page) =>
+      unassignedList(page)
+        .locator('li[data-testid^="attachment-"]')
+        .filter({ hasText: REVIEW_UNATTACHED_TITLE }),
+    opens: [],
+  },
+  {
+    // Every unassigned row's "Not architectural…" (`AttachmentLists.tsx`'s `UnassignedRow`).
+    covers: ['[data-testid="unassigned-list"] button[aria-expanded]'],
+    name: "reason-open",
+    open: async (page) => {
+      const row = await openUnassigned(page);
+      await row.getByRole("button", { exact: true, name: "Not architectural…" }).click();
+    },
+    opened: (page) =>
+      unassignedList(page).getByRole("textbox", { name: /^Why [A-Z]+-\d+ is not architectural$/ }),
+    opens: [],
+  },
+  {
+    // Every unassigned row's "Attach KEY to components" (`ComponentPicker.tsx`, `MultiSelect`).
+    covers: ['[data-testid="unassigned-list"] button[aria-haspopup="listbox"]'],
+    name: "components-picker-open",
+    open: async (page) => {
+      const row = await openUnassigned(page);
+      await openMultiSelect(page, row.locator('button[aria-haspopup="listbox"]'));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-architecture/components-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The reason field of every unassigned row (`AttachmentLists.tsx`, `MentionField.tsx`).
+    covers: [ARCHITECTURE_REASON_FIELD],
+    focusInWitness: true,
+    name: "reason-ref-picker-open",
+    open: async (page) => {
+      const row = await openUnassigned(page);
+      await row.getByRole("button", { exact: true, name: "Not architectural…" }).click();
+      await openRefPickerByTyping(page.locator(ARCHITECTURE_REASON_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, ARCHITECTURE_REASON_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
  *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
  *  states are named"). */
@@ -2734,6 +3046,13 @@ const ISSUE_PARTS =
 /** What the opener read of 2026-12-04 found on a page with no opener of its own. */
 const NO_OPENER_OF_ITS_OWN =
   "No opener of its own at 1280 px in the review corpus (the opener read of 2026-12-04).";
+
+/** What the opener read of the pages main did not scan found on `issue-steps` and
+ *  `issue-collaborators` (W2): openers of the issue header and the margin only. */
+const ISSUE_TAB_HEADER_ONLY =
+  "No opener of its own at 1280 px: at main, on the layout stress seed, it drew only the issue " +
+  'header\'s and the margin\'s ("Details", "Edit labels", "+3, show all 13 labels", "Reaches 6"; ' +
+  "the opener read of 2026-12-04).";
 
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
@@ -2812,6 +3131,46 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/agents/broadcasts/:id",
     ready: (page) => [page.getByRole("region", { name: "Broadcast" })],
     states: { none: `No opener of its own: BroadcastPage imports none. ${GENERIC_PARTS}` },
+  },
+  {
+    kind: "reviewed",
+    // Not shot: its content arrives over a live socket as stream frames and the view scrolls as
+    // they land, so no two shots would read the same page (e2e/agent-view.e2e.ts). A scan reads
+    // the DOM once the replay's turns are drawn, and the replay has no frame after it.
+    layers: ["scan"],
+    name: "agent-live",
+    ownFixedParts: false,
+    path: () => `/agents/${REVIEW_AGENT_SESSION}/live`,
+    pattern: "/agents/:sessionId/live",
+    prepare: (writes) => writes.prepareAgentLive(),
+    // The assistant turn of the replay `prepareAgentLive` publishes, by its own words, so a page
+    // that drew no turn has not settled; and the context ring, which the replay's `context`
+    // frame draws, a frame of its own that can land after the turn.
+    ready: (page) => [
+      frontLiveView(page)
+        .getByTestId("agent-message-assistant")
+        .filter({ hasText: REVIEW_AGENT_REPLY }),
+      contextRingButton(page).filter({ hasText: /\d+%/ }),
+    ],
+    states: agentLiveStates,
+  },
+  {
+    kind: "reviewed",
+    // Not shot: no baseline exists, and a baseline comes only from the pinned container.
+    layers: ["scan"],
+    name: "agent-artifact",
+    ownFixedParts: false,
+    path: () => `/agents/${REVIEW_AGENT_SESSION}/artifacts/${REVIEW_AGENT_PICTURE_SLUG}`,
+    pattern: "/agents/:sessionId/artifacts/:slug",
+    prepare: (writes) => writes.prepareAgentArtifact(),
+    // The file's heading and its picture, both drawn from the artifact's own read, which
+    // `prepareAgentArtifact` uploaded: a page that drew the loading line or "Artifact not found"
+    // has neither.
+    ready: (page) => [
+      page.getByRole("heading", { exact: true, name: REVIEW_AGENT_PICTURE }),
+      page.getByRole("img", { exact: true, name: `${REVIEW_AGENT_PICTURE} version 1` }),
+    ],
+    states: agentArtifactStates,
   },
   {
     kind: "reviewed",
@@ -2959,6 +3318,26 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // Not shot: no baseline exists, and a baseline comes only from the pinned container.
+    layers: ["scan"],
+    name: "issue-steps",
+    ownFixedParts: true,
+    path: (seed) => `/issues/${seed.issue}/steps`,
+    pattern: "/issues/:key/*",
+    // The tab's answer, inside its panel: the seeded issue has run no step in Legion, so the
+    // steps read answers no task and the tab draws its empty state, where it drew "Loading
+    // steps…" until then (`web/src/features/steps/StepsTab.tsx`).
+    ready: (page) => [
+      page
+        .locator("#issue-steps-panel")
+        .getByRole("region", { exact: true, name: "Steps empty state" }),
+    ],
+    states: {
+      none: `${ISSUE_TAB_HEADER_ONLY} ${ISSUE_PARTS}, and so is the issue tabs' shortcut list.`,
+    },
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "issue-verification",
     ownFixedParts: true,
@@ -3008,6 +3387,28 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .getByRole("link", { name: "One command, a seeded corpus, a signed-in browser." }),
     ],
     states: issueDecisionsStates,
+  },
+  {
+    kind: "reviewed",
+    // Not shot: no baseline exists, and a baseline comes only from the pinned container.
+    layers: ["scan"],
+    name: "issue-collaborators",
+    ownFixedParts: true,
+    path: (seed) => `/issues/${seed.issue}/collaborators`,
+    pattern: "/issues/:key/*",
+    // The tab's answer, inside its panel: its People, drawn once the collaborators read has
+    // answered, where the tab drew "Loading collaborators…" until then
+    // (`web/src/features/issue/CollaboratorsTab.tsx`); the seeded issue's assignee is one of them.
+    ready: (page) => [
+      page
+        .locator("#issue-collaborators-panel")
+        .getByRole("region", { exact: true, name: "People" })
+        .getByRole("listitem")
+        .first(),
+    ],
+    states: {
+      none: `${ISSUE_TAB_HEADER_ONLY} ${ISSUE_PARTS}, and so is the issue tabs' shortcut list.`,
+    },
   },
   {
     kind: "reviewed",
@@ -3142,6 +3543,31 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ready: (page) => [page.getByRole("status", { name: "connected" })],
     states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
   },
+  // Last of the project's pages, so the architecture source its `prepare` writes reaches no other
+  // page of a foot-sweep row: `project`'s alias stays `project-issues` in every other row.
+  {
+    kind: "reviewed",
+    // Not shot: no baseline exists, and a baseline comes only from the pinned container.
+    layers: ["scan"],
+    name: "project-architecture",
+    ownFixedParts: false,
+    path: (seed) => `/projects/${seed.project}/architecture`,
+    pattern: "/projects/:key/architecture",
+    prepare: (writes) => writes.prepareArchitecture(),
+    // The source line once the import that `prepareArchitecture` synced is read back - its
+    // repository and branch, and the commit the model came from, which a page that has not read
+    // the source draws as "never synced" - and the model's one root component.
+    ready: (page) => [
+      page
+        .getByTestId("architecture-source")
+        .filter({ hasText: `${REVIEW_ARCHITECTURE_REPO}/main` })
+        .filter({ hasText: `at ${REVIEW_ARCHITECTURE_COMMIT.slice(0, 8)}` }),
+      page
+        .getByRole("list", { exact: true, name: "Components" })
+        .getByRole("article", { name: /^Dispatch, / }),
+    ],
+    states: projectArchitectureStates,
+  },
   {
     kind: "reviewed",
     layers: bothLayers,
@@ -3228,31 +3654,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "With no architecture source it redirects to /projects/:key/issues, which the " +
       "`project-issues` entry already reviews (e2e/architecture.e2e.ts).",
-  },
-  {
-    kind: "excluded",
-    name: "project-architecture",
-    pattern: "/projects/:key/architecture",
-    reason:
-      "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
-      "tab does not render at all (e2e/architecture.e2e.ts).",
-  },
-  {
-    kind: "excluded",
-    name: "agent-live",
-    pattern: "/agents/:sessionId/live",
-    reason:
-      "Its content arrives over a live socket as stream frames and the view auto-scrolls as " +
-      "they land, so neither a scan nor a shot would read the same page twice " +
-      "(e2e/agent-view.e2e.ts).",
-  },
-  {
-    kind: "excluded",
-    name: "agent-artifact",
-    pattern: "/agents/:sessionId/artifacts/:slug",
-    reason:
-      "It draws the same ArtifactHeader chrome the issue-artifact and project-document entries " +
-      "already review, over an uploaded picture.",
   },
   // The three pages below are scanned and not shot. Each was excluded whole until the first run
   // of the two layers, and each of its reasons argues only against the shot: a scan reads the
@@ -4013,6 +4414,25 @@ export const REVIEW_AGENT_PICTURE_SLUG = "review-shot-png";
 
 /** The fake GitHub repository `prepareArchitecture` serves CORE's architecture model from. */
 export const REVIEW_ARCHITECTURE_REPO = "legion/review-architecture";
+
+/** The architecture model that repository holds: one component the corpus's work is attached to,
+ *  Web, under a parent, Dispatch, as `e2e/architecture.e2e.ts`'s model nests Web under Platform. */
+export const REVIEW_ARCHITECTURE_MODEL: Readonly<Record<string, string>> = {
+  "dispatch.md": "---\ntitle: Dispatch\n---\nThe issue tracker and its dashboard.\n",
+  "web.md":
+    "---\ntitle: Web\nparent: dispatch\npaths: [packages/dispatch/web]\n---\nThe dashboard.\n",
+};
+
+/** The commit the fake GitHub answers for that model (`commitFor` in `e2e/fake-github.ts`): the
+ *  SHA-1 of its files, which the page's source line names by its first 8 characters once the
+ *  import is read back. */
+export const REVIEW_ARCHITECTURE_COMMIT = createHash("sha1")
+  .update(JSON.stringify(REVIEW_ARCHITECTURE_MODEL))
+  .digest("hex");
+
+/** The corpus's one issue `prepareArchitecture` leaves unattached, so the Unassigned list draws
+ *  it (`e2e/workspace.ts`). */
+export const REVIEW_UNATTACHED_TITLE = "Snooze an Inbox row until tomorrow";
 
 /** Waits until `route`'s page has settled, which is more than drawn.
  *

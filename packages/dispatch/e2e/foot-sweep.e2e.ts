@@ -21,15 +21,16 @@
  *  frames apart.
  *
  *  Four kinds of row read it. The rows by route group open every reviewed route of
- *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`) at three desktop
- *  sizes with both floats shown, then close both and read the end room they leave: only room
- *  the reader stands in, and none once every scroller is back at its start. The rows of the
- *  fixed surface open eight pages, one row each, three for the issues table (the selection bar
- *  hidden; shown with the update banner; shown with the banner dismissed) and two for the live
- *  view (its four smaller sizes; its three desktop sizes), seeded so each page's scrollers reach
- *  the foot, and read every combination of the floats at seven sizes from a phone's up. Two
- *  rows hold three steps of their own: a float over a sticky column, a box
- *  that scrolls only sideways under a float, and a float that shows for a moment at the end of a
+ *  `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), each after the data
+ *  its entry's `prepare` writes through the scan's own `reviewWrites` (`e2e/review-state-open.ts`),
+ *  at three desktop sizes with both floats shown, then close both and read the end room they
+ *  leave: only room the reader stands in, and none once every scroller is back at its start. The
+ *  rows of the fixed surface open eight pages, one row each, three for the issues table (the
+ *  selection bar hidden; shown with the update banner; shown with the banner dismissed) and two
+ *  for the live view (its four smaller sizes; its three desktop sizes), seeded so each page's
+ *  scrollers reach the foot, and read every combination of the floats at seven sizes from a
+ *  phone's up. Two rows hold three steps of their own: a float over a sticky column, a box that
+ *  scrolls only sideways under a float, and a float that shows for a moment at the end of a
  *  scroll. And one row reads a page it writes itself: Pending changes, whose own list of refused
  *  changes scrolls in its box.
  *
@@ -89,6 +90,7 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { reviewWrites } from "./review-state-open";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -276,6 +278,7 @@ for (const routes of routeRows()) {
       const page = await context.newPage();
       await routeFloats(page, refused.key);
       for (const route of routes) {
+        await route.prepare?.(reviewWrites, seed);
         await page.setViewportSize(ROUTE_SIZES[0]);
         await openWithFloats(page, refused.key, route.path(seed));
         for (const size of ROUTE_SIZES) {
