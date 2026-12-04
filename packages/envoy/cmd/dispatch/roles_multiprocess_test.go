@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,7 +66,7 @@ const floorWorkBound = 4 * time.Minute
 
 func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
-	address := databaseURLWithApplicationName(t, databaseURLOf(t, database), tag)
+	address := testdb.WithApplicationName(t, databaseURLOf(t, database), tag)
 	options.Env = maps.Clone(options.Env)
 	if options.Env == nil {
 		options.Env = make(map[string]string)
@@ -369,7 +370,7 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			if err != nil {
 				t.Fatalf("read NATS /connz: %v", err)
 			}
-			defer response.Body.Close()
+			defer func() { _ = response.Body.Close() }()
 			var report struct{ Connections []struct{ Name string } }
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("NATS /connz answered %s", response.Status)
@@ -522,7 +523,7 @@ func roleRouteRequest(t *testing.T, p *dispatchProcess, method, path, body strin
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read %s %s: %v", method, path, err)
@@ -652,7 +653,7 @@ func roleSocketUpgrade(t *testing.T, p *dispatchProcess, path string, session *h
 	if !errors.Is(err, websocket.ErrBadHandshake) || response == nil || response.StatusCode != http.StatusNotFound {
 		t.Fatalf("upgrade %s: response %v, error %v; want 404", path, response, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if apiFallback {
 		var body struct{ Code, Error string }
 		target, _, _ := strings.Cut(path, "?")
@@ -1028,7 +1029,7 @@ func splitRoleRead(ctx context.Context, client *http.Client, target string) erro
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
@@ -1403,7 +1404,7 @@ func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
 		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
-	)`, tag, row.name, roleDutyLeaseNamespace)
+	)`, tag, row.name, duty.LeaseNamespace)
 }
 
 func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, tag string) {
@@ -2719,7 +2720,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the room query observer: %v", err)
 	}
-	defer observer.Close(testwait.Context(t))
+	defer func(ctx context.Context) { _ = observer.Close(ctx) }(testwait.Context(t))
 	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_query; listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
 		t.Fatalf("listen for room sync notifications: %v", err)
 	}
@@ -3189,7 +3190,7 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
-	`, lease, roleDutyLeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	`, lease, duty.LeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the backend holding %s: %v", lease, err)
 	}
 	return tag, periodRead

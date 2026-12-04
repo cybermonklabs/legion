@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -58,8 +59,7 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = oldLease.Close(ctx) }()
-			const leaseNamespace = int32(0x4C4F4F50)
-			if _, err := oldLease.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+			if _, err := oldLease.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 				t.Fatal(err)
 			}
 			newer := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
@@ -81,7 +81,12 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 				defer close(done)
 				done <- r.Pass(ctx)
 			}()
-			defer func() { cancel(); <-done }()
+			defer func() {
+				cancel()
+				if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel the former holder's pass: %v", err)
+				}
+			}()
 			testwait.Receive(t, "the former holder has the old queue answer", answered)
 			if err := oldLease.Close(ctx); err != nil {
 				t.Fatal(err)

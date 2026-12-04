@@ -175,8 +175,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sibling.Close(context.Background())
-	const leaseNamespace = int32(0x4C4F4F50)
-	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	leases, err := r.pool.Leases()
@@ -208,7 +207,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if n := passes(); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the owed pass once the sibling let the lease go", func() bool { return passes() > 0 })

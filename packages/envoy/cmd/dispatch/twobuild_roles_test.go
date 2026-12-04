@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +28,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	})
 	old.Binary, old.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
 	old.Without = []string{"DISPATCH_ROLES"}
-	builds.a = startDispatchProcessWith(t, databaseURLWithApplicationName(t, builds.databaseURL(t), previousTag), old)
+	builds.a = startDispatchProcessWith(t, testdb.WithApplicationName(t, builds.databaseURL(t), previousTag), old)
 	builds.a.waitHealthy(t)
 	builds.a.createProject(t, "RESUME", "Resume across builds")
 	issue, _ := builds.a.createIssueIn(t, "RESUME", "A shared delivery backlog", "Both builds resume deliveries for this issue.")
@@ -62,7 +64,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 			from pg_locks l join pg_stat_activity a using (pid)
 			where a.datname = current_database() and l.locktype = 'advisory' and l.granted
 			  and l.objsubid = 2 and l.classid = $4::int::oid
-		`, previousTag, currentTag, api.DeliveryResumeLease, roleDutyLeaseNamespace).Scan(&previousMaintenance, &previousResume, &currentResume); err != nil {
+		`, previousTag, currentTag, api.DeliveryResumeLease, duty.LeaseNamespace).Scan(&previousMaintenance, &previousResume, &currentResume); err != nil {
 			t.Fatalf("read the resume lease holders from pg_locks: %v", err)
 		}
 		return
@@ -78,7 +80,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 		"ENVOY_URL": currentListener.url, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s", "DISPATCH_ROLES": "worker",
 	})
 	current.Binary = builds.binary
-	builds.b = startDispatchProcessWith(t, databaseURLWithApplicationName(t, builds.databaseURL(t), currentTag), current)
+	builds.b = startDispatchProcessWith(t, testdb.WithApplicationName(t, builds.databaseURL(t), currentTag), current)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s:\n%s\n%s:\n%s", builds.previousName(), builds.a.Output.String(), builds.currentName(), builds.b.Output.String())

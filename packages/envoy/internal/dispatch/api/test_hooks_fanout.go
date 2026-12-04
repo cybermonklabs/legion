@@ -46,7 +46,7 @@ const (
 	testHookAcksChannel = "dispatch_test_hook_acks"
 	// testHookLockNamespace is the first key of every test-hook lock ("HOOK"), in the two-key form
 	// so it can never collide with the single-key locks internal/dispatch/docs takes, and apart
-	// from the other two-key namespaces of the server: the loop leases' (duty.leaseNamespace,
+	// from the other two-key namespaces of the server: the loop leases' (duty.LeaseNamespace,
 	// "LOOP"), the copy locks' (docs.copiedAsksLockNamespace, "COPY"), the owner locks'
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),

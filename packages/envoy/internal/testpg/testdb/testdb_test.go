@@ -153,6 +153,40 @@ func TestAConnectDeadlineKeepsTheQuerysOtherPairsByteForByte(t *testing.T) {
 	}
 }
 
+func TestWithApplicationName(t *testing.T) {
+	t.Parallel()
+	const databaseURL = "postgres://u@h:5432/db"
+	for _, row := range []struct{ test, query, name, want string }{
+		{"set", "", "worker", "?application_name=worker"},
+		{"replace", "?application_name=old&options=-c%20work_mem%3D7MB&application%5Fname=older&sslmode=disable",
+			"worker", "?options=-c%20work_mem%3D7MB&sslmode=disable&application_name=worker"},
+		{"escape", "?sslmode=disable", "worker/room +&", "?sslmode=disable&application_name=worker%2Froom+%2B%26"},
+	} {
+		t.Run(row.test, func(t *testing.T) {
+			if got, want := WithApplicationName(t, databaseURL+row.query, row.name), databaseURL+row.want; got != want {
+				t.Errorf("WithApplicationName = %q, want %q", got, want)
+			}
+		})
+	}
+	t.Run("unparseable URL", func(t *testing.T) {
+		recorder := &fatalRecorder{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			WithApplicationName(recorder, unparsableDSN, "worker")
+		}()
+		<-done
+		if len(recorder.messages) != 1 || !strings.Contains(recorder.messages[0], "does not parse") {
+			t.Fatalf("WithApplicationName failed with %d messages, want one saying the URL does not parse", len(recorder.messages))
+		}
+		for _, part := range []string{plantedPart, "rest", "db.example"} {
+			if strings.Contains(recorder.messages[0], part) {
+				t.Errorf("WithApplicationName's failure prints %q of the URL it could not parse", part)
+			}
+		}
+	})
+}
+
 // noDeadline is a testing.TB with no Deadline method, as a benchmark's *testing.B and a fuzz
 // target's *testing.F are at Go 1.27.3: the interface it embeds carries no Deadline, so the
 // *testing.T inside does not lend it one.
