@@ -31,18 +31,33 @@
  *  A recording is the whole server those rows see, so a tree missing from one is a row that
  *  reads the browser's parse while its spec says it reads the server's.
  *
- *  The schema is reached by a JSON pointer into the document itself, never copied out of it: a
- *  response schema is almost always a `$ref` into `components`, and a copy would carry the
- *  reference without the components it points at.
+ *  The document, the route matcher, the schema pointer and the proxy check are those of
+ *  `web/src/__tests__/contract.ts`, the one reader of wire data, which the unit suite's fake
+ *  server checks its answers with too. A schema is reached by a JSON pointer into the document
+ *  itself, never copied out of it: a response schema is almost always a `$ref` into
+ *  `components`, and a copy would carry the reference without the components it points at.
  */
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
-import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
-
+import { Ajv2020 } from "ajv/dist/2020";
+import {
+  API_V2_ROOT,
+  apiV2Document,
+  checkGitHubAnswer,
+  checkRunsByPage,
+  contractAjv,
+  githubPrefix,
+  githubReadable,
+  githubValidators,
+  problemLine,
+  proxyContract,
+  routeOf,
+  schemaPointer,
+  workflowRunsOfOneCommit,
+} from "../../web/src/__tests__/contract";
 import { recordedOrigin } from "../stub/origin";
 import { bodyUnread, type Har } from "../stub/recording";
 import {
@@ -52,75 +67,10 @@ import {
   recordingsUnder,
 } from "../stub/recordings";
 
-interface OpenApiDocument {
-  components?: { schemas?: Record<string, unknown> };
-  paths: Record<string, Record<string, OpenApiOperation | undefined> | undefined>;
-}
-
-interface OpenApiOperation {
-  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
-}
-
-const documentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
-);
-const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
-
 const recordings = recordingsDirectory();
 
 /** Every committed recording, by its path relative to that directory. */
 const files = recordingsUnder(recordings);
-
-/** The document's routes with their segments, split once. `routeOf` runs for every entry of
- *  every recording - thousands over a hundred and fifty routes - and splitting the table inside
- *  it cost 424 ms of this test's run against 67 ms with the split hoisted. */
-const routeTable = Object.keys(document.paths).map((route) => ({
-  route,
-  segments: route.split("/"),
-}));
-
-/** The templated route of the document that `path` is an instance of, or undefined where none
- *  is. A route's `{name}` segment takes one path segment, which is what the Go route table
- *  writes and what the generator copies. The route with the most literal segments wins, so a
- *  path that two routes match is read as the more specific one's. */
-function routeOf(path: string): string | undefined {
-  const wanted = path.split("/");
-  let best: string | undefined;
-  let bestLiterals = -1;
-  for (const { route, segments } of routeTable) {
-    if (segments.length !== wanted.length) continue;
-    let literals = 0;
-    let matches = true;
-    for (const [index, segment] of segments.entries()) {
-      if (segment.startsWith("{") && segment.endsWith("}")) continue;
-      if (segment !== wanted[index]) {
-        matches = false;
-        break;
-      }
-      literals += 1;
-    }
-    if (matches && literals > bestLiterals) {
-      best = route;
-      bestLiterals = literals;
-    }
-  }
-  return best;
-}
-
-/** One step of a JSON pointer, escaped as RFC 6901 writes it. */
-function step(name: string): string {
-  return name.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-/** The pointer at one operation's response schema inside the document registered as `root`. Two
- *  describes below read the same schema under two registrations, so the pointer is written once:
- *  a second spelling of it would fail as "the contract holds no schema" rather than as a typo. */
-function schemaPointer(root: string, route: string, method: string, code: string): string {
-  return (
-    `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
-    `/content/${step("application/json")}/schema`
-  );
-}
 
 /** One stored text the document declares a display tree beside: the schema that declares the
  *  pair, and the text's own field. The two together name the tree a body has to answer, and a
@@ -203,167 +153,27 @@ const demandedPairs: TreePair[] = [];
 // `demandingTrees` walks every node of the document and so answers `unknown`; the document it
 // was given is an object, so its clone is one. The root itself stands under no name and declares
 // no property, so the empty name it is walked with is recorded against nothing.
-const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
+const demandedDocument = demandingTrees(apiV2Document, "", demandedPairs) as Record<
+  string,
+  unknown
+>;
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 withTrees.addSchema({ $id: "trees", ...demandedDocument });
 
-const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
-
-/** The GitHub proxy's contract, which `contract_test.go` in its package holds to the proxy's own
- *  declarations, as the OpenAPI document is held to the route table. */
-interface ProxyContract {
-  prefix: string;
-  readable: string;
-  referenceGroup: string;
-  checkRunsGroup: string;
-  checkRunsQuery: string;
-  checkRunsQueries: Record<string, boolean>;
-  workflowRunsGroup: string;
-  workflowRunsQuery: string;
-  workflowRunsCommit: string;
-  workflowRunsQueries: Record<string, boolean>;
-  errorCodes: string[];
-  checkRuns: Record<string, unknown>;
-  workflowRuns: Record<string, unknown>;
-}
-const proxyContract = JSON.parse(
-  readFileSync(
-    fileURLToPath(
-      new URL(
-        "../../../envoy/internal/dispatch/githubapi/testdata/proxy-contract.json",
-        import.meta.url
-      )
-    ),
-    "utf8"
-  )
-) as ProxyContract;
-
-const githubPrefix = proxyContract.prefix;
-const githubReadable = new RegExp(proxyContract.readable);
-const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
-const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
-
-/** `queryHolds` of proxy.go: whether `query` carries only parameters `allowed` matches, each at
- *  most once, and carries `required` unless it is empty. An empty query carries none. The
- *  contract carries the proxy's own verdicts on a set of queries, which this is held to below. */
-function queryHolds(query: string, allowed: RegExp, required: string): boolean {
-  if (query === "") return required === "";
-  const seen = new Set<string>();
-  for (const parameter of query.split("&")) {
-    const match = allowed.exec(parameter);
-    if (match === null) return false;
-    const name = match.slice(1).find((group) => group !== undefined) ?? "";
-    if (seen.has(name)) return false;
-    seen.add(name);
-  }
-  return required === "" || seen.has(required);
-}
-
-/** The proxy's rule for a workflow-runs read's query: one commit, by its full sha, and its page. */
-function workflowRunsOfOneCommit(query: string): boolean {
-  return queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit);
-}
-
-/** The proxy's rule for a check-runs read's query: its page alone. */
-function checkRunsByPage(query: string): boolean {
-  return queryHolds(query, checkRunsParameter, "");
-}
-
-/** A JSON schema of exactly the fields the contract lists: "integer" or "string" for a field, a
- *  one-entry list holding an element's fields for a list, and `{"$nullable": fields}` for a field
- *  that is null when GitHub gives none. */
-function exactSchema(fields: unknown): Record<string, unknown> {
-  if (typeof fields === "string") return { type: fields };
-  if (Array.isArray(fields)) return { items: exactSchema(fields[0]), type: "array" };
-  const entries = Object.entries(fields as Record<string, unknown>);
-  const [only] = entries;
-  if (entries.length === 1 && only !== undefined && only[0] === "$nullable") {
-    return { oneOf: [{ type: "null" }, exactSchema(only[1])] };
-  }
-  return {
-    additionalProperties: false,
-    properties: Object.fromEntries(entries.map(([name, field]) => [name, exactSchema(field)])),
-    required: entries.map(([name]) => name),
-    type: "object",
-  };
-}
-
-/** What the dashboard reads of each answer the proxy forwards, as a schema of the members it
- *  reads: a pull request's or issue's answer passes through whole, so a member the dashboard does
- *  not read may be there or not. A check-runs or workflow-runs answer is held to exactly the
- *  members the proxy's `checkRuns` or `workflowRuns` struct keeps, the members the dashboard
- *  reads: the proxy trims both, and the workflow runs' trim also keeps a run's commit message and
- *  author from the browser. */
-const githubShapes = {
-  reference: {
-    properties: {
-      body: { type: ["string", "null"] },
-      head: { properties: { sha: { type: "string" } }, type: "object" },
-      merged: { type: "boolean" },
-      state: { type: "string" },
-      title: { type: "string" },
-    },
-    required: ["state", "title"],
-    type: "object",
-  },
-  checkRuns: exactSchema(proxyContract.checkRuns),
-  workflowRuns: exactSchema(proxyContract.workflowRuns),
-  error: {
-    oneOf: [
-      {
-        properties: { code: { enum: proxyContract.errorCodes }, error: { type: "string" } },
-        required: ["error", "code"],
-        type: "object",
-      },
-      { properties: { message: { type: "string" } }, required: ["message"], type: "object" },
-    ],
-  },
-} as const;
-const githubValidators = Object.fromEntries(
-  Object.entries(githubShapes).map(([name, schema]) => [name, ajv.compile(schema)])
-) as Record<keyof typeof githubShapes, ValidateFunction>;
-
+/** Holds one entry of the GitHub proxy to the proxy's contract (`checkGitHubAnswer`): the path it
+ *  forwards, the query it takes, its status and what the dashboard reads of its answer. */
 function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: string): void {
-  expect(entry.request.method, `${where}: the GitHub proxy reads only`).toBe("GET");
-  const path = url.pathname.slice(githubPrefix.length);
-  const match = githubReadable.exec(path);
-  expect(match, `${where}: the GitHub proxy forwards no such path`).not.toBeNull();
-  if (match === null) return;
-  const query = url.search.slice(1);
-  const workflowRuns = match.groups?.[proxyContract.workflowRunsGroup] !== undefined;
-  const checkRuns = match.groups?.[proxyContract.checkRunsGroup] !== undefined;
-  if (workflowRuns) {
-    expect(
-      workflowRunsOfOneCommit(query),
-      `${where}: a workflow-runs read the proxy refuses - its query names no one commit`
-    ).toBe(true);
-  } else if (checkRuns) {
-    expect(
-      checkRunsByPage(query),
-      `${where}: a check-runs read the proxy refuses - its query is not its page alone`
-    ).toBe(true);
-  } else {
-    expect(
-      query,
-      `${where}: a pull request or issue read the proxy refuses - it takes no query`
-    ).toBe("");
-  }
-  const status = entry.response.status;
-  let shape: keyof typeof githubShapes;
-  if (status !== 200) shape = "error";
-  else if (workflowRuns) shape = "workflowRuns";
-  else if (checkRuns) shape = "checkRuns";
-  else shape = "reference";
-  expect(status === 200 || status >= 400, `${where}: the proxy answers 200 or an error`).toBe(true);
   const body = entry.response.content.text;
-  expect(body, `${where}: a GitHub answer with no body`).toBeDefined();
-  if (body === undefined) return;
-  const validate = githubValidators[shape];
   expect(
-    validate(JSON.parse(body)),
-    `${where}: the ${status} answer is not what the dashboard reads of it - ${ajv.errorsText(validate.errors)}`
-  ).toBe(true);
+    checkGitHubAnswer({
+      body: body === undefined ? undefined : JSON.parse(body),
+      method: entry.request.method,
+      path: url.pathname.slice(githubPrefix.length),
+      query: url.search.slice(1),
+      status: entry.response.status,
+    }).map(problemLine),
+    `${where}: what proxy-contract.json says the GitHub proxy forwards and answers`
+  ).toEqual([]);
 }
 
 /** Every member of a payload that can hold a stored text: the field of every pair the document
@@ -425,7 +235,7 @@ function carriesEventTrees(schema: unknown): boolean {
 /** The `$ref` of every such schema, so a response that answers a list of events is found by what
  *  the document declares and not by the routes that answer one today. */
 const eventRefs = new Set(
-  Object.entries(document.components?.schemas ?? {})
+  Object.entries(apiV2Document.components?.schemas ?? {})
     .filter(([, schema]) => carriesEventTrees(schema))
     .map(([name]) => `#/components/schemas/${name}`)
 );
@@ -438,7 +248,7 @@ function isEventList(schema: unknown): boolean {
   if (schema === null || typeof schema !== "object" || !("$ref" in schema)) return false;
   const ref = schema.$ref;
   if (typeof ref !== "string" || !ref.startsWith("#/components/schemas/")) return false;
-  const page = document.components?.schemas?.[ref.slice("#/components/schemas/".length)];
+  const page = apiV2Document.components?.schemas?.[ref.slice("#/components/schemas/".length)];
   if (page === null || typeof page !== "object" || !("properties" in page)) return false;
   const properties = page.properties;
   if (properties === null || typeof properties !== "object" || !("items" in properties)) {
@@ -500,7 +310,7 @@ function checkTrees(file: string): number {
     const route = routeOf(new URL(entry.request.url).pathname);
     if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
+    const declared = apiV2Document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -660,7 +470,7 @@ describe("every committed recording answers what the generated contract declares
         expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
         if (route === undefined) continue;
         const method = entry.request.method.toLowerCase();
-        const operation = document.paths[route]?.[method];
+        const operation = apiV2Document.paths[route]?.[method];
         expect(operation, `${where}: the route declares no such method`).toBeDefined();
         const status = String(entry.response.status);
         const declared = operation?.responses ?? {};
@@ -679,13 +489,13 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer("dispatch", route, method, code);
-        const validate = ajv.getSchema(pointer);
+        const pointer = schemaPointer(API_V2_ROOT, route, method, code);
+        const validate = contractAjv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;
         expect(
           validate(JSON.parse(body)),
-          `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
+          `${where}: the body fails the schema - ${contractAjv.errorsText(validate.errors)}`
         ).toBe(true);
       }
     });
