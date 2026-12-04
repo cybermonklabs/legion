@@ -1602,8 +1602,9 @@ test("preserves unchanged list items shared by many candidate lists", async () =
     view.rerender(<MarkdownBody markdown={"- kept\n- added"} preservePaintedNodes />);
     expect(await within(body).findByText("added")).toBeInTheDocument();
     const kept = within(body).getByText("kept");
-    expect(original.has(kept)).toBe(true);
-    expect(kept.firstChild).toBe(original.get(kept));
+    const text = original.get(kept);
+    if (text === undefined) throw new Error("The repaint replaced the original list item.");
+    expect(kept.firstChild).toBe(text);
   } finally {
     view.unmount();
   }

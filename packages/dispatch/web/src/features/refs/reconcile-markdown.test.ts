@@ -113,7 +113,8 @@ test("keeps the surviving ask shell and its question when its option changes", (
   );
   paint(live, initial.draft, undefined, initial.outlets);
   const [removed, kept] = live.children;
-  const [header, content, footer] = kept.children;
+  const [, content] = kept.children;
+  const [, , header, footer] = initial.slots;
   header.textContent = "Mounted header";
   footer.textContent = "Mounted footer";
   const question = content.firstChild;
