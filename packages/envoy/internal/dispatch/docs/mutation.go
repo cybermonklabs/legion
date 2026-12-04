@@ -3013,9 +3013,19 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	// above hold the version's number rather than its text.
 	collectVersionText(ctx, artifactID, markdown)
 	// The version's tree is the one the issue's task counts are read from, so they are written
-	// with it (LEGION-542).
-	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
-		return versionWriteResult{}, err
+	// with it (LEGION-542). A rendering that carries the layout of the render that wrote it
+	// answers those counts from the layout's per-block records, which the render and every
+	// splice after it keep (pmdoc.Layout.Tasks), so an edit counts the task items of the blocks
+	// it wrote and takes every other block's count as it stood (dispatch://INFRA-7453, section
+	// 6, the RecordTaskProgress row). A rendering with no layout counts the tree.
+	var taskErr error
+	if rendered.layout != nil {
+		taskErr = recordTaskProgress(ctx, tx, artifactID, rendered.layout.Tasks())
+	} else {
+		taskErr = RecordTaskProgress(ctx, tx, artifactID, tree)
+	}
+	if taskErr != nil {
+		return versionWriteResult{}, taskErr
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render
 	// this version's markdown came from, in its own transaction, so GET /api/v1/references serves

@@ -97,12 +97,17 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		if _, err := markQuoteInTxn(txn, fragment, valid.Node(), quote, occurrence, nil, mark); err != nil {
+		marked, err := markQuoteInTxn(txn, fragment, valid.Node(), quote, occurrence, nil, mark)
+		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		// The mark goes on the fragment's text, so the tree this read is not the tree the write
-		// leaves: the operation reads it back inside the same speculation (liveMutation).
-		return pmdoc.ValidDocument{}, nil
+		// The mark goes on the fragment's text, so the tree read above is not the tree the write
+		// leaves. The operation takes the marked tree from here rather than reading the document
+		// again inside the same speculation (liveMutation): marking a range leaves every node's
+		// type, attributes and structure as they were, so the tree the mark was written over with
+		// that mark on its text is the tree a read back would give, block ids included
+		// (pmdoc.MarkTreeRange; dispatch://INFRA-7453, section 9, MarkQuote).
+		return writtenDocument(marked)
 	})
 	if err != nil {
 		return Anchored{}, err
@@ -133,16 +138,22 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	return Anchored{Quote: quote, BlockID: blockID}, nil
 }
 
-// markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
+// markQuoteInTxn finds quote in doc and writes the supplied mark within txn, and answers doc with
+// that mark on the text it covers: the tree the fragment now holds, which the write takes in
+// place of reading the document again (pmdoc.MarkTreeRange).
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
-		return pmdoc.Range{}, err
+		return nil, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
-		return pmdoc.Range{}, documentSchemaError(err)
+		return nil, documentSchemaError(err)
 	}
-	return range_, nil
+	marked, err := pmdoc.MarkTreeRange(doc, range_, spec.pmMark())
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return marked, nil
 }
 
 // VerifyMark returns what a browser-written mark anchors to, now or after its next document

@@ -362,7 +362,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if anchored, err = service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: reuseAlice}, anchor.quote, nil); err != nil {
 						return err
 					}
-					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), forkReads{read: 2})
+					requireForkReads(t, "MarkQuote", readForkReads(service).minus(base), forkReads{read: 1})
 					if problem := renderingProblem(service, mode.requireForkedAs(t, ctx, artifactID)); problem != "" {
 						t.Errorf("after MarkQuote: %s", problem)
 					}
@@ -420,7 +420,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("got %v, want the growth refusal (ErrDocumentTooLarge)", err)
 					}
 				},
-				reads:     forkReads{read: 2},
+				reads:     forkReads{read: 1},
 				abandoned: true,
 			},
 			{
@@ -431,7 +431,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						t.Errorf("got %v, want websocket.ErrNoChanges", err)
 					}
 				},
-				reads: forkReads{read: 2},
+				reads: forkReads{read: 1},
 			},
 		} {
 			t.Run(mode.name+"/"+refusal.name, func(t *testing.T) {
@@ -523,7 +523,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 			abandoned bool
 		}{
 			{"the reader refuses it", readerRefused, forkReads{read: 1}, false},
-			{"only the renderer refuses it", rendererRefused, forkReads{read: 2}, true},
+			{"only the renderer refuses it", rendererRefused, forkReads{read: 1}, true},
 		} {
 			t.Run(mode.name+"/outside the schema/"+outside.name, func(t *testing.T) {
 				document, quote := outside.document(t)
@@ -622,7 +622,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: id, By: reuseAlice}, quote, nil)
 				return err
 			},
-			reads: forkReads{read: 2},
+			reads: forkReads{read: 1},
 			sites: map[string]int{"fork": 1},
 		}
 	}
