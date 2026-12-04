@@ -3179,10 +3179,10 @@ before its own left, and the origin/main step's fetch is the job's one fetch wit
 wait comes before the job's upload of the go test events, since a call's events file is whole
 only once the call has ended. envoy-go-build queues its fifteen independent check, build, vet and
 test steps (each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs), longest first but for the darwin vet: three after the two composite actions,
-Bun, Go, gotestsum and the `go-envoy` restore; then the darwin vet, the job's longest, after the
-`go-envoy-darwin-vet` restore, which runs while those three do, so the vet takes the next free
-slot; nine more; and the
+`bash -e -c` runs), each as soon as what it needs has run: twelve, longest first, right after the
+two composite actions, Bun, Go, gotestsum and the `go-envoy` restore; the darwin vet right after
+the `go-envoy-darwin-vet` restore, which comes after those twelve so that none of them waits for
+it (the pool admits in queue order, so the vet takes a slot once the twelve have theirs); and the
 edited-migrations check and the pmdoc differential (`--minutes 3`) after the plain step that runs
 .github/scripts/edited-migrations-base.sh and writes its `base` output. Those setup, cache-restore
 and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the
