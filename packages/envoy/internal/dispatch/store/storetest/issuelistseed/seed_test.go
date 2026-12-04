@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -454,5 +455,22 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 	if _, err := Seed(context.Background(), database.Pool, Scale(maxRankedNumber+1)); err == nil {
 		t.Errorf("Seed wrote Scale(%d), whose ranks would not keep their numbers' order", maxRankedNumber+1)
+	}
+}
+
+// The seed leaves no task progress for Dispatch's boot to write. The boot's reconciliation
+// (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue its drift
+// predicate (docs.TaskProgressDrift) takes, and after Seed of AccessTree that predicate takes none
+// of the corpus's issues, as on a deployment that has booted once. With the three columns left
+// null, every issue drifted, and every boot of a fresh copy of the corpus wrote every issue again.
+//
+// Not parallel: seeded logs how long the seed took, as for each profile's test.
+func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
+	database, corpus := seeded(t, AccessTree)
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Fatalf("the database holds %d issues, the corpus says %d, so the count below decides nothing", issues, corpus.Issues)
+	}
+	if drifted := number(t, database, "the issues whose task progress drifts", `select count(*) from issues i where `+docs.TaskProgressDrift); drifted != 0 {
+		t.Errorf("%d of the corpus's %d issues hold task progress the boot's reconciliation writes again, want none", drifted, corpus.Issues)
 	}
 }

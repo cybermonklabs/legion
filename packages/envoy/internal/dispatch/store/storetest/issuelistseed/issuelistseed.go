@@ -13,7 +13,8 @@
 // every value a trigger keeps from these rows is the value the trigger kept, as on a deployment: in
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
-// append keeps them for the events it writes (events.Broker.QueueAppend). It imports nothing of the
+// append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
+// progress as the boot's reconciliation leaves it (issueColumns). It imports nothing of the
 // server but the types and constants the base commit already holds (model's actor and statuses,
 // prioritystore's vocabulary, refs.IssueDepthCap), for the same reason.
 //
@@ -387,10 +388,21 @@ func (l *layout) writeArchitecture(ctx context.Context, tx pgx.Tx) error {
 
 // issueColumns are the columns writeIssues copies, in its rows' order. The search vector and the
 // title lexemes are the insert trigger's (issues_search), as on every write.
+//
+// tasks_done, tasks_total and tasks_version are 0, 0 and 0, the values Dispatch's boot writes on an
+// issue with no primary document, which no issue of the corpus has. The boot's reconciliation
+// (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue whose
+// tasks_version is distinct from its primary document's latest version number, 0 for an issue
+// with none (docs.TaskProgressDrift), so a deployment's rows hold the reconciled values after any
+// boot, and its boot writes almost nothing. Left null, they made every boot of a fresh copy of the
+// corpus write every issue again, 17,502 updates of Production's, inside the first minute of the
+// window a load step measures. An issue counted with no task item answers `tasks: null`, as one
+// not yet counted does (0069_issue_task_progress), so no answer of the issue list changes.
 var issueColumns = []string{
 	"key", "project_key", "number", "title", "status", "labels", "parent_key", "route", "created_by",
 	"created_at", "updated_at", "closed_at", "last_seq", "rank", "priority", "assignee", "claimed_by",
-	"claimed_at", "repo", "last_event_at", "last_event_at_seq",
+	"claimed_at", "repo", "last_event_at", "last_event_at_seq", "tasks_done", "tasks_total",
+	"tasks_version",
 }
 
 // replanAfter is how many issues writeIssues copies before it has the server plan the issue
@@ -439,7 +451,7 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 		row := []any{
 			node.key, l.projects[node.project].key, node.number, node.title, node.status, node.labels, parent, node.route,
 			node.createdBy, node.created, node.updatedAt, closed, node.lastSeq, node.rank, node.priority, node.assignee,
-			node.claimedBy, claimed, node.repo, lastEventAt, lastEventAtSeq,
+			node.claimedBy, claimed, node.repo, lastEventAt, lastEventAtSeq, 0, 0, 0,
 		}
 		if inFirst(index) {
 			before = append(before, row)
