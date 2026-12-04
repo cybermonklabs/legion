@@ -255,6 +255,12 @@ func (r *startsRig) heldWake(role claim.Role) error {
 // or in Dispatch; and no other start reads Dispatch: a later phase, a held retry, a re-admitted
 // mid-phase member, a return from awaiting_children, a held wake of another role. A tree with no
 // gate row, and a deployment that gates no step, read nothing. Each case counts the fake's reads.
+// The merger's cases have main's merger gate read as their negative control: put back
+// (mergerWaitsForTheDesignGate at fe44f1d8b, which the merger's case of designGateHoldsStart and
+// deliverHeld's wake of a released merger read, and mergerHeldOnTheRecord, which a news-only start
+// read), a merger's start and a held message to a released merger wait where Dispatch shows no
+// approval standing and where the record holds the gate closed, and a news-only start waits on a
+// closed record.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()

@@ -142,9 +142,10 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // second stall arm's next move for a root architect's claim (ArchitectRelaunchOf), the root's wait
 // on its architect's work and the sweep's reading of a root architect's start on its way (owed,
 // queuedStart), and the cutover's start of a stopped merger (oweCutoverMerger). Counted as a start,
-// such a row would turn each of them off for as long as it waits, and a merger's waits for the
-// whole time its design gate stays closed. An architect's would hold back the sweep's start of the
-// entry its row names while the news waits behind a turn of the architect's own.
+// such a row would turn each of them off for as long as it waits, and a merger's waits while the
+// news it carries is not recorded (the daemon's mergerWaitsForItsNews). An architect's would hold
+// back the sweep's start of the entry its row names while the news waits behind a turn of the
+// architect's own.
 func startsWork(request record.SuperviseRequest) bool {
 	return request.Op == "start" && !request.News
 }

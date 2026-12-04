@@ -40,9 +40,10 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // and records each: what changed between two versions (answer, which defaults to one section and
 // one requirement changed) and the version approved before one (before, which refuses by default,
 // so a case that does not expect the review history read fails if it is made). It shows every
-// document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
-// reaches the nil Client it embeds.
+// document's approval standing, as the read before a member's first phase asks it
+// (designGateStandsInDispatch), so no such read holds a start here. A merger's start reads no gate
+// (decision 28 of dispatch://INFRA-4528's plan): it waits for its news alone
+// (mergerWaitsForItsNews). Every other call reaches the nil Client it embeds.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex

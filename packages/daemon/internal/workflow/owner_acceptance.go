@@ -350,13 +350,19 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // (ReportExplainsQuiet), is not read here: the release stopped the owner's process, so no
 // background work of its own runs while its pod is released.
 //
-// While the work hold of the issue's tree stands (workHoldStands, read against the tree root in
-// this transaction), the backstop queues the owner-step, which waits for the gate's opening
-// (TellsOwnersAcceptance), and wakes no owner: the wake's task tells the owner that its
-// acceptance waits, which no architect is told while the hold stands. One line names the issue
-// (ownerBackstopHeldLine). At the opening the outbox delivers the owner-step, and its delivery
-// wakes the released owner (the daemon's deliverNotice and wakeForDelivery). The backstop the
-// boot arms for an owner (armMissedOwnerBackstops) fires through here too.
+// While the work hold of the issue's tree stands, the backstop queues the owner-step, which waits
+// for the gate's opening (TellsOwnersAcceptance), and wakes no owner: the wake's task tells the
+// owner that its acceptance waits, which no architect is told while the hold stands. One line
+// names the issue (ownerBackstopHeldLine). The hold stands where the record holds the tree's hold
+// (workHoldStands, read against the tree root in this transaction), and under `work` where the
+// root's standing gate stands closed as the tree was last told it (standingGateTold, over the
+// root's gates read in this transaction, as the boot's workHoldBooted reads them) with no hold
+// recorded yet: the boot writes that record as its last step (booted's workHoldBooted), and the
+// daemon's first wake tick can fire a backstop before the boot's fact applies, as on the first boot
+// of a daemon switched to `work` while a gate stood closed. At the opening the outbox delivers the
+// owner-step, and its delivery wakes the released owner (the daemon's deliverNotice and
+// wakeForDelivery). The backstop the boot arms for an owner (armMissedOwnerBackstops) fires
+// through here too.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil {
@@ -396,6 +402,13 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		held, err := workHoldStands(ctx, tx, e.store, root)
 		if err != nil {
 			return err
+		}
+		if !held && root != nil {
+			gates, err := e.store.GatesOf(ctx, tx, root.Tree)
+			if err != nil {
+				return err
+			}
+			held = !e.standingGateTold(gates)
 		}
 		if held {
 			e.logOnCommit(ctx, ownerBackstopHeldLine, "issue", issue.Key, "tree", issue.Tree, "role", released.Role)

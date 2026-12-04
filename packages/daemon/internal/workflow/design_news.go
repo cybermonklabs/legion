@@ -242,7 +242,8 @@ func RenderNews(news News) string {
 // approval of a version below the latest as one Dispatch reports current for the latest
 // (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
 // standing told, so a task sent while a version owes its digest says the gate is closed, as the
-// merger's hold holds it then. It is "" when no row holds an approval, which says nothing.
+// work hold's start fence and a member's first phase read it then. It is "" when no row holds an
+// approval, which says nothing.
 func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion)

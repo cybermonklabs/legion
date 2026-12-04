@@ -104,17 +104,21 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	})
 }
 
-// Dispatch does not answer while step records are due, and no phase waits for it but the merge.
-// The handoff records of planning, implementing and testing are Dispatch's own, which the daemon
-// reads at each of those completions, so Dispatch stops once the issue is in reviewing, with the
-// record of every step from there on still to be written; the review, the acceptance and the retro
-// then walk the issue to merging. The merger's start reads Dispatch's approval of the tree's spec
-// before it acts (R4 of dispatch://INFRA-6065, the outbox's designGateStandsInDispatch), so it
-// waits for Dispatch, and once Dispatch is back on the same database the merge walks the issue to
-// done and its seven records reach it, each ended. The control holds the outage real: while
-// Dispatch is stopped, the outbox holds the issue's step records unfinished and the read finds no
-// server.
-func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
+// Dispatch does not answer while step records are due, and no phase waits for it, the merge among
+// them. The handoff records of planning, implementing and testing are Dispatch's own, which the
+// daemon reads at each of those completions, so Dispatch stops once the issue is in reviewing,
+// with the record of every step from there on still to be written; the review, the acceptance,
+// the retro and the merge then walk the issue to done while Dispatch is stopped. No value of the
+// hold holds the merge (decision 28 of dispatch://INFRA-4528's plan), so the merger's start reads
+// no approval in Dispatch, whatever that read would answer (the outbox's designGateHoldsStart): it
+// launches with Dispatch down. The step records wait for Dispatch: once it is back on the same
+// database, the issue's seven records reach it, each ended. The control holds the outage real:
+// after the merge, while Dispatch is still stopped, the outbox holds the issue's step records
+// unfinished and the read finds no server. Its negative control is main's merger read of Dispatch
+// put back (the merger's case of designGateHoldsStart, mergerWaitsForTheDesignGate at fe44f1d8b):
+// the merger's start then waits for Dispatch's approval, and the walk fails at the merge, whose
+// launch never comes while Dispatch is stopped.
+func TestNoPhaseWaitsForDispatchNotEvenTheMerge(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
@@ -124,6 +128,7 @@ func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
+	r.merge()
 
 	t.Run("control", func(t *testing.T) {
 		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
@@ -135,7 +140,6 @@ func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
 	})
 
 	r.dispatch.start()
-	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within

@@ -2095,15 +2095,15 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // holds (approvedNamed), which in hash mode can be of a version below version.
 //
 // What it compares, and tells, is the standing the tree last told (standingGateTold, over
-// record.ToldStanding), not the standing that holds work (classify.StandingGate, which the
-// merger's start hold reads): the two differ only while a version of some row owes Dispatch's
-// digest (dispatch://INFRA-6065 R3), when the row reads closed to every reader that holds work on
-// it and the tree is told nothing. The row is written with the standing told that the one write
-// rule of it gives (record.ToldOpenAfter, from the standing the row carries), so a move made beside
-// classify.ApplyGateFact, a basis opened, pended or closed, is told as any other: GateOpen once no
-// digest is owed, and at once for a step a basis opened at its latest version. A gate told closed
-// at a verdict and opened at a later one tells each of the two once, and a fill window in between
-// tells nothing.
+// record.ToldStanding), not the standing that holds work (classify.StandingGate, which the work
+// hold's start fence and a member's first phase read): the two differ only while a version of some
+// row owes Dispatch's digest (dispatch://INFRA-6065 R3), when the row reads closed to every reader
+// that holds work on it and the tree is told nothing. The row is written with the standing told
+// that the one write rule of it gives (record.ToldOpenAfter, from the standing the row carries),
+// so a move made beside classify.ApplyGateFact, a basis opened, pended or closed, is told as any
+// other: GateOpen once no digest is owed, and at once for a step a basis opened at its latest
+// version. A gate told closed at a verdict and opened at a later one tells each of the two once,
+// and a fill window in between tells nothing.
 //
 // The write that first tells the tree's gate open — every step the tree is gated on reading open
 // as told (record.TreeGate.ToldOpen), where no step had held the tree's first release before it

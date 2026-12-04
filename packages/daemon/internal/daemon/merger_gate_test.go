@@ -26,6 +26,10 @@ import (
 //   - under `root-issues`, a new version of the Verification document the root registered as
 //     criteria, which holds its tree as the spec does (record.TreeSteps), the spec standing
 //     approved.
+//
+// Its negative control is main's merger gate read put back (the merger's case of the outbox's
+// designGateHoldsStart, mergerWaitsForTheDesignGate at fe44f1d8b): the merger's start then waits
+// for the closed gate, and each case fails at the start's run.
 func TestTheMergersStartGoesOnWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

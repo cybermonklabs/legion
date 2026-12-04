@@ -330,8 +330,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	}
 
 	// A prose edit: the version owes its digest, which then reports the approval current. The
-	// gate reads closed to the work while the digest is owed (the merger's start hold) and tells
-	// nobody; once the digest settles it, it reads open again, and nobody was told anything.
+	// gate reads closed to the work while the digest is owed (the work hold's start fence and the
+	// first-phase fence, which read the record's standing) and tells nobody; once the digest
+	// settles it, it reads open again, and nobody was told anything.
 	t.Run("W1", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -344,14 +345,14 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 		gates := gatesOf(t, pool, gatedRoot)
 		if _, held := classify.StandingGate(engine.cfg.Steps, gates); !held || !engine.standingGateTold(gates) {
-			t.Fatal("while the digest is owed, want the merger's start held and the tree's standing told open")
+			t.Fatal("while the digest is owed, want the record's standing closed to the work hold's start fence and the first-phase fence, and the tree's standing told open")
 		}
 		assertNothingSent(t, pool)
 
 		apply("digest-6", digestOf(t, gatedRoot, gateDoc, 6, 21, true, 5))
 		assertHashGate(t, pool, gatedRoot, true, true, 5)
 		if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
-			t.Fatal("once the digest reports the approval current, want the merger's start released")
+			t.Fatal("once the digest reports the approval current, want the record's standing open to the work hold's start fence and the first-phase fence")
 		}
 		assertNothingSent(t, pool)
 	})
@@ -977,7 +978,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatalf("the spec row = %+v, want it owing its digest, told open", spec)
 		}
 		if _, held := classify.StandingGate(twoStepped.cfg.Steps, gates); !held || !twoStepped.standingGateTold(gates) {
-			t.Fatal("want the merger's start held and the tree's standing told open while the spec's digest is owed")
+			t.Fatal("want the record's standing closed to the work hold's start fence and the first-phase fence, and the tree's standing told open, while the spec's digest is owed")
 		}
 		assertNothingSent(t, pool)
 

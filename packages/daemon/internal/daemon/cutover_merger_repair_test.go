@@ -199,7 +199,10 @@ const cutoverIdleTick = 250 * time.Millisecond
 //     (record.KeepsSlot), so it is claimable at once, as any start of `merging` is.
 //   - E's merger is started while its gate is closed and gets exactly one merging task: its phase
 //     took the approved version 1 (20261119203047_design_news), so it is owed no news
-//     (mergerWaitsForItsNews).
+//     (mergerWaitsForItsNews). Its negative control is main's merger gate read put back (the
+//     merger's case of the outbox's designGateHoldsStart, mergerWaitsForTheDesignGate at
+//     fe44f1d8b): E's merger's start then waits for the closed gate, and the test fails waiting for
+//     E's merger's launch.
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
 //     decision D8 of the plan: no start the boot makes gives either a second merging task. The
@@ -485,8 +488,8 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
 	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
-	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
-	// before E's merger starts finds it standing once the test approves version 2 (below).
+	// latest: the boot's gate seed of that closed step reads it and changes nothing. E's merger's
+	// start reads no gate (decision 28).
 	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {

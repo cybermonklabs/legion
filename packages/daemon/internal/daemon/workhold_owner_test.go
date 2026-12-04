@@ -927,9 +927,22 @@ func (r *workHoldRig) readmitOwnersTree() {
 // H40: every path below queues the owed acceptance, but the notice waits for the gate. Catch-ups
 // still describe the tree and never ask for acceptance. The backstop may queue a notice, not a
 // wake: a later ordinary notice can wake the owner during the hold, as can the owner-step once
-// the gate opens.
+// the gate opens. That holds of a backstop that fires before the record holds the tree's hold
+// (switched): the daemon that closed the gate ran under `start`, which records no hold, and the
+// first wake tick of the daemon that boots under `work` fires the backstop it arms before the
+// boot's fact records the hold (workflow's workHoldBooted), the tree's standing gate closed as
+// told all the while. Its negative control is the backstop's read of the hold record alone
+// (workflow's ownerBackstopFired before the told standing joined it): the backstop then wakes the
+// owner, and the case fails at the check that it queued no start.
 func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 	t.Parallel()
+	// bootWakeTick is the daemon's first wake tick after its boot, which arms the backstop of a
+	// released owner that has none and fires every backstop due (wakeTick).
+	bootWakeTick := func(r *workHoldRig) {
+		w := &workflowRuntime{pool: r.pool, idleStore: r.trees, projectID: r.tokenProject, log: quietLogger(),
+			handlers: []intake.Handler{r.engine, r.admission}}
+		w.wakeTick(r.ctx, r.clock.Now(), true)
+	}
 	for _, tc := range []struct {
 		name     string
 		child    bool
@@ -937,6 +950,7 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 		early    bool
 		backstop bool
 		readmit  bool
+		switched bool
 		wantRun  int64
 		act      func(r *workHoldRig)
 	}{
@@ -999,11 +1013,9 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 		{name: "backstop of a released owner", backstop: true, act: func(r *workHoldRig) {
 			r.apply("backstop", intake.PodBackstopDue{ID: r.armBackstop(claim.RoleArchitect), Issue: r.tree.key, Role: claim.RoleArchitect})
 		}},
-		{name: "backstop armed at boot", backstop: true, act: func(r *workHoldRig) {
-			w := &workflowRuntime{pool: r.pool, idleStore: r.trees, projectID: r.tokenProject, log: quietLogger(),
-				handlers: []intake.Handler{r.engine, r.admission}}
-			w.wakeTick(r.ctx, r.clock.Now(), true)
-		}},
+		{name: "backstop armed at boot", backstop: true, act: bootWakeTick},
+		{name: "backstop armed at the boot of a daemon switched to work, before the boot records the hold", backstop: true, switched: true,
+			act: bootWakeTick},
 		{name: "catch-up built before the close", catchUp: true, early: true, act: func(r *workHoldRig) {
 			r.architectRestartsIn("ses-architect-again")
 			r.architectReady()
@@ -1038,9 +1050,18 @@ func TestWorkHoldHoldsEveryOwnerStepOfAnOwedStepUntilTheOpening(t *testing.T) {
 			if tc.early {
 				tc.act(r)
 			}
+			if tc.switched {
+				r.deploy(config.HoldStart)
+			}
 			r.close(4)
 			if !tc.early {
 				r.drain()
+				if tc.switched {
+					r.deploy(config.HoldWork)
+					if hold := r.workHold(); hold != nil {
+						t.Fatalf("the record holds the work hold %+v before the boot's fact, want none: the close under `start` records none", hold)
+					}
+				}
 				tc.act(r)
 			}
 			if tc.backstop && architectStarts(t, r.pool, issue) != 0 {

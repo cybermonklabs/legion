@@ -972,8 +972,8 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 }
 
 // The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the decision-only opening that releases its merge once, by its news-only start, and
-// no role_message row is written for it.
+// closed, gets the decision-only opening once, by its news-only start, and no role_message row is
+// written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
@@ -997,8 +997,8 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testin
 }
 
 // oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a merger
-// waiting between turns, told the gate closed, gets the opening that releases its merge once, by
-// its news-only start, and no role_message row is written for it.
+// waiting between turns, told the gate closed, gets the opening once, by its news-only start, and
+// no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})

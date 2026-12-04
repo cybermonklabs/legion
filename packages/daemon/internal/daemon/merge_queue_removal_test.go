@@ -145,7 +145,10 @@ const dequeueRetry = 20 * time.Millisecond
 //     mergerWaitsForItsNews), holds the start, so the claim is still failed when the row reads it.
 //  9. The design gate closed and the merger's pod released: no value of the hold holds the merge
 //     (decision 28 of dispatch://INFRA-4528's plan), so the row wakes the merger while the gate is
-//     closed and tells it once, as when no version waits.
+//     closed and tells it once, as when no version waits. Its negative control is main's merger
+//     gate read put back (mergerWaitsForTheDesignGate at fe44f1d8b, which deliverHeld read before
+//     it woke a released merger): the row then neither wakes nor tells the merger while the gate
+//     is closed, and the case fails waiting for the wake.
 //  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that

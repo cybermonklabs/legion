@@ -730,11 +730,14 @@ func insertAtEnd(markdown string) map[string]string {
 //     notice queued on R or a role message of its tree.
 //
 // Where the rig reaches no phase — the implementer's, the tester's and the reviewer's tasks, the
-// production check's task, the merger's start — the workflow and record tests do:
+// production check's task, the merger's start — the daemon, workflow and record tests do:
 // TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements and
-// TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements (internal/workflow), and
+// TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements (internal/workflow),
+// TestTheMergersStartGoesOnWhileItsTreesDesignGateIsClosed (internal/daemon: the merger's start
+// reads no gate, a step closed before a basis among them), and
 // TestABasisOpeningTakesTheRegistrationsMomentInTheLine (internal/record: GateOpen, the tree's gate
-// and its first opening, which the merger's start reads, and TreeGate.OpenedAt). A caller below
+// and its first opening, which the work hold's start fence and a member's first phase read, and
+// TreeGate.OpenedAt). A caller below
 // entry 20261125161152 (gate-basis) is TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis
 // (internal/api): the rig runs no pod and no caller of it states a contract below this daemon's
 // own, so no caller here is narrowed.
