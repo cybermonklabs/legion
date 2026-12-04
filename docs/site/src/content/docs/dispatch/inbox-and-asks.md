@@ -51,6 +51,7 @@ Three things stay in the column until you select another row: a question you had
 into, which is shown closed with your text to copy; a question whose answer you sent and the
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
+After you copy text from a withdrawn question, press `j` or `k` to leave that question.
 
 ## Below 1280 px
 
