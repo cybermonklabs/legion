@@ -30,30 +30,31 @@
  * - a post with more than 50 replies: 60 replies on the oldest comment of each copy, which are
  *   among its comments.
  *
- * Which writes go by SQL, and why: the comments and their events, and nothing else. Every other
- * record is written through the API (`e2e/api.ts`), as a person or a session writes it, ten at a
- * time where they are many. The copies' 9,465 comments written through the API at about 0.29 s
- * each would take 45 minutes (`attention.e2e.ts` writes 205 in under 60 s), and the API's comment
- * path is the one other source of these rows (`api/comment_create.go`'s `queueIssueComment`). The
- * SQL writes them as the release before the block index does in
- * `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
- * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes its
- * transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
- * `lockEventOwner` keeps), inserts the comments, moves the issue's `last_seq` on by their count,
- * and inserts one `comment.created` event for each in `seq` order, with no gap from the old
- * `last_seq`, `notify` false and published at once, whose payload is `model.CommentEventPayload`'s
- * fields, `id` among them (`api/events.go` reads it). The comments name no node, as that release's
- * do; the server's block index gives them their nodes and their blocks from those events
- * (`docs/block_index_roll.go`), and the seed waits for it (`awaitBlockIndexDrained`). The block
- * index reads only the events after its own cursor (`readEventsAfterCursor`), which it writes on
- * its first tick whose horizon has proven an event, at that horizon, and which never moves back. So
- * the seed waits for that cursor before its first comment (`awaitBlockIndexCursor`), else the
- * cursor would start past the events, and each transaction moves `events_id_seq` past the cursor
- * before it inserts, as the release before lands its events after the index's cursor: a row's
- * reset (`resetDatabase`, `e2e/seed.ts`) empties the events and restarts their ids, but keeps the
- * cursor where the last row left it, so the ids a row after the first draws are behind it. After
- * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
- * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
+ * Which writes go through a seed hook, and why: the comments and their events, and nothing else.
+ * Every other record is written through the API (`e2e/api.ts`), as a person or a session writes
+ * it, ten at a time where they are many. The copies' 9,465 comments written through the API at
+ * about 0.29 s each would take 45 minutes (`attention.e2e.ts` writes 205 in under 60 s), and the
+ * API's comment path is the one other source of these rows (`api/comment_create.go`'s
+ * `queueIssueComment`). The server's comments seed hook (`POST /api/v1/_test/seed/comments`,
+ * `scale_comments`, `api/test_hooks_seed.go`) writes them as the release before the block index
+ * does in `docs/graph_previous_release_comment_test.go`'s `commentAsThePreviousRelease` and
+ * `docs/block_index_fence_test.go`'s `recordIssueEvent`, in one transaction per issue: it takes
+ * its transaction id first (`select pg_current_xact_id()`, the writer invariant `events/broker.go`'s
+ * `lockEventOwner` keeps), inserts the comments, and appends one `comment.created` event for each
+ * in `seq` order through the event log's own append (`events.Broker.QueueAppend`), which moves
+ * the issue's `last_seq` on by their count with no gap from the old `last_seq`, `notify` false and
+ * published at once, whose payload is `model.CommentEventPayload`'s fields, `id` among them
+ * (`api/events.go` reads it). The comments name no node, as that release's do; the server's block
+ * index gives them their nodes and their blocks from those events (`docs/block_index_roll.go`),
+ * and the seed waits for it through the server's drain state (`awaitBlockIndexDrained`,
+ * `readTestState("drain")`). The block index reads only the events after its own cursor
+ * (`readEventsAfterCursor`), which it writes on its first tick whose horizon has proven an event,
+ * at that horizon, and which never moves back. So the seed waits for that cursor before its first
+ * comment (`awaitBlockIndexCursor`), else the cursor would start past the events, and each call
+ * of the hook moves `events_id_seq` past the cursor before it inserts, as the release before lands
+ * its events after the index's cursor. After each call the seed reads back through the API what
+ * it wrote, and it stops where a count, a `seq` or an event's comment differs, rather than let
+ * the row read a copy it did not write.
  */
 
 import type { Actor } from "../web/src/api/types";
@@ -70,14 +71,13 @@ import {
   listComments,
   listIssueAsks,
   listIssueMessages,
+  readTestState,
+  seedComments,
   uploadIssueFile,
 } from "./api";
-import { authorLiteral } from "./inbox-threads";
 import { asPlanner, pause, plannerActor } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
 
 /** The project the three copies stand in, which holds nothing else. */
 const PROJECT = "SCALE";
@@ -227,7 +227,7 @@ interface ScaleSeed {
   readonly reader: string;
 }
 
-/** One comment the SQL wrote, with the `seq` of its `comment.created` event. */
+/** One comment the seed hook wrote, with the `seq` of its `comment.created` event. */
 interface WrittenComment {
   readonly id: string;
   readonly seq: number;
@@ -299,80 +299,30 @@ function generatedDocument(number: number, blocks: number): string {
 }
 
 /**
- * The copy's comments and their `comment.created` events, in one transaction (the file's head
- * says why by SQL): the roots by the writer, a millisecond apart, then the floor's 60 replies by
- * the planner session on the oldest of them, after every root, each naming it as the comment it
- * replies to and answers. The events take the issue's next `seq`s in the comments' order, and the
- * statement answers each comment with its event's `seq`, the oldest first. After its transaction
- * id and before its insert, the transaction moves `events_id_seq` past the block index's cursor,
- * so the events' ids are after it (the file's head says why).
+ * The copy's comments and their `comment.created` events, written by the comments seed hook in
+ * one transaction (the file's head says why): the roots by the writer, a millisecond apart, then
+ * the floor's 60 replies by the planner session on the oldest of them, after every root, each
+ * naming it as the comment it replies to and answers. The events take the issue's next `seq`s in
+ * the comments' order, and the hook answers each comment with its event's `seq`, the oldest
+ * first. After its transaction id and before it appends, the hook moves `events_id_seq` past the
+ * block index's cursor, so the events' ids are after it (the file's head says why).
  */
 async function writeComments(key: string, shape: CopyShape): Promise<WrittenComment[]> {
-  const count = shape.comments;
-  const roots = count - FLOORS.replies;
-  const issue = sqlLiteral(key);
-  const at = (index: string) => `now() - (${count} - (${index})) * interval '1 millisecond'`;
-  // `model.CommentEventPayload`'s fields of the comment `w` holds, as the release before the
-  // block index marshals them (`commentAsThePreviousRelease`), and on a reply the thread's root,
-  // as the comment route writes it (`thread_root_id`).
-  const payload = `jsonb_build_object(
-      'id', w.id::text, 'issue_key', ${issue}, 'artifact_id', null, 'author', w.author,
-      'body', w.body, 'anchor', null, 'reply_to', w.reply_to::text, 'answers', w.answers::text,
-      'ask_id', null, 'turn', null, 'resolved', false, 'resolved_by', null, 'resolved_at', null,
-      'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'suggestion', null,
-      'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-      'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
-      'artifact_name', '', 'suppress_route', false
-    ) || case when w.reply_to is null then '{}'::jsonb
-              else jsonb_build_object('thread_root_id', w.reply_to::text) end`;
-  const out = await sql(
-    "begin",
-    "select pg_current_xact_id()",
-    `select setval('events_id_seq', greatest(nextval('events_id_seq'),
-       (select coalesce(max(event_id), 0) + 1 from block_index_event_cursors)))`,
-    `with roots as (
-       insert into comments (issue_key, author, body, created_at)
-       select ${issue}, ${authorLiteral(WRITER)},
-              ${sqlLiteral("Comment ")} || g || ${sqlLiteral(` on the copy of ${shape.label}.`)},
-              ${at("g")}
-       from generate_series(1, ${roots}) g
-       returning id, author, body, reply_to, answers, created_at
-     ),
-     head as (select id from roots order by created_at limit 1),
-     replies as (
-       insert into comments (issue_key, author, body, reply_to, answers, created_at)
-       select ${issue}, ${authorLiteral(plannerActor)},
-              ${sqlLiteral("Reply ")} || g || ${sqlLiteral(` to the first comment on the copy of ${shape.label}.`)},
-              head.id, head.id, ${at(`${roots} + g`)}
-       from head cross join generate_series(1, ${FLOORS.replies}) g
-       returning id, author, body, reply_to, answers, created_at
-     ),
-     written as (select * from roots union all select * from replies),
-     bumped as (
-       update issues set last_seq = last_seq + ${count} where key = ${issue}
-       returning last_seq - ${count} as before
-     ),
-     logged as (
-       insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false, now()
-       from (
-         select bumped.before + row_number() over (order by w.created_at, w.id) as seq,
-                w.author, ${payload} as payload
-         from written w cross join bumped
-         order by 1
-       ) ordered
-       returning seq, payload->>'id' as id
-     )
-     select seq || '|' || id from logged order by seq`,
-    "commit"
-  );
-  return out.split("\n").flatMap((line) => {
-    const written = /^(\d+)\|([0-9a-f-]{36})$/u.exec(line.trim());
-    return written === null ? [] : [{ id: written[2] ?? "", seq: Number(written[1]) }];
+  const written = await seedComments({
+    scale_comments: {
+      issue_key: key,
+      replies: FLOORS.replies,
+      reply_author: { id: plannerActor.id, kind: plannerActor.kind },
+      reply_body: `Reply {n} to the first comment on the copy of ${shape.label}.`,
+      root_author: { id: WRITER.id, kind: WRITER.kind },
+      root_body: `Comment {n} on the copy of ${shape.label}.`,
+      roots: shape.comments - FLOORS.replies,
+    },
   });
+  return written.comments ?? [];
 }
 
-/** Fails, naming what differs, unless the API reads back each comment and event the SQL wrote on
+/** Fails, naming what differs, unless the API reads back each comment and event the hook wrote on
  *  the copy: as many as it was asked for, each event at the `seq` after the one before it and
  *  naming its comment, the comments read listing every one of them, 60 replies on the first. */
 async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
@@ -382,7 +332,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   const outOfOrder = comments.filter((comment, index) => comment.seq !== before + index + 1);
   if (comments.length !== shape.comments || outOfOrder.length > 0) {
     throw new Error(
-      `${where}: the SQL wrote ${comments.length} comment.created events where ${shape.comments} were asked for, ${outOfOrder.length} of them out of seq order after seq ${before}`
+      `${where}: the hook wrote ${comments.length} comment.created events where ${shape.comments} were asked for, ${outOfOrder.length} of them out of seq order after seq ${before}`
     );
   }
   // The check above proved the events' seqs run on from `before` with no gap, and a seq is the
@@ -404,7 +354,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   });
   if (differ.length > 0) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/events after seq ${before} differs from what the SQL wrote at ${differ.length} of ${comments.length} events: ${differ.slice(0, 3).join("; ")}`
+      `${where}: GET /api/v1/issues/${key}/events after seq ${before} differs from what the hook wrote at ${differ.length} of ${comments.length} events: ${differ.slice(0, 3).join("; ")}`
     );
   }
   const listed = await listComments(key);
@@ -413,20 +363,20 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   const replies = listed.filter((comment) => comment.reply_to === comments[0]?.id).length;
   if (listed.length !== shape.comments || missing > 0 || replies !== FLOORS.replies) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${shape.comments} the SQL wrote missing, and ${replies} replies on the first, where the SQL wrote ${FLOORS.replies}`
+      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${shape.comments} the hook wrote missing, and ${replies} replies on the first, where the hook wrote ${FLOORS.replies}`
     );
   }
   const issue = await getIssue(key);
   if (issue.last_seq < before + shape.comments) {
     throw new Error(
-      `${where}: the issue read's last_seq is ${issue.last_seq}, behind the seq ${before + shape.comments} the SQL's last event took`
+      `${where}: the issue read's last_seq is ${issue.last_seq}, behind the seq ${before + shape.comments} the hook's last event took`
     );
   }
 }
 
 /** Writes one copy: the issue and its spec, then through the API its children, its Verification
  *  document and its plan, its other documents, its files, its questions, six of them asked of the
- *  reader, and its messages, then its comments by SQL (`writeComments`). */
+ *  reader, and its messages, then its comments by the seed hook (`writeComments`). */
 async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
   const copyOf = `the copy of ${shape.label}`;
   const issue = await createIssue({
@@ -512,11 +462,7 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
 async function awaitBlockIndexCursor(): Promise<number> {
   const started = Date.now();
   for (;;) {
-    const read = (await sql("select count(*) from block_index_event_cursors")).trim();
-    if (!/^\d+$/u.test(read)) {
-      throw new Error(`the block index's cursors read ${JSON.stringify(read)}, not a count`);
-    }
-    if (Number(read) > 0) return Date.now() - started;
+    if ((await readTestState("drain")).block_index_cursors > 0) return Date.now() - started;
     if (Date.now() - started > CURSOR_BOUND_MS) {
       throw new Error(
         `the block index wrote no event cursor ${CURSOR_BOUND_MS / 1000} s after the seed began, so the copies' comments would start behind it`
@@ -531,19 +477,14 @@ async function awaitBlockIndexCursor(): Promise<number> {
  *  copies owes its own (`comment_block_state.owed_at`), and every one of them names its node.
  *  Answers how long it took. */
 async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
-  const issues = `array[${keys.map(sqlLiteral).join(", ")}]`;
   const started = Date.now();
   for (;;) {
-    const read = await sql(`
-      select (select count(*) from document_block_versions where version is null)
-        || '|' || (select count(*) from comment_block_state s join comments c on c.id = s.comment_id
-                   where c.issue_key = any(${issues}) and s.owed_at is not null)
-        || '|' || (select count(*) from comments where issue_key = any(${issues}) and node_kind is null)
-    `);
-    const owed = read.split("|").map(Number);
-    if (owed.length !== 3 || owed.some((count) => !Number.isInteger(count))) {
-      throw new Error(`the block index's backlog read ${JSON.stringify(read)}, not three counts`);
-    }
+    const drain = await readTestState("drain", { issues: [...keys] });
+    const owed = [
+      drain.document_versions_owed,
+      drain.comment_blocks_owed,
+      drain.comments_naming_no_node,
+    ];
     if (owed.every((count) => count === 0)) return Date.now() - started;
     if (Date.now() - started > DRAIN_BOUND_MS) {
       throw new Error(

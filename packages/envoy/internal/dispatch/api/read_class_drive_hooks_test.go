@@ -28,6 +28,8 @@ func init() {
 		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 			fromMemory: documentHookRead, status: http.StatusNotFound},
 		"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
+		"GET /api/v1/_test/state": {target: "/api/v1/_test/state?kind=inbox_unread&login=alice",
+			statement: statementOf(`\bfrom\s+user_threads\b`)},
 	}
 	maps.Copy(readRowDrives, hooks)
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
@@ -35,4 +37,5 @@ func init() {
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/state", "/_test/state", "/_test/state?kind=inbox_unread&login=alice")
 }

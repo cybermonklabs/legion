@@ -25,6 +25,7 @@ import {
   editArtifact,
   putArchitectureSource,
   reviewArtifact,
+  seedComments,
   setGatedSteps,
   syncArchitectureSource,
 } from "./api";
@@ -35,7 +36,6 @@ import {
   readParseCounts,
   rewrittenParseCallSites,
 } from "./parse-counting";
-import { sql } from "./psql";
 import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -128,14 +128,17 @@ async function seedStoredTexts(): Promise<Seeded> {
   );
   // A second comment whose id starts with the same eight characters as that one's, so an address
   // that writes the id short names both, and the page it opens lists each by its first line. Ids
-  // are minted, so the twin is written straight into Postgres as a copy of that comment with an
-  // id and a body of its own (`e2e/prefix-links.e2e.ts` makes its twin so).
-  await sql(
-    `create temporary table twin_comment as select * from comments where id = '${beside.id}'`,
-    `update twin_comment set id = '${beside.id.slice(0, 8)}-1111-4111-8111-111111111111', body = 'The **twin** of that comment.', created_at = now()`,
-    "insert into comments select * from twin_comment",
-    "drop table twin_comment"
-  );
+  // are minted, so the twin is written by the comments seed hook, which takes an id of its own,
+  // as a comment of the same issue and author with a body of its own (`e2e/prefix-links.e2e.ts`
+  // makes its twin so).
+  await seedComments({
+    comment: {
+      author: session.actor,
+      body: "The **twin** of that comment.",
+      id: `${beside.id.slice(0, 8)}-1111-4111-8111-111111111111`,
+      issue_key: issue.key,
+    },
+  });
   await createMessage(issue.key, { body: "A **message** body." }, session);
   // An open ask, which the Inbox draws, and an answered one, whose answer the Answers page
   // draws.

@@ -13,7 +13,7 @@ import (
 )
 
 // baseHookRoutes is every test hook route, by method and pattern: each of the base's 16 hooks and
-// of this issue's 3 hooks (INFRA-7706) at its /api/v1 path and at its /api/v2/_test path, which
+// of this issue's 6 hooks (INFRA-7706) at its /api/v1 path and at its /api/v2/_test path, which
 // dispatchd-test serves and the production build does not.
 var baseHookRoutes = []string{
 	"POST /api/v1/agents/{session_id}/stream/_test/publish",
@@ -35,6 +35,9 @@ var baseHookRoutes = []string{
 	"POST /api/v1/_test/reset",
 	"POST /api/v1/_test/seed/timestamps",
 	"POST /api/v1/_test/seed/issue-metadata",
+	"POST /api/v1/_test/seed/comments",
+	"POST /api/v1/_test/seed/messages",
+	"GET /api/v1/_test/state",
 	"POST /api/v2/_test/agents/{session_id}/stream/publish",
 	"GET /api/v2/_test/artifacts/rooms",
 	"GET /api/v2/_test/artifacts/{id}/ask-attributes",
@@ -54,6 +57,9 @@ var baseHookRoutes = []string{
 	"POST /api/v2/_test/reset",
 	"POST /api/v2/_test/seed/timestamps",
 	"POST /api/v2/_test/seed/issue-metadata",
+	"POST /api/v2/_test/seed/comments",
+	"POST /api/v2/_test/seed/messages",
+	"GET /api/v2/_test/state",
 }
 
 // testHookNamesAt is each hook of baseHookRoutes that version mounts, by its name there: at its
@@ -94,15 +100,15 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 	}
 }
 
-// The test hooks a server with Deps.TestHooks.Enabled mounts are the 38 hook routes, each of the
-// base's 16 hooks and of this issue's 3 hooks at its /api/v1 path and at its /api/v2/_test path,
+// The test hooks a server with Deps.TestHooks.Enabled mounts are the 44 hook routes, each of the
+// base's 16 hooks and of this issue's 6 hooks at its /api/v1 path and at its /api/v2/_test path,
 // named one by one, and that server mounts every route a server with the hooks off does: a table
 // that loses a hook and gains another fails naming both, where a count of its rows would pass. The
 // negative control checks that the comparison reports both a missing route and an extra route.
 func TestTheHookPathsAreEveryMountedHook(t *testing.T) {
 	t.Parallel()
-	if len(baseHookRoutes) != 38 {
-		t.Fatalf("the list holds %d hook routes, want 38: the base's 32 and this issue's 6", len(baseHookRoutes))
+	if len(baseHookRoutes) != 44 {
+		t.Fatalf("the list holds %d hook routes, want 44: the base's 32 and this issue's 12", len(baseHookRoutes))
 	}
 	hooksOn := (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes()
 	hooksOff := (&server{}).routes()

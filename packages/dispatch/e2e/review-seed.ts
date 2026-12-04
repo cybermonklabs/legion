@@ -26,6 +26,7 @@ import {
   patchIssue,
   putAgentState,
   putDocumentRead,
+  readTestState,
 } from "./api";
 import {
   PIPELINE_AT,
@@ -680,18 +681,14 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
     holds: (owed) => owed === "",
     // A tenth of a second between reads, as the seed's other waits read.
     intervalMs: 100,
-    read: () =>
-      sql(
-        `SELECT coalesce(string_agg(artifact_id::text, ', ' ORDER BY artifact_id), '')
-           FROM doc_settlements_pending`
-      ),
+    read: async () => {
+      const { settlements_pending: pending } = await readTestState("drain");
+      return (pending ?? []).join(", ");
+    },
     show: (owed) => `settlements owed to ${owed}`,
   });
-  const held = await sql(
-    `SELECT (SELECT count(*) FROM check_results) || ' ' || (SELECT count(*) FROM pull_request_heads)`
-  );
-  if (held !== "0 0") {
-    const [results, heads] = held.split(" ");
+  const { check_results: results, pull_request_heads: heads } = await readTestState("drain");
+  if (results !== 0 || heads !== 0) {
     throw new Error(
       `seedReviewRoutes: the corpus records ${results} check result(s) and ${heads} pull request ` +
         "head(s): the Verification tab's read would ask GitHub which pull request holds a " +

@@ -44,7 +44,7 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 	}
 }
 
-// baseHookRequests is the 38 test hook requests: each of the base's 16 hooks and of this issue's 3
+// baseHookRequests is the 44 test hook requests: each of the base's 16 hooks and of this issue's 6
 // hooks at its /api/v1 path and at its /api/v2/_test path. {id} is a document's id, {session_id} a
 // session's and {point} a live-write pause point. dispatchd-test answers each 200 or 204, and the
 // production build answers each 404.
@@ -87,11 +87,17 @@ var baseHookRequests = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v2/_test/seed/timestamps", `{}`},
 	{http.MethodPost, "/api/v1/_test/seed/issue-metadata", `{}`},
 	{http.MethodPost, "/api/v2/_test/seed/issue-metadata", `{}`},
+	{http.MethodPost, "/api/v1/_test/seed/comments", `{}`},
+	{http.MethodPost, "/api/v2/_test/seed/comments", `{}`},
+	{http.MethodPost, "/api/v1/_test/seed/messages", `{}`},
+	{http.MethodPost, "/api/v2/_test/seed/messages", `{}`},
+	{http.MethodGet, "/api/v1/_test/state?kind=inbox_unread&login=alice", ""},
+	{http.MethodGet, "/api/v2/_test/state?kind=inbox_unread&login=alice", ""},
 }
 
 // The production build's binary, on Postgres with NATS off, serves no test hook. Started with
 // DISPATCH_TEST_HOOKS=1, which the base took to mount its hooks, it refuses to start, naming the
-// setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the 38 hook
+// setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the 44 hook
 // requests 404, and its boot log says the agent conversation relay is off and a targeted message
 // to a session no store holds fails: the twins of the in-process stream and recorder dispatchd-test
 // serves (testHookAgentStream, testHookAgentPublisher) answer nil.
@@ -120,8 +126,8 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	process.createProject(t, "HOOK", "Hook probe")
 	_, artifactID := process.createIssueIn(t, "HOOK", "Hook seed issue", "# Seed\n\nHook probe document.\n")
 	placed := strings.NewReplacer("{id}", artifactID, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
-	if len(baseHookRequests) != 38 {
-		t.Fatalf("the list holds %d hook requests, want 38: the base's 32 and this issue's 6", len(baseHookRequests))
+	if len(baseHookRequests) != 44 {
+		t.Fatalf("the list holds %d hook requests, want 44: the base's 32 and this issue's 12", len(baseHookRequests))
 	}
 	for _, request := range baseHookRequests {
 		path := placed.Replace(request.path)

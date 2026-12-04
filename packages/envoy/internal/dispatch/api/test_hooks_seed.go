@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // testSeedTimestampsInput is the body of POST /api/v1/_test/seed/timestamps and
@@ -529,5 +531,445 @@ func (s *server) seedNonRouteEvent(ctx context.Context, input testSeedEvent) err
 		return errorf(apicode.TestHookFailed, "commit %s on %s: %v", input.Type, key, err)
 	}
 	s.publish(ctx, appended)
+	return nil
+}
+
+// testSeedCommentsInput is the body of POST /api/v1/_test/seed/comments and
+// POST /api/v2/_test/seed/comments. Exactly one member is set per request, naming the kind of
+// comment rows the hook writes into the database as the comment route cannot.
+type testSeedCommentsInput struct {
+	Comment          *testSeedComment          `json:"comment,omitempty"`
+	BulkReplyThreads *testSeedBulkReplyThreads `json:"bulk_reply_threads,omitempty"`
+	ScaleComments    *testSeedScaleComments    `json:"scale_comments,omitempty"`
+}
+
+// testSeedComment inserts one comment on an issue, with the author, body and thread the request
+// names: a body that holds a decision block, which the comment route refuses
+// (DECISION_BLOCK_IN_BODY), and an id of its own, since a comment's id is minted and two ids that
+// share a prefix can only be made by naming one. A comment in an ask's thread (ask_id) records
+// whose turn it hands over as a write through the route does (askReplyTurn): a person's reply
+// hands the turn to the agent and a session's to the human. The row names no node: the block
+// index gives it one, as it does a comment of the release before this one.
+type testSeedComment struct {
+	IssueKey string      `json:"issue_key" required:"true"`
+	Author   model.Actor `json:"author" required:"true"`
+	Body     string      `json:"body" required:"true"`
+	// ID is the UUID the row takes, a minted one where absent.
+	ID string `json:"id,omitempty"`
+	// AskID is the ask whose thread the comment sits in.
+	AskID string `json:"ask_id,omitempty"`
+	// ReplyTo is the head of the thread the comment hangs under, as the server stores it.
+	ReplyTo string `json:"reply_to,omitempty"`
+}
+
+// testSeedBulkReplyThreads inserts, in one statement, count unread comment threads on one issue:
+// a root by the user login and a reply by the session under it, the pair count times, on the
+// comments table so the user_threads triggers write the rows and their generated unread column.
+// Thread g's root is older_than + 2g + 1 minutes old, so thread 1 is the newest of them and a
+// second seed given a large enough older_than lies wholly before the first, and its reply a
+// minute after it. A root says "<prefix> root <g>" and its reply "<prefix> reply <g>".
+type testSeedBulkReplyThreads struct {
+	IssueKey  string `json:"issue_key" required:"true"`
+	Count     int    `json:"count" required:"true"`
+	Login     string `json:"login" required:"true"`
+	SessionID string `json:"session_id" required:"true"`
+	Prefix    string `json:"prefix" required:"true"`
+	// OlderThan is the minutes every thread of this seed is pushed back by.
+	OlderThan int `json:"older_than,omitempty"`
+}
+
+// testSeedScaleComments inserts the comments of a very large issue and appends the
+// comment.created event of each: roots comments by root_author a millisecond apart, ending now,
+// then replies comments by reply_author on the oldest root, after every root, each replying to and
+// answering it. A body is its template with {n} replaced by the comment's number among its kind,
+// from 1. The comments name no node, as the release before this one wrote them, and the events
+// take the issue's next seqs in the comments' order.
+type testSeedScaleComments struct {
+	IssueKey    string      `json:"issue_key" required:"true"`
+	Roots       int         `json:"roots" required:"true"`
+	Replies     int         `json:"replies" required:"true"`
+	RootAuthor  model.Actor `json:"root_author" required:"true"`
+	ReplyAuthor model.Actor `json:"reply_author" required:"true"`
+	RootBody    string      `json:"root_body" required:"true"`
+	ReplyBody   string      `json:"reply_body" required:"true"`
+}
+
+// testSeedCommentsAnswer is what POST /api/v1/_test/seed/comments answers: ok, the id of the
+// comment a comment member wrote, and the comments a scale_comments member wrote.
+type testSeedCommentsAnswer struct {
+	OK bool `json:"ok"`
+	// ID is the written comment's id, for a comment member.
+	ID string `json:"id,omitempty"`
+	// Comments is each comment of a scale_comments member with the seq of its comment.created
+	// event, the oldest event first.
+	Comments []testSeedWrittenComment `json:"comments,omitempty"`
+}
+
+// testSeedWrittenComment is one comment a scale_comments member wrote and the seq of its event.
+type testSeedWrittenComment struct {
+	ID  string `json:"id"`
+	Seq int    `json:"seq"`
+}
+
+// testSeedMessagesInput is the body of POST /api/v1/_test/seed/messages and
+// POST /api/v2/_test/seed/messages. Exactly one member is set per request.
+type testSeedMessagesInput struct {
+	Message          *testSeedMessage          `json:"message,omitempty"`
+	BulkAgentThreads *testSeedBulkAgentThreads `json:"bulk_agent_threads,omitempty"`
+}
+
+// testSeedMessage inserts one root message on an issue, as a message written through the route
+// with no target and no in_reply_to is, with a body the route would refuse for the decision block
+// it holds (DECISION_BLOCK_IN_BODY).
+type testSeedMessage struct {
+	IssueKey string      `json:"issue_key" required:"true"`
+	Author   model.Actor `json:"author" required:"true"`
+	Body     string      `json:"body" required:"true"`
+}
+
+// testSeedBulkAgentThreads inserts, in one statement, count unread Agent rows for the user login:
+// a one-off message to the session and a reply from it, the pair count times. An Agent row needs
+// no delivery row: the Inbox reads the message and its reply. Thread g's message is 2g + 1
+// minutes old and says "<prefix> ask <g>", and its reply, "<prefix> answer <g>", follows it by a
+// minute.
+type testSeedBulkAgentThreads struct {
+	Count     int    `json:"count" required:"true"`
+	Login     string `json:"login" required:"true"`
+	SessionID string `json:"session_id" required:"true"`
+	Prefix    string `json:"prefix" required:"true"`
+}
+
+// testSeedMessagesAnswer is what POST /api/v1/_test/seed/messages answers: ok, and the id of the
+// message a message member wrote.
+type testSeedMessagesAnswer struct {
+	OK bool `json:"ok"`
+	// ID is the written message's id, for a message member.
+	ID string `json:"id,omitempty"`
+}
+
+// scaleCommentEventsPerBatch is how many comment.created events a scale_comments member queues on
+// one write batch, which the batch sends in one round trip.
+const scaleCommentEventsPerBatch = 500
+
+// optionalUUID is what a uuid parameter of a hook takes: nil where id is empty, else the id
+// canonically spelled, or the refusal naming what.
+func optionalUUID(what, id string) (any, error) {
+	if id == "" {
+		return nil, nil
+	}
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return nil, errorf(apicode.InvalidJSON, "%s must be a UUID: %v", what, err)
+	}
+	return parsed.String(), nil
+}
+
+// seedComments is POST /api/v1/_test/seed/comments and POST /api/v2/_test/seed/comments.
+// Test-only: mounted only under Deps.TestHooks.Enabled.
+func (s *server) seedComments(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	var input testSeedCommentsInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if countSet(input.Comment != nil, input.BulkReplyThreads != nil, input.ScaleComments != nil) != 1 {
+		writeError(w, r, apicode.InvalidJSON, "set exactly one of comment, bulk_reply_threads or scale_comments")
+		return
+	}
+	ctx := r.Context()
+	var answer testSeedCommentsAnswer
+	var err error
+	switch {
+	case input.Comment != nil:
+		answer.ID, err = s.seedComment(ctx, *input.Comment)
+	case input.BulkReplyThreads != nil:
+		err = s.seedBulkReplyThreads(ctx, *input.BulkReplyThreads)
+	case input.ScaleComments != nil:
+		answer.Comments, err = s.seedScaleComments(ctx, *input.ScaleComments)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer.OK = true
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) seedComment(ctx context.Context, input testSeedComment) (string, error) {
+	key := strings.TrimSpace(input.IssueKey)
+	if key == "" || strings.TrimSpace(input.Body) == "" ||
+		strings.TrimSpace(input.Author.Kind) == "" || strings.TrimSpace(input.Author.ID) == "" {
+		return "", errorf(apicode.InvalidJSON, "comment requires issue_key, author.kind, author.id and body")
+	}
+	id, err := optionalUUID("comment id", input.ID)
+	if err != nil {
+		return "", err
+	}
+	askID, err := optionalUUID("comment ask_id", input.AskID)
+	if err != nil {
+		return "", err
+	}
+	replyTo, err := optionalUUID("comment reply_to", input.ReplyTo)
+	if err != nil {
+		return "", err
+	}
+	author, err := json.Marshal(input.Author.Recorded())
+	if err != nil {
+		return "", errorf(apicode.InvalidJSON, "encode comment author: %v", err)
+	}
+	var turn any
+	if askID != nil {
+		turn = askReplyTurn(input.Author, nil)
+	}
+	var seeded string
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		insert into comments (id, issue_key, author, body, ask_id, reply_to, turn)
+		values (coalesce($1::uuid, gen_random_uuid()), $2, $3::jsonb, $4, $5::uuid, $6::uuid, $7)
+		returning id::text
+	`, id, key, string(author), input.Body, askID, replyTo, turn).Scan(&seeded); err != nil {
+		return "", errorf(apicode.TestHookFailed, "insert comment on %s: %v", key, err)
+	}
+	return seeded, nil
+}
+
+func (s *server) seedBulkReplyThreads(ctx context.Context, input testSeedBulkReplyThreads) error {
+	key := strings.TrimSpace(input.IssueKey)
+	if key == "" || input.Count < 1 || input.Login == "" || input.SessionID == "" || input.Prefix == "" || input.OlderThan < 0 {
+		return errorf(apicode.InvalidJSON,
+			"bulk_reply_threads requires issue_key, a count of 1 or more, login, session_id and prefix, and an older_than of 0 or more")
+	}
+	if _, err := s.deps.Store.Pool.Exec(ctx, `
+		with roots as (
+			insert into comments (issue_key, author, body, created_at)
+			select $1::text, jsonb_build_object('kind', 'user', 'id', $2::text),
+			       $3::text || ' root ' || g,
+			       now() - (($4::int + 2 * g + 1) || ' minutes')::interval
+			from generate_series(1, $5::int) g
+			returning id, body, created_at
+		)
+		insert into comments (issue_key, author, body, reply_to, created_at)
+		select $1::text, jsonb_build_object('kind', 'session', 'id', $6::text),
+		       replace(roots.body, ' root ', ' reply '), roots.id,
+		       roots.created_at + interval '1 minute'
+		from roots
+	`, key, input.Login, input.Prefix, input.OlderThan, input.Count, input.SessionID); err != nil {
+		return errorf(apicode.TestHookFailed, "insert %d reply threads on %s: %v", input.Count, key, err)
+	}
+	return nil
+}
+
+// scaleComment is one comment seedScaleComments inserted, as the events it appends carry it.
+type scaleComment struct {
+	id        string
+	body      string
+	replyTo   *string
+	answers   *string
+	createdAt time.Time
+}
+
+func (s *server) seedScaleComments(ctx context.Context, input testSeedScaleComments) ([]testSeedWrittenComment, error) {
+	key := strings.TrimSpace(input.IssueKey)
+	if key == "" || input.Roots < 1 || input.Replies < 1 || input.RootBody == "" || input.ReplyBody == "" ||
+		strings.TrimSpace(input.RootAuthor.Kind) == "" || strings.TrimSpace(input.RootAuthor.ID) == "" ||
+		strings.TrimSpace(input.ReplyAuthor.Kind) == "" || strings.TrimSpace(input.ReplyAuthor.ID) == "" {
+		return nil, errorf(apicode.InvalidJSON,
+			"scale_comments requires issue_key, roots and replies of 1 or more, both authors and both bodies")
+	}
+	rootAuthor, err := json.Marshal(input.RootAuthor.Recorded())
+	if err != nil {
+		return nil, errorf(apicode.InvalidJSON, "encode root_author: %v", err)
+	}
+	replyAuthor, err := json.Marshal(input.ReplyAuthor.Recorded())
+	if err != nil {
+		return nil, errorf(apicode.InvalidJSON, "encode reply_author: %v", err)
+	}
+	tx, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, errorf(apicode.TestHookFailed, "begin scale comments transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var exists bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&exists); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "check issue %s: %v", key, err)
+	}
+	if !exists {
+		return nil, errorf(apicode.TestHookFailed, "issue %s not found", key)
+	}
+	// The transaction takes its id before it draws an event id, the writer invariant the safe
+	// horizon rests on (events.Broker.Append), and the sequence is moved past the block index's
+	// event cursor, as the release before lands its events after the index's cursor.
+	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "take the transaction id: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		select setval('events_id_seq', greatest(nextval('events_id_seq'),
+			(select coalesce(max(event_id), 0) + 1 from block_index_event_cursors)))
+	`); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "move events_id_seq past the block index's cursor: %v", err)
+	}
+
+	count := input.Roots + input.Replies
+	rows, err := tx.Query(ctx, `
+		with roots as (
+			insert into comments (issue_key, author, body, created_at)
+			select $1::text, $2::jsonb, replace($3::text, '{n}', g::text),
+			       now() - ($6::int - g) * interval '1 millisecond'
+			from generate_series(1, $4::int) g
+			returning id, body, reply_to, answers, created_at
+		), head as (
+			select id from roots order by created_at limit 1
+		), replies as (
+			insert into comments (issue_key, author, body, reply_to, answers, created_at)
+			select $1::text, $7::jsonb, replace($8::text, '{n}', g::text), head.id, head.id,
+			       now() - ($6::int - ($4::int + g)) * interval '1 millisecond'
+			from head cross join generate_series(1, $5::int) g
+			returning id, body, reply_to, answers, created_at
+		)
+		select id::text, body, reply_to::text, answers::text, created_at
+		from (select * from roots union all select * from replies) written
+		order by created_at, id
+	`, key, string(rootAuthor), input.RootBody, input.Roots, input.Replies, count, string(replyAuthor), input.ReplyBody)
+	if err != nil {
+		return nil, errorf(apicode.TestHookFailed, "insert %d comments on %s: %v", count, key, err)
+	}
+	written := make([]scaleComment, 0, count)
+	for rows.Next() {
+		var comment scaleComment
+		if err := rows.Scan(&comment.id, &comment.body, &comment.replyTo, &comment.answers, &comment.createdAt); err != nil {
+			rows.Close()
+			return nil, errorf(apicode.TestHookFailed, "read the comments written on %s: %v", key, err)
+		}
+		written = append(written, comment)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "read the comments written on %s: %v", key, err)
+	}
+	if len(written) != count {
+		return nil, errorf(apicode.TestHookFailed, "inserted %d comments on %s, want %d", len(written), key, count)
+	}
+
+	// Each comment's event is appended through the event log's own append, in the comments' order,
+	// a batch of them a round trip.
+	eventIDs := make([]int64, count)
+	answer := make([]testSeedWrittenComment, count)
+	for start := 0; start < count; start += scaleCommentEventsPerBatch {
+		end := min(start+scaleCommentEventsPerBatch, count)
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for i := start; i < end; i++ {
+				author := input.RootAuthor.Recorded()
+				payload := model.CommentEventPayload{}
+				if written[i].replyTo != nil {
+					author = input.ReplyAuthor.Recorded()
+					payload.ThreadRootID = *written[i].replyTo
+				}
+				payload.Comment = model.Comment{
+					ID: written[i].id, IssueKey: &key, Author: author, Body: written[i].body,
+					ReplyTo: written[i].replyTo, Answers: written[i].answers, CreatedAt: written[i].createdAt.UTC(),
+					Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+				}
+				if err := s.deps.Events.QueueAppend(batch, model.Event{
+					IssueKey: &key, Type: "comment.created", Actor: author, Payload: payload,
+				}, func(appended model.Event) {
+					eventIDs[i] = appended.ID
+					answer[i] = testSeedWrittenComment{ID: written[i].id, Seq: appended.Seq}
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, errorf(apicode.TestHookFailed, "append the comment.created events of %s: %v", key, err)
+		}
+	}
+	// Published at once and waking nobody, as a bulk write of the release before wrote them: the
+	// outbox then has none of these thousands of events to fan out, and no route, claimant or
+	// author is woken by them.
+	if _, err := tx.Exec(ctx,
+		`update events set notify = false, published_at = now() where id = any($1::bigint[])`, eventIDs); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "mark the comment.created events of %s published: %v", key, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, errorf(apicode.TestHookFailed, "commit the comments written on %s: %v", key, err)
+	}
+	return answer, nil
+}
+
+// seedMessages is POST /api/v1/_test/seed/messages and POST /api/v2/_test/seed/messages.
+// Test-only: mounted only under Deps.TestHooks.Enabled.
+func (s *server) seedMessages(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	var input testSeedMessagesInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if countSet(input.Message != nil, input.BulkAgentThreads != nil) != 1 {
+		writeError(w, r, apicode.InvalidJSON, "set exactly one of message or bulk_agent_threads")
+		return
+	}
+	ctx := r.Context()
+	var answer testSeedMessagesAnswer
+	var err error
+	switch {
+	case input.Message != nil:
+		answer.ID, err = s.seedMessage(ctx, *input.Message)
+	case input.BulkAgentThreads != nil:
+		err = s.seedBulkAgentThreads(ctx, *input.BulkAgentThreads)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer.OK = true
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) seedMessage(ctx context.Context, input testSeedMessage) (string, error) {
+	key := strings.TrimSpace(input.IssueKey)
+	if key == "" || strings.TrimSpace(input.Body) == "" ||
+		strings.TrimSpace(input.Author.Kind) == "" || strings.TrimSpace(input.Author.ID) == "" {
+		return "", errorf(apicode.InvalidJSON, "message requires issue_key, author.kind, author.id and body")
+	}
+	author, err := json.Marshal(input.Author.Recorded())
+	if err != nil {
+		return "", errorf(apicode.InvalidJSON, "encode message author: %v", err)
+	}
+	var seeded string
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, $2::jsonb, $3)
+		returning id::text
+	`, key, string(author), input.Body).Scan(&seeded); err != nil {
+		return "", errorf(apicode.TestHookFailed, "insert message on %s: %v", key, err)
+	}
+	return seeded, nil
+}
+
+func (s *server) seedBulkAgentThreads(ctx context.Context, input testSeedBulkAgentThreads) error {
+	if input.Count < 1 || input.Login == "" || input.SessionID == "" || input.Prefix == "" {
+		return errorf(apicode.InvalidJSON, "bulk_agent_threads requires a count of 1 or more, login, session_id and prefix")
+	}
+	if _, err := s.deps.Store.Pool.Exec(ctx, `
+		with roots as (
+			insert into messages (issue_key, author, body, target, created_at)
+			select null, jsonb_build_object('kind', 'user', 'id', $1::text),
+			       $2::text || ' ask ' || g, 'session:' || $3::text,
+			       now() - ((2 * g + 1) || ' minutes')::interval
+			from generate_series(1, $4::int) g
+			returning id, body, created_at
+		)
+		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
+		select null, jsonb_build_object('kind', 'session', 'id', $3::text),
+		       replace(roots.body, ' ask ', ' answer '), roots.id,
+		       'session:' || $3::text, roots.created_at + interval '1 minute'
+		from roots
+	`, input.Login, input.Prefix, input.SessionID, input.Count); err != nil {
+		return errorf(apicode.TestHookFailed, "insert %d agent threads: %v", input.Count, err)
+	}
 	return nil
 }

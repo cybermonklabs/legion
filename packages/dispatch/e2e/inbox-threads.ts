@@ -14,12 +14,13 @@ import {
   createProject,
   getInbox,
   patchIssue,
+  readTestState,
   replyToMessageDelivery,
   requestApproval,
+  seedComments,
+  seedMessages,
 } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -29,11 +30,11 @@ import { sessionIds } from "./session-ids";
  *
  * Every spec that lists thread rows seeds them through here, so what a Reply row and an Agent
  * row are is written once. A handful of rows is seeded through the API (`e2e/api.ts`), as a
- * person and a session would write them; a bulk seed goes through `e2e/psql.ts` in one statement
- * (`seedBulkReplyThreads`, `seedBulkAgentThreads`), because the suite runs one worker under a CI
- * budget, and inserts into `comments` and `messages` so that the `user_threads` triggers of
- * migrations 0096 and 0097 run and the generated `unread` column is right - never into
- * `user_threads` itself.
+ * person and a session would write them; a bulk seed goes through the server's seed hooks in one
+ * statement (`seedBulkReplyThreads`, `seedBulkAgentThreads`), because the suite runs one worker
+ * under a CI budget, and inserts into `comments` and `messages` so that the `user_threads`
+ * triggers of migrations 0096 and 0097 run and the generated `unread` column is right - never
+ * into `user_threads` itself.
  */
 
 /** The session every seeded thread is answered by: live, and taking all three delivery modes, so
@@ -192,19 +193,10 @@ export async function seedAcceptedSend({
   return sent.id;
 }
 
-/** How many of the reader's thread rows are unread, read from the table the triggers keep: what
- *  a bulk seed asserts of itself before the test proceeds. */
+/** How many of the reader's thread rows are unread, read from the table the triggers keep through
+ *  the server's state hook: what a bulk seed asserts of itself before the test proceeds. */
 export async function unreadThreadRows(login = "alice"): Promise<number> {
-  const counted = await sql(
-    `select count(*) from user_threads where login = '${login}' and unread`
-  );
-  return Number(counted);
-}
-
-/** A jsonb author literal for a SQL seed, each member quoted as a literal (`sqlLiteral`), so an
- *  id or a kind carrying a quote of its own reaches Postgres as written. */
-export function authorLiteral(author: Actor): string {
-  return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
+  return (await readTestState("inbox_unread", { login })).unread;
 }
 
 /**
@@ -213,7 +205,7 @@ export function authorLiteral(author: Actor): string {
  * minutes old, so thread 1 is the newest of them and thread `count` the oldest, and a second
  * seed given a large enough `olderThan` lies wholly before the first.
  *
- * One statement, so the suite's one worker pays one psql for the whole seed, and `comments`
+ * One statement, so the suite's one worker pays one request for the whole seed, and `comments`
  * rather than `user_threads`, so the triggers of migrations 0095 to 0097 write the rows and
  * their generated `unread` column.
  */
@@ -234,21 +226,16 @@ export async function seedBulkReplyThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
-    with roots as (
-      insert into comments (issue_key, author, body, created_at)
-      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} root ' || g,
-             now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
-      returning id, body, created_at
-    )
-    insert into comments (issue_key, author, body, reply_to, created_at)
-    select '${issueKey}', ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' root ', ' reply '), roots.id,
-           roots.created_at + interval '1 minute'
-    from roots
-  `);
+  await seedComments({
+    bulk_reply_threads: {
+      count,
+      issue_key: issueKey,
+      login,
+      older_than: olderThan,
+      prefix,
+      session_id: session.session_id,
+    },
+  });
 }
 
 /**
@@ -268,21 +255,9 @@ export async function seedBulkAgentThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
-    with roots as (
-      insert into messages (issue_key, author, body, target, created_at)
-      select null, ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} ask ' || g, 'session:${session.session_id}',
-             now() - ((2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
-      returning id, body, created_at
-    )
-    insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-    select null, ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' ask ', ' answer '), roots.id,
-           'session:${session.session_id}', roots.created_at + interval '1 minute'
-    from roots
-  `);
+  await seedMessages({
+    bulk_agent_threads: { count, login, prefix, session_id: session.session_id },
+  });
 }
 
 /** The prefix each kind of thread row is addressed by, which is where that spelling lives. */

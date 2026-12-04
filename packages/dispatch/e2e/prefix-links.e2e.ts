@@ -5,9 +5,9 @@ import {
   editAsk,
   getArtifactBlocks,
   getArtifactText,
+  seedComments,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { sql } from "./psql";
 import {
   ANCHOR,
   conversationTurn,
@@ -42,17 +42,14 @@ function short(id: string): string {
 /**
  * A second comment of the host whose id shares its first eight characters with the comment
  * `id` names, so one short id names both. Ids are minted, so two that a prefix both names
- * cannot be made through the API; the row is written straight into Postgres as a copy of that
- * comment with an id and a body of its own.
+ * cannot be made through the API; the comments seed hook takes an id of its own, and writes the
+ * twin as a comment of the same issue and author with a body of its own.
  */
-async function twinComment(id: string, body: string): Promise<string> {
+async function twinComment(issueKey: string, id: string, body: string): Promise<string> {
   const twin = `${short(id)}-1111-4111-8111-111111111111`;
-  await sql(
-    `create temporary table twin_comment as select * from comments where id = '${id}'`,
-    `update twin_comment set id = '${twin}', body = '${body}', created_at = now()`,
-    "insert into comments select * from twin_comment",
-    "drop table twin_comment"
-  );
+  await seedComments({
+    comment: { author: referenceAgent.actor, body, id: twin, issue_key: issueKey },
+  });
   return twin;
 }
 
@@ -177,7 +174,7 @@ test("an id prefix two comments carry lists both, each opening its own, and one 
 }) => {
   const world = await seedReferenceWorld();
   const first = world.items.comment;
-  const twin = await twinComment(first.id, "The second comment the prefix names.");
+  const twin = await twinComment(world.host.key, first.id, "The second comment the prefix names.");
   const prefix = short(first.id);
   const matches = `/issues/${world.host.key}/comments/${prefix}`;
   // An eight-character prefix of no comment at all: the first one's with its last character

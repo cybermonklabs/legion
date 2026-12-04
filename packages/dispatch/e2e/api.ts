@@ -1491,6 +1491,68 @@ export function seedIssueMetadata(
 }
 
 /**
+ * `POST /api/v1/_test/seed/comments`: writes comment rows straight into the database, which the
+ * comment route cannot. One `comment` (a body that holds a decision block, which the route
+ * refuses with `DECISION_BLOCK_IN_BODY`, or an `id` of its own, so two ids share a prefix) answers
+ * its `id`; `bulk_reply_threads` writes `count` unread reply threads in one statement, and
+ * `scale_comments` the comments of a very large issue with each one's `comment.created` event,
+ * answering each comment with the `seq` of its event. No product route writes any of them: a
+ * route stamps `now()` on every comment, one at a time, and refuses the decision block.
+ */
+export function seedComments(
+  body: HookBody<"/api/v1/_test/seed/comments", "post">,
+  options: ApiOptions = {}
+) {
+  return postHook("/api/v1/_test/seed/comments", { body }, databaseHookOptions(options));
+}
+
+/**
+ * `POST /api/v1/_test/seed/messages`: writes message rows straight into the database, which the
+ * message route cannot. One `message` (a body that holds a decision block, which the route
+ * refuses with `DECISION_BLOCK_IN_BODY`) answers its `id`; `bulk_agent_threads` writes `count`
+ * one-off messages of a reader to a session, each with the session's reply, in one statement.
+ */
+export function seedMessages(
+  body: HookBody<"/api/v1/_test/seed/messages", "post">,
+  options: ApiOptions = {}
+) {
+  return postHook("/api/v1/_test/seed/messages", { body }, databaseHookOptions(options));
+}
+
+/** What `GET /api/v1/_test/state` answers: the kind read, and that kind's one member. */
+type TestStateAnswer = Answer<HookOp<"/api/v1/_test/state", "get">>;
+
+/** The kinds of state the hook reads, each the name of its member of the answer. */
+type TestStateKind = Exclude<keyof TestStateAnswer, "kind">;
+
+/** The parameters a kind takes beside its own name: a login, a document, the issues. */
+type TestStateParams = Omit<QueryParams<HookOp<"/api/v1/_test/state", "get">>, "kind">;
+
+/**
+ * `GET /api/v1/_test/state?kind=`: reads state of the database that no product route answers,
+ * and answers the member of that kind. `inbox_unread` (with `login`) counts the login's unread
+ * thread rows; `drain` (with `artifact_id` and `issues`, each optional) reads what the server
+ * still owes the rows a test wrote: the settlements, the block index's backlog, the comments that
+ * name no node, the check results and pull request heads held and the transactions open.
+ */
+export async function readTestState<K extends TestStateKind>(
+  kind: K,
+  params: TestStateParams = {},
+  options: ApiOptions = {}
+): Promise<NonNullable<TestStateAnswer[K]>> {
+  const answer = await getHook(
+    "/api/v1/_test/state",
+    { query: { ...params, kind } },
+    databaseHookOptions(options)
+  );
+  const read = answer[kind];
+  if (read === undefined || read === null) {
+    throw new Error(`GET /api/v1/_test/state?kind=${kind} answered no ${kind} member`);
+  }
+  return read;
+}
+
+/**
  * Forces every open live socket on the server closed, as if it had restarted.
  * A test hook, which dispatchd-test serves (run-server.sh builds it), that proves the page
  * resumes every subscription after an unplanned gap, on demand.

@@ -916,6 +916,77 @@ func TestResetHookRestoresMigratedStateAndResetsEventReaders(t *testing.T) {
 				},
 			},
 			{
+				name:   "seed_comments",
+				hookOp: "POST /_test/seed/comments",
+				seed: func(t *testing.T, rig resetRig) {
+					issue := createInteractionIssue(t, rig.handler, "COMM", "Seed comments reset", "# Spec\n")
+					askID := createIssueAsk(t, rig.handler, issue.Key, "Which one?")
+					first := decodeBody[model.Comment](t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+						"body": "The first comment.",
+					}, "alice"))
+					user := map[string]any{"kind": "user", "id": "alice"}
+					session := map[string]any{"kind": "session", "id": "e2e-agent"}
+					for _, body := range []map[string]any{
+						{"comment": map[string]any{"issue_key": issue.Key, "author": session, "body": decisionBlockBody}},
+						{"comment": map[string]any{"issue_key": issue.Key, "author": session, "body": "In the ask's thread.", "ask_id": askID}},
+						{"comment": map[string]any{"issue_key": issue.Key, "author": user, "body": "The twin.", "id": first.ID[:8] + "-1111-4111-8111-111111111111"}},
+						{"bulk_reply_threads": map[string]any{
+							"issue_key": issue.Key, "count": 3, "login": "alice", "session_id": "e2e-thread-session", "prefix": "Mirror", "older_than": 30,
+						}},
+						{"scale_comments": map[string]any{
+							"issue_key": issue.Key, "roots": 4, "replies": 2, "root_author": user, "reply_author": session,
+							"root_body": "Comment {n} on the copy.", "reply_body": "Reply {n} to the first comment on the copy.",
+						}},
+					} {
+						requireHookWrote(t, "POST /api/v1/_test/seed/comments", postSeedHook(t, rig.handler, "/api/v1/_test/seed/comments", body))
+					}
+					var comments, unreadThreads, createdEvents, blockStates int
+					if err := rig.database.Pool.QueryRow(context.Background(), `
+						select (select count(*) from comments where issue_key = $1),
+							(select count(*) from user_threads where login = 'alice' and unread),
+							(select count(*) from events where issue_key = $1 and type = 'comment.created'),
+							(select count(*) from comment_block_state)
+					`, issue.Key).Scan(&comments, &unreadThreads, &createdEvents, &blockStates); err != nil {
+						t.Fatalf("count seeded comment rows: %v", err)
+					}
+					// The product's comment, the three written singly, the six of three threads and the
+					// six of the scale write; the product's and the scale write's are the events. The
+					// threads alice has unread are the three of the bulk write and the one the scale
+					// write's replies answer.
+					if comments != 1+3+6+6 || unreadThreads != 3+1 || createdEvents != 1+6 || blockStates != comments {
+						t.Fatalf("seeded comment counts = comments:%d unread:%d comment.created events:%d block states:%d, want 16, 4, 7 and a block state for each comment",
+							comments, unreadThreads, createdEvents, blockStates)
+					}
+				},
+			},
+			{
+				name:   "seed_messages",
+				hookOp: "POST /_test/seed/messages",
+				seed: func(t *testing.T, rig resetRig) {
+					issue := createInteractionIssue(t, rig.handler, "MESS", "Seed messages reset", "# Spec\n")
+					for _, body := range []map[string]any{
+						{"message": map[string]any{
+							"issue_key": issue.Key, "author": map[string]any{"kind": "session", "id": "e2e-agent"}, "body": decisionBlockBody,
+						}},
+						{"bulk_agent_threads": map[string]any{
+							"count": 3, "login": "alice", "session_id": "e2e-thread-session", "prefix": "Rollout",
+						}},
+					} {
+						requireHookWrote(t, "POST /api/v1/_test/seed/messages", postSeedHook(t, rig.handler, "/api/v1/_test/seed/messages", body))
+					}
+					var onIssue, direct int
+					if err := rig.database.Pool.QueryRow(context.Background(), `
+						select (select count(*) from messages where issue_key = $1),
+							(select count(*) from messages where issue_key is null)
+					`, issue.Key).Scan(&onIssue, &direct); err != nil {
+						t.Fatalf("count seeded message rows: %v", err)
+					}
+					if onIssue != 1 || direct != 6 {
+						t.Fatalf("seeded message counts = on the issue:%d direct:%d, want 1 and 6", onIssue, direct)
+					}
+				},
+			},
+			{
 				name: "product_patch_issue_external_links",
 				seed: func(t *testing.T, rig resetRig) {
 					issue := createInteractionIssue(t, rig.handler, "LINK", "Patched external link", "# Spec\n")

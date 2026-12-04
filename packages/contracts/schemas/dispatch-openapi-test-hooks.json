@@ -57,6 +57,57 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/_test/seed/comments": {
+      "post": {
+        "description": "Test hook: writes comment rows straight into the database, which the comment route cannot: one comment whose body holds a decision block (the route refuses it, 400 DECISION_BLOCK_IN_BODY) or that carries an id of its own so two ids share a prefix; bulk_reply_threads, `count` unread reply threads of a reader and a session on one issue, whose rows fire the user_threads triggers as any comment does; or scale_comments, the comments of a very large issue with the comment.created event of each, appended through the event log's own append and written as published. Exactly one member of {comment, bulk_reply_threads, scale_comments} must be set. Answers {ok, id} for a comment and {ok, comments: [{id, seq}]} for scale_comments, the oldest event first.",
+        "operationId": "postApiV1TestSeedComments",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedCommentsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSeedCommentsAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/_test/seed/issue-metadata": {
       "post": {
         "description": "Test hook: writes one piece of legacy, future-build or non-route issue metadata that no product route writes: projects.next_number, clearing issues.created_by to null, stamping comments.author.service, inserting an external link bypassing URL validation, inserting an unknown-kind refs edge, or appending a non-route event (issue.pull_request_closed or backdated session-origin message.created). Exactly one member must be set.",
@@ -98,6 +149,57 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/seed/messages": {
+      "post": {
+        "description": "Test hook: writes message rows straight into the database, which the message route cannot: one issue message whose body holds a decision block (the route refuses it, 400 DECISION_BLOCK_IN_BODY), or bulk_agent_threads, `count` one-off messages of a reader to a session, each with the session's reply, which fire the same triggers as any message. Exactly one member of {message, bulk_agent_threads} must be set. Answers {ok, id} for a message.",
+        "operationId": "postApiV1TestSeedMessages",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedMessagesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSeedMessagesAnswer"
                 }
               }
             }
@@ -157,6 +259,81 @@
         "x-auth": "any",
         "x-test-hook": true,
         "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/state": {
+      "get": {
+        "description": "Test hook: reads state of the database no product route answers, by ?kind=: inbox_unread (with login) answers how many of the login's thread rows are unread; drain (with artifact_id and issues, each optional) answers what the server still owes the rows it wrote: the documents owed a settlement, the document versions and the comments' blocks the block index owes, the comments that name no node, the reference-forms queue, the block index's event cursors, the check results and pull request heads held, the transactions open on the database, and, for artifact_id, that document's own settlement, latest and indexed version and forms owed. A missing or unknown kind, a parameter the kind does not take or a parameter given twice is 400 INVALID_QUERY. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1TestState",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "inbox_unread",
+                "drain"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "login",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issues",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestStateAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
       }
     },
     "/api/v1/agents/{session_id}/stream/_test/publish": {
@@ -1654,6 +1831,57 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/_test/seed/comments": {
+      "post": {
+        "description": "Test hook: writes comment rows straight into the database, which the comment route cannot: one comment whose body holds a decision block (the route refuses it, 400 DECISION_BLOCK_IN_BODY) or that carries an id of its own so two ids share a prefix; bulk_reply_threads, `count` unread reply threads of a reader and a session on one issue, whose rows fire the user_threads triggers as any comment does; or scale_comments, the comments of a very large issue with the comment.created event of each, appended through the event log's own append and written as published. Exactly one member of {comment, bulk_reply_threads, scale_comments} must be set. Answers {ok, id} for a comment and {ok, comments: [{id, seq}]} for scale_comments, the oldest event first.",
+        "operationId": "postApiV2TestSeedComments",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedCommentsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSeedCommentsAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/seed/issue-metadata": {
       "post": {
         "description": "Test hook: writes one piece of legacy, future-build or non-route issue metadata that no product route writes: projects.next_number, clearing issues.created_by to null, stamping comments.author.service, inserting an external link bypassing URL validation, inserting an unknown-kind refs edge, or appending a non-route event (issue.pull_request_closed or backdated session-origin message.created). Exactly one member must be set.",
@@ -1695,6 +1923,57 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestHookOK"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/_test/seed/messages": {
+      "post": {
+        "description": "Test hook: writes message rows straight into the database, which the message route cannot: one issue message whose body holds a decision block (the route refuses it, 400 DECISION_BLOCK_IN_BODY), or bulk_agent_threads, `count` one-off messages of a reader to a session, each with the session's reply, which fire the same triggers as any message. Exactly one member of {message, bulk_agent_threads} must be set. Answers {ok, id} for a message.",
+        "operationId": "postApiV2TestSeedMessages",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSeedMessagesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestSeedMessagesAnswer"
                 }
               }
             }
@@ -1805,6 +2084,81 @@
         "x-auth": "any",
         "x-test-hook": true,
         "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/_test/state": {
+      "get": {
+        "description": "Test hook: reads state of the database no product route answers, by ?kind=: inbox_unread (with login) answers how many of the login's thread rows are unread; drain (with artifact_id and issues, each optional) answers what the server still owes the rows it wrote: the documents owed a settlement, the document versions and the comments' blocks the block index owes, the comments that name no node, the reference-forms queue, the block index's event cursors, the check results and pull request heads held, the transactions open on the database, and, for artifact_id, that document's own settlement, latest and indexed version and forms owed. A missing or unknown kind, a parameter the kind does not take or a parameter given twice is 400 INVALID_QUERY. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestState",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "inbox_unread",
+                "drain"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "login",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issues",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestStateAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
       }
     },
     "/api/v2/_test/writes/slow": {
@@ -2237,6 +2591,59 @@
         },
         "type": "object"
       },
+      "TestSeedBulkAgentThreads": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "login": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "login",
+          "session_id",
+          "prefix"
+        ],
+        "type": "object"
+      },
+      "TestSeedBulkReplyThreads": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "login": {
+            "type": "string"
+          },
+          "older_than": {
+            "type": "integer"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "count",
+          "login",
+          "session_id",
+          "prefix"
+        ],
+        "type": "object"
+      },
       "TestSeedClearIssueCreator": {
         "properties": {
           "issue_key": {
@@ -2245,6 +2652,34 @@
         },
         "required": [
           "issue_key"
+        ],
+        "type": "object"
+      },
+      "TestSeedComment": {
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "body": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "reply_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "author",
+          "body"
         ],
         "type": "object"
       },
@@ -2261,6 +2696,41 @@
           "comment_id",
           "service"
         ],
+        "type": "object"
+      },
+      "TestSeedCommentsAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/TestSeedWrittenComment"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "TestSeedCommentsInput": {
+        "properties": {
+          "bulk_reply_threads": {
+            "$ref": "#/components/schemas/TestSeedBulkReplyThreads"
+          },
+          "comment": {
+            "$ref": "#/components/schemas/TestSeedComment"
+          },
+          "scale_comments": {
+            "$ref": "#/components/schemas/TestSeedScaleComments"
+          }
+        },
         "type": "object"
       },
       "TestSeedEvent": {
@@ -2368,6 +2838,51 @@
         },
         "type": "object"
       },
+      "TestSeedMessage": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "body": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "author",
+          "body"
+        ],
+        "type": "object"
+      },
+      "TestSeedMessagesAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "TestSeedMessagesInput": {
+        "properties": {
+          "bulk_agent_threads": {
+            "$ref": "#/components/schemas/TestSeedBulkAgentThreads"
+          },
+          "message": {
+            "$ref": "#/components/schemas/TestSeedMessage"
+          }
+        },
+        "type": "object"
+      },
       "TestSeedNextIssueNumber": {
         "properties": {
           "next_number": {
@@ -2423,6 +2938,41 @@
         ],
         "type": "object"
       },
+      "TestSeedScaleComments": {
+        "properties": {
+          "issue_key": {
+            "type": "string"
+          },
+          "replies": {
+            "type": "integer"
+          },
+          "reply_author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "reply_body": {
+            "type": "string"
+          },
+          "root_author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "root_body": {
+            "type": "string"
+          },
+          "roots": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "issue_key",
+          "roots",
+          "replies",
+          "root_author",
+          "reply_author",
+          "root_body",
+          "reply_body"
+        ],
+        "type": "object"
+      },
       "TestSeedTimestampsInput": {
         "properties": {
           "ask": {
@@ -2444,6 +2994,143 @@
             "$ref": "#/components/schemas/TestSeedRecordTimestamp"
           }
         },
+        "type": "object"
+      },
+      "TestSeedWrittenComment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "seq"
+        ],
+        "type": "object"
+      },
+      "TestStateAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "drain": {
+            "$ref": "#/components/schemas/TestStateDrain"
+          },
+          "inbox_unread": {
+            "$ref": "#/components/schemas/TestStateInboxUnread"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "TestStateDrain": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/TestStateDrainArtifact"
+          },
+          "block_index_cursors": {
+            "type": "integer"
+          },
+          "check_results": {
+            "type": "integer"
+          },
+          "comment_blocks_owed": {
+            "type": "integer"
+          },
+          "comments_naming_no_node": {
+            "type": "integer"
+          },
+          "document_versions_owed": {
+            "type": "integer"
+          },
+          "open_transactions": {
+            "type": "integer"
+          },
+          "pull_request_heads": {
+            "type": "integer"
+          },
+          "refs_forms_owed": {
+            "type": "integer"
+          },
+          "settlements_pending": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "settlements_pending",
+          "document_versions_owed",
+          "comment_blocks_owed",
+          "comments_naming_no_node",
+          "refs_forms_owed",
+          "block_index_cursors",
+          "check_results",
+          "pull_request_heads",
+          "open_transactions"
+        ],
+        "type": "object"
+      },
+      "TestStateDrainArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "forms_owed": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "indexed_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "latest_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "settlements_pending": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "settlements_pending",
+          "latest_version",
+          "indexed_version",
+          "forms_owed"
+        ],
+        "type": "object"
+      },
+      "TestStateInboxUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "login",
+          "unread"
+        ],
         "type": "object"
       }
     },

@@ -22,10 +22,9 @@
 // The first row also reads the editor's text, but only to wait for the typed word to reach it.
 import { expect, type Page, test } from "@playwright/test";
 
-import { createIssue, createProject, getArtifactText } from "./api";
+import { createIssue, createProject, getArtifactText, readTestState } from "./api";
 import { documentEditor } from "./editor";
-import { sql } from "./psql";
-import { resetDatabase, sqlLiteral } from "./seed";
+import { resetDatabase } from "./seed";
 import { asUser } from "./users";
 
 /** Every fact these rows poll for lands in milliseconds once the write is on its way. */
@@ -201,25 +200,24 @@ const WITH_NO_BUILD = 2;
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 
 /** What the server still owes the document `artifactId` names and what it still has running,
- *  read as `settlements|latest|indexed|forms|transactions`: the settlements of the document owed
- *  (`doc_settlements_pending`), its latest version, the version whose blocks the block index
- *  holds (`document_block_versions.version`), the rows the reference-forms queue holds for it
- *  (`refs_forms_owed`), and the server's transactions open on the database. */
+ *  read as `settlements|latest|indexed|forms|transactions` from the server's drain state: the
+ *  settlements of the document owed (`doc_settlements_pending`), its latest version, the version
+ *  whose blocks the block index holds (`document_block_versions.version`), the rows the
+ *  reference-forms queue holds for it (`refs_forms_owed`), and the server's transactions open on
+ *  the database. */
 async function owedTo(artifactId: string): Promise<string> {
-  const id = sqlLiteral(artifactId);
-  return (
-    await sql(`
-      select (select count(*) from doc_settlements_pending where artifact_id = ${id})
-        || '|' || coalesce((select max(number) from artifact_versions
-                            where artifact_id = ${id} and markdown is not null)::text, '-')
-        || '|' || coalesce((select version from document_block_versions
-                            where artifact_id = ${id})::text, '-')
-        || '|' || (select count(*) from refs_forms_owed where kind = 'artifact' and id = ${id}::uuid)
-        || '|' || (select count(*) from pg_stat_activity
-                   where datname = current_database() and pid <> pg_backend_pid()
-                     and backend_type = 'client backend' and xact_start is not null)
-    `)
-  ).trim();
+  const drain = await readTestState("drain", { artifact_id: artifactId });
+  const { artifact } = drain;
+  if (artifact === undefined) {
+    throw new Error(`the drain state answered nothing of the document ${artifactId}`);
+  }
+  return [
+    artifact.settlements_pending,
+    artifact.latest_version ?? "-",
+    artifact.indexed_version ?? "-",
+    artifact.forms_owed,
+    drain.open_transactions,
+  ].join("|");
 }
 
 /** Waits, from the file's `afterEach` once the second row's page is closed, until the server has
