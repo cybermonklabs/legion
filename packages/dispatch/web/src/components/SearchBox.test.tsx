@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, type Ref, useRef, useState } from "react";
@@ -46,13 +46,12 @@ test("typing reaches onChange as the box's text, under the label's own accessibl
   }
 });
 
-test("the box takes at most as many characters as the server reads", () => {
+test("the empty box tells and enforces the server's character cap", () => {
   const view = render(<Host />);
   try {
-    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
-      "maxlength",
-      String(SEARCH_QUERY_MAX)
-    );
+    const box = screen.getByRole("searchbox", { name: "Search issues" });
+    expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
+    expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
   } finally {
     view.unmount();
   }
@@ -63,30 +62,55 @@ test("a host's maxLength replaces that default", () => {
     <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
-      "maxlength",
-      "8"
-    );
+    const box = screen.getByRole("searchbox", { name: "Search labels" });
+    expect(box).toHaveAttribute("maxlength", "8");
+    expect(box).toHaveAttribute("title", "At most 8 characters");
   } finally {
     view.unmount();
   }
 });
 
-// The command bar is the one box a reader may overrun: it names the limit under the list
-// rather than cutting the words they typed, so it takes a query the server would refuse.
+// An ellipsis can cut a long query short in the box, so the title holds the whole query, and the
+// cap under it.
+test("a box that holds words still tells its cap in its title, under the whole query", () => {
+  const capped = render(
+    <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
+      "title",
+      "drift\nAt most 8 characters"
+    );
+  } finally {
+    capped.unmount();
+  }
+  const uncapped = render(
+    <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveAttribute("title", "drift");
+  } finally {
+    uncapped.unmount();
+  }
+});
+
+// The command bar leaves its query uncapped. It reports an overlong query below the list
+// instead of cutting the text the reader typed.
 test("a null maxLength caps the box at nothing", () => {
   const view = render(
     <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search" })).not.toHaveAttribute("maxlength");
+    const box = screen.getByRole("searchbox", { name: "Search" });
+    expect(box).not.toHaveAttribute("maxlength");
+    expect(box).not.toHaveAttribute("title");
   } finally {
     view.unmount();
   }
 });
 
-// The one box that drives a list of its own: focus stays here while the arrows move the
-// highlight, so the box is the combobox and names the highlighted row.
+// The command bar and New thread's agent filter both drive lists. This case models the
+// command bar, which names the highlighted row while focus stays in the box.
 test("a box given a list is that list's combobox, and says which row is highlighted", () => {
   const view = render(
     <SearchBox
@@ -106,7 +130,7 @@ test("a box given a list is that list's combobox, and says which row is highligh
   }
 });
 
-// Every other page's box claims no list, so a reader meets a plain search field there.
+// Unlike the command bar and New thread's agent filter, a plain search field claims no list.
 test("a box with no list is a plain search box, claiming no rows", () => {
   const view = render(<Host />);
   try {

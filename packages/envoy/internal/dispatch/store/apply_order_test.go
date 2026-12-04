@@ -691,6 +691,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
+	"priority_members": {
+		meets: "priority_members_check, one own row and one inherited row",
+		rows: []map[string]string{
+			{"own": "true", "inherited": "false"},
+			{"own": "false", "inherited": "true"},
+		},
+	},
+	"priority_members_fill":         {meets: "priority_members_fill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"project_access.principal_kind": {meets: "project_access_principal_kind_check", literal: "'person'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
