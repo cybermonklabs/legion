@@ -6320,7 +6320,7 @@ runtime:
     image: ghcr.io/cybermonklabs/legion-worker@sha256:<64 hex>   # digest only
     storage_class: gp2          # required: the issue volumes' class (the cluster has no default)
     issue_volume: 50Gi          # default 50Gi; one volume per issue, and one for the controller's pod
-    kubeconfig: /home/ubuntu/.kube/legion-daemon-production   # optional: unset, the daemon's pod's in-cluster credentials; relative to legion.yaml's directory; its user may be an exec command (below)
+    kubeconfig: /home/ubuntu/.kube/legion-daemon-production   # relative to legion.yaml's directory; its user may be an exec command (below)
     context: legion-daemon@example   # required when the kubeconfig sets no current context
     scheduling:                 # optional: every pod's whole placement on the cluster's general nodes
       node_selector: {}         # as written; it may not name legion.dev/pool, the retired Legion pool's label
@@ -10887,7 +10887,7 @@ One rule says which of those claims the round asks and which it waits for (`roun
 It asks each of them but a `failed` claim, a claim that left the round's pod, a claim the round passes over, and a claim whose launch waits on the round's pod (below).
 The daemon publishes one message to each role the round asks, on the role's own Envoy topic, the architect's included (`askRound`, `record.UpdateAsk`):
 it names the drift, the round's own id and the moment the round ends, it says that only the role's own push keeps its work, and it gives the role five steps in this order: push its work to the issue branch; let each subagent and background job it started finish, or stop one that cannot finish before the round ends, and push what it made; put a scratch file it needs as evidence on Dispatch; answer `ready_for_update` with that id; end its turn.
-It tells the reviewer, which creates no commit, that it pushes nothing, and asks it to push nothing that a subagent or a background job made (`createsNoCommit`).
+The reviewer, which creates no commit, is told in step 1 that it pushes nothing, and its step 2 asks no commit or push of what its subagents and background jobs made (`createsNoCommit` and `commitSteps`, `internal/supervise/table.go`).
 The text is the one `supervise.UpdateTask` builds for the role from the reasons and the opening the round recorded, so every role of one round reads the same reasons and the same moment.
 Each role the round asks that has not answered is asked once per round by an ask that reaches its session: the daemon marks the claim asked (the `update_tasked_at` column) when the publish reached a session, an ask that finds no live session on the role's topic marks nothing, the next sweep that finds the role ready asks it again, and no sweep asks a role while an ask of the round still waits for it in the outbox.
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
@@ -11577,9 +11577,9 @@ The wakes are these:
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
-  The daemon sets `keep: false` on each of its publishes but two, a phase-ended message and a hook prompt, which it publishes with `keep: true` and no sender session, so Envoy keeps neither for a role with no live holder and the message's own outbox row keeps it instead.
+  The daemon sets `keep: false` on each of its publishes but two, a phase-ended message and a hook prompt, which it publishes with `keep: true` and no sender session (`publishKeptToRole`, `internal/daemon/kept_role_message.go`), so Envoy keeps neither for a role with no live holder and the message's own outbox row keeps it instead.
   Its informational role messages to a released role (`outbox.roleMessage`, above) are neither published nor sent again, so they wake nothing and no next try reaches the role, except one that a project's pause held for a role that a pause stopped, which it publishes after the resume and sends again until the role's session holds its topic ([Pausing a project](#pausing-a-project)).
-  Its other messages to a role (a notice, a phase-ended message, a hook prompt, a merge-queue removal message, a merge-forward message) wake a released role themselves before they publish (`wakeForDelivery`, the first bullet).
+  Its other messages to a role (a notice, a phase-ended message, a hook prompt, a merge-queue removal message, a merge-forward message) wake a released role themselves before they publish (`wakeForDelivery`, `internal/daemon/delivery_wake.go`, the first bullet).
   While the wake pacing holds such a resume for its turn, the claim reads `launching` with no process, and each of these messages waits rather than publishing, because a kept copy's hour runs from its publish and can end before the pod starts.
   It looks again at its turn or five minutes later, whichever comes first, so a park that ends early, through an operator's resume or a restart, delays the message by five minutes at most.
   A phase-ended message or a hook prompt is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again on its backoff until the woken session holds the role and takes it; a merge-queue removal message and a merge-forward message wait the same way until the woken session holds the role.
@@ -12142,6 +12142,9 @@ A daemon process that already ran a release answers `--dry-run` with that releas
 
 The release lives in the process that started it, and only a boot of the daemon on the same database ends it: the boot stamps it ended (`endedBy` is `boot`), and a later `GET` says so.
 A restart while the release still runs ends it the same way.
+The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)).
+It stops if that daemon still holds the project at the end of the wait (`takeProjectHold` and `projectLockWait`, `packages/daemon/internal/daemon/project_lock.go`).
+So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
 The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it had (`startReleaseStopped`, `packages/daemon/internal/workflow/resume.go`):
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
@@ -12168,6 +12171,7 @@ Any other claim of an issue that left the workflow is left to the close that sto
 A claim whose current session records a name it does not hold, which only a daemon from before the session hold can leave, is suspended by the same boot with the operator's suspend before that start, which takes it over from the release, so the boot does not start it ([Operator configuration](#operator-configuration) says how to settle it); a name only its abandoned session records suspends nothing, and the boot starts it.
 The release's ask is no task, and no daemon sends it again.
 Each new pod builds its workspace from the issue's pushed branch.
+The daemon keeps no copy of a workspace, so a new pod restores none ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)).
 A delivery that waited reaches its claim after the start.
 Six deliveries for such a claim wait for the start, each until the start's session holds the claim's role again (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`): a notice, a role message, a phase-ended message, a hook prompt, a merge-queue removal message and a merge-forward message.
 A role message published while nobody holds the role would end undelivered, and a phase-ended message or a hook prompt would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the three is published before then.
@@ -12223,17 +12227,18 @@ Before the release, the other cluster and the daemon need these:
   `runtime.kubernetes.namespace` stays the same, since the daemon refuses a claim whose recorded Sandbox is in another namespace (`checkLocator`, `packages/daemon/internal/runtime/sandbox/sandbox.go`).
   The other cluster runs Agent Sandbox, and its namespace holds what the pods mount: the providers Secret (`legion-<project>-providers`), the ServiceAccount `runtime.kubernetes.pod.service_account` names (and `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.repository_cache.service_account` where set), and each ConfigMap, Secret and share the pod block names.
 
-- **A broker that trusts both clusters.**
-  The secrets broker's `BROKER_K8S_OIDC_ISSUER` names the issuer of each cluster, with the cluster the broker trusted before first (the broker's operate page).
-  The pods of the other cluster enroll with their own cluster's tokens, since a `BROKER_SERVICES` entry names no issuer.
-  The daemon keeps logging in with its own cluster's token: its `BROKER_SERVICE_LOGINS` entry names its own cluster's issuer, or names none while that issuer is the list's first.
-  Keep that login's account: the broker holds a pod's grants to the pair of the pod's account and the account its daemon logs in as, so a role's session enrolled in the other cluster takes what the same session held in the first only while both accounts keep their names ([Operator configuration](#operator-configuration)).
-  Keep the pods' account too: the broker holds a session name for the account a pod's token proves, by the account's name alone and whichever cluster's issuer signed the token, so each role's pod in the other cluster enrolls and trades under the session name its pod held in the first, with no `BROKER_SESSION_ACCOUNT_PAIRS`.
+- **A broker that trusts the other cluster's issuer.**
+  The pods of the other cluster enroll with the secrets broker by that cluster's tokens.
+  The daemon still logs in to the broker with its own cluster's token.
+  So before the pods move, the broker must trust the other cluster's issuer as well as the issuer of the daemon's cluster.
+  `BROKER_K8S_OIDC_ISSUER` is the broker's setting for the issuers it trusts, and the broker's operate page says how to set it.
+  Keep the account the daemon logs in as: the broker holds a pod's grants to the pair of the pod's account and the account its daemon logs in as, so a role's session enrolled in the other cluster takes what the same session held in the first only while both accounts keep their names ([Operator configuration](#operator-configuration)).
+  Keep the pods' account too: the broker holds a session name for the account a pod's token proves, by the account's name alone, which names no cluster, so each role's pod in the other cluster enrolls and trades under the session name its pod held in the first, with no `BROKER_SESSION_ACCOUNT_PAIRS`.
   A move that also changes `runtime.kubernetes.pod.service_account` needs that setting first, which pairs accounts and names no cluster (the item on moving the daemon's pods to another ServiceAccount in [Operator configuration](#operator-configuration)).
 
 - **Every service that checks a pod's token accepts the other cluster's tokens.**
   A pod's projected ServiceAccount token is signed by its own cluster's issuer, so each service that checks one must accept the other cluster's issuer before the pods move.
-  The secrets broker checks the one token the runtime projects (`runtime.kubernetes.agent_secrets`), and accepts both clusters once `BROKER_K8S_OIDC_ISSUER` names both (above).
+  The secrets broker checks the one token the runtime projects (`runtime.kubernetes.agent_secrets`), so it must trust the other cluster's issuer (above).
   A service that a token of the operator's own projected volume (`runtime.kubernetes.pod.volumes`) is for, such as a model route keyed by a projected token (`deploy/kubernetes/operator-route/`), must accept the other cluster's issuer too.
   So must a cloud's workload identity, where the pods' ServiceAccount is federated to a cloud identity, as the `cloudsql-iam` session store's login is.
   Dispatch's server and the Envoy listener each take one issuer (`DISPATCH_OIDC_ISSUER`, `ENVOY_OIDC_ISSUER`).
@@ -12249,7 +12254,7 @@ Before the release, the other cluster and the daemon need these:
   The daemon reads each Ready repository cache's `/healthz` every minute at the cache pod's address, `http://<pod IP>:8418`, with no cluster name (`readCacheHealth`, `packages/daemon/internal/runtime/sandbox/repocache.go`), and it asks a running cache pod's `/healthz` before it replaces that pod.
   So the daemon's network routes to the other cluster's pod addresses, and a NetworkPolicy there admits the daemon on that port.
 
-The kubeconfig's user, and the broker's settings for the two issuers, look like this, each `<…>` a value of the deployment:
+The kubeconfig's user looks like this, each `<…>` a value of the deployment:
 
 ```yaml
 users:
@@ -12259,11 +12264,6 @@ users:
       apiVersion: client.authentication.k8s.io/v1
       command: <a command that prints an ExecCredential carrying the daemon's own cloud identity token>
       interactiveMode: Never
-```
-
-```sh
-BROKER_K8S_OIDC_ISSUER=home=https://<the daemon's cluster's issuer>,other=https://<the other cluster's issuer>
-BROKER_SERVICE_LOGINS=legion-daemon=system:serviceaccount:<the daemon's namespace>:<the daemon's account>=home
 ```
 
 Then move the pods in this order:
@@ -12277,7 +12277,9 @@ Then move the pods in this order:
    It refuses, as the boot would, a pod the other cluster would not admit, mount or start.
 
 3. Restart the daemon on that configuration.
-   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session), in a pod whose workspace is built from the issue's pushed branch.
+   The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)).
+   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session).
+   Each claim starts in a new pod, which builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
 
 No role of the project runs between the release and the restart.
 The move back is the same three steps, with the first cluster's configuration in the last two.
