@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,6 +38,7 @@ func createSpecForIndex(t *testing.T, handler http.Handler, title, spec string, 
 }
 
 func TestACreatesTransactionWritesNoBlockIndexReferencesOrBlockGraph(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
@@ -125,7 +127,7 @@ func specIndexSnapshot(t *testing.T, database *store.Store, issue model.Issue, c
 	return state
 }
 
-func runCreatedSpecIndexPass(t *testing.T, service *docs.Service) docs.BlockIndexTick {
+func runCreatedSpecIndexPass(t testing.TB, service *docs.Service) docs.BlockIndexTick {
 	t.Helper()
 	tick, err := service.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
 	if err != nil {
@@ -134,26 +136,45 @@ func runCreatedSpecIndexPass(t *testing.T, service *docs.Service) docs.BlockInde
 	return tick
 }
 
-// withSettledSpecIndexes drives the same pass the production listener wakes. Tests that
-// exercise reference readers use it before making any read or write that needs the index.
-func withSettledSpecIndexes(t *testing.T, handler http.Handler, database *store.Store, service *docs.Service) http.Handler {
+// withSettledSpecIndexes lets tests that read a new spec's index run the production
+// reconciliation after the create commits and before the handler hands its answer to the test.
+func withSettledSpecIndexes(t testing.TB, handler http.Handler, database *store.Store, service *docs.Service) http.Handler {
 	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r)
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues" && r.URL.Path != "/api/v2/issues" {
+			handler.ServeHTTP(w, r)
 			return
 		}
-		testwait.Eventually(t, "created specs to have settled index rows", func() bool {
-			if countRows(t, database, `select count(*) from document_block_versions where create_owed_at is not null`) == 0 {
-				return true
-			}
-			runCreatedSpecIndexPass(t, service)
-			return false
-		})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		if response.Code == http.StatusCreated {
+			issue := decodeBody[model.Issue](t, response)
+			settleCreatedSpecIndex(t, database, service, issue.PrimaryArtifactID)
+		}
+		maps.Copy(w.Header(), response.Header())
+		w.WriteHeader(response.Code)
+		_, _ = w.Write(response.Body.Bytes())
+	})
+}
+
+func settleCreatedSpecIndex(t testing.TB, database *store.Store, service *docs.Service, artifactID string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "the new spec "+artifactID+" to have a settled index", func() bool {
+		runCreatedSpecIndexPass(t, service)
+		var indexed bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select from document_block_versions
+				where artifact_id = $1 and version is not null and create_owed_at is null)
+		`, artifactID).Scan(&indexed); err != nil {
+			t.Fatalf("read the new spec's index version: %v", err)
+		}
+		return indexed
 	})
 }
 
 func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
+	t.Parallel()
 	normal, normalDB, normalDeps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, normal, "DEBT")
 	normalTarget := createReferenceAPIIssue(t, normal, "DEBT")
@@ -223,6 +244,7 @@ func createdSpecEventTargets(t *testing.T, database *store.Store, issue model.Is
 }
 
 func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
 	cited := createReferenceAPIIssue(t, handler, "DEBT")
@@ -243,6 +265,7 @@ func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing
 }
 
 func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
@@ -307,6 +330,7 @@ func startCreatedSpecIndexWorker(t *testing.T, database *store.Store, service *d
 }
 
 func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
+	// Not parallel: it measures a two-second notification and reconciliation bound.
 	registry := metrics.New()
 	var lines logtest.Buffer
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry,

@@ -345,4 +345,11 @@ select pg_advisory_xact_lock(0x4d575254,hashtext('installation-42')) \g /dev/nul
 \echo '# captured at 0983ec2c6 (internal/dispatch/mergewindow/evaluator_state.go)'
 select 'merge-window-post-budget', 'exclusive', 'transaction', 'installation=installation-42', * from fixture_advisory_locks;
 rollback;
+
+-- 3dbd603c internal/dispatch/store/migrations/20261203101732_priority_members.up.sql
+begin;
+select public.priority_members_lock() \g /dev/null
+\echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql)'
+select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

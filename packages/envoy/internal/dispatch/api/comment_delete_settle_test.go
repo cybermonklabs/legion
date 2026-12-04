@@ -47,6 +47,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "An insert's words", "The "+insertedWords+" brown fox jumps")
+	settleCreatedSpecIndex(t, database, documentService, issue.PrimaryArtifactID)
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",

@@ -264,7 +264,7 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
-// spec, an upload and an edit of a document, a comment on the issue and one anchored to the
+// spec, the spec's block index, an upload and an edit of a document, a comment on the issue and one anchored to the
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
 // send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
@@ -281,7 +281,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}
 	return append([]graphcensus.StoreDrive{{
 		Name: "api/issue_create.go#createIssueFrom", Database: r.database,
-		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
+		Sites: []string{"api/issue_create.go#createIssueFrom"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
 				Key     string `json:"key"`
@@ -291,7 +291,21 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated))
 			r.issue, r.spec = created.Key, created.Primary
 		},
-		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
+		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
+	}, {
+		Name:     "docs/block_index.go#indexOwedDocument, for a newly created spec",
+		Database: r.database,
+		Sites:    []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
+		Drive: func(t *testing.T) {
+			tick, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
+			if err != nil {
+				t.Fatalf("run the block-index tick for the new spec: %v", err)
+			}
+			if tick.Documents != 1 {
+				t.Fatalf("the tick indexed %d documents (%d live ahead), want the new spec alone", tick.Documents, tick.LiveAhead)
+			}
+		},
+		Counts: newBlockCounted,
 	}, {
 		Name: "api/artifacts.go#storeArtifact", Database: r.database,
 		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},

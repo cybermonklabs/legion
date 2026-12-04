@@ -124,7 +124,7 @@ func TestReferencesServeTheStoredExcerptWithoutReadingTheDocument(t *testing.T) 
 // again from the version an edit writes.
 func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) {
 	t.Parallel()
-	handler, _, service, counted := referenceExcerptHandler(t)
+	handler, database, service, counted := referenceExcerptHandler(t)
 	for _, project := range []string{"CORE", "OPS", "ACME", "LEGION"} {
 		createReferenceAPIProject(t, handler, project)
 	}
@@ -139,6 +139,7 @@ func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) 
 		t.Fatalf("create issue with spec: status=%d body=%s", response.Code, response.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, response)
+	settleCreatedSpecIndex(t, database, service, issue.PrimaryArtifactID)
 	citing, citingKey := issue.PrimaryArtifactID, issue.Key+"/spec"
 	assertExcerpts := func(stage string) {
 		t.Helper()

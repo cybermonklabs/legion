@@ -34,11 +34,15 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	must(t, err)
 	t.Cleanup(pool.Close)
 	if migrate {
+		// The priority membership migration attaches its deferred triggers to the issues table.
+		_, err := pool.Exec(t.Context(), `create table issues (parent_key text)`)
+		must(t, err)
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
 			"20261130115613_dashboard_builds_last_live", "20261202073945_owner_lock_gate_retired",
+			"20261203101732_priority_members",
 		} {
 			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 			must(t, err)
@@ -302,6 +306,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	switch {
 	case row == &DeliveryChangeLog && statement.SQL == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
+		must(t, err)
+	case row == &PriorityMembers:
+		_, err = q.Exec(ctx, `select public.priority_members_lock()`)
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

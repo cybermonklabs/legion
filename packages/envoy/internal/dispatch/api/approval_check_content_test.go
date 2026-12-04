@@ -12,12 +12,13 @@ func TestACheckWhoseWordsChangedCarriesNoApprovalThoughItsServesDidNot(t *testin
 	t.Parallel()
 	// Settling past the run (pastTheRun), so no settlement timer runs between the upload, alice's
 	// approval and the agent's revisions, however long a loaded machine takes between the
-	// requests. No step waits for a settlement: each version the test reads is one its own request
+	// requests. After indexing the spec, each version the test reads is one its own request
 	// writes in that request's transaction - the upload's version 1, and each revision's
 	// (reviseDocument), whose write carries or leaves alice's approval (docs.carryApproval) - and
 	// her approval is the review route's own write.
-	handler, database, _ := settlingCarryDocuments(t, pastTheRun)
+	handler, database, documents := settlingCarryDocuments(t, pastTheRun)
 	issue := createInteractionIssue(t, handler, "WORDS", "Check words", ":::requirement{#r1}\nThe read succeeds.\n:::\n")
+	settleCreatedSpecIndex(t, database, documents, issue.PrimaryArtifactID)
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", fmt.Sprintf(":::check{#c1 serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n", issue.Key))
 	id := verification.Artifact.ID
 	reviewDocument(t, handler, id, "alice", "approved", "")

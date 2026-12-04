@@ -192,7 +192,7 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 // conversation holds no document, so no block of one is written (agentOwnsFilesOnly).
 func TestABlockNodeCarriesItsDocumentsProject(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
 	issue := createInteractionIssue(t, handler, "BLK", "Blocks name their project", "First paragraph.\n\nSecond paragraph.\n")
 	runbook := createProjectDocument(t, handler, "BLK", "Runbook.md", "# Runbook\n\nStep one.\n")
 

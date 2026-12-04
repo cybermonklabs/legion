@@ -394,6 +394,14 @@ var (
 		KeyCapturedAt: "0983ec2c6",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	PriorityMembers = Row{
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)),
+		Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Priority membership recomputes from deferred triggers and the boot fill.",
+		Why:           "A parent change and an advances change can affect the same membership. Each recompute must read after the preceding writer commits.",
+		ReachedBy:     "public.priority_members_lock, called by the trigger's recompute and the boot fill",
+		KeyCapturedAt: "3dbd603c",
+	}
 )
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
@@ -404,7 +412,7 @@ var Rows = []*Row{
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget,
+	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -412,4 +420,5 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":    {&DeliveryChangeLog},
 	"delivery_changes_drain": {&DeliveryChangeLog},
 	"owner_lock":             {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":  {&PriorityMembers},
 }

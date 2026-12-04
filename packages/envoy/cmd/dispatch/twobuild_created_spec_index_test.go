@@ -43,7 +43,7 @@ func TestNewCreateKeepsIndexSettlementOwedAfterThePreviousBuildIndexesIt(t *test
 	}
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	project := uniqueProjectKey(t, "SETTLE")
+	project := uniqueProjectKey(t, "SETL")
 	previous.createProject(t, project, "Two builds settle spec references")
 	target, _ := previous.createIssueIn(t, project, "The target issue", "Context.")
 	markdown := "# Settlement fixture\n\nSee dispatch://" + target + ".\n"

@@ -51,3 +51,5 @@ search-items|exclusive|transaction||advisory|2499027460|0|2|ExclusiveLock
 pull-request-link-read|exclusive|transaction|repo=Example/ACME;number=20|advisory|1626219083|1291453616|1|ExclusiveLock
 # captured at 0983ec2c6 (internal/dispatch/mergewindow/evaluator_state.go)
 merge-window-post-budget|exclusive|transaction|installation=installation-42|advisory|1297568340|191876914|2|ExclusiveLock
+# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql)
+priority-members|exclusive|transaction||advisory|263301502|0|2|ExclusiveLock
