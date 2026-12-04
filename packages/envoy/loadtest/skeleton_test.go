@@ -262,15 +262,15 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 				}
 				return a.Status, a.header(), a.bytes(), nil
 			}
-			differences, listed, err := compareStackSkeletons(context.Background(), get, entries, skeletonRowTargets, r.differs)
+			compared, err := compareStackSkeletons(context.Background(), get, entries, skeletonRowTargets, r.differs, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(strip(differences), r.want) {
-				t.Errorf("differences:\n  %s\nwant:\n  %s", strings.Join(differences, "\n  "), strings.Join(r.want, "\n  "))
+			if !slices.Equal(strip(compared.differences), r.want) {
+				t.Errorf("differences:\n  %s\nwant:\n  %s", strings.Join(compared.differences, "\n  "), strings.Join(r.want, "\n  "))
 			}
-			if !slices.Equal(strip(listed), r.listed) {
-				t.Errorf("listed:\n  %s\nwant:\n  %s", strings.Join(listed, "\n  "), strings.Join(r.listed, "\n  "))
+			if !slices.Equal(strip(compared.listed), r.listed) {
+				t.Errorf("listed:\n  %s\nwant:\n  %s", strings.Join(compared.listed, "\n  "), strings.Join(r.listed, "\n  "))
 			}
 		})
 	}

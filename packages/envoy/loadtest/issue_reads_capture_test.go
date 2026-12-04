@@ -479,3 +479,68 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 	}
 	t.Logf("negative control, a version production answers 500: %v", err)
 }
+
+// TestTheCaptureMarksATextTargetPastTheCensusMoved holds captureDocument to the moved mark of
+// dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394: a text target whose
+// production text read answers a version past the census's newest still seeds the census's newest
+// version (Matches "newest", Number 4), sets Moved true in writes.json and counts it; its
+// negative control, a text target still at the census's newest, leaves Moved false and omitted
+// from writes.json.
+func TestTheCaptureMarksATextTargetPastTheCensusMoved(t *testing.T) {
+	t.Parallel()
+	const (
+		moved = "11111111-2222-4333-8444-555555555551"
+		same  = "11111111-2222-4333-8444-555555555552"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/artifacts/" + moved + "/versions/4", "/api/v1/artifacts/" + same + "/versions/4":
+			fmt.Fprint(w, `{"markdown":"Census version four.\n"}`)
+		case "/api/v1/artifacts/" + moved + "/text":
+			fmt.Fprint(w, `{"markdown":"Production version five, written after the census.\n","unsettled":false,"version":5}`)
+		case "/api/v1/artifacts/" + same + "/text":
+			fmt.Fprint(w, `{"markdown":"Census version four.\n","unsettled":false,"version":4}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &captureRun{base: srv.URL, token: "token", client: srv.Client(), pace: time.NewTicker(time.Millisecond),
+		ph: &placeholders{}, skipped: map[string]int{}}
+	defer c.pace.Stop()
+	ctx := context.Background()
+
+	gotMoved, err := c.captureDocument(ctx, moved, "doc-1", "issue", "PRJA-1", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotMoved.Moved || gotMoved.Newest.Number != 4 || gotMoved.Live.Matches != "newest" {
+		t.Fatalf("moved text target captured %+v, want Moved=true, Newest.Number=4, Live.Matches=newest", gotMoved)
+	}
+	if c.skipped["a text target production wrote a version past the census's newest of (taken as its newest, marked moved)"] != 1 {
+		t.Errorf("skipped = %v, want 1 text target past the census's newest", c.skipped)
+	}
+	rawMoved, err := json.Marshal(gotMoved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawMoved), `"moved":true`) {
+		t.Errorf("marshaled moved document lacks moved:true: %s", rawMoved)
+	}
+
+	gotSame, err := c.captureDocument(ctx, same, "doc-2", "issue", "PRJA-1", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSame.Moved {
+		t.Fatalf("negative control: unmoved text target captured Moved=true: %+v", gotSame)
+	}
+	rawSame, err := json.Marshal(gotSame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawSame), `"moved"`) {
+		t.Errorf("negative control: unmoved document marshaled moved field: %s", rawSame)
+	}
+	t.Logf("negative control (unmoved text target at census newest 4): Moved=%t json=%s", gotSame.Moved, rawSame)
+}

@@ -521,7 +521,10 @@ func (c *captureRun) captureListedDocuments(ctx context.Context, census *shapesC
 // gives, and its text read, whose unsettled and version say which version the live text is, and
 // whose asks member, one entry for each ask block in document order, gives each ask block's state,
 // how many options its answer selected, and whether it has an answer's words and an answerer, and
-// never the words or the answerer (dispatch://INFRA-7290/artifact/facts-contract-md §6).
+// never the words or the answerer (dispatch://INFRA-7290/artifact/facts-contract-md §6). A text
+// read that answers a version past the census's newest marks the document moved: production wrote
+// it after the census, the seed holds the census's versions, and the read-back lists its reads'
+// differences apart (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
 func (c *captureRun) captureDocument(ctx context.Context, id, name, ownerKind, owner string, newest int) (writesDocument, error) {
 	document := writesDocument{Artifact: name, OwnerKind: ownerKind, Owner: owner}
 	var version struct {
@@ -560,7 +563,8 @@ func (c *captureRun) captureDocument(ctx context.Context, id, name, ownerKind, o
 	case *text.Version >= newest:
 		document.Live = writesLive{Matches: "newest"}
 		if *text.Version > newest {
-			c.skipped["a text target production wrote a version past the census's newest of (taken as its newest)"]++
+			document.Moved = true
+			c.skipped["a text target production wrote a version past the census's newest of (taken as its newest, marked moved)"]++
 		}
 		return document, nil
 	default:

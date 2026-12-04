@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -40,7 +41,12 @@ import (
 //
 // Then the skeleton comparison (compareSkeletonsFile, as loadgen issue-reads-skeleton compare
 // runs it, with the schema flags passed to it): every target of skeletons.json read on the stack
-// and its skeleton held to production's, the coverage and steps targets' answers among them.
+// and its skeleton held to production's, the coverage and steps targets' answers among them. A
+// target production moved between the census and the capture (movedCensus.moved) has its skeleton
+// differences listed apart (MOVED), failing nothing, and the counts above hold the stack to the
+// census for it as for any; the read-back prints the count and share of the moved targets and
+// fails where more than movedCap percent of the skeleton targets moved, a census/capture mismatch
+// rather than live changes (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
 
 // readbackRun is one read-back: the stack, the shapes, writes.json, the targets and the
 // differences found.
@@ -121,7 +127,7 @@ func runIssueReadsReadback(args []string) error {
 	var ep endpointFlags
 	ep.register(fs)
 	shapesFile := fs.String("shapes", "", "the shape file the SQL seed wrote")
-	writesPath := fs.String("writes", "", "writes.json (loadgen issue-reads-capture-writes): the asks the writes' uploads make, beside the shapes'")
+	writesPath := fs.String("writes", "", "writes.json (loadgen issue-reads-capture-writes): the asks the writes' uploads make, beside the shapes', and the text targets the capture saw production write past the census")
 	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
 	var schemas, baseSchemas fileList
@@ -166,23 +172,30 @@ func runIssueReadsReadback(args []string) error {
 		}
 	}
 	counted := len(r.differences)
-	skeletonDifferences, listed, entries, err := compareSkeletonsFile(ctx, r.get, *skeletons, r.targets, schemas, baseSchemas)
+	compared, err := compareSkeletonsFile(ctx, r.get, *skeletons, r.targets, schemas, baseSchemas, newMovedCensus(r.shapes, r.writes).moved)
 	if err != nil {
 		return err
 	}
-	r.differences = append(r.differences, skeletonDifferences...)
+	r.differences = append(r.differences, compared.differences...)
 	for _, difference := range r.differences {
 		fmt.Println("DIFFERENCE " + difference)
 	}
-	for _, l := range listed {
+	for _, m := range compared.moved {
+		fmt.Println("MOVED " + m)
+	}
+	for _, l := range compared.listed {
 		fmt.Println("LISTED " + l)
 	}
-	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts, %d in the skeletons of %d targets, %d keys listed by which the two builds' schemas differ\n",
-		r.reads, time.Since(started).Round(time.Second), counted, len(skeletonDifferences), entries, len(listed))
+	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts, %d in the skeletons of %d targets, %d keys listed by which the two builds' schemas differ, %s\n",
+		r.reads, time.Since(started).Round(time.Second), counted, len(compared.differences), compared.entries, len(compared.listed), compared.movedText())
+	var failures []error
 	if len(r.differences) > 0 {
-		return fmt.Errorf("%d differences", len(r.differences))
+		failures = append(failures, fmt.Errorf("%d differences", len(r.differences)))
 	}
-	return nil
+	if err := compared.movedShareError(); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
 // checkIssues reads each shaped issue back.
@@ -497,4 +510,430 @@ func (r *readbackRun) checkLists(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// movedCensus holds the census's live fields (from shapes.json) and the text targets writes.json
+// saw production write past the census's newest, indexed for movedCensus.moved.
+type movedCensus struct {
+	issues    map[string]*seedShape
+	owned     map[string][]*seedArtifact
+	projects  map[string][]*seedArtifact
+	artifacts map[artifactRef]*seedArtifact
+	byName    map[string]artifactRef
+	byFile    map[artifactRef]artifactRef
+	uploaded  map[string]map[string]int
+	movedText map[artifactRef]bool
+}
+
+// newMovedCensus indexes shapes and writes for movedCensus.moved. The artifact lists per issue
+// and per project are the census's alone (shapes.json, never the documents the writes added to
+// the seeded stack), since production is compared against the census.
+func newMovedCensus(shapes []seedShape, writes writesFile) *movedCensus {
+	c := &movedCensus{
+		issues:    map[string]*seedShape{},
+		owned:     map[string][]*seedArtifact{},
+		projects:  map[string][]*seedArtifact{},
+		artifacts: map[artifactRef]*seedArtifact{},
+		byName:    map[string]artifactRef{},
+		byFile:    map[artifactRef]artifactRef{},
+		uploaded:  uploadedAsks(writes),
+		movedText: map[artifactRef]bool{},
+	}
+	for s := range shapes {
+		if shapes[s].Key != "" {
+			c.issues[shapes[s].Key] = &shapes[s]
+		}
+		for a := range shapes[s].Artifacts {
+			artifact := &shapes[s].Artifacts[a]
+			kind, owner := artifact.OwnerKind, artifact.Owner
+			if kind == "" {
+				kind, owner = "issue", shapes[s].Key
+			}
+			ref := artifactRef{kind, owner, artifact.Name}
+			c.artifacts[ref] = artifact
+			c.byName[artifact.Name] = ref
+			if artifact.Filename != "" {
+				c.byFile[artifactRef{kind, owner, artifact.Filename}] = ref
+			}
+			switch kind {
+			case "issue":
+				c.owned[owner] = append(c.owned[owner], artifact)
+				project, _, _ := strings.Cut(owner, "-")
+				if !artifact.Primary {
+					c.projects[project] = append(c.projects[project], artifact)
+				} else if _, held := c.projects[project]; !held {
+					c.projects[project] = nil
+				}
+			case "project":
+				c.projects[owner] = append(c.projects[owner], artifact)
+			}
+		}
+	}
+	for _, d := range writes.Documents {
+		if d.Moved {
+			c.movedText[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = true
+		}
+	}
+	return c
+}
+
+// moved reports each live field on which production's captured answer of e differs from the
+// census, decided from e's production skeleton, shapes.json and writes.json alone (never the
+// stack against production):
+//
+//   - a document's version count ($.versions, $.version_count, $.total on /versions), newest
+//     version (a text target writes.json records production wrote past the census's newest), or
+//     review/approval state ($.approval.state);
+//   - an issue's count of documents ($.artifacts, $.documents, $ on v1-issue-artifacts, $.total
+//     on v2-issue-artifacts) and their per-document version counts ($.artifacts[].versions,
+//     $.artifacts[].version_count, $[].versions, $.items[].version_count) and approval states
+//     ($.artifacts[].approval.state, $[].approval.state, $.items[].approval.state);
+//   - an issue's count of children ($.children) and its children's statuses ($.children[].status);
+//   - an issue's count of comments ($.comment_count presence on v1, where 0 is omitted), open
+//     asks ($.open_asks, against the shape's plus the writes' uploaded ask blocks), or labels
+//     ($.labels);
+//   - an issue's claim holder's state ($.claim, $.claim.actor.kind, and on reads with claim
+//     liveness $.holder_state, $.last_seen and $.takeable_at against the census's holder state);
+//   - a project list's count of artifacts and their version counts and approval states.
+//
+// A target whose answer is not a 2xx production JSON skeleton, or whose answer holds none of its
+// variant's live fields (recorded misses, downloads, version-number reads, coverage, steps,
+// census-built session lists), is never moved.
+//
+// Carries dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394.
+func (c *movedCensus) moved(e skeletonEntry) []string {
+	if e.From == "census" || e.From == "status" || e.Skeleton.Partial ||
+		e.Skeleton.Status < http.StatusOK || e.Skeleton.Status >= http.StatusMultipleChoices ||
+		len(e.Skeleton.Nodes) == 0 {
+		return nil
+	}
+	var reasons []string
+	switch e.TargetKind {
+	case targetIssue:
+		if shape := c.issues[e.Target.Issue]; shape != nil {
+			c.issueMoved(e, shape, &reasons)
+		}
+	case targetOwnerList:
+		c.ownerListMoved(e, &reasons)
+	case targetArtifact, targetOwnerRef:
+		if !strings.HasSuffix(e.Route, "/versions/{number}") {
+			if ref, a, ok := c.resolveArtifact(e.TargetKind, e.Target); ok {
+				c.documentMoved(e, ref, a, &reasons)
+			}
+		}
+	}
+	return reasons
+}
+
+func (c *movedCensus) resolveArtifact(kind string, t readTarget) (artifactRef, *seedArtifact, bool) {
+	var ref artifactRef
+	switch kind {
+	case targetArtifact:
+		var ok bool
+		ref, ok = c.byName[t.Artifact]
+		if !ok {
+			return artifactRef{}, nil, false
+		}
+	case targetOwnerRef:
+		ref = artifactRef{t.OwnerKind, t.Owner, t.Ref}
+		if _, ok := c.artifacts[ref]; !ok {
+			byFile, ok := c.byFile[ref]
+			if !ok {
+				return artifactRef{}, nil, false
+			}
+			ref = byFile
+		}
+	default:
+		return artifactRef{}, nil, false
+	}
+	a, ok := c.artifacts[ref]
+	return ref, a, ok
+}
+
+func (c *movedCensus) issueMoved(e skeletonEntry, shape *seedShape, reasons *[]string) {
+	nodes := e.Skeleton.Nodes
+	owned := c.owned[shape.Key]
+	if got, has := nodes["$.artifacts"]; has {
+		if want := arrayFact(len(owned)); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.artifacts: production %s, census %s", factsText(got), factsText(want)))
+		} else {
+			checkArtifactMultisets(nodes, "$.artifacts[].versions", "$.artifacts[].version_count", "$.artifacts[].approval.state", owned, true, reasons)
+		}
+	}
+	if got, has := nodes["$.documents"]; has {
+		if want := arrayFact(len(owned)); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.documents: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	if got, has := nodes["$.children"]; has {
+		if want := arrayFact(shape.Children); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.children: production %s, census %s", factsText(got), factsText(want)))
+		} else if gotStatus, hasStatus := nodes["$.children[].status"]; hasStatus && shape.Facts != nil {
+			if wantStatus, ok := childStatusFacts(shape.Facts.Children, shape.Children); ok && !maps.Equal(gotStatus, wantStatus) {
+				*reasons = append(*reasons, fmt.Sprintf("$.children[].status: production %s, census %s", factsText(gotStatus), factsText(wantStatus)))
+			}
+		}
+	}
+	if e.Route == "/api/v1/issues/{key}" && nodes["$.key"] != nil {
+		_, hasComments := nodes["$.comment_count"]
+		wantComments := shape.OwnComments > 0
+		if hasComments != wantComments {
+			*reasons = append(*reasons, fmt.Sprintf("$.comment_count: production present=%t, census own_comments=%d", hasComments, shape.OwnComments))
+		}
+	}
+	if got, has := nodes["$.open_asks"]; has {
+		want := arrayFact(shape.OpenAsks + c.uploaded[shape.Key]["open"])
+		if !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.open_asks: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	if got, has := nodes["$.labels"]; has && shape.Facts != nil {
+		if want := arrayFact(shape.Facts.Labels); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.labels: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	if got, has := nodes["$.claim"]; has {
+		claimMoved(nodes, got, shape, reasons)
+	}
+}
+
+func claimMoved(nodes map[string]map[string]int, gotClaim map[string]int, shape *seedShape, reasons *[]string) {
+	if shape.Claim == nil {
+		if want := oneFact("null"); !maps.Equal(gotClaim, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.claim: production %s, census %s", factsText(gotClaim), factsText(want)))
+		}
+		return
+	}
+	if want := oneFact("object"); !maps.Equal(gotClaim, want) {
+		*reasons = append(*reasons, fmt.Sprintf("$.claim: production %s, census %s", factsText(gotClaim), factsText(want)))
+		return
+	}
+	wantKind := map[string]string{"session": "session", "person": "user"}[shape.Claim.Kind]
+	if gotKind, has := nodes["$.claim.actor.kind"]; has && wantKind != "" {
+		if want := oneFact("enum=" + wantKind); !maps.Equal(gotKind, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.claim.actor.kind: production %s, census %s", factsText(gotKind), factsText(want)))
+			return
+		}
+	}
+	if shape.Claim.Kind != "session" || shape.Facts == nil || shape.Facts.Claim == nil || shape.Facts.Claim.Holder == nil {
+		return
+	}
+	gotHolder, hasLiveness := nodes["$.holder_state"]
+	if !hasLiveness {
+		return
+	}
+	if maps.Equal(gotHolder, oneFact("null")) {
+		*reasons = append(*reasons, "$.holder_state: production {null}, census {string}")
+		return
+	}
+	holder := *shape.Facts.Claim.Holder
+	prodLive := maps.Equal(nodes["$.takeable_at"], oneFact("null")) && maps.Equal(nodes["$.last_seen"], oneFact("string"))
+	prodNotLive := maps.Equal(nodes["$.takeable_at"], oneFact("string"))
+	prodGoneNoRecord := prodNotLive && maps.Equal(nodes["$.last_seen"], oneFact("null"))
+	switch holder {
+	case "live":
+		if prodNotLive {
+			*reasons = append(*reasons, "$.takeable_at: production {string} (holder no longer live), census holder live")
+		}
+	case "unresponsive":
+		if prodLive {
+			*reasons = append(*reasons, "$.takeable_at: production {null} with last_seen {string} (holder live), census holder unresponsive")
+		} else if prodGoneNoRecord {
+			*reasons = append(*reasons, "$.last_seen: production {null} with takeable_at {string} (holder gone), census holder unresponsive")
+		}
+	case "gone":
+		if prodLive {
+			*reasons = append(*reasons, "$.takeable_at: production {null} with last_seen {string} (holder live), census holder gone")
+		}
+	}
+}
+
+func (c *movedCensus) ownerListMoved(e skeletonEntry, reasons *[]string) {
+	var owned []*seedArtifact
+	var ok bool
+	switch e.Target.OwnerKind {
+	case "issue":
+		_, ok = c.issues[e.Target.Owner]
+		owned = c.owned[e.Target.Owner]
+	case "project":
+		owned, ok = c.projects[e.Target.Owner]
+	default:
+		return
+	}
+	if !ok {
+		return
+	}
+	nodes := e.Skeleton.Nodes
+	unfiltered := listQueryUnfiltered(cmp.Or(e.ProductionQuery, e.Query))
+	if maps.Equal(nodes["$"], oneFact("object")) {
+		if unfiltered {
+			if got, has := nodes["$.total"]; has {
+				if want := countFact(len(owned)); !maps.Equal(got, want) {
+					*reasons = append(*reasons, fmt.Sprintf("$.total: production %s, census %s", factsText(got), factsText(want)))
+					return
+				}
+			}
+		}
+		fullPage := unfiltered && maps.Equal(nodes["$.items"], arrayFact(len(owned)))
+		checkArtifactMultisets(nodes, "", "$.items[].version_count", "$.items[].approval.state", owned, fullPage, reasons)
+		return
+	}
+	if unfiltered {
+		if got, has := nodes["$"]; has {
+			if want := arrayFact(len(owned)); !maps.Equal(got, want) {
+				*reasons = append(*reasons, fmt.Sprintf("$: production %s, census %s", factsText(got), factsText(want)))
+				return
+			}
+		}
+	}
+	checkArtifactMultisets(nodes, "$[].versions", "", "$[].approval.state", owned, unfiltered, reasons)
+}
+
+func (c *movedCensus) documentMoved(e skeletonEntry, ref artifactRef, a *seedArtifact, reasons *[]string) {
+	nodes := e.Skeleton.Nodes
+	if got, has := nodes["$.versions"]; has {
+		if want := arrayFact(a.Versions); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.versions: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	if got, has := nodes["$.version_count"]; has {
+		if want := countFact(a.Versions); !maps.Equal(got, want) {
+			*reasons = append(*reasons, fmt.Sprintf("$.version_count: production %s, census %s", factsText(got), factsText(want)))
+		}
+	}
+	if strings.HasSuffix(e.Route, "/versions") {
+		if got, has := nodes["$.total"]; has {
+			if want := countFact(a.Versions); !maps.Equal(got, want) {
+				*reasons = append(*reasons, fmt.Sprintf("$.total: production %s, census %s", factsText(got), factsText(want)))
+			}
+		}
+	}
+	if got, has := nodes["$.approval.state"]; has {
+		if state, known := censusApprovalState(a); known {
+			if want := oneFact("enum=" + state); !maps.Equal(got, want) {
+				*reasons = append(*reasons, fmt.Sprintf("$.approval.state: production %s, census %s", factsText(got), factsText(want)))
+			}
+		}
+	}
+	if c.movedText[ref] {
+		*reasons = append(*reasons, fmt.Sprintf("writes.json: production text read passed census newest version %d", a.newest()))
+	}
+}
+
+func checkArtifactMultisets(nodes map[string]map[string]int, versionsPath, countPath, approvalPath string, owned []*seedArtifact, exact bool, reasons *[]string) {
+	if versionsPath != "" {
+		if got, has := nodes[versionsPath]; has {
+			want := artifactVersionsFacts(owned, "array[%d]")
+			if exact && !maps.Equal(got, want) || !exact && !subFacts(got, want) {
+				*reasons = append(*reasons, fmt.Sprintf("%s: production %s, census %s", versionsPath, factsText(got), factsText(want)))
+			}
+		}
+	}
+	if countPath != "" {
+		if got, has := nodes[countPath]; has {
+			want := artifactVersionsFacts(owned, "count=%d")
+			if exact && !maps.Equal(got, want) || !exact && !subFacts(got, want) {
+				*reasons = append(*reasons, fmt.Sprintf("%s: production %s, census %s", countPath, factsText(got), factsText(want)))
+			}
+		}
+	}
+	if approvalPath != "" {
+		if got, has := nodes[approvalPath]; has {
+			if want, ok := approvalStatesFacts(owned); ok {
+				if exact && !maps.Equal(got, want) || !exact && !subFacts(got, want) {
+					*reasons = append(*reasons, fmt.Sprintf("%s: production %s, census %s", approvalPath, factsText(got), factsText(want)))
+				}
+			}
+		}
+	}
+}
+
+func oneFact(fact string) map[string]int { return map[string]int{fact: 1} }
+
+func arrayFact(n int) map[string]int { return oneFact("array[" + strconv.Itoa(n) + "]") }
+
+func countFact(n int) map[string]int { return oneFact("count=" + strconv.Itoa(n)) }
+
+func subFacts(sub, super map[string]int) bool {
+	for k, n := range sub {
+		if super[k] < n {
+			return false
+		}
+	}
+	return true
+}
+
+func artifactVersionsFacts(owned []*seedArtifact, format string) map[string]int {
+	out := map[string]int{}
+	for _, a := range owned {
+		out[fmt.Sprintf(format, a.Versions)]++
+	}
+	return out
+}
+
+// censusApprovalState is the approval.state Dispatch computes for a document from its census
+// facts (applyApprovals in internal/dispatch/api/reviews.go): draft with no review,
+// changes_requested when the latest review requests changes, approved when the latest review is
+// at the newest version (behind == 0), stale when behind, and awaiting when an open approval
+// request holds on a document that is not approved.
+func censusApprovalState(a *seedArtifact) (string, bool) {
+	if a == nil || a.Kind != "doc" || a.Facts == nil || a.Facts.Approval == nil {
+		return "", false
+	}
+	state := "draft"
+	if latest := a.Facts.Approval.Latest; latest != nil {
+		switch {
+		case latest.State == "changes_requested":
+			state = "changes_requested"
+		case latest.Behind == 0:
+			state = "approved"
+		default:
+			state = "stale"
+		}
+	}
+	if a.Facts.Approval.Request != nil && state != "approved" {
+		state = "awaiting"
+	}
+	return state, true
+}
+
+func approvalStatesFacts(owned []*seedArtifact) (map[string]int, bool) {
+	out := map[string]int{}
+	for _, a := range owned {
+		if a.Kind != "doc" {
+			continue
+		}
+		state, ok := censusApprovalState(a)
+		if !ok {
+			return nil, false
+		}
+		out["enum="+state]++
+	}
+	return out, true
+}
+
+func childStatusFacts(groups []seedChildGroup, total int) (map[string]int, bool) {
+	out := map[string]int{}
+	seen := 0
+	for _, g := range groups {
+		if g.N <= 0 {
+			continue
+		}
+		out["enum="+skeletonEnum(g.Status)] += g.N
+		seen += g.N
+	}
+	return out, seen == total
+}
+
+func listQueryUnfiltered(query string) bool {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	for _, filter := range []string{"issue", "slug", "kind", "unlinked", "role", "as_of"} {
+		if values.Has(filter) {
+			return false
+		}
+	}
+	return true
 }

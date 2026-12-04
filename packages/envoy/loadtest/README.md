@@ -3401,7 +3401,13 @@ uploaded ask block takes the state `writes.json` captured of it (`asks`, beside 
 `issue-reads-readback` holds each issue's asks in each state to the shape's and to those the
 writes' uploads make and set of its documents' ask blocks (`-writes writes.json`), each served
 download to its size (its body's length alone where the client decompressed a compressed JSON
-file), and then compares the skeletons, as `issue-reads-skeleton compare` does.
+file), and then compares the skeletons, as `issue-reads-skeleton compare` does. Targets
+production moved between the census and the capture—decided from production's skeleton,
+`shapes.json` and `writes.json` alone—have their skeleton differences listed apart (`MOVED`)
+while their census count and file-source checks still fail on mismatch
+(`dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394`). The read-back prints the
+count and share of moved targets and fails before the clock if more than 10% of the skeleton
+targets moved.
 
 ### Its tests
 

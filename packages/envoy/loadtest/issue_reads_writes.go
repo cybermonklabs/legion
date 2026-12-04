@@ -40,8 +40,11 @@ type writesFile struct {
 }
 
 // writesDocument is one text target: its newest version's number, size and structure, the
-// version its live text is (live), and the asks production's text read answered of its ask
-// blocks, in document order (asks; null in a writes.json captured before it).
+// version its live text is (live), the asks production's text read answered of its ask blocks,
+// in document order (asks; null in a writes.json captured before it), and whether production's
+// text read answered a version past the census's newest (moved): production wrote the document
+// after the census, the seed holds the census's versions, and the read-back marks the reads of the
+// document moved (movedCensus.moved, dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
 type writesDocument struct {
 	Artifact  string      `json:"artifact"`
 	OwnerKind string      `json:"owner_kind"`
@@ -49,6 +52,7 @@ type writesDocument struct {
 	Newest    writesText  `json:"newest"`
 	Live      writesLive  `json:"live"`
 	Asks      []writesAsk `json:"asks"`
+	Moved     bool        `json:"moved,omitempty"`
 }
 
 // writesAsk is the ask of one ask block as production's text read answers it: its state, how many

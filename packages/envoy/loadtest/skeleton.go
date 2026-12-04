@@ -40,7 +40,10 @@ import (
 // loadgen issue-reads-skeleton capture reads production (the pod's own Dispatch credential, at
 // most 5 reads a second) into skeletons.json, a run input of placeholders and skeletons alone;
 // loadgen issue-reads-skeleton compare, and loadgen issue-reads-readback after its counts, read
-// the same targets on the stack and print each difference by target and JSON path.
+// the same targets on the stack and print each difference by target and JSON path. The
+// differences of a target production moved between the census and the capture (movedCensus.moved)
+// are listed apart and fail nothing, unless more than movedCap percent of the targets moved
+// (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
 
 // answerSkeleton is one answer's skeleton.
 type answerSkeleton struct {
@@ -505,17 +508,76 @@ func stackNewest(e skeletonEntry, targets issueReadsTargets) int {
 // stackGetter reads one path of the stack under a credential.
 type stackGetter func(ctx context.Context, path string, as who) (int, http.Header, []byte, error)
 
+// movedMark is each live field on which production's answer of an entry's target differs from
+// the census (movedCensus.moved): none for a target production did not move between the census
+// and the capture.
+type movedMark func(e skeletonEntry) []string
+
+// movedCap is the share of the skeleton targets, in percent, that may be marked moved: more points
+// to a census/capture mismatch rather than live changes between the census and the capture, and
+// fails the comparison before the clock
+// (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394).
+const movedCap = 10
+
+// skeletonComparison is the skeleton comparison of every entry: each difference, each key listed
+// by which the two builds' schemas differ, and each target marked moved (movedMark), whose
+// differences fail nothing: moved holds, for each, a line naming the live fields production moved
+// and then a line for each of its differences, of which there are movedDifferences.
+type skeletonComparison struct {
+	entries          int
+	differences      []string
+	listed           []string
+	moved            []string
+	movedTargets     int
+	movedDifferences int
+}
+
+// movedText is the count and share of the moved targets and the count of their differences.
+func (c skeletonComparison) movedText() string {
+	return fmt.Sprintf("%d targets moved since the census (%s of %d, at most %d%%), %d differences of theirs listed apart",
+		c.movedTargets, c.movedShare(), c.entries, movedCap, c.movedDifferences)
+}
+
+func (c skeletonComparison) movedShare() string {
+	if c.entries == 0 {
+		return "0.0%"
+	}
+	return strconv.FormatFloat(100*float64(c.movedTargets)/float64(c.entries), 'f', 1, 64) + "%"
+}
+
+// movedShareError fails a comparison with more than movedCap percent of its targets moved, naming
+// the share.
+func (c skeletonComparison) movedShareError() error {
+	if c.movedTargets*100 <= c.entries*movedCap {
+		return nil
+	}
+	return fmt.Errorf("%d of the %d skeleton targets (%s) moved since the census, above the %d%% a run may hold: a census/capture mismatch rather than live changes (dispatch://INFRA-7290/comment/674d06ff-fa24-439f-b47c-d28fd50d6394)",
+		c.movedTargets, c.entries, c.movedShare(), movedCap)
+}
+
 // compareStackSkeletons reads each entry's target on the stack and compares its skeleton with
-// production's: each difference and each listed key, by variant, target and JSON path.
-func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skeletonEntry, targets issueReadsTargets, differs schemaDiffers) (differences, listed []string, err error) {
+// production's: each difference and each listed key, by variant, target and JSON path. An entry
+// mark marks moved (none where mark is nil) has its skeleton's differences in moved instead, after
+// a line naming what production moved; a read of it that fails, or answers no skeleton, is a
+// difference still.
+func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skeletonEntry, targets issueReadsTargets, differs schemaDiffers, mark movedMark) (skeletonComparison, error) {
+	c := skeletonComparison{entries: len(entries)}
 	for _, e := range entries {
 		name := e.Variant + " " + targetText(e.Target)
 		if e.Query != "" {
 			name += " ?" + e.Query
 		}
+		var movement []string
+		if mark != nil {
+			movement = mark(e)
+		}
+		if len(movement) > 0 {
+			c.movedTargets++
+			c.moved = append(c.moved, name+" moved since the census: "+strings.Join(movement, "; "))
+		}
 		path, _, ferr := fillPath(e.Path, e.TargetKind, e.Target, targets)
 		if ferr != nil {
-			differences = append(differences, name+": the stack cannot be read for it: "+ferr.Error())
+			c.differences = append(c.differences, name+": the stack cannot be read for it: "+ferr.Error())
 			continue
 		}
 		if e.Query != "" {
@@ -528,56 +590,60 @@ func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skele
 		status, header, body, gerr := get(ctx, path, as)
 		if gerr != nil {
 			if ctx.Err() != nil {
-				return differences, listed, ctx.Err()
+				return c, ctx.Err()
 			}
-			differences = append(differences, name+": the read failed: "+gerr.Error())
+			c.differences = append(c.differences, name+": the read failed: "+gerr.Error())
 			continue
 		}
 		stack, serr := skeletonOf(status, header.Get("Content-Type"), downloadAnswer(header), body, stackNewest(e, targets))
 		if serr != nil {
-			differences = append(differences, name+": "+serr.Error())
+			c.differences = append(c.differences, name+": "+serr.Error())
 			continue
 		}
 		stack.drop(e.Dropped)
 		d, l := compareSkeletons(e.Route, e.Skeleton, stack, differs)
 		for _, x := range d {
-			differences = append(differences, name+" "+x)
+			if len(movement) > 0 {
+				c.moved = append(c.moved, name+" "+x)
+				c.movedDifferences++
+			} else {
+				c.differences = append(c.differences, name+" "+x)
+			}
 		}
 		for _, x := range l {
-			listed = append(listed, name+" "+x)
+			c.listed = append(c.listed, name+" "+x)
 		}
 	}
-	return differences, listed, nil
+	return c, nil
 }
 
 // compareSkeletonsFile is the skeleton comparison of loadgen issue-reads-skeleton compare and of
 // the read-back: skeletons.json's every entry read on the stack, the two builds' schemas read
-// where given (both or neither).
-func compareSkeletonsFile(ctx context.Context, get stackGetter, skeletonsPath string, targets issueReadsTargets, schemas, baseSchemas []string) (differences, listed []string, entries int, err error) {
+// where given (both or neither), each entry mark marks moved listed apart (none where mark is nil).
+func compareSkeletonsFile(ctx context.Context, get stackGetter, skeletonsPath string, targets issueReadsTargets, schemas, baseSchemas []string, mark movedMark) (skeletonComparison, error) {
 	var file skeletonsFile
 	if err := readJSONFile(skeletonsPath, &file); err != nil {
-		return nil, nil, 0, err
+		return skeletonComparison{}, err
 	}
 	if len(file.Entries) == 0 {
-		return nil, nil, 0, fmt.Errorf("%s holds no skeleton", skeletonsPath)
+		return skeletonComparison{}, fmt.Errorf("%s holds no skeleton", skeletonsPath)
 	}
 	if (len(schemas) == 0) != (len(baseSchemas) == 0) {
-		return nil, nil, 0, errors.New("-schemas and -base-schemas are given both or neither")
+		return skeletonComparison{}, errors.New("-schemas and -base-schemas are given both or neither")
 	}
 	var differs schemaDiffers
 	if len(schemas) > 0 {
 		deployed, err := readOpenAPISchemas(schemas)
 		if err != nil {
-			return nil, nil, 0, err
+			return skeletonComparison{}, err
 		}
 		base, err := readOpenAPISchemas(baseSchemas)
 		if err != nil {
-			return nil, nil, 0, err
+			return skeletonComparison{}, err
 		}
 		differs = schemaComparison(deployed, base)
 	}
-	differences, listed, err = compareStackSkeletons(ctx, get, file.Entries, targets, differs)
-	return differences, listed, len(file.Entries), err
+	return compareStackSkeletons(ctx, get, file.Entries, targets, differs, mark)
 }
 
 // fileList is a flag given once for each file.
@@ -600,13 +666,17 @@ func runIssueReadsSkeleton(args []string) error {
 	return fmt.Errorf("unknown subcommand %q: give capture or compare", args[0])
 }
 
-// runSkeletonCompare is loadgen issue-reads-skeleton compare: on the stack in stack.json.
+// runSkeletonCompare is loadgen issue-reads-skeleton compare: on the stack in stack.json. Given
+// the shapes and writes.json, it marks the targets production moved since the census as the
+// read-back does (movedCensus.moved) and lists their differences apart.
 func runSkeletonCompare(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-skeleton compare", flag.ExitOnError)
 	var ep endpointFlags
 	ep.register(fs)
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
 	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
+	shapesFile := fs.String("shapes", "", "the shape file the SQL seed wrote, with -writes: the census the targets production moved since are marked against")
+	writesPath := fs.String("writes", "", "writes.json (loadgen issue-reads-capture-writes), with -shapes: the asks its uploads make and the text targets it saw production write past the census")
 	var schemas, baseSchemas fileList
 	fs.Var(&schemas, "schemas", "an OpenAPI document of the release production ran at the capture (the v1 and the v2 document: give it once for each)")
 	fs.Var(&baseSchemas, "base-schemas", "an OpenAPI document of the build the stack runs (the v1 and the v2 document: give it once for each)")
@@ -619,9 +689,24 @@ func runSkeletonCompare(args []string) error {
 	if *skeletons == "" || *targetsFile == "" {
 		return errors.New("-skeletons and -targets are required")
 	}
+	if (*shapesFile == "") != (*writesPath == "") {
+		return errors.New("-shapes and -writes are given both or neither")
+	}
 	var targets issueReadsTargets
 	if err := readJSONFile(*targetsFile, &targets); err != nil {
 		return err
+	}
+	var mark movedMark
+	if *shapesFile != "" {
+		var shapes []seedShape
+		if err := readJSONFile(*shapesFile, &shapes); err != nil {
+			return err
+		}
+		var writes writesFile
+		if err := readJSONFile(*writesPath, &writes); err != nil {
+			return err
+		}
+		mark = newMovedCensus(shapes, writes).moved
 	}
 	ctx := context.Background()
 	e, err := ep.resolve()
@@ -632,25 +717,33 @@ func runSkeletonCompare(args []string) error {
 		return err
 	}
 	r := &readbackRun{api: newAPI(e.dispatch, e.token, 16)}
-	differences, listed, entries, err := compareSkeletonsFile(ctx, r.get, *skeletons, targets, schemas, baseSchemas)
+	compared, err := compareSkeletonsFile(ctx, r.get, *skeletons, targets, schemas, baseSchemas, mark)
 	if err != nil {
 		return err
 	}
-	printSkeletonComparison(entries, differences, listed)
-	if len(differences) > 0 {
-		return fmt.Errorf("%d skeleton differences", len(differences))
+	printSkeletonComparison(compared)
+	var failures []error
+	if len(compared.differences) > 0 {
+		failures = append(failures, fmt.Errorf("%d skeleton differences", len(compared.differences)))
 	}
-	return nil
+	if err := compared.movedShareError(); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
-func printSkeletonComparison(entries int, differences, listed []string) {
-	for _, l := range listed {
+func printSkeletonComparison(c skeletonComparison) {
+	for _, l := range c.listed {
 		fmt.Println("LISTED " + l)
 	}
-	for _, d := range differences {
+	for _, d := range c.differences {
 		fmt.Println("DIFFERENCE " + d)
 	}
-	fmt.Printf("skeletons: %d targets compared, %d differences, %d keys listed by which the two builds' schemas differ\n", entries, len(differences), len(listed))
+	for _, m := range c.moved {
+		fmt.Println("MOVED " + m)
+	}
+	fmt.Printf("skeletons: %d targets compared, %d differences, %d keys listed by which the two builds' schemas differ, %s\n",
+		c.entries, len(c.differences), len(c.listed), c.movedText())
 }
 
 // captureRefusal is the key a 400 QUERY_KEY_UNKNOWN refuses (its answer's key, decode_v2.go's
