@@ -190,8 +190,7 @@ func tourSteps() []tourStep {
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
-//     body to its own tag, and a row that names NoETag carries no ETag (dispatch://INFRA-7742 R1,
-//     R3).
+//     body to its own tag, and a row that names NoETag carries no ETag.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

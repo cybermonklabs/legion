@@ -9,14 +9,17 @@ body: |-
   answer holds a time that moves on every read, or that a decision keeps from conditional reads,
   carry no `ETag`, and each route's row says why (`routeShape.NoETag`). On `/api/v2`,
   `If-None-Match` is read as RFC 9110 reads it: a list of tags compared weakly, or `*`. `/api/v1`
-  keeps the reading it had, a `304` only to a field that is exactly the tag.
+  answers `304` only to a field that is exactly the tag.
   `GET /api/v2/artifacts/{id}/versions/{number}` tags a file's bytes and a document's Markdown
   download with a quoted hash of the stored hash, or of the Markdown, and the file name, so a
   rename moves the tag, and answers `304` to a read that still names it; `/api/v1` keeps a file's
   bare hash and answers no `304`. A version read with its blocks, `include=blocks` and `/api/v1`'s
   `blocks=true`, gives each block the same id on each read (an id named from the stored text and
-  the block's place), so an unchanged version with `include=blocks` answers `304`. No other
-  `/api/v1` answer changes.
+  the block's place), so an unchanged version with `include=blocks` answers `304`; for the same
+  reason, `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and
+  `GET /api/v1/projects/{key}/artifacts/{slug}/blocks` read at a past time (`as_of`) now give a
+  typed block whose stored text names no id the same id on each read. No other `/api/v1` answer
+  changes.
 time: 2026-12-04T04:27:06Z
 custom:
   Issue: INFRA-7742

@@ -33,8 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Query: sessionAnswersV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},
-			NoETag: "INFRA-6728's approved spec decides that this read has no conditional read, since the server " +
-				"would run the same query for a 304, and its window's from defaults to 72 hours before the clock " +
+			NoETag: "This read has no conditional read, since the server would run the same query for a 304, " +
+				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
 		Refusals: listRefusals(sessionIDMalformedRefusal),

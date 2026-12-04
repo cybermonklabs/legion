@@ -1566,8 +1566,10 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
 // that document (storeArtifact), and that version is served as the file it was. The version of the
 // route that called it (requestAPIVersion) decides the validator of a download and of a file's
-// bytes: /api/v2 tags each with versionETag and answers it 304, /api/v1 answers as it always has. A
-// document version's JSON on /api/v2 is tagged by the conditional-read layer (tagAnswers).
+// bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's answers do not
+// change (a file keeps its bare stored hash, a download carries no ETag, and neither reads
+// If-None-Match). A document version's JSON on /api/v2 is tagged by the conditional-read layer
+// (tagAnswers).
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
@@ -1593,7 +1595,8 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
 			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
-			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match, as it always has.
+			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
+			// change.
 			if requestAPIVersion(r) == apiV2 {
 				tag := versionETag(markdown, filename)
 				if versionNotModified(w, r, tag, downloadCacheControl) {

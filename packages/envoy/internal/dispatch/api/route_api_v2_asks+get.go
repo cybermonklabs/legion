@@ -40,8 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 		List:         v2AskList,
 		Shape: routeShape{
 			Status: http.StatusOK, Response: askListV2{},
-			NoETag: "Its as_of is the read's statement_timestamp() (listAsksV2), and INFRA-7292's Decisions give " +
-				"it no validator.",
+			NoETag: "Its as_of is the read's statement_timestamp() (listAsksV2).",
 		},
 		Authorities: []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
 		Refusals: listRefusals(

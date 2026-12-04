@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -183,8 +182,8 @@ const (
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
 //
-// On /api/v1 the answer's ETag is the stored hash, bare, as that route has always answered it, and
-// the route reads no If-None-Match. On /api/v2 it is the entity-tag of the stored hash and filename
+// On /api/v1 the answer's ETag is the stored hash, bare, and the route reads no If-None-Match so
+// /api/v1's answers do not change. On /api/v2 it is the entity-tag of the stored hash and filename
 // (versionETag), or of the hash of the row's own bytes where the row records none, and a reader
 // whose If-None-Match names it is answered 304 before the store is asked for the object
 // (versionNotModified).
@@ -279,10 +278,8 @@ func versionETag(stored, filename string) string {
 	_, _ = io.WriteString(hash, stored)
 	_, _ = io.WriteString(hash, "\n")
 	_, _ = io.WriteString(hash, filename)
-	var quoted [2 + 2*sha256.Size]byte
-	quoted[0], quoted[len(quoted)-1] = '"', '"'
-	hex.Encode(quoted[1:len(quoted)-1], hash.Sum(nil))
-	return string(quoted[:])
+	var sum [sha256.Size]byte
+	return quotedTag(hash.Sum(sum[:0]))
 }
 
 // versionNotModified answers a /api/v2 version read whose If-None-Match names tag 304 with no
