@@ -299,6 +299,81 @@ test("two prompts stamped in one millisecond keep separate slots", () => {
   expect(kept.every((message) => message.role === "user")).toBe(true)
 })
 
+test("an old non-pane prompt remains a person message", () => {
+  const live = harness()
+  live.feed(
+    appendRow("prompt", [{ text: "An ordinary turn.", type: "text" }], { uuid: "old-prompt" }),
+  )
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "u1000:old-prompt",
+      parts: [{ text: "An ordinary turn.", type: "text" }],
+      role: "user",
+    }),
+  ])
+})
+
+test("a Legion pane shows a bridge task and a verified Send with the same words, live and on replay", () => {
+  const live = harness({
+    isPane: true,
+    tagFor: (row) => (row === "sent-native" ? "dispatch-sent" : undefined),
+  })
+  const words = "  Start **the task**.\r\nKeep [this] literal.  "
+  const blocks = [{ text: words, type: "text" }]
+  live.feed(
+    appendRow("prompt", blocks, { at: 1_001, uuid: "task-native" }),
+    appendRow("prompt", blocks, { at: 1_002, uuid: "sent-native" }),
+  )
+
+  const shown = live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(shown).toHaveLength(2)
+  expect(shown[0]).toMatchObject({
+    at: 1_001,
+    id: "e:task-native",
+    parts: [
+      { text: "Legion daemon:", type: "text" },
+      { text: words, type: "text" },
+    ],
+  })
+  expect(shown[0]?.dispatchMessageId).toBeUndefined()
+  expect(shown[1]).toMatchObject({
+    at: 1_002,
+    dispatchMessageId: "dispatch-sent",
+    id: "u:claude:sent-native",
+    parts: [{ text: words, type: "text" }],
+    role: "user",
+  })
+  expect(live.published.every((frame) => frame.v === 1)).toBe(true)
+  expect(messages(live.replay())).toEqual(shown)
+})
+
+test("terminal, composer, and plugin asUser prompts in a Legion pane remain person messages", () => {
+  const live = harness({ isPane: true })
+  const origins: ModAppendOrigin[] = [
+    { kind: "user" },
+    { kind: "composer" },
+    { asUser: true, kind: "plugin" },
+  ]
+  const words = "My own words."
+  for (const [index, origin] of origins.entries()) {
+    live.feed(
+      appendRow("prompt", [{ text: words, type: "text" }], {
+        at: 1_001 + index,
+        origin,
+        uuid: origin.kind,
+      }),
+    )
+  }
+
+  const kept = messages(live.replay())
+  expect(kept.map(({ id, role }) => [id, role])).toEqual([
+    ["u:claude:user", "user"],
+    ["u:claude:composer", "user"],
+    ["u:claude:plugin", "user"],
+  ])
+  expect(kept.map(textOf)).toEqual([words, words, words])
+})
+
 test("a person's message shows as their own, and the prompt pointing at a row it left shows nothing", () => {
   const live = harness({
     // The session claims the row of the prompt it submitted at the row that turn never read
@@ -901,19 +976,57 @@ test("a pane's seeded rename draws nothing", () => {
   expect(messages(pane.replay())).toEqual([])
 })
 
-test("an unknown content part renders as its type in brackets", () => {
+test("a notice-door picture shows its source, exact words, and an image placeholder, never bytes", () => {
   const live = harness()
+  const words = "  See **this**.\r\nKeep this line.  "
+  const imageData = "bm90IGEgcGljdHVyZQ=="
   live.feed(
-    appendRow("notice", [
-      { text: "see this", type: "text" },
-      { source: { data: "…", type: "base64" }, type: "image" },
-    ]),
+    appendRow(
+      "notice",
+      [
+        { text: words, type: "text" },
+        { source: { data: imageData, type: "base64" }, type: "image" },
+      ],
+      { uuid: "row-notice-picture" },
+    ),
   )
 
-  const kept = messages(live.replay())
-  expect(kept[0]?.parts).toEqual([
-    { text: "see this", type: "text" },
-    { text: "[image]", type: "text" },
+  const replay = live.replay()
+  expect(messages(replay)).toEqual([
+    expect.objectContaining({
+      id: "e:row-notice-picture",
+      parts: [
+        { text: "Claude Code:", type: "text" },
+        { text: `${words}\n[image]`, type: "text" },
+      ],
+    }),
+  ])
+  expect(JSON.stringify(live.published)).not.toContain(imageData)
+  expect(JSON.stringify(replay)).not.toContain(imageData)
+})
+
+test("an unclassified pane prompt with a direct inbox picture keeps its ordinary parts", () => {
+  const live = harness({ isPane: true })
+  live.feed(
+    appendRow(
+      "prompt",
+      [
+        { text: "Look at this", type: "text" },
+        { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
+      ],
+      { at: 1_001, uuid: "row-inbox-picture" },
+    ),
+  )
+
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "u:claude:row-inbox-picture",
+      parts: [
+        { text: "Look at this", type: "text" },
+        { text: "[image]", type: "text" },
+      ],
+      role: "user",
+    }),
   ])
 })
 

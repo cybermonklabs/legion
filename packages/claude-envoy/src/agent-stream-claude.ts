@@ -154,8 +154,7 @@ export interface ClaudeAgentStreamDeps {
    * own id. That prompt quotes rows this view has already drawn, so drawn it shows a viewer
    * each of those messages twice (INFRA-1026). A card submitted to an idle session is the other
    * prompt this plugin submits without `asUser`, and it is drawn: the card reaches the
-   * conversation nowhere else. Absent where no prompt of this session's can exist, and every
-   * prompt row is a person's own.
+   * conversation nowhere else.
    */
   readonly runsUnreadPrompt?: (row: string) => boolean
   /**
@@ -526,8 +525,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       // instead off the prompt's
       // wording, the rule dropped any card carrying those words - a review of this code, or a
       // message quoting one - which reaches the model and is drawn for nobody (INFRA-1026
-      // review, round ten). Every other prompt row is drawn: a person's own, and the card an
-      // idle session is handed, which is that card and reaches the conversation nowhere else.
+      // review, round ten). Draw the remaining prompts according to who sent them.
       if (deps.runsUnreadPrompt?.(uuid) === true) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and
@@ -586,19 +584,35 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       (origin.kind === "plugin" && origin.asUser === true) ||
       ((claimed || paneCard !== undefined) && dispatchId !== undefined)
     if (!person) {
-      const source = contextOrigin(origin)
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
       const card =
         claimed ||
         paneCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
+      // The bridge sends a task as one native SDK text block. A plain Dispatch Send has the
+      // same shape, so its existing UUID tag wins. The pane card claim also takes precedence.
+      const block = message.content[0]
+      const daemonText =
+        isPane &&
+        door === "prompt" &&
+        origin.kind === "unclassified" &&
+        message.type === "user" &&
+        message.isMeta !== true &&
+        dispatchId === undefined &&
+        !card &&
+        message.content.length === 1 &&
+        block?.type === "text" &&
+        typeof block["text"] === "string"
+          ? block["text"]
+          : undefined
+      const source = daemonText === undefined ? contextOrigin(origin) : "Legion daemon"
       if (card || contextDoor || source !== undefined) {
-        if (!card && isCommandBookkeeping(message.content)) return
+        if (!card && daemonText === undefined && isCommandBookkeeping(message.content)) return
         const projectedCard = card
           ? cardEvent(message.content, door === "prompt", paneCard)
           : undefined
-        const content = projectedCard?.content ?? eventText(message.content)
+        const content = projectedCard?.content ?? daemonText ?? eventText(message.content)
         if (content === "") return
         const projected: AgentStreamEvent = {
           content,

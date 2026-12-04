@@ -305,7 +305,10 @@ test("pane Envoy card echoes become one native event before or after ACK", async
   const live = running(undefined, SESSION, {
     isPane: true,
     paneCards,
-    tagFor: (row) => (row === "dispatch-match" ? "dispatch-message" : undefined),
+    tagFor: (row) => {
+      if (row === "person") return "dispatch-person-message"
+      return row === "dispatch-match" ? "dispatch-message" : undefined
+    },
   })
   try {
     await live.control(SESSION, watchRequest)
@@ -330,6 +333,7 @@ test("pane Envoy card echoes become one native event before or after ACK", async
       "e:early-native",
     ])
     expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
+    expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
     first.ack.resolve()
     expect(await first.accepted).toBe(true)
 
