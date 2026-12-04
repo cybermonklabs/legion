@@ -20,7 +20,7 @@
 // - A card's words: "After <keys>", "Unblocks <keys>", "In a loop with <keys>", and
 //   "Waits on <key> <title> · <status>" for each issue outside the tree it waits on.
 
-import { createIssue, patchIssue } from "./api";
+import { claimIssue, createIssue, patchIssue } from "./api";
 import { nextFrames } from "./frames";
 import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-seed";
 import { settledValue } from "./settled";
@@ -330,6 +330,21 @@ test("R's Children tab draws the map of its tree above its list of children: the
   await page.goto(`/issues/${x.key}/children`);
   await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
   await expect(page.getByTestId("issue-map")).toHaveCount(0);
+});
+
+// happy-dom cannot measure text. The desktop columns and phone stack must both contain the login.
+test("a 51-character person login wraps inside its map card @phone", async ({ page }) => {
+  const holder = "a".repeat(51);
+  const { b, r } = await seedMap();
+  await claimIssue(b.key, { as: "user", login: holder });
+  await page.goto(`/issues/${r.key}/children`);
+  const card = mapCard(page, b);
+  await expect(card).toContainText(holder);
+  await expect
+    .poll(() => card.evaluate((drawn) => drawn.scrollWidth - drawn.clientWidth), {
+      message: "the claim holder's facts fit inside its map card",
+    })
+    .toBeLessThanOrEqual(0);
 });
 
 for (const fault of ["empty", "reversed"] as const) {

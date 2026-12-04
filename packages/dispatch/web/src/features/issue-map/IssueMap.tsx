@@ -376,7 +376,13 @@ function MapCard({
         <span>
           {card.subtree_done} of {card.subtree_total} done
         </span>
-        {card.claim == null ? null : <AgentName actor={card.claim.actor} kind="static" />}
+        {card.claim == null ? null : (
+          <AgentName
+            actor={card.claim.actor}
+            className="min-w-0 [overflow-wrap:anywhere]"
+            kind="static"
+          />
+        )}
         <Timestamp at={card.active_at} />
         {today ? <span className="font-medium">Today</span> : null}
       </span>

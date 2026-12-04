@@ -237,20 +237,41 @@ test("a card draws its resolved priority, and none where it has none", async () 
   expect(within(cardOf("B1")).queryByText(/^P[0-3]$/)).toBeNull();
 });
 
-test("a card names the agent that holds its issue", async () => {
-  const answer = seed();
-  answer.lanes = (answer.lanes ?? []).map((lane) =>
-    lane.head?.key === "B"
-      ? {
-          ...lane,
-          head: { ...lane.head, claim: { actor: { id: "alice", kind: "user" }, at: TODAY } },
-        }
-      : lane
-  );
-  await drawMap(answer);
-
-  within(cardOf("B")).getByText("alice");
-});
+test.each(["user", "session"] as const)(
+  "a card draws its %s holder with today's timestamp tooltip",
+  async (kind) => {
+    const holder = "a".repeat(51);
+    const answer = seed();
+    const head = answer.lanes?.[1]?.head;
+    if (head == null) throw new Error("the seed has no B lane");
+    head.claim = { actor: { id: holder, kind }, at: TODAY };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["agents"], []);
+    getIssueMap.mockResolvedValue(answer);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueMap issueKey="R" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      await screen.findByTestId("issue-map");
+      const drawn = cardOf("B");
+      if (kind === "session") {
+        expect(drawn.querySelector(`[data-agent-name="${holder}"]`)).not.toBeNull();
+      } else {
+        const name = within(drawn).getByText(holder, { exact: true });
+        expect(name.classList.contains("min-w-0")).toBe(true);
+        expect(name.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+      }
+      expect(drawn.querySelector("time")?.getAttribute("title")).toBeTruthy();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  }
+);
 
 test("a card says how its issue stands, how much of its subtree is done, and when it changed", async () => {
   await drawMap(seed());
