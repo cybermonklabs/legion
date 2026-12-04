@@ -1645,19 +1645,31 @@ At busy hours the x64 pool held this 35-second job for about 35 minutes (run 441
 
 ## The merge job's measured steps and its budget
 
-The measured budget below predates the contracts build and the report gate, including the base fetch.
-Over the 32 concluded `dispatch-browser / merge` jobs of the last
-43 completed ci.yaml runs, read from the jobs API on 2026-11-08, the job's maximum is
-34 s: job 128737694112 of run 42481906495, 12:57:25Z to 12:57:59Z. The 37 s this comment
-carried before was measured on another branch and is replaced by that sample.
-
-Each step's own maximum over that sample, summed, is 40 s: Set up job 2 s, checkout 9 s,
+The merge job's maximum before the contracts build and the report gate, over the 32 concluded
+`dispatch-browser / merge` jobs of the last 43 completed ci.yaml runs, read from the jobs API on
+2026-11-08, was 34 s: job 128737694112 of run 42481906495, 12:57:25Z to 12:57:59Z.
+Each step's own maximum over that sample, summed, was 40 s: Set up job 2 s, checkout 9 s,
 setup-bun 3 s, `bun install` 7 s, Download every leg's blob report 2 s, Take the newest
 attempt 0 s, Merge the legs' blob reports 3 s, Upload the merged report 3 s, Reading one
 4 s, Reading two 1 s, Reading three 1 s, the verdict step 1 s, the ci-ok report 1 s, Post
 setup-bun 1 s, Post checkout 1 s, Complete job 1 s.
 
-One step carries a budget of its own: "Reading one, the rows", which calls
+The contracts build and the report gate were measured on the first full-lane run that held them:
+job 145136323406 of run 47347918297 (a `workflow_dispatch` of a branch, 2026-12-04), 15:15:33Z to
+15:16:57Z, 84 s in all, over a merged report of 2,355 rows. Its steps: Set up job 1 s, checkout
+20 s, setup-bun 2 s, `bun install` 5 s, Download every leg's blob report 2 s, Take the newest
+attempt 0 s, Build contracts for dispatch e2e 0.08 s, Merge the legs' blob reports 46 s (the
+merge and the base's fetch 14 s, then the gate's listings and judgment 32 s), Upload the merged
+report 2 s, Reading one 4 s, Reading two 1 s, Reading three 0 s, Reading four 1 s, the verdict
+step 0 s, the ci-ok report 0 s, Post setup-bun, Post checkout and Complete job 0 s each.
+The same gate over that run's report took 56 s in a two-CPU development pod, at 1.68 GB of peak
+memory.
+
+The merge step now carries a budget of its own: its 46 s x 1.15 = 53 s, at the rule's two-minute
+floor. A listing that hangs is stopped by that budget, which names the step, before the listing's
+own bound (`e2e/__tests__/bounded-subprocess.ts`, `listing`).
+
+"Reading one, the rows" carries a budget of its own too. It calls
 .github/scripts/dispatch-browser-run-reads.sh and so waits on gh-read.sh's ladder. The
 ladder bounds that wait rather than measuring it - three attempts, each bounded by
 `timeout 30`, with waits of 10 s and 20 s between them - and a bound takes no 15 per cent.
@@ -1678,13 +1690,17 @@ reads the jobs again. A secondary rate limit is not waited for on this read: Git
 wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
 ladder's failed attempts.
 
-So by the rule in this file's head the job's budget is the sum of its step budgets, that
-one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
-one's 4 s is 36 s, and 1 s for "Report a refused blob download as a refused read", which
-runs one `echo` and has no measurement of its own - 1 s is what this job's other
-one-command steps measure. 240 + 37 = 277 s, which is 4 min 37 s, so 5 min. The job's
-budget is above the step's, so the step's own budget fires first and names the step,
-which is the reason this file's head gives for putting budgets on steps.
+So by the rule in this file's head the job's budget is the sum of its step budgets, reading
+one's 240 s and the merge step's 120 s, plus the measured maximum of every step without one,
+the larger of the two samples above for each: Set up job 2 s, checkout 20 s, setup-bun 3 s,
+`bun install` 7 s, Download every leg's blob report 2 s, Take the newest attempt 0 s, Build
+contracts for dispatch e2e 1 s, Upload the merged report 3 s, Reading two, three and four 1 s
+each, the verdict step 1 s, the ci-ok report 1 s, Post setup-bun, Post checkout and Complete
+job 1 s each, and 1 s for "Report a refused blob download as a refused read", which runs one
+`echo` and has no measurement of its own - 1 s is what this job's other one-command steps
+measure. That is 47 s, and 240 + 120 + 47 = 407 s, which is 6 min 47 s, so 7 min. The job's
+budget is above each step's, so a step's own budget fires first and names the step, which is
+the reason this file's head gives for putting budgets on steps.
 
 What that sample does not hold: no browser step failed in any of those runs, so no blob
 report in them carries a failed row's trace, and the download, the merge and reading
