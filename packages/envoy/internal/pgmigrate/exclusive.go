@@ -164,8 +164,19 @@ type exclusiveReading struct {
 // cascade, whose reach beyond the foreign keys above the census does not read: each is one the
 // census cannot read every lock of (exclusiveReading.unread), and so are a migration that does
 // not parse and a drop table or a truncate … cascade of a table whose name needs quotes, whose
-// foreign keys the census does not follow (plainName). The census also does not read the body of
-// a function or a trigger, so it refuses as unread:
+// foreign keys the census does not follow (plainName). The census finds a foreign key in the
+// catalog by the names a statement gives and does not follow a rename, a set schema or an add back
+// to what the catalog holds under a name, so it also cannot read every lock of a drop constraint, a
+// drop column or an alter column … type (keyPartners) of a constraint or a column that the catalog
+// does not hold on its table under those names, that an earlier pending statement gave its name by
+// a rename or an add (given), of a table under a name an earlier pending statement gave by a
+// rename or a set schema (renamed), or of a table that a foreign key an earlier pending statement
+// added goes from, or, for a retype, to (addedKeys), the last alone of a table an earlier pending
+// statement created; nor of a statement that locks a relation under a name an earlier pending
+// statement gave by a rename or a set schema, whether or not the catalog holds a relation of that
+// name (pendingName). Such a change is for a later release, after the one that renames, moves or
+// adds the object or the key. The census also does not read the body of a function or a trigger,
+// so it refuses as unread:
 //
 //   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
 //     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
@@ -188,9 +199,9 @@ type exclusiveReading struct {
 // neither is one the database does not hold. A relation an earlier pending statement creates is
 // left out by its name as that statement writes it (created), so that one it drops and creates
 // again is not read as the one the catalog holds, and an index an earlier pending statement
-// creates is read as a lock on that statement's table (indexes). The foreign keys followed are the
-// ones Census follows (foreignKeys, addedForeignKeys), with each earlier statement's added to
-// them.
+// creates is read as a lock on that statement's table (indexes), until a rename or a set schema
+// gives another relation that name (gaveName). The foreign keys followed are the ones Census
+// follows (foreignKeys, addedForeignKeys), with each earlier statement's added to them.
 type exclusiveReader struct {
 	ctx context.Context
 	// tx is the census's transaction; each catalog read runs in a savepoint of it (targets).
@@ -208,6 +219,26 @@ type exclusiveReader struct {
 	// onTable names each trigger, rule and policy an earlier statement created (tableObject), which
 	// a later drop … if exists drops whether or not the catalog holds it.
 	onTable []string
+	// renamed holds each name an earlier statement gave a relation by a rename (alter table …
+	// rename to, alter index … rename to and the like) or a set schema, the name alone, as the
+	// parser gives it (gaveName). A later statement that locks a relation under such a name, or
+	// drops or retypes a constraint or a column of a table under it, reaches the relation the
+	// statement gave the name to, which the catalog does not hold under it, so the census cannot
+	// read its locks, whether or not the catalog holds a relation of that name (pendingName,
+	// keyPartners).
+	renamed []string
+	// given holds, by givenKey, each name an earlier statement gave a constraint or a column of a
+	// table: by rename constraint and rename column, by add constraint with a name, and by add
+	// column, for the column and each named constraint of it. A later drop constraint, drop column
+	// or alter column … type under such a name reaches the object the statement gave it to, not
+	// the one the catalog may hold under it, so the census cannot read its locks (keyPartners).
+	given map[string]bool
+	// addedKeys holds the foreign keys each earlier statement adds (addedForeignKeys), which the
+	// catalog does not hold. A drop constraint, a drop column or an alter column … type of a table
+	// one of them goes from, or, for a retype, to, can drop or rebuild it, and the census cannot
+	// tell which constraint and which column the key is on, so it cannot read its locks
+	// (keyPartners).
+	addedKeys []foreignKey
 	// createdFunctions records each function a pending migration created or replaced.
 	createdFunctions []createdFunction
 	// pendingTriggers records each trigger a pending migration created, replaced or enabled, and
@@ -399,7 +430,9 @@ func (r *exclusiveReader) read(statements []statement, keys []foreignKey) (exclu
 		if s.names.setConfig || !s.namesOK {
 			r.searchPathOff = true
 		}
-		keys = append(keys, addedForeignKeys(readMigration(s.text).code)...)
+		added := addedForeignKeys(readMigration(s.text).code)
+		keys = append(keys, added...)
+		r.addedKeys = append(r.addedKeys, added...)
 	}
 	return reading, nil
 }
@@ -461,8 +494,8 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 			r.created = append(r.created, rel)
 			return nil, nil, nil
 		}
-		locks, err = r.lock(rel, "create or replace view", renamedView)
-		return locks, nil, err
+		l, u, err := r.lock(rel, "create or replace view", renamedView)
+		return l, singleUnread(u), err
 	case "CreateStmt":
 		l, u, err := r.createTable(s.tree)
 		return l, singleUnread(u), err
@@ -499,8 +532,7 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		l, u, err := r.truncate(s.tree, keys)
 		return l, u, err
 	case "LockStmt":
-		l, u, err := r.lockTable(s.tree)
-		return l, singleUnread(u), err
+		return r.lockTable(s.tree)
 	case "RuleStmt":
 		rule := s.tree.GetRuleStmt()
 		ok := rule != nil && readable(s.tree)
@@ -539,8 +571,7 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		l, u, err := r.reindex(s.tree)
 		return l, singleUnread(u), err
 	case "VacuumStmt":
-		l, u, err := r.vacuum(s.tree)
-		return l, singleUnread(u), err
+		return r.vacuum(s.tree)
 	case "AlterObjectSchemaStmt":
 		move := s.tree.GetAlterObjectSchemaStmt()
 		if move == nil || !readable(s.tree) {
@@ -550,8 +581,10 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		if !relation {
 			return nil, nil, nil
 		}
-		locks, err = r.lock(rangeVarOf(move.GetRelation()), prefix+" … set schema", otherForm)
-		return locks, nil, err
+		rel := rangeVarOf(move.GetRelation())
+		l, u, err := r.lock(rel, prefix+" … set schema", otherForm)
+		r.gaveName(rel.Relname)
+		return l, singleUnread(u), err
 	case "CreateSchemaStmt":
 		schema := s.tree.GetCreateSchemaStmt()
 		if schema == nil || !readable(s.tree) {
@@ -1251,7 +1284,8 @@ func alterCmdWords(cmd *pg_query.AlterTableCmd) string {
 }
 
 // alterTable answers the locks of an alter table, alter index, alter view, alter materialized view
-// or alter foreign table (exclusiveReader says which).
+// or alter foreign table (exclusiveReader says which), and records the name each add constraint
+// and each add column gives (given).
 func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []string, error) {
 	alter := node.GetAlterTableStmt()
 	if alter == nil || !readable(node) {
@@ -1286,6 +1320,12 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 		var err error
 		switch cmd.GetSubtype() {
 		case pg_query.AlterTableType_AT_AddColumn, pg_query.AlterTableType_AT_SetExpression:
+			if column := cmd.GetDef().GetColumnDef(); column != nil {
+				r.give(table, "column", column.GetColname())
+				for _, constraint := range column.GetConstraints() {
+					r.give(table, "constraint", constraint.GetConstraint().GetConname())
+				}
+			}
 			var u []string
 			u, err = r.checkCalls(cmd.GetDef())
 			if err != nil {
@@ -1293,6 +1333,7 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 			}
 			unread = append(unread, u...)
 		case pg_query.AlterTableType_AT_AddConstraint:
+			r.give(table, "constraint", cmd.GetDef().GetConstraint().GetConname())
 			var u []string
 			u, err = r.checkAddConstraint(table, cmd.GetDef())
 			if err != nil {
@@ -1343,9 +1384,11 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 			if attach {
 				how = "attached"
 			}
-			if targets, err = r.named(partRel, attach); err != nil {
+			var u string
+			if targets, u, err = r.named(partRel, attach, kind); err != nil {
 				return nil, nil, err
 			}
+			unread = append(unread, singleUnread(u)...)
 			for i := range targets {
 				if targets[i].how == "" {
 					targets[i].how, targets[i].from = how, table.sanitized()
@@ -1359,9 +1402,13 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 				targets = append(targets, defaults...)
 			}
 		case pg_query.AlterTableType_AT_DropConstraint:
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), cmd.GetName(), "", cascade)
+			var u []string
+			targets, u, err = r.keyPartners(table, kind, cmd.GetName(), "", cascade)
+			unread = append(unread, u...)
 		case pg_query.AlterTableType_AT_DropColumn:
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.GetName(), cascade)
+			var u []string
+			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), cascade)
+			unread = append(unread, u...)
 		case pg_query.AlterTableType_AT_AlterColumnType:
 			var u []string
 			u, err = r.checkCalls(cmd.GetDef())
@@ -1369,7 +1416,8 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 				return nil, nil, err
 			}
 			unread = append(unread, u...)
-			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.GetName(), true)
+			targets, u, err = r.keyPartners(table, kind, "", cmd.GetName(), true)
+			unread = append(unread, u...)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -1386,11 +1434,12 @@ func (r *exclusiveReader) alterTable(node *pg_query.Node) ([]exclusiveLock, []st
 	case alter.GetObjtype() == pg_query.ObjectType_OBJECT_VIEW:
 		way = renamedView
 	}
-	targets, err := r.named(table, rel.GetInh())
+	kind := prefix + " … " + strings.Join(words, ", ")
+	targets, u, err := r.named(table, rel.GetInh(), kind)
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(locksOf(targets, prefix+" … "+strings.Join(words, ", "), way), locks...), unread, nil
+	return append(locksOf(targets, kind, way), locks...), append(unread, singleUnread(u)...), nil
 }
 
 // createTable answers the locks of a create table: a partition's, on the partitioned table and its
@@ -1427,12 +1476,12 @@ func (r *exclusiveReader) createTable(node *pg_query.Node) ([]exclusiveLock, str
 	}
 	parentRel := rangeVarOf(parent)
 	const kind = "create table … partition of"
-	locks, err := r.lock(parentRel, kind, otherForm)
+	locks, u, err := r.lock(parentRel, kind, otherForm)
 	if err != nil {
 		return nil, "", err
 	}
 	defaults, err := r.targets(defaultPartitionQuery, parentRel.sanitized())
-	return append(locks, locksOf(defaults, kind, otherForm)...), "", err
+	return append(locks, locksOf(defaults, kind, otherForm)...), u, err
 }
 
 // renameWords are the words a refusal names a rename by, by its rename type; a rename of a type
@@ -1450,15 +1499,26 @@ var renameWords = map[string]string{
 	"OBJECT_POLICY":        "alter policy … rename to",
 }
 
-// rename answers the locks of a rename (exclusiveReader says which). A rename of a column, a
-// constraint or a trigger is made on the partitions and child tables too. Postgres renames an
-// index under SHARE UPDATE EXCLUSIVE whether alter index or alter table names it, unless alter
-// index names a relation that is no index, which it renames under ACCESS EXCLUSIVE; alter table
-// renames an index under ACCESS EXCLUSIVE.
+// rename answers the locks of a rename (exclusiveReader says which), and records the name it gives
+// a relation (gaveName), a constraint or a column (given). A rename of a column, a constraint or a
+// trigger is made on the partitions and child tables too. Postgres renames an index under SHARE
+// UPDATE EXCLUSIVE whether alter index or alter table names it, unless alter index names a
+// relation that is no index, which it renames under ACCESS EXCLUSIVE; alter table renames an index
+// under ACCESS EXCLUSIVE.
 func (r *exclusiveReader) rename(node *pg_query.Node) ([]exclusiveLock, string, error) {
 	rename := node.GetRenameStmt()
 	if rename == nil || !readable(node) {
 		return nil, "a rename that the census cannot read", nil
+	}
+	switch rename.GetRenameType() {
+	case pg_query.ObjectType_OBJECT_TABCONSTRAINT:
+		r.give(rangeVarOf(rename.GetRelation()), "constraint", rename.GetNewname())
+	case pg_query.ObjectType_OBJECT_COLUMN:
+		r.give(rangeVarOf(rename.GetRelation()), "column", rename.GetNewname())
+	default:
+		if _, relation := alterPrefixes[rename.GetRenameType().String()]; relation {
+			defer r.gaveName(rename.GetNewname())
+		}
 	}
 	kind, ok := renameWords[rename.GetRenameType().String()]
 	if !ok {
@@ -1470,14 +1530,14 @@ func (r *exclusiveReader) rename(node *pg_query.Node) ([]exclusiveLock, string, 
 	case pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_TRIGGER:
 		inh = rel.GetInh()
 	}
-	targets, err := r.named(rangeVarOf(rel), inh)
+	targets, u, err := r.named(rangeVarOf(rel), inh, kind)
 	if err != nil {
 		return nil, "", err
 	}
 	if rename.GetRenameType() == pg_query.ObjectType_OBJECT_INDEX && slices.ContainsFunc(targets, func(t exclusiveTarget) bool { return t.how == "index" }) {
 		return nil, "", nil
 	}
-	return locksOf(targets, kind, otherForm), "", nil
+	return locksOf(targets, kind, otherForm), u, nil
 }
 
 // dropWords are the words a refusal names a drop by, by its remove type; a drop of a type this map
@@ -1496,11 +1556,13 @@ var dropWords = map[string]string{
 // drop answers the locks of a drop (exclusiveReader says which). A drop with cascade can drop
 // objects the statement does not name, and the census reads only the foreign keys it drops, so it
 // is also a statement the census cannot read every lock of, and so is a drop of a table whose name
-// needs quotes, whose foreign keys the census does not follow (plainName). A drop trigger, drop
-// rule or drop policy if exists of one that is not on its table takes no lock of the table, as
-// PostgreSQL 18.7 showed, so the census reads none where the catalog holds no such object and no
-// earlier pending statement creates one (onTable): the idempotent drop before a create trigger is
-// that form.
+// needs quotes, whose foreign keys the census does not follow (plainName), and a drop under a name
+// an earlier pending statement gave by a rename or a set schema, whose foreign keys the census
+// does not follow either (pendingName). A drop trigger, drop rule or drop policy if exists of one
+// that is not on its table takes no lock of the table, as PostgreSQL 18.7 showed, so the census
+// reads none where the catalog holds no such object, no earlier pending statement creates one
+// (onTable) and none gave the table its name (renamed): the idempotent drop before a create
+// trigger is that form.
 func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	drop := node.GetDropStmt()
 	if drop == nil || !readable(node) {
@@ -1539,7 +1601,7 @@ func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclus
 		if !ok || !named {
 			return nil, []string{"a drop that the census cannot read"}, nil
 		}
-		if onTable && drop.GetMissingOk() && !slices.Contains(r.onTable, tableObject(removeType, v, objectName)) {
+		if onTable && drop.GetMissingOk() && !slices.Contains(r.onTable, tableObject(removeType, v, objectName)) && !slices.Contains(r.renamed, v.Relname) {
 			on, err := r.holds(onTableQuery, v.sanitized(), objectName, removeType)
 			if err != nil {
 				return nil, nil, err
@@ -1548,9 +1610,13 @@ func (r *exclusiveReader) drop(node *pg_query.Node, keys []foreignKey) ([]exclus
 				continue
 			}
 		}
-		targets, err := r.named(v, true)
+		targets, u, err := r.named(v, true, kind)
 		if err != nil {
 			return nil, nil, err
+		}
+		if u != "" {
+			unread = append(unread, u)
+			continue
 		}
 		locks = append(locks, locksOf(targets, kind, otherForm)...)
 		if drop.GetRemoveType() != pg_query.ObjectType_OBJECT_TABLE && drop.GetRemoveType() != pg_query.ObjectType_OBJECT_FOREIGN_TABLE {
@@ -1611,9 +1677,13 @@ func (r *exclusiveReader) truncate(node *pg_query.Node, keys []foreignKey) ([]ex
 			return nil, nil, err
 		}
 		unread = append(unread, u...)
-		targets, err := r.named(relation, rel.GetInh())
+		targets, pending, err := r.named(relation, rel.GetInh(), "truncate")
 		if err != nil {
 			return nil, nil, err
+		}
+		if pending != "" {
+			unread = append(unread, pending)
+			continue
 		}
 		locks = append(locks, locksOf(targets, "truncate", otherForm)...)
 		if !cascade {
@@ -1674,31 +1744,37 @@ const plainNameQuery = `select quote_ident($2::text) = $2::text and ($1::text = 
 const accessExclusiveMode = 8
 
 // lockTable answers the locks of a lock table (exclusiveReader says which).
-func (r *exclusiveReader) lockTable(node *pg_query.Node) ([]exclusiveLock, string, error) {
+func (r *exclusiveReader) lockTable(node *pg_query.Node) ([]exclusiveLock, []string, error) {
 	lock := node.GetLockStmt()
 	if lock == nil || !readable(node) {
-		return nil, "a lock table that the census cannot read", nil
+		return nil, []string{"a lock table that the census cannot read"}, nil
 	}
 	if lock.GetMode() != accessExclusiveMode {
-		return nil, "", nil
+		return nil, nil, nil
 	}
+	const kind = "lock table … in access exclusive mode"
 	var locks []exclusiveLock
+	var unread []string
 	for _, item := range lock.GetRelations() {
 		rel := item.GetRangeVar()
 		if rel == nil {
-			return nil, "a lock table that the census cannot read", nil
+			return nil, []string{"a lock table that the census cannot read"}, nil
 		}
 		relation := rangeVarOf(rel)
 		if slices.Contains(r.created, relation) {
 			continue
 		}
+		if u := r.pendingName(relation, kind); u != "" {
+			unread = append(unread, u)
+			continue
+		}
 		targets, err := r.targets(lockTargetsQuery, relation.sanitized(), rel.GetInh())
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
-		locks = append(locks, locksOf(targets, "lock table … in access exclusive mode", otherForm)...)
+		locks = append(locks, locksOf(targets, kind, otherForm)...)
 	}
-	return locks, "", nil
+	return locks, unread, nil
 }
 
 // onRelation answers the locks of a statement of kind that takes ACCESS EXCLUSIVE on the one
@@ -1712,8 +1788,7 @@ func (r *exclusiveReader) onRelation(ok bool, rel *pg_query.RangeVar, kind strin
 	if rel == nil {
 		return nil, "a " + kind + " of every relation it has run on before", nil
 	}
-	locks, err := r.lock(rangeVarOf(rel), kind, otherForm)
-	return locks, "", err
+	return r.lock(rangeVarOf(rel), kind, otherForm)
 }
 
 // reindex answers the locks of a reindex (exclusiveReader says which). A reindex of a schema, the
@@ -1730,7 +1805,7 @@ func (r *exclusiveReader) reindex(node *pg_query.Node) ([]exclusiveLock, string,
 	if reindex.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_TABLE && reindex.GetKind() != pg_query.ReindexObjectType_REINDEX_OBJECT_INDEX {
 		return nil, "a reindex of a schema, the system or a database", nil
 	}
-	targets, err := r.named(rangeVarOf(reindex.GetRelation()), false)
+	targets, u, err := r.named(rangeVarOf(reindex.GetRelation()), false, "reindex")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1739,63 +1814,160 @@ func (r *exclusiveReader) reindex(node *pg_query.Node) ([]exclusiveLock, string,
 			targets[i].how = "indexes"
 		}
 	}
-	return locksOf(targets, "reindex", otherForm), "", nil
+	return locksOf(targets, "reindex", otherForm), u, nil
 }
 
 // vacuum answers the locks of a vacuum: full takes ACCESS EXCLUSIVE on each relation it names, and
 // on every table without one, which Postgres refuses inside a transaction; any other vacuum, and
 // an analyze, takes SHARE UPDATE EXCLUSIVE. A full option whose value the census cannot read
 // (defElemBoolean) is read as true.
-func (r *exclusiveReader) vacuum(node *pg_query.Node) ([]exclusiveLock, string, error) {
+func (r *exclusiveReader) vacuum(node *pg_query.Node) ([]exclusiveLock, []string, error) {
 	vacuum := node.GetVacuumStmt()
 	if vacuum == nil || !readable(node) {
-		return nil, "a vacuum that the census cannot read", nil
+		return nil, []string{"a vacuum that the census cannot read"}, nil
 	}
 	if full, read := defElemBoolean(vacuum.GetOptions(), "full"); !vacuum.GetIsVacuumcmd() || read && !full {
-		return nil, "", nil
+		return nil, nil, nil
 	}
 	if len(vacuum.GetRels()) == 0 {
-		return nil, "a vacuum full of every table", nil
+		return nil, []string{"a vacuum full of every table"}, nil
 	}
 	var locks []exclusiveLock
+	var unread []string
 	for _, item := range vacuum.GetRels() {
 		vr := item.GetVacuumRelation()
 		if vr == nil {
-			return nil, "a vacuum that the census cannot read", nil
+			return nil, []string{"a vacuum that the census cannot read"}, nil
 		}
 		rel := vr.GetRelation()
-		targets, err := r.named(rangeVarOf(rel), rel.GetInh())
+		targets, u, err := r.named(rangeVarOf(rel), rel.GetInh(), "vacuum full")
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, "vacuum full", otherForm)...)
+		unread = append(unread, singleUnread(u)...)
 	}
-	return locks, "", nil
+	return locks, unread, nil
 }
 
-// lock answers a lock of kind on the relation v names.
-func (r *exclusiveReader) lock(v rangeVar, kind string, way lockWay) ([]exclusiveLock, error) {
-	targets, err := r.named(v, false)
-	return locksOf(targets, kind, way), err
+// lock answers a lock of kind on the relation v names, and the words exclusiveReading.unread holds
+// for it where the census cannot read it (named).
+func (r *exclusiveReader) lock(v rangeVar, kind string, way lockWay) ([]exclusiveLock, string, error) {
+	targets, unread, err := r.named(v, false, kind)
+	return locksOf(targets, kind, way), unread, err
 }
 
-// named reads the existing relations a lock on the relation v names falls on (targetQuery): none
-// where an earlier statement created v, and the table of an earlier statement's index where it
-// created an index of v's name.
-func (r *exclusiveReader) named(v rangeVar, inh bool) ([]exclusiveTarget, error) {
+// named reads the existing relations a lock of kind on the relation v names falls on
+// (targetQuery): none where an earlier statement created v, and the table of an earlier
+// statement's index where it created an index of v's name. Under a name an earlier statement gave
+// a relation by a rename or a set schema, it reads none and answers the lock as unread
+// (pendingName).
+func (r *exclusiveReader) named(v rangeVar, inh bool, kind string) ([]exclusiveTarget, string, error) {
 	if slices.Contains(r.created, v) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if table, ok := r.indexes[v.Relname]; ok {
-		targets, err := r.named(table, inh)
+		targets, unread, err := r.named(table, inh, kind)
 		for i := range targets {
 			if targets[i].how == "" {
 				targets[i].how, targets[i].from = "index", v.sanitized()
 			}
 		}
-		return targets, err
+		return targets, unread, err
 	}
-	return r.targets(targetQuery, v.sanitized(), inh)
+	if unread := r.pendingName(v, kind); unread != "" {
+		return nil, unread, nil
+	}
+	targets, err := r.targets(targetQuery, v.sanitized(), inh)
+	return targets, "", err
+}
+
+// pendingName answers the words exclusiveReading.unread holds for a statement of kind that locks
+// the relation v names, where an earlier statement gave a relation that name by a rename or a set
+// schema (renamed): the statement reaches that relation, which the catalog does not hold under the
+// name, whether or not it holds another relation of it, and the census does not follow the rename
+// back to its foreign keys and partitions. It answers "" for any other name, a drop … if exists of
+// a name no pending statement gave among them.
+func (r *exclusiveReader) pendingName(v rangeVar, kind string) string {
+	if !slices.Contains(r.renamed, v.Relname) {
+		return ""
+	}
+	return "the " + kind + " that names the relation " + v.sanitized() + ", a name that a pending statement gave a relation by a rename or a set schema, so the census does not find the relation it reaches in the catalog under that name (drop or change it in a later release, after the one that renames or moves it),"
+}
+
+// gaveName records name as one an earlier statement gave a relation by a rename or a set schema
+// (renamed). A relation or an index an earlier statement created under the name no longer holds
+// it, so created and indexes forget it.
+func (r *exclusiveReader) gaveName(name string) {
+	r.renamed = append(r.renamed, name)
+	r.created = slices.DeleteFunc(r.created, func(v rangeVar) bool { return v.Relname == name })
+	delete(r.indexes, name)
+}
+
+// givenKey keys a constraint or a column (object) named name of table, by the table's normalized
+// name (keyName), as given holds it.
+func givenKey(table rangeVar, object, name string) string {
+	return table.keyName() + "\x00" + object + "\x00" + name
+}
+
+// give records name as one an earlier statement gave a constraint or a column (object) of table
+// (given). An empty name, where Postgres chooses the name itself, records nothing.
+func (r *exclusiveReader) give(table rangeVar, object, name string) {
+	if name == "" {
+		return
+	}
+	if r.given == nil {
+		r.given = map[string]bool{}
+	}
+	r.given[givenKey(table, object, name)] = true
+}
+
+// keyPartners reads the other table of each foreign key that a subcommand of kind drops as it
+// drops or retypes the constraint or the column (the other one "") of table, and where others the
+// keys that reference the column or the constraint's index (keyPartnersQuery). The read finds the
+// keys in the catalog by the names the subcommand gives, and the census does not follow a rename,
+// a set schema or an add back to the catalog, so it reads none and answers the subcommand as
+// unread, in exclusiveReading.unread's words:
+//
+//   - where an earlier statement gave the table its name by a rename or a set schema (renamed), or
+//     gave the constraint or the column its name by a rename or an add (given), whether or not the
+//     catalog holds one of that name, which is not the one the subcommand reaches;
+//   - where a foreign key an earlier statement added goes from the table, or, where others, to it
+//     (addedKeys): the census cannot tell which constraint and which column the key is on;
+//   - where the catalog does not hold that constraint or column on table under those names
+//     (heldNameQuery).
+//
+// Of a table an earlier statement created it reads no catalog: there only the second applies, and
+// it reads none otherwise.
+func (r *exclusiveReader) keyPartners(table rangeVar, kind, constraint, column string, others bool) ([]exclusiveTarget, []string, error) {
+	object, name := "constraint", constraint
+	if constraint == "" {
+		object, name = "column", column
+	}
+	unread := func(why string) []string {
+		return []string{"the " + kind + " that names the " + object + " " + pgx.Identifier{name}.Sanitize() + " of " + table.sanitized() + ", " + why}
+	}
+	const gave = "which the census does not find in the catalog under those names, as a pending statement renamed, moved or added it or its table (drop or change it in a later release, after the one that renames, moves or adds it),"
+	created := slices.Contains(r.created, table)
+	if !created && (slices.Contains(r.renamed, table.Relname) || r.given[givenKey(table, object, name)]) {
+		return nil, unread(gave), nil
+	}
+	from := table.keyName()
+	if slices.ContainsFunc(r.addedKeys, func(k foreignKey) bool { return k.from != k.to && (k.from == from || others && k.to == from) }) {
+		return nil, unread("a table that a pending statement added a foreign key to or from, a key the census does not find in the catalog (drop or change it in a later release, after the one that adds the key),"), nil
+	}
+	if created {
+		return nil, nil, nil
+	}
+	targets, err := r.targets(keyPartnersQuery, table.sanitized(), constraint, column, others)
+	if err != nil {
+		return nil, nil, err
+	}
+	held, err := r.holds(heldNameQuery, table.sanitized(), constraint, column)
+	if err != nil || held {
+		return targets, nil, err
+	}
+	return targets, unread(gave), nil
 }
 
 // locksOf answers a lock of kind on each target.
@@ -1840,9 +2012,10 @@ func (r *exclusiveReader) catalogRead(read func(pgx.Tx) error) (bool, error) {
 	return savepointRead(r.ctx, r.tx, read)
 }
 
-// The reader's catalog reads. Each but onTableQuery answers, for each existing table, partitioned
-// table, view, materialized view or foreign table a lock falls on, its oid, its name as regclass
-// prints it, how the lock reaches it (exclusiveTarget.via) and from which relation.
+// The reader's catalog reads. Each but onTableQuery and heldNameQuery, which answer yes or no,
+// answers, for each existing table, partitioned table, view, materialized view or foreign table a
+// lock falls on, its oid, its name as regclass prints it, how the lock reaches it
+// (exclusiveTarget.via) and from which relation.
 const (
 	// onTableQuery says whether the trigger, the rule or the policy (by $3, the parse tree's object
 	// type) named $2 is on the relation named $1.
@@ -1883,6 +2056,10 @@ const (
 			or $4 and k.confrelid = t.oid and (
 				exists (select from pg_attribute a where a.attrelid = t.oid and a.attname = $3 and a.attnum = any(k.confkey))
 				or k.conindid in (select c.conindid from pg_constraint c where c.conrelid = t.oid and c.conname = $2)))`
+	// heldNameQuery says whether the relation named $1 holds the constraint named $2 or the column
+	// named $3, one of its own that is not dropped; an empty name names none.
+	heldNameQuery = `select exists (select from pg_constraint where conrelid = to_regclass($1) and conname = $2)
+		or exists (select from pg_attribute where attrelid = to_regclass($1) and attname = $3 and attnum > 0 and not attisdropped)`
 	// defaultPartitionQuery reads the default partition of the partitioned table named $1, which a
 	// partition attached, detached or created beside it locks, since its partition constraint
 	// changes.

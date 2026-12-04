@@ -136,3 +136,87 @@ func TestTheDeploysCensusRefusesAnAddedColumnOnAHeldTable(t *testing.T) {
 		t.Errorf("with no list the census refuses %s, want it admitted:\n%s", pending, reportText(control))
 	}
 }
+
+// The census a deploy takes (Census, through censusOf) follows a foreign key to its other table
+// when a pending migration drops the key. Over a store at the newest shipped migration,
+// architecture_snapshots, which heldTables does not hold, has the key
+// architecture_snapshots_project_key_fkey to projects, which it holds. The drop of the key under
+// that name takes ACCESS EXCLUSIVE on projects, and the census refuses it, naming projects through
+// the key: the control, which shows the census finds the key in the catalog by that name. The
+// drop of the key under a name a pending statement gave it by a rename takes the same lock, but
+// the catalog holds the key under its old name alone, so the census fails closed and refuses the
+// migration once, naming every relation of heldTables the database holds, projects among them.
+func TestTheDeploysCensusRefusesTheDropOfAForeignKeyUnderAPendingName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const pendingVersion, pending = 29991231235959, "29991231235959_architecture_snapshots_key.up.sql"
+	shipped := shippedMigrations(t)
+	if newest := shipped[len(shipped)-1]; newest.Version >= pendingVersion {
+		t.Fatalf("the newest shipped migration, %s, is not below %s, which must be pending", newest.Name, pending)
+	}
+	if slices.Contains(heldTables.Exempt, pending) {
+		t.Fatalf("held_exempt.txt names %s, so heldTables would not hold it", pending)
+	}
+	holds := func(name string) bool {
+		return slices.ContainsFunc(heldTables.Relations, func(r pgmigrate.HeldRelation) bool { return r.Name == name })
+	}
+	if !holds("projects") || holds("architecture_snapshots") {
+		t.Fatal("heldTables must hold projects and not architecture_snapshots, whose own lock would refuse the drop")
+	}
+	store := openMigratedTestStore(t, latestVersion)
+	var key bool
+	if err := store.Pool.QueryRow(ctx, `select exists (select from pg_constraint
+		where conname = 'architecture_snapshots_project_key_fkey' and contype = 'f'
+			and conrelid = 'architecture_snapshots'::regclass and confrelid = 'projects'::regclass)`).Scan(&key); err != nil {
+		t.Fatalf("read the key: %v", err)
+	}
+	if !key {
+		t.Fatal("the migrated store holds no foreign key architecture_snapshots_project_key_fkey from architecture_snapshots to projects")
+	}
+	url := store.Pool.Config().ConnString()
+	const unread = "the census cannot read which relations "
+	for _, row := range []struct {
+		name, sql string
+		// refusal begins the refusal that names projects.
+		refusal string
+	}{
+		{
+			name:    "the key dropped under its own name (control)",
+			sql:     "alter table architecture_snapshots drop constraint architecture_snapshots_project_key_fkey",
+			refusal: "alter table … drop constraint (through its foreign key with architecture_snapshots) takes ACCESS EXCLUSIVE on projects, ",
+		},
+		{
+			name:    "the key renamed, then dropped",
+			sql:     "alter table architecture_snapshots rename constraint architecture_snapshots_project_key_fkey to k; alter table architecture_snapshots drop constraint k",
+			refusal: unread + `the alter table … drop constraint that names the constraint "k" of "architecture_snapshots", which the census does not find in the catalog under those names, as a pending statement renamed, moved or added it or its table (drop or change it in a later release, after the one that renames, moves or adds it), takes ACCESS EXCLUSIVE on`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			set := migrationsThrough(t, latestVersion)
+			set["migrations/"+pending] = &fstest.MapFile{Data: []byte(row.sql)}
+			report, err := censusOf(ctx, url, set)
+			if err != nil {
+				t.Fatalf("census: %v", err)
+			}
+			text := reportText(report)
+			if len(report.Pending) != 1 || report.Pending[0].Migration.Name != pending {
+				t.Fatalf("the deploy's census read %d pending migrations, want %s alone:\n%s", len(report.Pending), pending, text)
+			}
+			refusals := report.Pending[0].Refusals
+			found := slices.IndexFunc(refusals, func(r string) bool { return strings.HasPrefix(r, row.refusal) })
+			if found < 0 {
+				t.Fatalf("the deploy's census does not refuse %s with %q:\n%s", pending, row.refusal, text)
+			}
+			if strings.HasPrefix(row.refusal, unread) {
+				_, rest, _ := strings.Cut(refusals[found], "; the database holds ")
+				list, _, _ := strings.Cut(rest, ", which the release that serves")
+				if !slices.Contains(strings.Split(list, ", "), "projects") {
+					t.Errorf("the refusal does not name projects among the held relations the database holds:\n%s", text)
+				}
+			} else if slices.ContainsFunc(refusals, func(r string) bool { return strings.HasPrefix(r, unread) }) {
+				t.Errorf("the deploy's census fails closed on the drop of the key under its own name, want it to read the key:\n%s", text)
+			}
+			t.Logf("the deploy's census:\n%s", text)
+		})
+	}
+}
