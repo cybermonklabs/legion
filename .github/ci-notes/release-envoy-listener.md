@@ -135,11 +135,9 @@ shares that build stage's `loadgen` and the `packages/envoy/**` push paths alrea
 `loadtest_docker` builds it one leg per platform exactly as `docker` builds Envoy: a `load: true`
 smoke image in a step of its own, then the smoke step, then the OCI archive `loadtest_push` pushes
 on main. The smoke step runs `loadgen --help`, `cluster.sh --help`, `kubectl version --client` and
-`jq --version` in the built image. `loadgen --help` and `cluster.sh --help` each print their usage
-and exit 2 (an unknown command of loadgen, and the usage function of the loadtest's common.sh), so
-the step requires exit status 2 of each and checks that its output names the command
-(`usage: loadgen`, `cluster.sh run-job`), which proves the binary is present and loads (cluster.sh
-also sources `/usr/local/common.sh`). On a branch dispatch `loadtest_push` is skipped and
+`jq --version` in the built image. Both help commands must exit 0 and print the expected text
+on stdout (`usage: loadgen`, `cluster.sh run-job`). This checks that the binaries load and
+that `cluster.sh` can source `/usr/local/common.sh`. On a branch dispatch `loadtest_push` is skipped and
 image-candidate.yaml pushes the archive as `loadtest:<sha>` once the run has ended, as it does the
 two listener images.
 

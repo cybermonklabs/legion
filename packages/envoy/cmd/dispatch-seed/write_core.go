@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -137,9 +138,9 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			if issue.OwnRepo {
 				repo = &r.plan.projects[issue.Project].OwnRepo
 			}
-			var closedAt any
+			var closedAt *time.Time
 			if issue.Status == "done" {
-				closedAt = issue.CreatedAt.Add(seedSpan / 10)
+				closedAt = new(issue.CreatedAt.Add(seedSpan / 10))
 			}
 			rows = append(rows, []any{
 				issue.Key, project, issue.Number,

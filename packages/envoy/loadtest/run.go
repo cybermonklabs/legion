@@ -170,6 +170,12 @@ func (c runConfig) loopPlanID() string {
 	return c.loop.PlanID
 }
 
+const (
+	replayDefaultLive = 2
+	requestsPerLive   = 30
+	lockProbeDelay    = 20 * time.Second
+)
+
 // writeMix is the event mix the step's one population draws its writes with, or the baseline's
 // in a step that drives both: loopMix for a step whose only population is the loop's, which is
 // -loop-event-mix when the step names it and -event-mix otherwise, and mix for every other step.
@@ -182,30 +188,151 @@ func (c runConfig) writeMix() eventMix {
 }
 
 func runLoad(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newCommandFlagSet("run", "-out <dir> -events <rate> -requests <rate> [flags]", fmt.Sprintf(`Measures one load step against a test stack. There are no positional arguments.
+
+Workloads:
+  -source requests (default) sends synthetic writes and weighted GETs. Give -sessions.
+  -event-mix accepts a preset or kind=weight,... with relative weights. A zero or
+    omitted weight disables a kind. The baseline kinds are comment, anchored, reply,
+    edit and upload. The loop seed adds verdict, requirement and status.
+  -route-mix rows are: <weight> <caller> <person|agent> GET <path template>.
+    Weights must be positive. Blank lines and # comments are ignored. Templates
+    use seed values such as {key}, {project}, {artifact_id} or {key_ref}.
+  With both -seed and -loop-seed, -baseline-events and -baseline-requests set
+    the baseline rate for each total. The baseline reads the embedded routes.
+    The loop gets the remainder, using -loop-event-mix and -route-mix.
+    Both populations share the sessions. summary.json reports them separately
+    and together.
+  -source replay sends a bundle's logged writes and planned reads using -replay-*.
+    A replay measures -replay-to minus -replay-from in place of -duration.
+    -duration must still be greater than 0 and greater than -restart-at.
+    -replay-read-mix weights these kinds of GET requests:
+      read: /issues/{key} and its /references in parallel, then its /events
+        after last_seq minus %d (limit %d), then /references by to and from in
+        parallel. The last group also gets /agents if a session holds the claim.
+      docread: /issues/{key}, then /artifacts/{id}/text and the issue's
+        /comments?artifact={id} in parallel.
+      commentref: /comments/{id}, then /references by to and from in parallel.
+      search: /search with two synthetic words in the replay's project,
+        limit %d, offset 0.
+    Without a document or comment to read, docread and commentref use read instead.
+  -source mix drives a mix from loadgen mix-fetch on a copy from loadgen copy.
+    Use -mix, -copy and the rate or session multipliers to scale it.
+  Replay and mix both require -events 0 and -requests 0. They set their own
+    sessions and do not take -schedule. Use loadgen replay-plan to count them offline.
+
+Schedule and recovery:
+  -schedule 1x:60s,5x:60s,1x:120s scales event and request rates, not sessions or
+  editors. Warm-up stays at 1x. The schedule sets the window, and an explicit
+  -duration must match. Recovery uses whole %s windows after the last drop.
+  A window recovers with at least %s request success, %s event commits and a
+  request p99 at most %g times the reference. Recovery time is the start of the
+  first window after which all the remaining windows also recover.
+
+  Each generator draws on its own stream from -rng-seed. The sole or baseline
+  population uses streams %d for writes and %d for reads. Unit session starts
+  use %d. With both populations, the loop uses %d for writes and %d for reads.
+  Editor i draws its update times and words on (%d<<32) + i, and where its
+  updates land on (%d<<32) + i. Live socket i uses (%d<<32) + i for reconnect jitter.
+  A loop-only step draws writes with -loop-event-mix if set, or -event-mix otherwise.
+
+Set-aside rule:
+  The step is neither a pass nor a failure if either generator sends more than
+  %s over its schedule in any measured second (minimum denominator %d).
+  Arrivals at most %s late count in their scheduled second. Later sends count
+  in the second they were sent. Warm-up bursts are not judged. A workload due
+  to run that recorded no scheduled arrivals also sets the step aside.
+  The command still exits 0 and records why.
+
+Delivery latency:
+  Times issue-topic receipts of a write's primary event from client send,
+  request arrival, and database commit. Arrival comes from HTTP tracing and
+  includes server queueing before the commit. Commit timing needs the trigger
+  from loadgen seed-finish and Postgres track_commit_timestamp. A failed read
+  of the commit rows leaves those measurements unavailable and fails the step.
+
+Files under -out:
+  meta.json records the window, build and arguments with credentials redacted.
+  summary.json records counts, latencies, resources, pacing and recovery.
+  samples.json records %s resource samples. run.log records progress and failures.
+  If the step cannot capture a file, it leaves the file out and logs the reason in run.log.
+  A profile download that starts and then fails can leave a partial file.
+  arrivals.json sums all populations and replay actions. Its warmup and window
+  arrays have one row per second, with second counted from the start of that
+  span. Rows have requests_scheduled, requests_sent, events_scheduled and
+  events_sent. requests_sent_after_window and events_sent_after_window count
+  late sends after the window. requests_max_lateness_ms and events_max_lateness_ms
+  give the largest send minus scheduled time in the window. In warm-up, the fields
+  are requests_warmup_max_lateness_ms and events_warmup_max_lateness_ms. Each
+  maximum is null when that span had no arrivals of that kind.
+  accept-backlog.json records listener backlog and TCP opens: port, limit,
+  limit_source, limit_error, backlog_error and readings. Each reading has at,
+  in_window, rx_queue, tx_queue, active_opens, passive_opens, active_opens_per_s,
+  passive_opens_per_s and error. Unread numeric values are null. Error fields
+  are omitted when empty.
+  relay-frames.csv has one row per relay frame. Columns in order: session,
+  subject, stream_seq, delivered, stored_at_ns, recv_ns, event_id, duplicate,
+  identity, done.
+  lost-pairs.json records up to %s lost event/session pairs when there are
+  losses. Its fields are lost, written, limit, truncated and pairs. Each pair
+  has event_id, kind, marker, issue, commit_ns, session, class, sub_sent_ns,
+  sub_ack_ns, unsub_sent_ns, unsub_ack_ns, write_status, write_error (when set),
+  event_receipts, event_relay_frames, session_received and session_last_recv_ns.
+  envelope-*.json holds sample receipts. -live-resume adds reconnects.json.
+  -probe writes probe.json.
+  Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
+  also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
+  sampling during the window is off unless -heap-samples is set.
+  In the step directory, run this to see bytes allocated by function during
+  the replay window. Check the binary's SHA-256 in meta.json's dispatch_build.
+  Save the binary before the next stack.sh setup rebuilds it.
+    go tool pprof -sample_index=alloc_space -diff_base=heap-start.pprof -top "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/bin/envoy-dispatch" heap-end.pprof
+  Run loadgen tables for TABLES.md and pprof tops.
+
+Target guard:
+  The stack and seed default to files under $LOADTEST_ROOT, otherwise
+  ${TMPDIR:-/tmp}/dispatch-loadtest. Never use the pod's live listener or production.
+  -allow-foreign requires explicit endpoints and credential files from the test
+  copy. -metrics is optional and does not fall back to the local stack.
+  Use mode-600 files with -token-file, -listener-token-file and -pg-file.
+  -pg accepts only a URL without a password. Do not pass credentials in arguments.
+  Before writing, the guard checks Dispatch and the listener's tokens, and
+  checks the NATS server name when one is configured. For -restart-at on the
+  local stack, invoke through stack.sh loadgen (sets LOADTEST_STACK_SH).
+
+Other environment:
+  LOADTEST_NO_RESUME=1 omits relay resume points from session registrations.
+  LOADTEST_SERVER_CPUS, LOADTEST_SERVER_CPU_COUNT and LOADTEST_GENERATOR_CPUS
+  record CPU pinning from the shell driver. LOADTEST_GOMAXPROCS gives the replay
+  report Dispatch's processor count when it cannot read Dispatch's GOMAXPROCS.
+`, replayReadEventLimit, replayReadEventLimit, replaySearchLimit,
+		recoveryWindow, percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio,
+		eventStream, requestStream, unitStartStream, loopEventStream, loopRequestStream,
+		editorUpdateStreams, editorPositionStreams, socketJitterStreams,
+		percent(overScheduleLimit), minJudgedSchedule, lateTolerance, resourceSampleInterval, num(float64(lostPairLimit), 0)))
 	var ef endpointFlags
 	ef.register(fs)
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
-	duration := fs.Duration("duration", 180*time.Second, "measured window")
+	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
-	routeFlag := fs.String("route-mix", "", "route-mix file of the loop population's reads (default: the committed "+defaultRouteMixName+"); the baseline population reads the production routes loadgen holds embedded")
+	routeFlag := fs.String("route-mix", "", "route-mix file for a step with one population, or for the loop only with both -seed and -loop-seed (default: the committed "+defaultRouteMixName+"); with both seeds the baseline uses the embedded production routes")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
-	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
+	live := fs.Int("live", -1, fmt.Sprintf("dashboard live sockets (default: max(1, round(requests × the highest -schedule factor / %d)) for synthetic steps; %d for replay; saved-mix steps use the mix)", requestsPerLive, replayDefaultLive))
 	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
 	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since %d below the event log's max(id) (needs -live-resume and -restart-at)", staleBacklog))
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
 	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,... (such as 1x:60s,5x:60s,1x:120s); each factor multiplies -events and -requests, and the window is their total")
-	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, "with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last three 10 s recovery windows)")
-	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
+	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, fmt.Sprintf("with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last %d recovery windows of %s)", recoveryRefWindows, recoveryWindow))
+	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
-	heapSamples := fs.Bool("heap-samples", false, "read Dispatch's heap profile (/debug/pprof/heap) every 15 s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures")
+	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
@@ -216,15 +343,15 @@ func runLoad(args []string) error {
 	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating")
 	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated: the unit sessions round-robin over all but the last, and the driver session takes the last")
 	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by the size of their part documents")
-	receiptDeadline := fs.Duration("receipt-deadline", time.Second, "the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at 1,000 ms)")
-	loopFactor := fs.Float64("loop-factor", 0, "the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ 60 or events/s ÷ 4, which is the cluster series' baseline)")
+	receiptDeadline := fs.Duration("receipt-deadline", time.Second, fmt.Sprintf("the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at %s ms)", num(curveDeliveryP99Ms, 0)))
+	loopFactor := fs.Float64("loop-factor", 0, fmt.Sprintf("the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ %d or events/s ÷ %d, which is the cluster series' baseline)", clusterBaselineRPS, clusterBaselineEPS))
 	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
 	buildDirty := fs.Bool("build-dirty", false, "the build's tree had uncommitted changes, for meta.json")
 	boxBusyBefore := fs.Float64("box-busy-before", -1, "the box's busy fraction read before Dispatch started (loadgen box-busy); default: read it now")
 	boxBusyGate := fs.String("box-busy-gate", "", "the readings of the box's busy fraction that run-step.sh's quiet-box gate took before the step (loadgen box-busy), comma separated, the last the one the step started on; default: no gate ran")
 	boxBusyGateMax := fs.Float64("box-busy-gate-max", -1, "the busy fraction the quiet-box gate held its readings to (LOADTEST_MAX_BUSY_BEFORE); required with -box-busy-gate")
-	xactInterval := fs.Duration("xact-interval", defaultXactInterval, "interval of the transaction-id hold sampler (0 turns it off)")
+	xactInterval := fs.Duration("xact-interval", defaultXactInterval, "interval of the transaction-id hold sampler (0 turns it off). For a hold shorter than the interval, the chance of seeing it is about its length divided by the interval")
 	editors := fs.Int("editors", 0, "browser editors on document websockets (0: none)")
 	editorRate := fs.Float64("editor-rate", 2, "updates per second per editor")
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
@@ -233,7 +360,7 @@ func runLoad(args []string) error {
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -444,7 +571,7 @@ func runLoad(args []string) error {
 		*duration = o.to - o.from
 		*sessions = len(rs.roster)
 		if *live < 0 {
-			*live = 2
+			*live = replayDefaultLive
 		}
 	default:
 		// Each population is read, and refused, on its own: the loop's seed with the loop's
@@ -562,7 +689,7 @@ func recoveryReference(s schedule, ms float64, set bool) (*float64, error) {
 // defaultLiveSockets is the dashboard live sockets when -live is not given: one per 30 requests
 // per second at the schedule's highest factor (1 with no schedule), at least one.
 func defaultLiveSockets(requests float64, s schedule) int {
-	return max(1, int(math.Round(requests*s.maxFactor()/30)))
+	return max(1, int(math.Round(requests*s.maxFactor()/requestsPerLive)))
 }
 
 // redacted replaces a value whose password cannot be found in what a step records.
@@ -1556,7 +1683,7 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		defer close(p.smpDone)
 		p.smp.loop(ctx, st.winStart, st.winEnd, st.lg)
 	}()
-	lockFrom := st.winStart.Add(20 * time.Second)
+	lockFrom := st.winStart.Add(lockProbeDelay)
 	if lockFrom.After(st.winEnd) {
 		lockFrom = st.winStart
 	}
@@ -1919,7 +2046,7 @@ const consumersPerSession = 2
 // The judgement is on the difference, the end count minus the start count, and that difference
 // counts the consumers that exist because of this step. It is the number the step owns: the
 // start count is the population the step inherited, the listener's durable and Dispatch's among
-// it, and `stack.sh loadgen run` resets nothing (README.md, "Event kinds"), so an earlier run's
+// it, and `stack.sh loadgen run` resets nothing, so an earlier run's
 // consumers stand in it too. The end count holds that population as well as the step's own work,
 // so judging it holds a step to a server it did not make, and refuses a healthy step of one or
 // two sessions, whose standing consumers alone reach the bound.
@@ -2011,7 +2138,7 @@ func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) re
 	if durationS > 0 {
 		out.SentPerS = float64(out.Sent) / durationS
 	}
-	out.BelowTarget = target > 0 && out.SentPerS < 0.95*target
+	out.BelowTarget = target > 0 && out.SentPerS < curveMinRequestRate*target
 	return out
 }
 

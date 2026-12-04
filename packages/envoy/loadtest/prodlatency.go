@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net/http"
 	"slices"
@@ -121,7 +120,7 @@ func runProdLatency(args []string) error { return prodLatencyCommand(args, googl
 
 // prodLatencyCommand is loadgen prod-latency with where its Google access tokens come from.
 func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
-	fs := flag.NewFlagSet("prod-latency", flag.ExitOnError)
+	fs := newCommandFlagSet("prod-latency", "", "")
 	familyFlag := fs.String("family", "", "the route family to read, one of the baseline's families (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC3339 (required)")
 	toFlag := fs.String("to", "", "the window's end, RFC3339 (required)")
@@ -134,7 +133,9 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 		_, _ = fmt.Fprintln(fs.Output(), "window's request lines (the request-log view), as this process's Google identity, and prints both.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

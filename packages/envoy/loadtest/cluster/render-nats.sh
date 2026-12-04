@@ -2,6 +2,7 @@
 # render-nats.sh: regenerates manifests/nats.yaml, the cluster copy's three-pod NATS JetStream hub,
 # so that a run needs no helm and no chart download.
 #
+#   render-nats.sh -h | --help
 #   render-nats.sh [--out FILE] [--pin-from FILE]
 #
 # It renders chart nats/nats 2.15.1 from nats-2.15.1.tgz, the chart's archive vendored beside it,
@@ -24,9 +25,18 @@
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
 # cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
 # does not fail the comparison.
+#
+# TMPDIR selects where the render's temporary directory is made (default /tmp).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+case ${1:-} in
+  -h | --help)
+    # shellcheck source=packages/envoy/loadtest/common.sh
+    source "$here/../common.sh"
+    help_text
+    ;;
+esac
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
 
@@ -39,9 +49,8 @@ source "$here/cluster.sh"
 # this command writes, once it equals the `digest:` the index lists for V:
 #   sha256sum nats-V.tgz
 # Set each tag in IMAGES below to the default the new chart's values.yaml gives that image. Then
-# change the version and sum this file's header names, and the chart version nats-values.yaml and
-# ../README.md name; run render-nats.sh; and commit the archive, those files and
-# manifests/nats.yaml together.
+# change the version and sum this file's header names and the chart version in nats-values.yaml;
+# run render-nats.sh; and commit the archive, those files and manifests/nats.yaml together.
 CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
 CHART_SHA256=b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1

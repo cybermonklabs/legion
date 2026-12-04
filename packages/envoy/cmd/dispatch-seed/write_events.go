@@ -481,14 +481,14 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 			rows := make([][]any, 0, to-from)
 			for index := from; index < to; index++ {
 				event := events[index]
-				var issueKey, projectKey, artifactID any
+				var issueKey, projectKey, artifactID *string
 				switch event.owner {
 				case "issue":
-					issueKey = r.plan.issues[event.index].Key
+					issueKey = &r.plan.issues[event.index].Key
 				case "artifact":
-					artifactID = r.plan.documents[event.index].ID
+					artifactID = &r.plan.documents[event.index].ID
 				default:
-					projectKey = r.plan.projects[event.index].Key
+					projectKey = &r.plan.projects[event.index].Key
 				}
 				actor := fillerActor(index, sessions)
 				eventType, payload, err := r.fillerEvent(index, event, moves, movePayloads)

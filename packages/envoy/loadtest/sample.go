@@ -76,7 +76,7 @@ const (
 // Postgres connections, Dispatch's goroutines and pool waiters, its /metrics, NATS /varz and
 // /jsz, and the pull-request counts of the pull spy. It reads no heap profile unless heapSamples
 // is set: the profile is written inside Dispatch, so the harness would charge its own sampling
-// to the process it measures (README.md, "Why the harness reads no heap profile in the window").
+// to the process it measures (see loadgen run -h).
 // With it, Dispatch's heap is read on its own every 15 s (readHeaps), so that a slow read of a
 // large heap delays no sample. A failed Postgres, pprof, metrics or NATS /varz read is marked in
 // its sample (sample.FailedReads); a /jsz read that fails leaves its keys out of the sample. At
@@ -420,8 +420,8 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		natsErrs.done()
 		<-heapsDone // loop returns only once ctx has ended, which ends readHeaps
 	}()
-	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(5*time.Second)) }
-	t := time.NewTicker(5 * time.Second)
+	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(resourceSampleInterval)) }
+	t := time.NewTicker(resourceSampleInterval)
 	defer t.Stop()
 	self := os.Getpid()
 	for {
@@ -520,6 +520,8 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		}
 	}
 }
+
+const resourceSampleInterval = 5 * time.Second
 
 // heapReadEvery is how often readHeaps starts a heap read; heapReadTimeout bounds one read. The
 // runtime walks every heap record to build the profile, so a read takes longer as the heap grows.
@@ -791,7 +793,7 @@ type stat struct {
 	Max float64 `json:"max"`
 }
 
-// pct is the p-th percentile of sorted xs (the lower nearest rank).
+// pct returns the sorted value at the zero-based index floor((len(sorted)-1)*p/100), or 0 if empty.
 func pct(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0

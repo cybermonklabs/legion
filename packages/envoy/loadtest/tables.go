@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"maps"
 	"math"
@@ -29,16 +28,503 @@ type stepData struct {
 	failedKinds []string
 }
 
+type tableColumn struct {
+	header  string
+	meaning string
+}
+
+type tableDefinition struct {
+	title   string
+	render  func(*markdown, []stepData, tableDefinition)
+	about   string
+	columns []tableColumn
+}
+
+func (t tableDefinition) heading(md *markdown) { md.line("\n## %s\n", t.title) }
+
+func (t tableDefinition) column(name string) tableColumn {
+	for _, c := range t.columns {
+		if c.header == name {
+			return c
+		}
+	}
+	panic(fmt.Sprintf("table %q has no column %q", t.title, name))
+}
+
+func (t tableDefinition) header(md *markdown, omit ...string) {
+	for _, name := range omit {
+		t.column(name)
+	}
+	headers := make([]string, 0, len(t.columns))
+	for _, c := range t.columns {
+		if !slices.Contains(omit, c.header) {
+			headers = append(headers, c.header)
+		}
+	}
+	md.header(headers...)
+}
+
+const (
+	eventsRateHeader       = "events/s target / offered / committed"
+	writeErrorsHeader      = "write errors non-2xx / transport"
+	arrivalDeliveryHeader  = "delivery ms from arrival p50 / p99"
+	receiptsHeader         = "issue-topic receipts got / expected"
+	requestRateHeader      = "req/s target / sent"
+	requestOKHeader        = "req 2xx"
+	requestLatencyHeader   = "req ms p50 / p99"
+	busyBeforeHeader       = "box busy before / gate"
+	streamConsumersHeader  = "ENVOY_NOTIFICATIONS consumers start / end (sessions registered)"
+	jsConsumersHeader      = "JetStream consumers max (server-wide)"
+	liveTransportHeader    = "transport"
+	kindLatencySuffix      = " ms p50 / p99 (committed / offered)"
+	routeHeader            = "route"
+	maxLockHoldersShown    = 4
+	lockHolderTextLimit    = 70
+	maxUngrantedLocksShown = 4
+)
+
+var (
+	requestRateFloor = percent(curveMinRequestRate)
+	belowTargetMark  = "(below " + requestRateFloor + ")"
+)
+
+func stepColumn(detail string) tableColumn {
+	return tableColumn{"step", "Step name from config.step, or the directory name if unset." + detail}
+}
+
+var (
+	stepName       = stepColumn("")
+	commitStepName = stepColumn(" events.commits_error adds " + commitsUnreadMark + ".")
+)
+
+func kindLatencyColumns() []tableColumn {
+	columns := make([]tableColumn, 1, 1+len(eventKinds))
+	columns[0] = commitStepName
+	for _, kind := range eventKinds {
+		columns = append(columns, tableColumn{
+			kind + kindLatencySuffix,
+			"Milliseconds from arrival to the end of 2xx write responses, then committed and offered counts (events.by_kind." + kind + ": write_ms, committed, offered). No offers show -. Unread commits show - for the committed count.",
+		})
+	}
+	return columns
+}
+
+// tableDefinitions lists the tables in report order. Column meanings use summary.json
+// paths unless they name another file.
+var tableDefinitions = []tableDefinition{
+	{
+		title:  "Events, delivery and requests",
+		render: eventsTable,
+		about: fmt.Sprintf(`Refusals use the response's JSON code. On builds that return these codes:
+  429 OVERLOADED: HTTP admission refused the request because its queue was full or the wait bound expired.
+  503 DATABASE_BUSY: A database pool did not supply a connection within its acquire bound.
+  503 REQUEST_TIMEOUT: A read exceeded its server deadline.
+  429 EDIT_QUEUE_FULL: The document's writer gate refused another edit.
+  A transport error is a send or response read that did not complete, such as a dial failure, reset, EOF or client timeout.
+  A failed spec read before an upload also counts as a write transport error, even without a connection failure (for example, no token).
+  A 429 or 503 at that read counts as the write's HTTP refusal, with the read's code and latency, not as a transport error.
+  Without a connection, a refused dial counts as refused and a dial or client timeout counts as connect timeout.
+  With a connection, a timeout waiting for or reading the response counts as response timeout. Other connection failures count as reset.
+  The HTTP client limits dialing to %s and an entire request to %s.
+  Refusal columns show - for older summaries that did not count refusals.`, seconds(apiDialTimeout), seconds(apiRequestTimeout)),
+		columns: []tableColumn{
+			commitStepName,
+			{"start (UTC)", "UTC date and time of the window start (meta.json: window_start)."},
+			{"sessions", "Count of simulated sessions (config.sessions)."},
+			{eventsRateHeader, "Writes per second: config.events_per_s times the time-weighted mean factor of config.schedule, then events.offered_per_s and events.committed_per_s. The factor is 1 without a schedule. A zero target shows 0. Unread commits show -."},
+			{writeErrorsHeader, "Counts of writes with non-2xx responses and writes with transport errors (events.write_errors.non_2xx and events.write_errors.transport)."},
+			{"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "Counts of non-2xx write responses by JSON code (events.refusals.codes). Other non-2xx responses are in events.refusals.other_non_2xx."},
+			{"write connect timeout / refused / reset / response timeout", "Counts of write transport errors by connection failure (events.refusals.connection_failures)."},
+			{"write refusal ms p50 / p99", "Milliseconds from arrival to the end of a write's 429 or 503 response (events.refusals.refusal_ms)."},
+			{arrivalDeliveryHeader, "Milliseconds from the write's arrival to each issue-topic receipt of its primary event (events.delivery_ms_from_arrival). Unread commits show -."},
+			{"delivery ms from commit p50 / p99", "Milliseconds from commit to each issue-topic receipt of the write's primary event (events.delivery_ms_from_commit). Unread commits show -."},
+			{receiptsHeader, "Counts of issue-topic receipts of primary events, observed and expected (events.issue_topic_receipts and events.expected_issue_topic_receipts). Unread commits show -."},
+			{requestRateHeader, "Requests per second: config.requests_per_s times the time-weighted mean factor of config.schedule, then requests.sent_per_s. The factor is 1 without a schedule. A zero target shows 0. requests.below_target adds " + belowTargetMark + "."},
+			{requestOKHeader, "Percent of sent requests that got a 2xx status (requests.ok_2xx divided by requests.sent)."},
+			{requestLatencyHeader, "Milliseconds from arrival to the end of the response body or failure (requests.latency_ms). If the trace did not record arrival, the clock starts when the client began the request."},
+			{"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "Counts of non-2xx request responses by JSON code (requests.refusals.codes). Other non-2xx responses are in requests.refusals.other_non_2xx."},
+			{"req connect timeout / refused / reset / response timeout", "Counts of request transport errors by connection failure (requests.refusals.connection_failures)."},
+			{"req refusal ms p50 / p99", "Milliseconds from arrival to the end of a request's 429 or 503 response (requests.refusals.refusal_ms)."},
+			{"requests dropped at the in-flight cap", fmt.Sprintf("Count of scheduled requests the generator did not send because %s requests were already in flight (requests.dropped_inflight_cap).", num(maxRequestsInFlight, 0))},
+		},
+	},
+	{
+		title:  "Generator pacing and accept backlog",
+		render: pacingTable,
+		about: fmt.Sprintf("An arrival counts in its scheduled second unless the generator sends it more than %s late. Then it counts in the second it was sent.\n"+
+			"  A step is set aside if the generator sends more than %s above the judged schedule in any second, or records no scheduled arrivals for a configured kind.\n"+
+			"  accept.backlog_error, accept.limit_error and accept.opens_error say why a reading is missing.", lateTolerance, percent(overScheduleLimit)),
+		columns: []tableColumn{
+			stepName,
+			{"requests sent / scheduled", "Counts of requests released by the generator and requests scheduled in the window (pacing.requests.sent and pacing.requests.scheduled)."},
+			{"requests most over schedule", fmt.Sprintf("Highest ratio of sent to max(scheduled, %d), then its second from the window start (pacing.requests.max_over and pacing.requests.max_over_second).", minJudgedSchedule)},
+			{"requests max lateness ms", "Milliseconds the latest request ran past its scheduled time (pacing.requests.max_lateness_ms)."},
+			{"events sent / scheduled", "Counts of event writes released by the generator and event writes scheduled in the window (pacing.events.sent and pacing.events.scheduled)."},
+			{"events most over schedule", fmt.Sprintf("Highest ratio of sent to max(scheduled, %d), then its second from the window start (pacing.events.max_over and pacing.events.max_over_second).", minJudgedSchedule)},
+			{"events max lateness ms", "Milliseconds the latest event write ran past its scheduled time (pacing.events.max_lateness_ms)."},
+			{"set aside", "Yes with the count of seconds that broke the pacing rule and any kinds with no schedule recorded, or no (set_aside.seconds and set_aside.unrecorded)."},
+			{"accept backlog max / limit", "Connections: the highest rx_queue for the API listener's LISTEN socket, then its somaxconn limit (accept.backlog_max and accept.backlog_limit)."},
+			{"seconds above half the limit", fmt.Sprintf("Count of readings with rx_queue above half the limit, sampled every %s (accept.seconds_above_half).", acceptEvery)},
+			{"opens max/s active / passive", "The highest active and passive opens per second from Tcp: ActiveOpens and PassiveOpens in /proc/net/snmp (accept.active_opens_max_per_s and accept.passive_opens_max_per_s)."},
+		},
+	},
+	{
+		title:  "Each population of a two-population step",
+		render: populationsTable,
+		about:  "One row per population of a step that used both -seed and -loop-seed. The Events table counts both populations together.",
+		columns: []tableColumn{
+			commitStepName,
+			{"population", "Workload name: baseline for production's load, or loop for the spec loop (populations[].name)."},
+			{"seed", "Path to that population's seed file (populations[].seed)."},
+			{"event mix", "Name of the population's mix of write kinds (populations[].event_mix.name)."},
+			{eventsRateHeader, "Writes per second: populations[].events_per_s times the schedule's time-weighted mean factor, then populations[].events.offered_per_s and .committed_per_s. A zero target shows 0. Unread commits show -."},
+			{writeErrorsHeader, "Counts of non-2xx writes and transport errors (populations[].events.write_errors.non_2xx and .transport)."},
+			{arrivalDeliveryHeader, "Milliseconds from write arrival to each issue-topic receipt (populations[].events.delivery_ms_from_arrival). Unread commits show -."},
+			{receiptsHeader, "Counts of observed and expected issue-topic receipts (populations[].events.issue_topic_receipts and .expected_issue_topic_receipts). Unread commits show -."},
+			{requestRateHeader, "Requests per second: populations[].requests_per_s times the schedule's time-weighted mean factor, then populations[].requests.sent_per_s. A zero target shows 0."},
+			{requestOKHeader, "Percent of sent requests that got a 2xx status (populations[].requests.ok_2xx divided by .sent)."},
+			{requestLatencyHeader, "Milliseconds from arrival to the end of the response body or failure (populations[].requests.latency_ms)."},
+		},
+	},
+	{
+		title:   "Write latency by kind",
+		render:  kindsTable,
+		about:   "One column per kind, in order: " + strings.Join(eventKinds, ", ") + ". Only the POST counts toward upload latency.",
+		columns: kindLatencyColumns(),
+	},
+	{
+		title:  "Resources",
+		render: resourcesTable,
+		about: fmt.Sprintf("The sampler reads every %s from the window start through %s after the end.\n"+
+			"  Cores are CPU-seconds per second. Process CPU comes from /proc ticks (%g per second).\n"+
+			"  On a cluster copy, cgroup.json replaces the Dispatch, Postgres, listener, NATS and loadgen cores. NATS sums the nats-* roles.\n"+
+			"  Without stack process IDs (-allow-foreign), the sampler measures only loadgen's cores.", seconds(resourceSampleInterval), seconds(resourceSampleInterval), clkTck),
+		columns: []tableColumn{
+			stepColumn(" events.commits_error adds " + commitsUnreadMark + ". resources.pg_read_errors and resources.pprof_read_errors count failures. A failed or incomplete cluster reading adds a mark from cgroup.json."),
+			{fmt.Sprintf("Dispatch cores mean / peak %s", seconds(resourceSampleInterval)), "Mean cores over the window, then peak cores in a sampling interval (resources.cpu_cores_mean.dispatch and resources.cpu_cores_peak_5s.dispatch, or cgroup.json: roles.dispatch.cores_mean and .cores_peak_5s)."},
+			{"Postgres cores", "Mean cores for the Postgres postmaster, live children and time reaped from exited children (resources.cpu_cores_mean.postgres, or cgroup.json: roles.postgres.cores_mean)."},
+			{"listener cores", "Mean listener cores (resources.cpu_cores_mean.listener, or cgroup.json: roles.listener.cores_mean)."},
+			{"NATS cores", "Mean nats-server cores (resources.cpu_cores_mean.nats, or cgroup.json: roles.nats-*.cores_mean summed)."},
+			{"loadgen cores", "Mean cores of the generators, sessions and samplers (resources.cpu_cores_mean.loadgen, or cgroup.json: roles.runner.cores_mean for the runner pod)."},
+			{"proxy cores", "Mean cores of the latency proxy (resources.cpu_cores_mean.proxy)."},
+			{"box busy", "Percent of total CPU time across all CPUs that was not idle or I/O wait, from /proc/stat (resources.sys_busy_frac)."},
+			{busyBeforeHeader, fmt.Sprintf("Busy percent over %s just before the step, then the quiet gate's reading at or below LOADTEST_MAX_BUSY_BEFORE (meta.json: box_busy_before and box_busy_gate). run.log warns above %s before the step. A missing reading shows -.", seconds(boxBusyBeforeWindow), percent(boxBusyBeforeWarn))},
+			{"Dispatch RSS max MiB", "Highest Dispatch resident memory (VmRSS) in MiB (resources.rss_mib_max.dispatch)."},
+			{cgroupWorkingSetH, "Highest Dispatch memory.current minus inactive_file, in MiB (cgroup.json: roles.dispatch.working_set_bytes_max). This column needs cgroup.json in at least one step."},
+			{"heap live MiB p50 / max", fmt.Sprintf("MiB of in-use space from /debug/pprof/heap, read every %s with -heap-samples (resources.heap_live_mib). Off by default. Older runs show resources.heap_inuse_mib from MemStats with a mark, not as live heap.", seconds(heapReadEvery))},
+			{"goroutines p50 / max", "Dispatch goroutine counts from /debug/pprof/goroutine?debug=1 (resources.goroutines)."},
+			{"goroutines waiting for a pool connection p50 / max", "Counts of Dispatch goroutines with a pgx pool acquire frame in the stack (resources.pool_acquire_goroutines)."},
+			{"Postgres connections max", "Highest count of pg_stat_activity rows for database dispatch (resources.pg_conns_total.max).\n" +
+				"    This includes up to 5 loadgen connections for the resource sampler, commit-order lock probe, ungranted-lock sampler, transaction-ID hold sampler and transaction-ID rate probe.\n" +
+				"    With -live-resume, the event log probe opens one shared direct connection on the first resuming dial, for up to 6. Editors add the room sampler and durable probe, for up to 8.\n" +
+				"    Each window-edge artifact_versions read briefly opens one more connection."},
+			{"connections waiting on a lock p50", "Median count of active Postgres connections with wait event type Lock, over samples that saw any (resources.pg_conns_by_state[\"active|Lock\"]). If all successful reads saw none, this shows 0."},
+			{"Dispatch CPU-s per operation", "Dispatch CPU-seconds per committed write or sent request (resources.dispatch_cpu_s_per_op, or cgroup.json: roles.dispatch.cpu_s divided by events.committed plus requests.sent). Unread commits show -."},
+			{podThrottledH, "Count of throttled periods and milliseconds throttled, from the runner pod's cpu.stat at the window edges (resources.cpu_throttled_periods and resources.cpu_throttled_ms). The local stack shares that pod. On a cluster copy, Dispatch's own time is cgroup.json: roles.dispatch.throttled_s, in seconds."},
+		},
+	},
+	{
+		title:  "Pools and admission",
+		render: poolsTable,
+		about: fmt.Sprintf("The %s sampler saves Dispatch's /metrics series in samples.json: metrics.\n"+
+			"  Maxima use successful scrapes. A delta needs two successful scrapes and subtracts the first from the last. A missing first value counts from 0.\n"+
+			"  A failed GET, non-200 answer, invalid text or answer with no dispatch_* series counts as a skipped scrape, not a Resources failed read.\n"+
+			"  On the local stack this tree's Dispatch does not read DISPATCH_METRICS_ADDR and serves no /metrics there. Every scrape fails: 0 scraped, and - for all metrics.\n"+
+			"  With -allow-foreign and no -metrics, all samples are skipped. Pool cells list requests first, then other pools by name.", seconds(resourceSampleInterval)),
+		columns: []tableColumn{
+			stepName,
+			{"metrics samples scraped / skipped", "Counts of successful and skipped in-window scrapes (metrics.scraped and metrics.skipped)."},
+			{"pool waiting max", "Per pool, the highest count of acquires waiting for a connection (dispatch_db_pool_waiting, in metrics.pools.<pool>.waiting_max)."},
+			{"pool in use max", "Per pool, the highest count of checked-out connections (dispatch_db_pool_in_use_conns, in metrics.pools.<pool>.in_use_max)."},
+			{"pool acquire p99 ms", "Per pool, the upper bound in ms of the p99 acquisition bucket from dispatch_db_pool_acquire_seconds_bucket deltas (metrics.pools.<pool>.acquire_p99_ms). +Inf shows > followed by the last finite bound (.acquire_p99_above_ms). No acquires show -."},
+			{"checkouts per request", "Ratio of requests-pool checkouts (dispatch_db_pool_acquire_seconds_count delta, in metrics.pools.requests.checkouts) to answered requests and writes, of any HTTP status (requests.answered and events.answered). The ratio is metrics.checkouts_per_request."},
+			{"HTTP queued max read / write", "Highest count of requests waiting for admission in each class (dispatch_http_queued, in metrics.http_queued_max)."},
+			{"HTTP in flight max read / write", "Highest count of admission units held by admitted requests in each class (dispatch_http_in_flight, in metrics.http_in_flight_max)."},
+			{"HTTP refused queue_full / wait_exceeded", "Counts of 429 OVERLOADED refusals by reason, both classes summed (dispatch_http_refused_total deltas, in metrics.http_refused)."},
+			{"doc writer queued max", "Highest count of writers waiting for a document's writer gate (dispatch_doc_writer_queued, in metrics.doc_writer_queued_max)."},
+			{"settlements running / waiting max", "Highest counts of running and waiting document settlements (dispatch_settlements_running and dispatch_settlements_waiting, in metrics.settlements_running_max and metrics.settlements_waiting_max)."},
+			{"log records dropped", "Count of records dropped because the log writer fell behind, across all levels (dispatch_log_dropped_total deltas, in metrics.log_dropped)."},
+		},
+	},
+	{
+		title:  "Session delivery, listener and NATS",
+		render: sessionDeliveryTable,
+		columns: []tableColumn{
+			commitStepName,
+			{"sessions on consumer / without one", "Counts of sessions whose last registration named a consumer or did not. The latter includes unanswered registrations (sessions.delivery: consumer_sessions, no_consumer_sessions, unanswered)."},
+			{"delivery ms from publish p50 / p99", "Milliseconds from the stream's store time (Envoy-Stored-At) to each issue-topic receipt of a primary event with that time (events.delivery_ms_from_publish). Unread commits show -."},
+			{arrivalDeliveryHeader, "Milliseconds from write arrival to each issue-topic receipt of its primary event (events.delivery_ms_from_arrival). Unread commits show -."},
+			{"issue-topic receipts lost", "Count of expected issue-topic receipts minus receipts observed (events.missing). Unread commits show -."},
+			{"relay frames / duplicates / redelivered", "Counts of relay frames, frames whose sequence was already received, and frames with Envoy-Delivered above 1 (sessions.delivery: frames, duplicates, redelivered)."},
+			{"listener cores first / last third", "Mean listener cores in the first and last thirds of the window's samples (resources.trends.listener: cores_first_third, cores_last_third)."},
+			{"listener RSS MiB first / last third (max)", "Mean listener RSS in the same thirds, then the window maximum, in MiB (resources.trends.listener: rss_mib_first_third, rss_mib_last_third, and resources.rss_mib_max.listener)."},
+			{"NATS cores first / last third", "Mean nats-server cores in the first and last thirds of the window's samples (resources.trends.nats: cores_first_third, cores_last_third)."},
+			{"NATS RSS MiB first / last third (max)", "Mean nats-server RSS in the same thirds, then the window maximum, in MiB (resources.trends.nats: rss_mib_first_third, rss_mib_last_third, and resources.rss_mib_max.nats)."},
+			{streamConsumersHeader, fmt.Sprintf("Counts of stream consumers before registration and after load, then sessions registered (sessions.stream_consumers.start, .end and sessions.registered). A missing count shows ?. The step fails if the gain exceeds %d consumers per registered session.", consumersPerSession)},
+			{jsConsumersHeader, "Highest server-wide count of JetStream consumers from /jsz, including key-value bucket watchers (resources.js_consumers_max)."},
+			{"pull requests/s all / session", "Pulls per second on the stream's consumers, then on session consumers (resources.pull_requests_per_s and resources.session_pull_requests_per_s)."},
+			{"JetStream API requests/s", "JetStream API requests per second from /jsz api.total (resources.js_api_per_s)."},
+		},
+	},
+	{
+		title:  "Commit-order lock",
+		render: commitOrderLockTable,
+		about: fmt.Sprintf("The probe reads the old database-wide advisory lock %#x in pg_locks every %s, from %s into the window to its end.\n"+
+			"  If the window is shorter than the delay, sampling starts at the window start. This tree's Dispatch takes no such lock (internal/dispatch/events/broker.go).\n"+
+			"  Successful samples therefore show zero time held, waiters and holds by construction. See Ungranted locks for actual lock waits.",
+			uint64(commitOrderLockClassID)<<32|uint64(commitOrderLockObjID), seconds(lockProbeInterval), seconds(lockProbeDelay)),
+		columns: []tableColumn{
+			stepColumn(" commit_order_lock.errors counts failed queries or a failed connection."),
+			{"time held", "Percent of successful samples in which a Postgres backend held the lock (commit_order_lock.held_fraction)."},
+			{"waiters p50 / max", "Counts of Postgres backends waiting for that lock in each successful sample (commit_order_lock.waiters)."},
+			{"hold ms p50 / p90 / p99", "Milliseconds from the first sample with a given holder PID and transaction start to the sample that ends that hold (commit_order_lock.hold_ms). An open hold at the last sample does not count."},
+			{"holds seen", "Count of completed holds used for the hold durations (commit_order_lock.holds_observed)."},
+			{"what the holder was doing (share of held samples)", fmt.Sprintf("Up to %d states, most common first, with the percent of held samples for each (commit_order_lock.holder_doing: holder_doing, share_of_held_samples).\n"+
+				"    Shows active: <query> or <state> (<wait event type>:<wait event>), or just <state> if no wait was recorded. The displayed state text is cut to %d bytes.\n"+
+				"    idle in transaction (Client:ClientRead) means Postgres was waiting for Dispatch's next statement.", maxLockHoldersShown, lockHolderTextLimit)},
+		},
+	},
+	{
+		title:  "Delivery from sending, and live socket frames",
+		render: liveTable,
+		columns: []tableColumn{
+			commitStepName,
+			{"NATS delivery ms from sent p50 / p99", "Milliseconds from sending the write to each issue-topic receipt of its primary event (events.delivery_ms_from_sent). Unread commits show -."},
+			{"live frame ms from created_at p50 / p99", "Milliseconds from an event's created_at to arrival of its dashboard frame (live.live_frame_ms_from_created_at). Replayed frames and events without created_at do not count."},
+			{"live frame ms from write response p50 / p99", "Milliseconds from reading the write response to arrival of the primary event's frame (live.live_frame_ms_from_write_response). Counts only non-replayed frames of committed in-window writes with complete 2xx responses. Unread commits show -."},
+			{"live frames", "Count of dashboard event frames arriving in the window, including replays (live.live_frames)."},
+			{"live order violations", "Count of event IDs at or below the previous ID on the same connection (live.live_order_violations). The check starts again on each connection."},
+			{liveTransportHeader, "Dashboard stream name: live (GET /ws/live) or sse (GET /api/v1/events). This column appears when any step used a non-live stream. Reads config.dashboard first, then legacy live.transport: sse stays sse, ws, none and missing values mean live."},
+		},
+	},
+	{
+		title:  "Ungranted locks",
+		render: ungrantedTable,
+		about: fmt.Sprintf("The direct Postgres sampler reads ungranted heavyweight locks in pg_locks every %s, from %s into the window to its end.\n"+
+			"  If the window is shorter than the delay, sampling starts at the window start. Targets name the old commit-order lock, the NOTIFY commit lock, a relation, row_wait or raw lock IDs.\n"+
+			"  The first blocker is the lowest-PID granted holder of the same lock in the sample. Its mode need not conflict with the wait.",
+			seconds(ungrantedLockInterval), seconds(lockProbeDelay)),
+		columns: []tableColumn{
+			stepColumn(" ungranted_locks.errors counts failed queries or a failed connection."),
+			{"samples with an ungranted lock", "Percent of successful samples with at least one waiter (ungranted_locks.share_of_samples_with_any_ungranted)."},
+			{"locks waited for: type target mode, samples with a waiter, waiters p50 / max", fmt.Sprintf("Up to %d groups, with the most samples with a waiter first. Each shows lock type, target, mode, percent of samples with a waiter, and p50 / max waiter counts (ungranted_locks.groups: locktype, target, mode, share_of_samples_with_waiter, waiters_p50, waiters_max). Samples without a waiter in the group count as 0.", maxUngrantedLocksShown)},
+			{"top waiter query → first blocker query (count), per lock", "Most frequent waiter and first-blocker statement pair in each group, followed by its count (ungranted_locks.groups[].top_pairs[0]: waiter_query, blocker_query, count). (none) means missing statement text or blocker."},
+		},
+	},
+	{
+		title:  "Transaction ids",
+		render: xidTable,
+		columns: []tableColumn{
+			stepColumn(" resources.xid_read_error adds a failed-read mark for a failed connection or query."),
+			{"transaction ids per s", "Transaction IDs assigned per second across all databases (resources.xids_per_s). The probe reads pg_snapshot_xmax(pg_current_snapshot()) at each window edge and divides the difference by the elapsed seconds. It does not assign an ID."},
+		},
+	},
+	{
+		title:  "Transaction-id holds",
+		render: xidHoldsTable,
+		about: fmt.Sprintf("The sampler reads pg_stat_activity over the window at -xact-interval (default %d ms). It excludes its own connection.\n"+
+			"  A transaction is one PID and transaction start. It counts if a sample saw its ID and a later sample no longer saw the transaction.\n"+
+			"  The four duration columns give p50 / p99 / max in ms for counted transactions. Short holds can fall between samples.", defaultXactInterval.Milliseconds()),
+		columns: []tableColumn{
+			stepColumn(" xid_holds.errors counts failed queries or a failed connection."),
+			{"interval ms (samples/s)", "Configured milliseconds between reads and the actual sampling rate, (reads minus one) divided by seconds from first to last read (xid_holds.interval_ms and .samples_per_s). -xact-interval 0 shows off."},
+			{"xid holders / committed events", "Counts of transactions sampled with an ID and ending in the window, then committed writes (xid_holds.xid_holders and .committed_events)."},
+			{"xid hold ms", "From the first sample with a transaction ID to the last, plus one interval (xid_holds.xid_hold_ms)."},
+			{"transaction ms", "From xact_start to the transaction's last sample (xid_holds.xact_ms)."},
+			{"idle in transaction with xid ms", "Samples idle in transaction with an ID times the interval (xid_holds.idle_in_xact_with_xid_ms). Postgres was waiting for Dispatch while the transaction held its ID."},
+			{"idle in transaction without xid ms", "Samples idle in transaction without an ID times the interval (xid_holds.idle_in_xact_without_xid_ms). The transaction had not yet assigned an ID."},
+			{"longest xid holders: hold ms, last statement", fmt.Sprintf("Up to %d longest holds in milliseconds, with the last statement seen for each (xid_holds.longest_xid_holders: xid_hold_ms, last_query). (none) means no statement text.", xactLongest)},
+		},
+	},
+	{
+		title:  "Live reconnects",
+		render: reconnectsTable,
+		about:  "One row per step and resume kind for -live-resume dials started in the window. Per-reconnect counts include zero when nothing replayed. Individual reconnects are in reconnects.json.",
+		columns: []tableColumn{
+			stepName,
+			{"kind", fmt.Sprintf("Resume kind: all reconnects, last_id (last received ID), stale (max(id) minus %d at restart) or no_id (no resume). Kind names are keys of live_reconnects.groups.", staleBacklog)},
+			{"reconnects (complete)", "Counts of reconnects and those with replay_complete: true in events_start (live_reconnects.groups.<kind>: reconnects, complete)."},
+			{"after restart", "Count whose dial started after stack.sh restart-dispatch began (live_reconnects.groups.<kind>.after_restart)."},
+			{"failed attempts", "Count of failed dials or refused subscriptions before those reconnects (live_reconnects.groups.<kind>.failed_attempts)."},
+			{"gap s p50 / max", "Seconds between the previous socket's end and the new events_start (live_reconnects.groups.<kind>.gap_ms, converted to seconds)."},
+			{"events_start ms p50 / max", "Milliseconds from dial start to events_start (live_reconnects.groups.<kind>.start_ms)."},
+			{"replayed frames per reconnect p50 / max", "Count of frames per reconnect at or below max(id) read before the dial (live_reconnects.groups.<kind>.replay_frames)."},
+			{"replayed KiB per reconnect p50 / max", "KiB of those frame messages per reconnect (live_reconnects.groups.<kind>.replay_bytes)."},
+			{"replayed KiB total", "Total KiB of all replayed frame messages (live_reconnects.groups.<kind>.replay_bytes_total)."},
+			{"replay ms p50 / max", "Milliseconds from dial start to the last replayed frame. Reconnects that replayed nothing do not count (live_reconnects.groups.<kind>.replay_ms)."},
+			{"refetches", "Count of reconnects with an incomplete replay that refetched the dashboard routes (live_reconnects.groups.<kind>.refetches)."},
+			{"refetch requests (failures)", "Counts of refetch GETs and those with non-2xx or transport errors (live_reconnects.groups.<kind>: refetch_requests, refetch_failures)."},
+			{"refetch KiB", "KiB of refetch response bodies (live_reconnects.groups.<kind>.refetch_bytes)."},
+			{"refetch ms p50 / p99", "Milliseconds from each refetch GET's arrival to the end of its response body (live_reconnects.groups.<kind>.refetch_ms)."},
+		},
+	},
+	{
+		title:  "Restart",
+		render: restartTable,
+		columns: []tableColumn{
+			stepName,
+			{"restart at s", "Scheduled restart time in seconds from window start (-restart-at, restart.at_s)."},
+			{"restart s (stop to /healthz)", "Seconds from stack.sh restart-dispatch starting until /healthz reports ok and nats, or the restart fails (restart.duration_s, from restart.at and restart.done)."},
+			{"pid old → new", "Dispatch process IDs before and after restart (restart.old_pid and restart.new_pid)."},
+			{"Dispatch CPU-s in " + seconds(afterRestart), "CPU-seconds from restart start across the old and new Dispatch processes (restart.dispatch_cpu_s_60s). Samples must cover the full interval."},
+			{"Dispatch CPU-s per " + seconds(restartBucket), "CPU-seconds per interval, starting at restart, through the last interval the samples cover (restart.dispatch_cpu_s_per_5s)."},
+			{"Postgres CPU-s in " + seconds(afterRestart), "CPU-seconds for the stack's Postgres from restart start (restart.postgres_cpu_s_60s). Samples must cover the full interval."},
+			{"Postgres CPU-s per " + seconds(restartBucket), "Postgres CPU-seconds per interval, starting at restart, through the last interval the samples cover (restart.postgres_cpu_s_per_5s)."},
+			{"error", "Text explaining why the restart failed, if it did (restart.error)."},
+		},
+	},
+	{
+		title:  "Comment mentions",
+		render: mentionsTable,
+		about: fmt.Sprintf("With -mention-frac, the four groups show p50 / p99 ms from arrival to the end of 2xx comment write responses, then counts of 2xx and offered writes.\n"+
+			"  Each group has write_ms, ok_2xx and offered fields. The after-restart span is the first %s from restart start.", seconds(afterRestart)),
+		columns: []tableColumn{
+			stepName,
+			{"mention share / sessions per comment", "Configured percent of comments with mentions, then the number of sessions each mentions (comment_mentions.mention_frac and .mentions_per_comment)."},
+			{"window with mentions", "Comment writes scheduled in the window that mention sessions (comment_mentions.window.with_mentions)."},
+			{"window without mentions", "Comment writes scheduled in the window without mentions (comment_mentions.window.without_mentions)."},
+			{"after restart with mentions", "Comment writes sent in the after-restart span that mention sessions (comment_mentions.after_restart_60s.with_mentions)."},
+			{"after restart without mentions", "Comment writes sent in the after-restart span without mentions (comment_mentions.after_restart_60s.without_mentions)."},
+		},
+	},
+	{
+		title:  "Editors",
+		render: editorsTable,
+		about:  "Updates, latencies and markers use updates scheduled in the window. Connections and closes count the whole step, including warm-up and grace.",
+		columns: []tableColumn{
+			stepName,
+			{"editors on documents (with one editor)", "Counts of browser editors, documents they edit and documents with just one editor (editors.editors, editors.docs and length of editors.single_editor_docs). A note lists those documents."},
+			{"updates/s target / sent", "Updates per second: editors times -editor-rate, then the sent updates divided by window seconds (editors.target_per_s and .sent_per_s)."},
+			{"updates sent / acknowledged / refused", "Counts of sent updates and SyncStatus replies acknowledging (1) or refusing (0) them (editors.sent, editors.acknowledged and editors.refused). The rest had no answer by the end of grace."},
+			{"updates not sent", "Count of scheduled updates never sent, by reason: disconnected (not connected and synced), no paragraph (nothing editable), or write failed (socket write failed). Source: editors.not_sent."},
+			{"relay ms p50 / p99", "Milliseconds from an editor's send to another editor receiving that update on the same document (editors.relay_ms)."},
+			{"durable ms p50 / p99 (found / markers)", fmt.Sprintf("Milliseconds from send to finding the marker row in doc_updates, polled every %d ms, then counts of markers found and sent (editors.durable_ms, editors.markers_found and editors.markers). A probe failure shows - with an editors.durable_note.", durableProbeInterval.Milliseconds())},
+			{"connects / connect failures", "Counts of connections opened and failures by reason: http <status> for a refused upgrade or dial for another failure (editors.connects and editors.connect_failures)."},
+			{"closes by code", "Count of connections the room ended by WebSocket code (1006 means no close frame), read error or unreadable frame (editors.closes)."},
+		},
+	},
+	{
+		title:  "Document rooms",
+		render: roomsTable,
+		about: "The proxy counts a round trip for each Sync, simple Query, function call or Flush with a pending reply. Room work names a room table or takes, tries or frees a document advisory lock.\n" +
+			"  The counts use the difference between /stats reads at the window edges. Direct Postgres or a missing proxy endpoint leaves them unmeasured.",
+		columns: []tableColumn{
+			stepColumn(" rooms.connections.errors counts failed room sampler queries or a failed connection."),
+			{"round trips room / all", "Counts of room-work and all Postgres round trips through the latency proxy (rooms.round_trips.room and .all). Connections the parser could not follow are not counted."},
+			{"room round trips per update", "Room-work trips per sent editor update. The numerator includes trips from other room work (rooms.round_trips.room_per_update). Without sent updates this shows -."},
+			{"connections held by rooms p50 / p99 / max", fmt.Sprintf("Counts of connections holding or waiting for document advisory locks or working on doc_updates, every %d ms with editors (rooms.connections.held). Excludes loadgen backends and the old commit-order lock.", roomSamplerInterval.Milliseconds())},
+			{"shared-pool share", "Percent of counted connections outside dispatch-room-appends, dispatch-rooms and dispatch-compaction, over all samples (rooms.connections.shared_pool_share). A prefix before the last slash in application_name does not affect the pool name."},
+			{"append batches / updates / round trips", "Counts of append batches, appended updates and append round trips, from dispatch_rooms on /debug/vars (rooms.batches: append_batches, appended_updates, append_round_trips)."},
+			{"batch sizes (updates: batches)", "Count of append batches at each nonempty bucket of updates per batch (rooms.batches.batch_sizes)."},
+			{"artifact_versions KiB/s", "Growth of the artifact_versions heap, TOAST and indexes per second in KiB, from pg_total_relation_size (rooms.versions.bytes_per_s)."},
+			{"versions written", "Count of rows gained by artifact_versions from window start to end (rooms.versions.written)."},
+			{"version insert ms p50 / p99 (count, total ms)", fmt.Sprintf("Milliseconds from the insert's Sync or Query reaching Postgres to ReadyForQuery reaching the proxy, timed over its latest %s samples. Then the count and total ms of all timed inserts (rooms.versions: insert_ms, insert_count, insert_total_ms).", num(maxVersionInsertSamples, 0))},
+		},
+	},
+	{
+		title:  "Requests by route",
+		render: routesTable,
+		about:  "One row per route and one column per step.",
+		columns: []tableColumn{
+			{routeHeader, "Route name from the keys of requests.routes. Usually <caller> GET <path template>, or <method> <pattern> [<kind>] for replay."},
+			{"<step name>", "p50 / p99 request latency in ms, then failures and sent requests for the route in this step. Failure means non-2xx or transport, excluding expected responses. Refusal counts follow if any. An unused route shows -. Source: requests.routes.<route>: latency_ms, failures, count, refusals."},
+		},
+	},
+	{
+		title:  "Recovery",
+		render: recoveryTable,
+		columns: []tableColumn{
+			commitStepName,
+			{"schedule", "Text of the load schedule with durations in seconds (recovery.schedule or config.schedule). Shows - with no schedule."},
+			{"drop s into the window (factor before -> after)", "Seconds from window start to the last segment with a lower factor than the preceding segment, then the two factors (recovery.drop_s, .factor_before and .factor_after)."},
+			{"reference p99 ms (source)", fmt.Sprintf("Reference request p99 in ms from %s or the last %d recovery windows (recovery.ref_p99_ms and .ref_source). If those windows had no requests, the value is - before the source.", recoveryRefFlag, recoveryRefWindows)},
+			{"recovery s", "Seconds from the drop to the first window from which all windows recovered (recovery.recovery_seconds). Shows not recovered if the last window failed, or - without full windows or readable commits."},
+		},
+	},
+	{
+		title:  "Recovery windows",
+		render: recoveryWindowsTable,
+		about: fmt.Sprintf("One row per whole %s window in the segment that starts with the last drop.\n"+
+			"  A window needs at least %s 2xx requests, at least %s of offered writes committed, and latency p99 at most %gx the reference.\n"+
+			"  A criterion passes when there is nothing to measure for it.", seconds(recoveryWindow), percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio),
+		columns: []tableColumn{
+			commitStepName,
+			{"s after the drop", "Start and end of the recovery window in seconds after the drop (recovery.windows[].start_s and recovery.window_s)."},
+			{"req success", "Percent of requests started in that window that got a 2xx status (recovery.windows[].requests_2xx divided by .requests)."},
+			{"events committed / offered", "Counts of writes scheduled in the window that committed and of all offered writes (recovery.windows[].committed and .offered). Unread commits show - for committed."},
+			{"req p99 ms", "p99 latency in ms of requests started in that window, including failures (recovery.windows[].req_ms.p99)."},
+			{"recovered", "Yes or no: whether the window met all recovery criteria (recovery.windows[].recovered). Unread commits show -."},
+		},
+	},
+	{
+		title:  "Replay",
+		render: replayTable,
+		about:  "One row per step that ran with -source replay.",
+		columns: []tableColumn{
+			stepName,
+			{"F", "Rate multiplier for replay (replay.inputs.rate_factor)."},
+			{"rho", "Number of read actions per write (replay.inputs.reads_per_write)."},
+			{"U", "Fraction of diff versions resent as uploads (replay.inputs.upload_share)."},
+			{"window s", "Seconds between CPU reads, or the cgroup measurement window when merged (replay.window_s)."},
+			{"Dispatch CPU s", "Dispatch CPU-seconds from /proc or the merged cgroup samples over the window (replay.dispatch_cpu_s)."},
+			{"cores at full rate", "CPU-seconds divided by window seconds and F (replay.cores_full_rate)."},
+			{"idle-corrected", "Cores at full rate after subtracting Dispatch's pre-window idle cores before scaling (replay.cores_full_rate_idle_corrected)."},
+			{"saturated", "Yes with the saturation reasons or no (replay.saturated and .saturated_reasons)."},
+			{"writes sent / planned", "Counts of sent and planned actions summed across write kinds (replay.writes.<kind>: sent, planned)."},
+			{"failures", "Count of failed write actions across kinds (replay.writes.<kind>.failed)."},
+			{"substitutes quote / edit", "Counts of substituted anchor quotes and version contents the client could not take from the original log (replay.substitutes.quote and .edit)."},
+		},
+	},
+}
+
 func runTables(args []string) error {
-	fs := flag.NewFlagSet("tables", flag.ExitOnError)
+	fs := newCommandFlagSet("tables", "", "")
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprint(w, `usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
+
+Writes TABLES.md and prints it. Each step directory supplies summary.json and,
+when present, meta.json, cgroup.json and step-failed.json. A window is the
+measured part of the step. A dash means no value or no successful reading.
+
+Marks:
+`)
+		for _, item := range [...]struct{ mark, text string }{
+			{belowTargetMark, "The step sent less than " + requestRateFloor + " of its target request rate."},
+			{"(dispatch exited)", "Dispatch exited during the step (stack_exits). Other process names can appear here."},
+			{commitsUnreadMark, "The read of public.loadtest_event_commits failed (events.commits_error). Commit-derived cells show -."},
+			{"(1 failed read)", "The sampler or probe missed one reading. Unmeasured cells show -, not zero."},
+			{"(<n> failed reads)", "The sampler or probe missed n readings. Unmeasured cells show -, not zero."},
+			{setAsideMark, "The generator did not keep or record its schedule (set_aside). No pass or failure."},
+			{failedMark(nil), "The step failed. step-failed.json reports no reason kinds."},
+			{failedMark([]string{"<kinds>"}), "The step failed. The mark gives reason kinds or says step-failed.json was unreadable."},
+		} {
+			fmt.Fprintf(w, "  %-24s %s\n", item.mark, item.text)
+		}
+		fmt.Fprint(w, `
+Unless -tops=false, also writes cpu.top.txt (own time), cpu.cum.txt (cumulative
+time), heap.top.txt (in-use bytes), and goroutines.summary.txt beside the
+corresponding profiles and dump. -bin defaults to $LOADTEST_ROOT/bin/envoy-dispatch.
+
+`)
+		fs.PrintDefaults()
+		fmt.Fprintln(w, "\nTables and columns (fields are from summary.json unless noted):")
+		for _, t := range tableDefinitions {
+			fmt.Fprintf(w, "\n%s\n", t.title)
+			if t.about != "" {
+				fmt.Fprintf(w, "  %s\n", t.about)
+			}
+			for _, c := range t.columns {
+				fmt.Fprintf(w, "  %s: %s\n", c.header, c.meaning)
+			}
+		}
+	}
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		fs.Usage()
@@ -246,27 +732,9 @@ func renderTables(steps []stepData) string {
 	md.line("# Load test tables\n")
 	setAsideNote(&md, steps)
 	md.line("One row per step. Latencies are ms over the measured window; cores are CPU-seconds per second.\n")
-	eventsTable(&md, steps)
-	pacingTable(&md, steps)
-	populationsTable(&md, steps)
-	kindsTable(&md, steps)
-	resourcesTable(&md, steps)
-	poolsTable(&md, steps)
-	sessionDeliveryTable(&md, steps)
-	commitOrderLockTable(&md, steps)
-	liveTable(&md, steps)
-	ungrantedTable(&md, steps)
-	xidTable(&md, steps)
-	xidHoldsTable(&md, steps)
-	reconnectsTable(&md, steps)
-	restartTable(&md, steps)
-	mentionsTable(&md, steps)
-	editorsTable(&md, steps)
-	roomsTable(&md, steps)
-	routesTable(&md, steps)
-	recoveryTable(&md, steps)
-	recoveryWindowsTable(&md, steps)
-	replayTable(&md, steps)
+	for _, t := range tableDefinitions {
+		t.render(&md, steps, t)
+	}
 	return md.String()
 }
 
@@ -287,15 +755,9 @@ func refusalCells(r refusalSummary) (codes, conn, ms string) {
 	return counts(r.Codes, refusalCodes), counts(r.ConnectionFailures, connFailureClasses), pair(r.RefusalMs, p50, p99, 0)
 }
 
-func eventsTable(md *markdown, steps []stepData) {
-	md.line("## Events, delivery and requests\n")
-	md.header("step", "start (UTC)", "sessions", "events/s target / offered / committed", "write errors non-2xx / transport",
-		"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "write connect timeout / refused / reset / response timeout",
-		"write refusal ms p50 / p99",
-		"delivery ms from arrival p50 / p99", "delivery ms from commit p50 / p99", "issue-topic receipts got / expected",
-		"req/s target / sent", "req 2xx", "req ms p50 / p99",
-		"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "req connect timeout / refused / reset / response timeout",
-		"req refusal ms p50 / p99", "requests dropped at the in-flight cap")
+func eventsTable(md *markdown, steps []stepData, table tableDefinition) {
+	md.line("## %s\n", table.title)
+	table.header(md)
 	below, exited, unread := false, false, false
 	for _, s := range steps {
 		c, e, q := s.sum.Config, s.sum.Events, s.sum.Requests
@@ -316,7 +778,7 @@ func eventsTable(md *markdown, steps []stepData) {
 		if c.RequestsPerS > 0 {
 			reqRate = num(c.RequestsPerS*mean, 1) + " / " + num(q.SentPerS, 1)
 			if q.BelowTarget {
-				reqRate += " (below 95%)"
+				reqRate += " " + belowTargetMark
 				below = true
 			}
 		}
@@ -335,7 +797,7 @@ func eventsTable(md *markdown, steps []stepData) {
 			reqRate, share, pair(q.LatencyMs, p50, p99, 0), rCodes, rConn, rMs, num(float64(q.DroppedInflightCap), 0))
 	}
 	if below {
-		md.line("\n(below 95%%): the step sent fewer than 95%% of its target requests per second, so its request columns describe a lighter load than its name.")
+		md.line("\n%s: the step sent fewer than %s of its target requests per second, so its request columns describe a lighter load than its name.", belowTargetMark, requestRateFloor)
 	}
 	if exited {
 		md.line("\n(<process> exited): that stack process exited during the step (summary.json `stack_exits`), so the step failed and its row, in every table here, does not measure the load.")
@@ -348,13 +810,11 @@ func eventsTable(md *markdown, steps []stepData) {
 // window, how late its latest arrival of each kind was, whether that set it aside (pacing.go),
 // and the API listener's accept backlog and the box's TCP opens per second (accept.go). A
 // summary.json from before these readings has none, and its cells are `-`.
-func pacingTable(md *markdown, steps []stepData) {
-	md.line("\n## Generator pacing and accept backlog\n")
+func pacingTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("Sent is when the generator let an arrival go, scheduled when its schedule put it: an arrival counts in its scheduled second unless it was sent more than %s late, and then in the second it was sent. A second is judged against at least %d scheduled arrivals, and a step whose generator sent more than %s over a second's schedule in the window, or recorded nothing scheduled of a kind the step was to send, is set aside. Max lateness is the most any arrival the window's schedule held was sent after its time.\n",
 		lateTolerance, minJudgedSchedule, percent(overScheduleLimit))
-	md.header("step", "requests sent / scheduled", "requests most over schedule", "requests max lateness ms",
-		"events sent / scheduled", "events most over schedule", "events max lateness ms",
-		"set aside", "accept backlog max / limit", "seconds above half the limit", "opens max/s active / passive")
+	table.header(md)
 	var unmeasured []string
 	for _, s := range steps {
 		cells := []string{s.label()}
@@ -387,15 +847,13 @@ func pacingTable(md *markdown, steps []stepData) {
 // `populations`): production's own load from seed.json beside the spec loop's from the loop
 // seed, so the report shows what each carried at every factor. The step's own row in the table
 // above counts the two together. It is absent when no step drove two populations.
-func populationsTable(md *markdown, steps []stepData) {
+func populationsTable(md *markdown, steps []stepData, table tableDefinition) {
 	if !slices.ContainsFunc(steps, func(s stepData) bool { return len(s.sum.Populations) > 0 }) {
 		return
 	}
-	md.line("\n## Each population of a two-population step\n")
+	table.heading(md)
 	md.line("One row per population of a step that drove both (`loadgen run -seed` with `-loop-seed`): the baseline is production's own load, drawn from `seed.json` with its event mix and the production routes loadgen holds embedded, and the loop's is drawn from the loop seed with `-loop-event-mix` and `-route-mix`. The step's row in the table above counts the two together.\n")
-	md.header("step", "population", "seed", "event mix", "events/s target / offered / committed",
-		"write errors non-2xx / transport", "delivery ms from arrival p50 / p99",
-		"issue-topic receipts got / expected", "req/s target / sent", "req 2xx", "req ms p50 / p99")
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		mean := s.sum.Config.Schedule.meanFactor()
@@ -423,14 +881,10 @@ func populationsTable(md *markdown, steps []stepData) {
 	commitsUnreadNote(md, unread, "each population's committed events/s, its delivery latency from arrival and its issue-topic receipts", "show")
 }
 
-func kindsTable(md *markdown, steps []stepData) {
-	md.line("\n## Write latency by kind\n")
+func kindsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("Write ms p50 / p99 over 2xx writes, then committed / offered.\n")
-	cells := []string{"step"}
-	for _, k := range eventKinds {
-		cells = append(cells, k+" ms p50 / p99 (committed / offered)")
-	}
-	md.header(cells...)
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		unread = unread || s.sum.Events.commitsUnread()
@@ -449,18 +903,15 @@ func kindsTable(md *markdown, steps []stepData) {
 	commitsUnreadNote(md, unread, "the committed counts of each kind", "show")
 }
 
-func resourcesTable(md *markdown, steps []stepData) {
-	md.line("\n## Resources\n")
+func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	// The working-set column exists only when a step holds cgroup.json.
 	withCgroup := slices.ContainsFunc(steps, func(s stepData) bool { return s.cgroup != nil })
-	columns := []string{"step", "Dispatch cores mean / peak 5 s", "Postgres cores", "listener cores", "NATS cores", "loadgen cores", "proxy cores",
-		"box busy", "box busy before / gate", "Dispatch RSS max MiB"}
 	if withCgroup {
-		columns = append(columns, cgroupWorkingSetH)
+		table.header(md)
+	} else {
+		table.header(md, cgroupWorkingSetH)
 	}
-	md.header(append(columns, "heap live MiB p50 / max", "goroutines p50 / max",
-		"goroutines waiting for a pool connection p50 / max", "Postgres connections max", "connections waiting on a lock p50",
-		"Dispatch CPU-s per operation", podThrottledH)...)
 	marked, unread, cgFailed, cgUnmeasured, memStats := false, false, false, false, false
 	for _, s := range steps {
 		unread = unread || s.sum.Events.commitsUnread()
@@ -530,10 +981,10 @@ func resourcesTable(md *markdown, steps []stepData) {
 		}
 		md.row(append(cells, heap, goroutines, pool, pgMax, lockWait, perOp, throttled)...)
 	}
-	failedReadsNote(md, marked, "the 5 s sampler's reads of pg_stat_activity (a failed connect included) and of Dispatch's goroutine and heap profiles",
+	failedReadsNote(md, marked, fmt.Sprintf("the %s sampler's reads of pg_stat_activity (a failed connect included) and of Dispatch's goroutine and heap profiles", seconds(resourceSampleInterval)),
 		"`resources.pg_read_errors` and `resources.pprof_read_errors`")
-	md.line("\nheap live: the in-use bytes of Dispatch's heap profile (`/debug/pprof/heap`), read every 15 s by a run given -heap-samples, and `-` in a run without it: a sampled estimate of the live heap, not runtime.MemStats HeapInuse.")
-	md.line("\nbox busy before / gate: the box's busy share over 5 s just before the step (`meta.json` `box_busy_before`), then the reading of run-step.sh's quiet-box gate the step started on, at or under `LOADTEST_MAX_BUSY_BEFORE` (`box_busy_gate`); `-` for a reading not taken, as by a step run without the gate.")
+	md.line("\nheap live: the in-use bytes of Dispatch's heap profile (`/debug/pprof/heap`), read every %s by a run given -heap-samples, and `-` in a run without it: a sampled estimate of the live heap, not runtime.MemStats HeapInuse.", seconds(heapReadEvery))
+	md.line("\n%s: the box's busy share over %s just before the step (`meta.json` `box_busy_before`), then the reading of run-step.sh's quiet-box gate the step started on, at or under `LOADTEST_MAX_BUSY_BEFORE` (`box_busy_gate`); `-` for a reading not taken, as by a step run without the gate.", busyBeforeHeader, seconds(boxBusyBeforeWindow))
 	// Dispatch's own throttling on a cluster copy is the cluster sampler's; the note names
 	// cgroup.json only in a table that holds one, as a table without it names no cgroup.
 	dispatchThrottled := "the cluster sampler's `throttled_s`"
@@ -588,13 +1039,9 @@ func heapCell(r *resourcesSummary) (cell string, old bool) {
 // sessionDeliveryTable is how the sessions took their messages (the listener's relay of their
 // consumers), the delivery latency from publish, the events lost, and what the listener and
 // nats-server spent on it, early and late in the window.
-func sessionDeliveryTable(md *markdown, steps []stepData) {
-	md.line("\n## Session delivery, listener and NATS\n")
-	md.header("step", "sessions on consumer / without one", "delivery ms from publish p50 / p99",
-		"delivery ms from arrival p50 / p99", "issue-topic receipts lost", "relay frames / duplicates / redelivered",
-		"listener cores first / last third", "listener RSS MiB first / last third (max)", "NATS cores first / last third",
-		"NATS RSS MiB first / last third (max)", "ENVOY_NOTIFICATIONS consumers start / end (sessions registered)",
-		"JetStream consumers max (server-wide)", "pull requests/s all / session", "JetStream API requests/s")
+func sessionDeliveryTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		e, r := s.sum.Events, s.sum.Resources
@@ -637,7 +1084,7 @@ func sessionDeliveryTable(md *markdown, steps []stepData) {
 			streamConsumersCell(s.sum.Sessions), consumers, pulls, api)
 	}
 	md.line("\nA relay frame is a session's receipt, and the delivery latency from publish is its receipt time minus the stream's store time of the event (the frame's `Envoy-Stored-At`). Lost is the expected issue-topic receipts minus those got. A step with any session without a consumer measured a path that delivers nothing to it.")
-	md.line("\nThe two consumer columns count different things. `ENVOY_NOTIFICATIONS consumers start / end (sessions registered)` is that stream's own `consumer_count`, read before the sessions register and after the load, beside the sessions the step registered; `?` is a count the run did not get, never a measured 0. The step fails when the end count stands more than twice those sessions above the start count. `JetStream consumers max (server-wide)` is the `/jsz` count of every consumer the server holds, the key-value buckets' watchers among them.")
+	md.line("\nThe two consumer columns count different things. `%s` is that stream's own `consumer_count`, read before the sessions register and after the load, beside the sessions the step registered; `?` is a count the run did not get, never a measured 0. The step fails when the end count stands more than %d times those sessions above the start count. `%s` is the `/jsz` count of every consumer the server holds, the key-value buckets' watchers among them.", streamConsumersHeader, consumersPerSession, jsConsumersHeader)
 	commitsUnreadNote(md, unread, "the delivery latencies and the receipts lost", "show")
 }
 
@@ -664,17 +1111,16 @@ func failedReadsNote(md *markdown, marked bool, what, keys string) {
 	}
 }
 
-func commitOrderLockTable(md *markdown, steps []stepData) {
-	md.line("\n## Commit-order lock\n")
-	md.line("Sampled every 20 ms from 20 s into the window to its end.\n")
-	columns := []string{"step", "time held", "waiters p50 / max", "hold ms p50 / p90 / p99", "holds seen", "what the holder was doing (share of held samples)"}
-	md.header(columns...)
+func commitOrderLockTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Sampled every %s from %s into the window to its end. If the window is shorter, sampling starts at the window start.\n", seconds(lockProbeInterval), seconds(lockProbeDelay))
+	table.header(md)
 	marked := false
 	for _, s := range steps {
 		l := s.sum.CommitOrderLock
 		marked = marked || l.Errors > 0
 		if l.Samples == 0 {
-			md.emptyRow(withFailedReads(s.label(), l.Errors), len(columns))
+			md.emptyRow(withFailedReads(s.label(), l.Errors), len(table.columns))
 			continue
 		}
 		holds := "-"
@@ -683,12 +1129,12 @@ func commitOrderLockTable(md *markdown, steps []stepData) {
 		}
 		var doing []string
 		for i, d := range l.HolderDoing {
-			if i == 4 {
+			if i == maxLockHoldersShown {
 				break
 			}
 			what := d.What
-			if len(what) > 70 {
-				what = what[:70]
+			if len(what) > lockHolderTextLimit {
+				what = what[:lockHolderTextLimit]
 			}
 			doing = append(doing, fmt.Sprintf("%s %s%%", mdEscape(what), num(100*d.Share, 0)))
 		}
@@ -714,18 +1160,17 @@ func (s stepData) liveTransport() string {
 	return dashboardLive
 }
 
-func liveTable(md *markdown, steps []stepData) {
-	md.line("\n## Delivery from sending, and live socket frames\n")
+func liveTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("NATS: every issue-topic receipt of a primary event. Live: the event frames of the dashboard streams that arrived in the window; from write response counts only the frames that carry the primary event of a committed in-window write with a 2xx status.\n")
-	columns := []string{"step", "NATS delivery ms from sent p50 / p99", "live frame ms from created_at p50 / p99",
-		"live frame ms from write response p50 / p99", "live frames", "live order violations"}
 	// The transport is a column only where it is worth one: every step on the dashboard live
 	// socket is the table as it was.
 	named := slices.ContainsFunc(steps, func(s stepData) bool { return s.liveTransport() != dashboardLive })
 	if named {
-		columns = append(columns, "transport")
+		table.header(md)
+	} else {
+		table.header(md, liveTransportHeader)
 	}
-	md.header(columns...)
 	unread := false
 	for _, s := range steps {
 		live, e := s.sum.Live, s.sum.Events
@@ -738,29 +1183,28 @@ func liveTable(md *markdown, steps []stepData) {
 		md.row(cells...)
 	}
 	if named {
-		md.line("\ntransport: how the step's dashboard streams followed the event feed. `%s`: the dashboard live socket, `GET /ws/live`. `%s`: the SSE endpoint `GET /api/v1/events`, which a Dispatch that serves no such socket is followed on instead. A step whose summary.json has no `config.dashboard` is read from the older `live.transport` (`sse` there is this `%s`, `ws` and `none` are `%s`), and a step with neither field reads `%s`.",
-			dashboardLive, dashboardSSE, dashboardSSE, dashboardLive, dashboardLive)
+		md.line("\n%s: how the step's dashboard streams followed the event feed. `%s`: the dashboard live socket, `GET /ws/live`. `%s`: the SSE endpoint `GET /api/v1/events`, which a Dispatch that serves no such socket is followed on instead. A step whose summary.json has no `config.dashboard` is read from the older `live.transport` (`sse` there is this `%s`, `ws` and `none` are `%s`), and a step with neither field reads `%s`.",
+			liveTransportHeader, dashboardLive, dashboardSSE, dashboardSSE, dashboardLive, dashboardLive)
 	}
 	commitsUnreadNote(md, unread, "the NATS delivery latencies from sent and the live frame latencies from write response (both take only committed writes' primary events)", "show")
 }
 
-func ungrantedTable(md *markdown, steps []stepData) {
-	md.line("\n## Ungranted locks\n")
-	md.line("Every ungranted heavyweight lock in pg_locks, sampled once a second from 20 s into the window to its end. Up to four locks per step, most samples with a waiter first.\n")
-	columns := []string{"step", "samples with an ungranted lock", "locks waited for: type target mode, samples with a waiter, waiters p50 / max",
-		"top waiter query → first blocker query (count), per lock"}
-	md.header(columns...)
+func ungrantedTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Every ungranted heavyweight lock in pg_locks, sampled every %s from %s into the window to its end. If the window is shorter, sampling starts at the window start. Up to %d locks per step, most samples with a waiter first.\n",
+		seconds(ungrantedLockInterval), seconds(lockProbeDelay), maxUngrantedLocksShown)
+	table.header(md)
 	marked := false
 	for _, s := range steps {
 		u := s.sum.UngrantedLocks
 		marked = marked || u.Errors > 0
 		if u.Samples == 0 {
-			md.emptyRow(withFailedReads(s.label(), u.Errors), len(columns))
+			md.emptyRow(withFailedReads(s.label(), u.Errors), len(table.columns))
 			continue
 		}
 		var locks, pairs []string
 		for i, g := range u.Groups {
-			if i == 4 {
+			if i == maxUngrantedLocksShown {
 				break
 			}
 			locks = append(locks, fmt.Sprintf("%s %s %s %s%%, %s / %s", mdCell(g.LockType), mdCell(g.Target), mdCell(g.Mode),
@@ -781,9 +1225,9 @@ func ungrantedTable(md *markdown, steps []stepData) {
 	failedReadsNote(md, marked, "the sampler's connect or read of pg_locks", "`ungranted_locks.errors`")
 }
 
-func xidTable(md *markdown, steps []stepData) {
-	md.line("\n## Transaction ids\n")
-	md.header("step", "transaction ids per s")
+func xidTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	table.header(md)
 	marked := false
 	for _, s := range steps {
 		r := s.sum.Resources
@@ -794,9 +1238,9 @@ func xidTable(md *markdown, steps []stepData) {
 			// The probe makes one rate from its connect and two reads: a failure of any is one
 			// failed read, which leaves no rate.
 			marked = true
-			md.emptyRow(withFailedReads(s.label(), 1), 2)
+			md.emptyRow(withFailedReads(s.label(), 1), len(table.columns))
 		default:
-			md.emptyRow(s.label(), 2)
+			md.emptyRow(s.label(), len(table.columns))
 		}
 	}
 	if marked {
@@ -804,12 +1248,10 @@ func xidTable(md *markdown, steps []stepData) {
 	}
 }
 
-func xidHoldsTable(md *markdown, steps []stepData) {
-	md.line("\n## Transaction-id holds\n")
+func xidHoldsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("Dispatch's transactions sampled in pg_stat_activity over the whole window, at the interval of each row (off: `-xact-interval 0`). ms p50 / p99 / max over the transactions seen holding a transaction id.\n")
-	columns := []string{"step", "interval ms (samples/s)", "xid holders / committed events", "xid hold ms", "transaction ms",
-		"idle in transaction with xid ms", "idle in transaction without xid ms", "longest xid holders: hold ms, last statement"}
-	md.header(columns...)
+	table.header(md)
 	marked := false
 	triple := func(s stat) string {
 		if s.N == 0 {
@@ -821,11 +1263,11 @@ func xidHoldsTable(md *markdown, steps []stepData) {
 		x := s.sum.XIDHolds
 		switch {
 		case x == nil: // a summary.json from a loadgen without the sampler
-			md.emptyRow(s.label(), len(columns))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		case x.IntervalMs == 0:
 			cells := []string{s.label(), "off"}
-			for range len(columns) - 2 {
+			for range len(table.columns) - 2 {
 				cells = append(cells, "-")
 			}
 			md.row(cells...)
@@ -833,7 +1275,7 @@ func xidHoldsTable(md *markdown, steps []stepData) {
 		}
 		marked = marked || x.Errors > 0
 		if x.Samples == 0 {
-			md.emptyRow(withFailedReads(s.label(), x.Errors), len(columns))
+			md.emptyRow(withFailedReads(s.label(), x.Errors), len(table.columns))
 			continue
 		}
 		var longest []string
@@ -851,12 +1293,10 @@ func xidHoldsTable(md *markdown, steps []stepData) {
 	failedReadsNote(md, marked, "the sampler's read of pg_stat_activity", "`xid_holds.errors`")
 }
 
-func editorsTable(md *markdown, steps []stepData) {
-	md.line("\n## Editors\n")
-	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±10 ms.\n")
-	columns := []string{"step", "editors on documents (with one editor)", "updates/s target / sent", "updates sent / acknowledged / refused",
-		"updates not sent", "relay ms p50 / p99", "durable ms p50 / p99 (found / markers)", "connects / connect failures", "closes by code"}
-	md.header(columns...)
+func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±%d ms.\n", durableProbeInterval.Milliseconds())
+	table.header(md)
 	var single, notes []string
 	// counted is a count map as "<total> (<key> <n>, ...)", most frequent first, or "0".
 	counted := func(m map[string]int) string {
@@ -874,7 +1314,7 @@ func editorsTable(md *markdown, steps []stepData) {
 	for _, s := range steps {
 		e := s.sum.Editors
 		if e == nil {
-			md.emptyRow(s.label(), len(columns))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		if len(e.SingleEditorDocs) > 0 {
@@ -908,19 +1348,16 @@ func editorsTable(md *markdown, steps []stepData) {
 	}
 }
 
-func roomsTable(md *markdown, steps []stepData) {
-	md.line("\n## Document rooms\n")
-	md.line("Round trips: the latency proxy's count of Dispatch's round trips (each Sync and simple Query) from the window's start to its end; room work names a room table or the document's advisory lock. Connections held by rooms: backends holding or waiting for a document advisory lock, or running a statement on doc_updates, every 100 ms in a step with editors. Batches: dispatch_rooms on /debug/vars. Versions: artifact_versions' growth, and the proxy's timing of its inserts.\n")
-	columns := []string{"step", "round trips room / all", "room round trips per update", "connections held by rooms p50 / p99 / max",
-		"shared-pool share", "append batches / updates / round trips", "batch sizes (updates: batches)", "artifact_versions KiB/s",
-		"versions written", "version insert ms p50 / p99 (count, total ms)"}
-	md.header(columns...)
+func roomsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Round trips: the latency proxy's count of Dispatch's round trips (each Sync and simple Query) from the window's start to its end; room work names a room table or the document's advisory lock. Connections held by rooms: backends holding or waiting for a document advisory lock, or running a statement on doc_updates, every %d ms in a step with editors. Batches: dispatch_rooms on /debug/vars. Versions: artifact_versions' growth, and the proxy's timing of its inserts.\n", roomSamplerInterval.Milliseconds())
+	table.header(md)
 	var notes []string
 	marked := false
 	for _, s := range steps {
 		r := s.sum.Rooms
 		if r == nil {
-			md.emptyRow(s.label(), len(columns))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		trips, perUpdate := "-", "-"
@@ -976,10 +1413,12 @@ func roomsTable(md *markdown, steps []stepData) {
 	}
 }
 
-func routesTable(md *markdown, steps []stepData) {
-	md.line("\n## Requests by route\n")
+func routesTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
-	cells := []string{"route"}
+	// Each step's label stands in for the <step name> column in the help.
+	cells := make([]string, 1, 1+len(steps))
+	cells[0] = table.column(routeHeader).header
 	routes := map[string]bool{}
 	for _, s := range steps {
 		cells = append(cells, s.label())
@@ -1051,19 +1490,16 @@ func keyedPair(m map[string]float64, a, b string, d int) string {
 	return cell(a) + " / " + cell(b)
 }
 
-func poolsTable(md *markdown, steps []stepData) {
-	md.line("\n## Pools and admission\n")
-	md.line("From Dispatch's /metrics, scraped with each 5 s sample in the window: maxima over the samples, deltas from the first to the last. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
-	columns := []string{"step", "metrics samples scraped / skipped", "pool waiting max", "pool in use max", "pool acquire p99 ms",
-		"checkouts per request", "HTTP queued max read / write", "HTTP in flight max read / write",
-		"HTTP refused queue_full / wait_exceeded", "doc writer queued max", "settlements running / waiting max", "log records dropped"}
-	md.header(columns...)
+func poolsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("From Dispatch's /metrics, scraped with each %s sample in the window: maxima over the samples, deltas from the first to the last. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n", seconds(resourceSampleInterval))
+	table.header(md)
 	for _, s := range steps {
 		m := s.sum.Metrics
 		scraped := num(float64(m.Scraped), 0) + " / " + num(float64(m.Skipped), 0)
 		if m.Scraped == 0 {
 			cells := []string{s.label(), scraped}
-			for range len(columns) - 2 {
+			for range len(table.columns) - 2 {
 				cells = append(cells, "-")
 			}
 			md.row(cells...)
@@ -1099,11 +1535,11 @@ func poolsTable(md *markdown, steps []stepData) {
 // factorText is a load factor as -schedule writes it.
 func factorText(f float64) string { return fmt.Sprintf("%gx", f) }
 
-func recoveryTable(md *markdown, steps []stepData) {
-	md.line("\n## Recovery\n")
-	md.line("The drop is the start of the last segment whose factor is lower than the preceding segment's. Recovery is the time from the drop to the first 10 s window from which every window in that segment is recovered (at least 99%% of requests 2xx, at least 95%% of offered events committed, request p99 at most 2x the reference).\n")
-	columns := []string{"step", "schedule", "drop s into the window (factor before -> after)", "reference p99 ms (source)", "recovery s"}
-	md.header(columns...)
+func recoveryTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("The drop is the start of the last segment whose factor is lower than the preceding segment's. Recovery is the time from the drop to the first %s window from which every window in that segment is recovered (at least %s of requests 2xx, at least %s of offered events committed, request p99 at most %gx the reference).\n",
+		seconds(recoveryWindow), percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio)
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		r := s.sum.Recovery
@@ -1136,16 +1572,15 @@ func recoveryTable(md *markdown, steps []stepData) {
 	commitsUnreadNote(md, unread, "the recovery seconds", "shows")
 }
 
-func recoveryWindowsTable(md *markdown, steps []stepData) {
-	md.line("\n## Recovery windows\n")
-	md.line("Each whole 10 s window from the drop to the end of that segment. Requests count by their start, events by their scheduled arrival.\n")
-	columns := []string{"step", "s after the drop", "req success", "events committed / offered", "req p99 ms", "recovered"}
-	md.header(columns...)
+func recoveryWindowsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Each whole %s window from the drop to the end of that segment. Requests count by their start, events by their scheduled arrival.\n", seconds(recoveryWindow))
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		r := s.sum.Recovery
 		if r == nil || len(r.Windows) == 0 {
-			md.emptyRow(s.label(), len(columns))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		if s.sum.Events.commitsUnread() {
@@ -1180,17 +1615,14 @@ func scaled(st stat, d float64) stat {
 }
 
 // reconnectsTable is the live reconnects table: one row per step and reconnect kind.
-func reconnectsTable(md *markdown, steps []stepData) {
-	md.line("\n## Live reconnects\n")
+func reconnectsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
 	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (max(id) - %d, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
-	cells := []string{"step", "kind", "reconnects (complete)", "after restart", "failed attempts", "gap s p50 / max",
-		"events_start ms p50 / max", "replayed frames per reconnect p50 / max", "replayed KiB per reconnect p50 / max",
-		"replayed KiB total", "replay ms p50 / max", "refetches", "refetch requests (failures)", "refetch KiB", "refetch ms p50 / p99"}
-	md.header(cells...)
+	table.header(md)
 	for _, s := range steps {
 		r := s.sum.LiveReconnects
 		if r == nil {
-			md.emptyRow(s.label(), len(cells))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		for _, kind := range append([]string{"all"}, reconnectKinds...) {
@@ -1209,16 +1641,14 @@ func reconnectsTable(md *markdown, steps []stepData) {
 }
 
 // restartTable is the restart table: one row per step.
-func restartTable(md *markdown, steps []stepData) {
-	md.line("\n## Restart\n")
-	md.line("Dispatch restarted by stack.sh restart-dispatch at -restart-at into the window. CPU-seconds from the restart's start (Dispatch stopping) to 60 s after it, Dispatch's across its old and new pid; per 5 s from the restart's start.\n")
-	cells := []string{"step", "restart at s", "restart s (stop to /healthz)", "pid old → new", "Dispatch CPU-s in 60 s",
-		"Dispatch CPU-s per 5 s", "Postgres CPU-s in 60 s", "Postgres CPU-s per 5 s", "error"}
-	md.header(cells...)
+func restartTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Dispatch restarted by stack.sh restart-dispatch at -restart-at into the window. CPU-seconds from the restart's start (Dispatch stopping) to %s after it, Dispatch's across its old and new pid; per %s from the restart's start.\n", seconds(afterRestart), seconds(restartBucket))
+	table.header(md)
 	for _, s := range steps {
 		r := s.sum.Restart
 		if r == nil {
-			md.emptyRow(s.label(), len(cells))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		opt := func(v *float64) string {
@@ -1247,12 +1677,10 @@ func restartTable(md *markdown, steps []stepData) {
 }
 
 // mentionsTable is the comment mentions table: one row per step.
-func mentionsTable(md *markdown, steps []stepData) {
-	md.line("\n## Comment mentions\n")
-	md.line("Comment writes (comment, anchored, reply) with -mention-frac: write ms p50 / p99 over the 2xx ones, then 2xx / offered. Window: the writes scheduled in the window. After restart: the writes sent from the restart's start to 60 s after it.\n")
-	cells := []string{"step", "mention share / sessions per comment", "window with mentions", "window without mentions",
-		"after restart with mentions", "after restart without mentions"}
-	md.header(cells...)
+func mentionsTable(md *markdown, steps []stepData, table tableDefinition) {
+	table.heading(md)
+	md.line("Comment writes (comment, anchored, reply) with -mention-frac: write ms p50 / p99 over the 2xx ones, then 2xx / offered. Window: the writes scheduled in the window. After restart: the writes sent from the restart's start to %s after it.\n", seconds(afterRestart))
+	table.header(md)
 	group := func(g mentionGroup) string {
 		if g.Offered == 0 {
 			return "-"
@@ -1262,7 +1690,7 @@ func mentionsTable(md *markdown, steps []stepData) {
 	for _, s := range steps {
 		m := s.sum.CommentMentions
 		if m == nil {
-			md.emptyRow(s.label(), len(cells))
+			md.emptyRow(s.label(), len(table.columns))
 			continue
 		}
 		after := []string{"-", "-"}
@@ -1274,7 +1702,7 @@ func mentionsTable(md *markdown, steps []stepData) {
 }
 
 // replayTable is one row per replay step (summary.json `replay`); absent when no step replayed.
-func replayTable(md *markdown, steps []stepData) {
+func replayTable(md *markdown, steps []stepData, table tableDefinition) {
 	var rows []stepData
 	for _, s := range steps {
 		if s.sum.Replay != nil {
@@ -1284,10 +1712,9 @@ func replayTable(md *markdown, steps []stepData) {
 	if len(rows) == 0 {
 		return
 	}
-	md.line("\n## Replay\n")
-	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
-	md.header("step", "F", "rho", "U", "window s", "Dispatch CPU s", "cores at full rate", "idle-corrected", "saturated",
-		"writes sent / planned", "failures", "substitutes quote / edit")
+	table.heading(md)
+	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the %s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n", seconds(replayIdleBefore))
+	table.header(md)
 	opt := func(p *float64, d int) string {
 		if p == nil {
 			return "-"

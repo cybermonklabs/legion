@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -80,13 +79,19 @@ var seedProjects = []struct {
 }{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := flag.NewFlagSet("seed", flag.ExitOnError)
+	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API.
+Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
+
+JSON fields:
+  projects lists project keys.
+  issues lists issues sorted by key. Each has key, project, artifact_id, spec_name,
+  spec_bytes, quotes, anchored_comment_ids, plain_comment_ids and route.`)
 	var ef endpointFlags
 	ef.register(fs)
 	out := fs.String("out", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	comments := fs.Int("comments", 8, "comments per issue, every second one anchored")
 	workers := fs.Int("workers", 8, "concurrent writers")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -593,11 +593,11 @@ func TestOIDCMintRefusesWhatNoListenerCouldVerify(t *testing.T) {
 		{with("-issuer", "ftp://oidc-issuer.loadtest.svc"), "is not an absolute http or https URL"},
 		{append(good[:6:6], "-sub", testDispatchSubject), "is not <subject>=<file>"},
 		{append(good[:6:6], "-sub", testDispatchSubject+"="), "is not <subject>=<file>"},
-		{append(good[:6:6], "-sub", "default=/tmp/x"), `subject "default" is not system:serviceaccount:<namespace>:<name>`},
+		{append(good[:6:6], "-sub", "default=/tmp/x"), "subject is not system:serviceaccount:<namespace>:<name>"},
 		{append(good[:6:6], "-sub", "system:serviceaccount:loadtest:a:b=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
 		{append(good[:6:6], "-sub", "system:serviceaccount::default=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
-		{append(append([]string(nil), good...), "-sub", testDispatchSubject+"=/tmp/other"), "subject " + testDispatchSubject + " is given twice"},
-		{append(append([]string(nil), good...), "-sub", testRunnerSubject+"="+strings.TrimPrefix(sub, "-sub="+testDispatchSubject+"=")), "is given twice"},
+		{append(append([]string(nil), good...), "-sub", testDispatchSubject+"=/tmp/other"), "the same subject is given twice"},
+		{append(append([]string(nil), good...), "-sub", testRunnerSubject+"="+strings.TrimPrefix(sub, "-sub="+testDispatchSubject+"=")), "the same file is given twice"},
 		{append(append([]string(nil), good...), "extra"), `unexpected argument "extra"`},
 	} {
 		if _, err := oidcMintArgs(row.args); err == nil || !strings.Contains(err.Error(), row.want) {

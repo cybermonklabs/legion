@@ -153,8 +153,8 @@ func TestVMSampleRefusesABadTarget(t *testing.T) {
 		{"loadtest@:dispatch", "names no host"},
 		{"app-vm:dispatch,", "has an empty role"},
 		{"app-vm:dispatch=", "empty cgroup directory"},
-		{"app-vm:dispatch,dispatch", "names the role dispatch twice"},
-		{"app-vm:vm-app-vm", "role of the machine's own series"},
+		{"app-vm:dispatch,dispatch", "names the same role twice"},
+		{"app-vm:vm-app-vm", "reserved name of the machine's own series"},
 	} {
 		if _, err := parseVMTarget(tc.spec); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("parseVMTarget(%q): want an error naming %q, got %v", tc.spec, tc.want, err)

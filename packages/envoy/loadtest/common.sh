@@ -1,14 +1,15 @@
 # shellcheck shell=bash
-# common.sh: what run-step.sh, run-series.sh and stack.sh share (README.md). They source it. Not
-# executable.
+# common.sh: shared functions for the load test shell scripts. Sourced, not executable.
 #
 # die MESSAGE prints MESSAGE, prefixed with the script's name, and exits 1. When
 # LOADTEST_DIE_FILE names a file, die also writes that line there, in place of what the file held:
 # run-step.sh points it at a file of its own for each attempt, so the refusal of a stack.sh it
 # starts, or of a command substitution, reaches the step's not-run record. note MESSAGE prints
-# MESSAGE with the same prefix and goes on. usage prints the script's header comment, from its
-# second line to its `set -euo` line, and exits 2. abs_file FLAG FILE prints FILE's absolute path
-# and dies, naming FLAG, when FILE is not a file. sha256_of FILE prints FILE's sha256, and
+# MESSAGE with the same prefix and goes on. help_text and usage print the caller's header
+# comment. help_text writes to stdout and exits 0; usage writes to stderr and exits 2.
+#
+# abs_file FLAG FILE prints FILE's absolute path and dies, naming FLAG, when FILE is not a file.
+# sha256_of FILE prints FILE's sha256, and
 # joined_sha256 FILE... the sha256 of the files' concatenation (stack.sh's builds, replay.sh's
 # parts).
 #
@@ -32,7 +33,7 @@
 # port range (EPHEMERAL_RANGE_FILE), which an outbound connection may hold when the stack comes
 # to bind it. stack.sh setup runs it over the ports it records.
 #
-# CPU pinning (README.md, Environment): LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS are two
+# CPU pinning: LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS are two
 # CPU lists as `taskset -c` reads them, empty by default, and then nothing is pinned. When set,
 # stack.sh starts each server-side process (Postgres, the latency proxies, NATS, the listener and
 # Dispatch) under `taskset -c LOADTEST_SERVER_CPUS` and every loadgen under `taskset -c
@@ -48,7 +49,7 @@
 # that the pin binds in ROOT/affinity.json for the later steps of the same boot. run-step.sh and
 # run-series.sh run all three before anything starts (check_cpu_pinning).
 #
-# lock_root ROOT: one run at a time per root (README.md, "One run at a time"). It takes an
+# lock_root ROOT: one run at a time per root. It takes an
 # exclusive, non-blocking flock on ROOT/.run.lock and keeps it on file descriptor 9. The lock lasts
 # until every process that holds that descriptor has exited: the holder and the children that
 # inherit it. Once locked, the holder empties the lock file, then writes its pid, its PID namespace,
@@ -78,7 +79,7 @@
 # ("<commit> <dirty>"). run-step.sh calls it before a step that is not part of a series;
 # run-series.sh calls it once, before its first step.
 #
-# The quiet-box gate (README.md, "A quiet box before each step"): wait_for_quiet_box reads the box's
+# The quiet-box gate (run-step.sh --help): wait_for_quiet_box reads the box's
 # busy fraction with box_busy_reading (`stack.sh loadgen box-busy`, the measure of meta.json's
 # box_busy_before) and returns once a reading is at or under LOADTEST_MAX_BUSY_BEFORE (default
 # 0.10). A reading above it is noted, and the gate reads again after QUIET_READ_EVERY seconds
@@ -87,7 +88,7 @@
 # QUIET_WAIT, which run-step.sh passes to loadgen run and writes into a refused step's not-run
 # record. run-step.sh runs it after the lock and the stack, before its own box_busy_before read.
 #
-# A step's window (README.md, "Acting at a moment of the window"): not_run_record DIR is the path
+# A step's window: not_run_record DIR is the path
 # of the not-run record of the step whose directory is DIR, DIR.not-run.json, which run-step.sh
 # writes at every exit before the step's window opens. window_start DIR [AFTER] prints the window
 # start that DIR/meta.json names, once it names one; with AFTER, a Unix time, only a start at or
@@ -96,7 +97,7 @@
 # window start once meta.json names one, and returns 1 as soon as PID has ended without it, saying
 # why from the step's not-run record. A script that acts at a moment of the window waits with it.
 #
-# The replay's inputs (README.md, The replay): stack.sh replay-get and cluster.sh replay-prepare
+# The replay's inputs: stack.sh replay-get and cluster.sh replay-prepare
 # both download and verify the manifest's parts with replay_fetch_parts and replay_get_bundle
 # below. The manifest names no issue; LOADTEST_REPLAY_ISSUE names the one the parts are file
 # artifacts of, and nothing is read or downloaded without it.
@@ -121,8 +122,17 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
+print_header() {
+  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
+}
+
+help_text() {
+  print_header
+  exit 0
+}
+
 usage() {
-  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
+  print_header >&2
   exit 2
 }
 
@@ -429,7 +439,7 @@ auto_generator_cpus() {
 quota_text() { printf "the pod's CPU quota of %s ('%s' under %s)\n" "$(cpus_text "$1")" "$(cpu_quota)" "$CGROUP_ROOT"; }
 
 # generator_cpus: the list the generator runs on, which check_cpu_lists makes
-# LOADTEST_GENERATOR_CPUS (README.md, CPU pinning). taskset reserves nothing inside a CPU quota:
+# LOADTEST_GENERATOR_CPUS (CPU pinning, above). taskset reserves nothing inside a CPU quota:
 # CFS throttles every process of the pod once together they pass it, the pinned server side with
 # them. So under LOADTEST_SERVER_CPUS and a quota (quota_cpus), `auto` and an unset list are the
 # first quota_cpus less the server list's count of the pod's CPUs outside the server list, at
@@ -915,7 +925,7 @@ quiet_readings() {
 }
 
 # wait_for_quiet_box: return once the box is quiet enough for a step to start, and die when it does
-# not get there in time (README.md, "A quiet box before each step"). Every reading a step takes
+# not get there in time (run-step.sh --help). Every reading a step takes
 # holds the box's other work, so a step on a busy box measures the box and not Dispatch. A reading
 # (box_busy_reading) at or under LOADTEST_MAX_BUSY_BEFORE (a fraction, default 0.10) returns at
 # once. One above it is noted, and the gate pauses QUIET_READ_EVERY seconds (quiet_pause) and reads
@@ -959,8 +969,8 @@ wait_for_quiet_box() {
 
 # ---- a step's window -----------------------------------------------------------------------------
 
-# not_run_record DIR: the path of the not-run record of the step whose directory is DIR (README.md,
-# "Run one step"): beside that directory and never in it, so the record never makes a later run of
+# not_run_record DIR: the path of the not-run record of the step whose directory is DIR
+# (run-step.sh --help). It is beside that directory, so the record never makes a later run of
 # the step refuse a directory that already holds a step.
 not_run_record() { printf '%s.not-run.json\n' "${1%/}"; }
 

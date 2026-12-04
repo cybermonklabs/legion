@@ -111,25 +111,25 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				blockID = &r.plan.asks[index].BlockID
 			}
 			var answer *model.AskAnswer
-			var resolution any
+			var resolution *string
 			switch ask.State {
 			case "answered":
 				given := r.askAnswer(ask, options)
 				answer = &given
 			case "resolved":
-				resolution = fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor)
+				resolution = new(fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor))
 			}
 			optionsJSON, err := json.Marshal(options)
 			if err != nil {
 				return fmt.Errorf("ask %s: encode its options: %w", ask.ID, err)
 			}
-			var answerJSON any
+			var answerJSON *string
 			if answer != nil {
 				encoded, err := json.Marshal(answer)
 				if err != nil {
 					return fmt.Errorf("ask %s: encode its answer: %w", ask.ID, err)
 				}
-				answerJSON = string(encoded)
+				answerJSON = new(string(encoded))
 			}
 			if _, err := tx.Exec(ctx, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
@@ -375,7 +375,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			body := r.plan.itemBody(r.random, comment.Blocks, mention, itemBodyBytes)
 			var issueKey, artifactID, anchor, repliesTo, askID *string
-			var editedAt any
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -411,7 +411,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
+				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
 			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
 				comment.CreatedAt, askID, repliesTo, editedAt}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,65 @@ import (
 	"testing"
 	"time"
 )
+
+func TestTablesHelpDefinesEveryRenderedHeader(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code, _ := runLoadgen([]string{"tables", "-h"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("tables -h: exit %d, stderr %q", code, &stderr)
+	}
+	_, help, ok := strings.Cut(stdout.String(), "\nTables and columns ")
+	if !ok {
+		t.Fatal("tables -h has no Tables and columns section")
+	}
+	helpSections := make(map[string]string)
+	for _, block := range strings.Split(strings.TrimSpace(help), "\n\n")[1:] {
+		title, body, _ := strings.Cut(block, "\n")
+		helpSections[title] = body
+	}
+
+	// Include the conditional tables (populations and replay) and columns (transport and cgroup).
+	steps := []stepData{
+		{name: "synthetic-step", cgroup: &cgroupFile{}, sum: summary{
+			Config:      summaryConfig{Dashboard: dashboardSSE},
+			Populations: []populationSummary{{Name: populationBaseline}, {Name: populationLoop}},
+			Requests:    requestsSummary{Routes: map[string]routeSummary{"GET /api/v1/issues": {Count: 1}}},
+		}},
+		{name: "replay-step", sum: summary{Replay: &replayRecord{}}},
+	}
+	md := renderTables(steps)
+	checkRowWidths(t, md)
+	sections := strings.Split(md, "\n## ")[1:]
+	if len(sections) == 0 {
+		t.Fatal("TABLES.md has no table sections")
+	}
+	for _, block := range sections {
+		title, body, _ := strings.Cut(block, "\n")
+		helpBody, ok := helpSections[title]
+		if !ok {
+			t.Errorf("tables -h is missing rendered section %q", title)
+			continue
+		}
+		delete(helpSections, title)
+		cells := rowCells(body, "")
+		if len(cells) == 0 {
+			t.Errorf("TABLES.md section %q has no header row", title)
+		}
+		for _, cell := range cells {
+			label := cell
+			// The route table uses each step's name as a header.
+			if title == "Requests by route" && slices.ContainsFunc(steps, func(s stepData) bool { return s.name == cell }) {
+				label = "<step name>"
+			}
+			prefix := "  " + label + ": "
+			if strings.TrimSpace(strings.TrimPrefix(noteLine(helpBody, prefix), prefix)) == "" {
+				t.Errorf("tables -h does not define rendered column %q in %q", cell, title)
+			}
+		}
+	}
+	for title := range helpSections {
+		t.Errorf("the TABLES.md fixture did not render the section %q documented in tables -h", title)
+	}
+}
 
 func TestTablesMarkAStepWhoseStackProcessExited(t *testing.T) {
 	busy := 0.42

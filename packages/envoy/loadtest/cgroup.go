@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -460,13 +459,24 @@ type stepFailedReason struct {
 }
 
 func runCgroupMerge(args []string) error {
-	fs := flag.NewFlagSet("cgroup-merge", flag.ExitOnError)
+	fs := newCommandFlagSet("cgroup-merge", "", "")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
 		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
 		fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
+		fmt.Fprintln(fs.Output(), `
+cgroup.json fields:
+  window_start, window_end, window_s, failed, failures and roles.
+  Each failures entry has role and reason. The list is omitted when empty.
+  Each entry under roles has pods, container, samples, failed_reads, restarts,
+  cpu_max, limit_cores, cores_mean, cores_peak_5s, cpu_s, throttled_s,
+  working_set_bytes_mean, working_set_bytes_max, max_gap_s and minutes.
+  Each minutes entry has cores and working_set_bytes_mean, or is null.
+  Figures the samples cannot provide are null.`)
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() != 2 {
 		fs.Usage()
 		return fmt.Errorf("name a step directory and a samples file")

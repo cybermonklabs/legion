@@ -42,6 +42,7 @@
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# (r) The four local commands print help before touching the root, even with invalid CPU lists.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,6 +66,19 @@ cleanup() {
   rm -rf "$temporary_dir"
 }
 trap cleanup EXIT
+
+# Help must precede resolve_paths (which creates the root), CPU checks and the not-run trap.
+for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step"; do
+  for flag in --help -h; do
+    LOADTEST_ROOT=$temporary_dir/help-root LOADTEST_SERVER_CPUS=invalid \
+      "$script" "$flag" >"$temporary_dir/help.out" 2>"$temporary_dir/help.err" ||
+      { cat "$temporary_dir/help.err" >&2; exit 1; }
+    [ -s "$temporary_dir/help.out" ] && [ ! -s "$temporary_dir/help.err" ] &&
+      [ ! -e "$temporary_dir/help-root" ] ||
+      { printf 'FAIL: %s %s did not print clean help before touching the root\n' "$script" "$flag" >&2; exit 1; }
+  done
+done
+printf 'PASS: stack, step, series and restart help exits 0 on stdout without touching the root\n'
 
 mkdir -p "$fake_bin_dir"
 cat >"${fake_bin_dir}/go" <<'EOF'

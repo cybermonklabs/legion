@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,18 +35,20 @@ const loadtestFilePrefix = "loadtest-file"
 const jobFileChunkBytes = 48 * 1024
 
 func runJobFiles(args []string) error {
-	fs := flag.NewFlagSet("job-files", flag.ExitOnError)
+	fs := newCommandFlagSet("job-files", "", "")
 	step := fs.String("step", "", "the step directory holding the files (required)")
 	run := fs.String("run", "", "the run id every framed line carries (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files -step <step dir> -run <id> <name>...")
 		_, _ = fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
 		_, _ = fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
-		_, _ = fmt.Fprintln(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per 48 KiB, then 'loadtest-file <run> <name> end'.")
+		_, _ = fmt.Fprintf(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per %d KiB, then 'loadtest-file <run> <name> end'.\n", jobFileChunkBytes/1024)
 		_, _ = fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case *step == "":
 		return errors.New("-step is required: the step directory holding the files")
@@ -120,7 +121,7 @@ func runJobFilesFetch(args []string) error {
 // far apart its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test
 // with a static source and no wait.
 func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := flag.NewFlagSet("job-files-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("job-files-fetch", "", "")
 	project := fs.String("project", "", "the Google project whose Cloud Logging holds the Job's log (required)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (required)")
 	job := fs.String("job", "", "the Job's name, which labels.\"k8s-pod/job-name\" carries (required)")
@@ -135,7 +136,9 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 		_, _ = fmt.Fprintln(fs.Output(), "writes it to -out; a file with a missing chunk, a wrong byte count or a wrong sha256 is refused by name.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

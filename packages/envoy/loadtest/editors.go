@@ -1,6 +1,6 @@
 package main
 
-// The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
+// The browser-editor workload (loadgen run -h): N Yjs peers on the document websocket of the
 // first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
 // measures the relay latency (one editor's send to another editor's receipt on the same document)
 // and the durable latency (send to the marker's row in doc_updates), and counts what the rooms
@@ -565,7 +565,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 // (range editorUpdateStreams), which also draws each word. Every scheduled update draws its word
 // whether or not it is sent, so one -rng-seed gives one schedule and one sequence of words; fn
 // returns false to end the walk. An editor types at its own rate throughout: a -schedule's
-// factors multiply the events and the requests, not the editors (README.md, "Load schedule and
+// factors multiply the events and the requests, not the editors (loadgen run -h, "Schedule and
 // recovery").
 func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
 	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}
@@ -643,10 +643,13 @@ func (w *editorWorkload) wait() { w.all.Wait() }
 // durableProbeQuery finds a marker's row: $1 the document, $2 the version floor, $3 the marker.
 const durableProbeQuery = `select version from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
 
-// durableGiveUp is how long the probe looks for a marker before it counts it not found.
-const durableGiveUp = 60 * time.Second
+const (
+	durableProbeInterval = 10 * time.Millisecond
+	// durableGiveUp is how long the probe looks for a marker before it counts it not found.
+	durableGiveUp = 60 * time.Second
+)
 
-// durableProbe finds each marker's row in doc_updates, every 10 ms, over its own direct
+// durableProbe finds each marker's row in doc_updates, every durableProbeInterval, over its own direct
 // connection, on the documents that have a marker pending only. A marker's floor is the highest
 // version the probe has seen on its document before the marker was sent: a row that committed
 // before the send cannot hold it.
@@ -706,11 +709,11 @@ func (p *durableProbe) add(doc, marker string, sent time.Time, inWindow bool) {
 	p.mu.Unlock()
 }
 
-// loop looks for the pending markers every 10 ms, one pipelined batch of durableProbeQuery per
+// loop looks for the pending markers every durableProbeInterval, one pipelined batch of durableProbeQuery per
 // look, until ctx ends.
 func (p *durableProbe) loop(ctx context.Context) {
 	defer p.conn.Close(context.Background())
-	t := time.NewTicker(10 * time.Millisecond)
+	t := time.NewTicker(durableProbeInterval)
 	defer t.Stop()
 	for {
 		select {

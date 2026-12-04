@@ -12,7 +12,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,12 +19,14 @@ import (
 )
 
 func runProxy(args []string) error {
-	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
+	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")
 	stats := fs.String("stats", "", "loopback address that serves the wire counts at /stats (empty: no wire parsing)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}

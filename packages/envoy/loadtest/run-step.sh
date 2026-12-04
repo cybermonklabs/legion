@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# run-step.sh: the one command for a named load step (README.md).
+# run-step.sh: run one named load step.
+#
+#   run-step.sh -h | --help
 #
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
 #     [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>]
@@ -9,9 +11,24 @@
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
 #     [--editors 0] [--editor-rate 2] [--editor-docs 10]
 #
-# --schedule varies the load over the window: each factor multiplies --events and --requests for its
-# duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
-# to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
+# The step name comes first and may contain only letters, digits, '.', '_' and '-'.
+# --events and --requests are the write and GET rates per second (0 sends none); --sessions is
+# the number of simulated sessions. --duration is the measured window, --warmup runs before it,
+# and --grace is the wait for late receipts after the generators stop. --event-mix selects the
+# write mix; --route-mix selects the GET mix file (default routes-2026-10-26-1719Z.txt).
+# --human is the fraction of writes from people. --live sets the number of dashboard streams
+# (default max(1, round(peak requests/s / 30))). --rng-seed seeds the schedules (default 1).
+# --xact-interval sets the interval of the transaction-ID sampler (0 disables it).
+# --schedule varies the load over the window: each factor multiplies --events and --requests
+# for its duration; --duration, if given, must equal the schedule's total. --recovery-ref-p99
+# sets the reference request p99 after a drop (default: the last three recovery windows).
+# --live-resume 1 measures dashboard reconnects with a resume point. --live-stale makes that many
+# sockets resume 12,600 events behind; it needs --live-resume 1, --restart-at and at least
+# 12,600 events in the log (`stack.sh seed --min-events 13000`). --restart-at restarts Dispatch
+# at an offset within the measured window. --mention-frac selects the fraction of comment
+# writes that mention --mentions sessions (default 3). --editors sets the number of browser
+# editors; --editor-rate is their updates/s per editor, and --editor-docs the number of seeded
+# specs they can edit. See `loadgen run -h` for the underlying workload flags.
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
@@ -19,7 +36,8 @@
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
-# refuses a build whose highest migration is older than the seed's. A step of run-series.sh skips
+# refuses a build missing a migration in the seed. If either record lists only its highest
+# migration, the check compares only those highest versions. A step of run-series.sh skips
 # that: the series did it once, before its first step, and passes its build's commit and dirty flag
 # in LOADTEST_SERIES_BUILD, which a run-step.sh that does not hold the series' lock (common.sh)
 # ignores. Every step then resets the stack to the seed (stack.sh reset: database recreated from
@@ -27,15 +45,15 @@
 # renders `loadgen tables` in the step directory, $LOADTEST_ROOT/runs/<name>/ unless --out names
 # another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
 # starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
-# listener (stack.sh LOADTEST_ENVOY_RTT); every other flag goes to `loadgen run`.
+# listener (see `stack.sh --help`); otherwise LOADTEST_ENVOY_RTT is cleared. See `loadgen run -h`
+# for the generator flags and the files it writes.
 #
 # Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
 # the window. It is off by default, since Dispatch writes that profile itself, so the read is
-# charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
-# window"); without it the heap columns of the tables show -.
+# charged to the CPU the step measures. Without it the heap columns of the tables show -.
 #
-# A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
+# A --replay step replays the LINUX bundle (`loadgen run -h`, `stack.sh --help`) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
 # refused before anything starts), start, replay-get (the manifest's parts, default
 # replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
@@ -43,8 +61,12 @@
 # build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
 # -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
 # are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
-# -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
-# the generated load are refused; the synthetic seed and its migration check are not used.
+# -replay-roster and -replay-keys-file. --rate selects the fraction of issues to replay, keeping
+# each selected issue's writes whole; --reads adds reads per write using --read-mix. --uploads
+# sets the share of versions with a diff to resend as whole-document uploads. --from and --to
+# bound the window, --roster sets the session count and --keys-file restricts replay to listed
+# issue keys. See `loadgen run -h` for defaults and accepted values. The generated-load flags
+# are refused; the synthetic seed and its migration check are not used.
 # Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
@@ -52,6 +74,8 @@
 # Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
 # box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
 # stops them).
+# listener.log and nats.log are copied into the step directory, along with envoy-proxy.log if
+# --envoy-rtt is set. `loadgen tables -h` describes TABLES.md.
 #
 # One run at a time per LOADTEST_ROOT (common.sh): a run-step.sh or run-series.sh on a root that
 # another run holds is refused before it touches the stack. A step in which a stack process exited,
@@ -59,17 +83,21 @@
 # non-zero naming why, and so does this script; it still renders TABLES.md, where the row carries
 # the mark.
 #
-# A step that never opens its window leaves a record of that (README.md, "Run one step"): every
-# exit of this script before the window, whatever refuses it (a flag, the lock another run holds, a
+# A step that never opens its window leaves a record of that: every exit of a named step
+# before the window, whatever refuses it (a flag, the lock another run holds, a
 # step directory that already holds a step, the CPU checks, the build, the migration check, the
 # quiet-box gate, the reset, the GOMAXPROCS refusal, `loadgen run` ending before the window, a
-# signal), writes <step dir>.not-run.json beside the step directory (common.sh not_run_record): the
-# step's name and directory, the exit status, the refusal's own message and the last 40 lines the
-# step wrote. An attempt removes the record an earlier one left as it starts, and one that opens
-# its window leaves none. Only a call with no step name, or with a name that is not one, writes no
-# record.
+# signal), writes <step dir>.not-run.json beside the step directory:
+#   name: the step name. step_dir: the step directory.
+#   exit_status: the exit status, or null for a signal.
+#   reason: the refusal message, or an explanation if the step did not report one.
+#   at: the time the record was written (UTC).
+#   last_lines: the last 40 lines the step wrote to stdout and stderr combined.
+# An attempt removes the record an earlier one left as it starts. An attempt that opens its
+# window leaves none. A help request, a call without a valid step name or a step killed by
+# SIGKILL writes no record.
 #
-# The quiet-box gate (common.sh wait_for_quiet_box; README.md, "A quiet box before each step"):
+# The quiet-box gate (common.sh wait_for_quiet_box):
 # after the lock and the stack, while Dispatch is stopped, the step reads how busy the box is with
 # `loadgen box-busy`, the measure of meta.json's box_busy_before. Above LOADTEST_MAX_BUSY_BEFORE
 # (default 0.10) it waits for the box to go quiet, reading it every 30 s until its pauses add up to
@@ -81,10 +109,16 @@
 # (box_busy_gate_max) and the wait (box_busy_gate_wait_s).
 #
 # A step whose generator sent more than a tenth over its schedule in a second of the window, or
-# recorded nothing scheduled of a kind it was to send, is set aside (README.md, "The set-aside
-# rule"): neither a pass nor a failure. This script says so first in its closing lines, and
+# recorded nothing scheduled of a kind it was to send, is set aside (see `loadgen run -h`):
+# neither a pass nor a failure. This script says so first in its closing lines, and
 # TABLES.md says so before its first table; it exits 0 for it, as for a step that ran, so a series
 # goes on to its next step.
+#
+# Environment: LOADTEST_ROOT holds stack state and output (default ${TMPDIR:-/tmp}/dispatch-loadtest).
+# LOADTEST_SRC names the source checkout (default: this checkout); LOADTEST_DISPATCH_SRC
+# and LOADTEST_DISPATCH_COMMIT select Dispatch's checkout or commit (see `stack.sh --help`
+# for those and other settings passed to the stack). common.sh documents the internal lock
+# and refusal-record variables and the test overrides for CPU and cgroup reads.
 #
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS (common.sh, CPU pinning) pin the stack and
 # loadgen to two CPU lists. Before anything starts, a list taskset refuses, two lists that overlap,
@@ -104,6 +138,9 @@ stack=$here/stack.sh
 not_run_stack=$stack
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 # Dispatch reaches the listener directly unless --envoy-rtt says otherwise, whatever this shell
 # holds.
@@ -113,7 +150,6 @@ export LOADTEST_ENVOY_RTT=
 name=$1
 shift
 case $name in
-  -h | --help) usage ;;
   -* | "") die "the step name comes first, before the flags, not '$name'" ;;
 esac
 [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"

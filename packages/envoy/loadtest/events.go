@@ -96,7 +96,8 @@ var eventMixPresets = map[string]string{
 	// versions is INFERENCE from the production profile's write counts (editArtifact 6,
 	// uploadArtifact 2).
 	defaultEventMix: "comment=3,anchored=33,reply=35,edit=22,upload=7",
-	// The root report's mix, so its 1x row can be compared.
+	// The mix in the 2026-10-27 outage-load reproduction report, for comparison with its 1x row:
+	// dispatch://INFRA-514/artifact/load-reproduction-2026-10-27-md.
 	"report-2026-10-27": "comment=50,anchored=30,edit=20",
 	// The Verified Linux spec loop's own writes over a driver day, as the issue's plan counts
 	// them: 106 verdicts and 48 requirement lines for every 50 status changes. A step drives it

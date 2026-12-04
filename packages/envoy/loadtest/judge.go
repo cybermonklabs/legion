@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -521,7 +520,7 @@ func runJudge(args []string) error {
 // judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does), and then judges. Its exit
 // status stays the run's verdict (0 all pass, 1 a fail, 2 an unmeasured).
 func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := flag.NewFlagSet("judge", flag.ExitOnError)
+	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and reads the clone's CPU, then judges (the run's second step)")
@@ -542,7 +541,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

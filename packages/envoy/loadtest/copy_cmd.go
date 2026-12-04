@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -403,8 +402,18 @@ type copyCLIConfig struct {
 
 // newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
-	fs := flag.NewFlagSet("copy", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
+  -check-target    Verify the target without writing.
+  -check-complete  Check the progress records for -copy-id without writing.
+  Default          Multiply the corpus by -multiple and replace text in -private-projects.
+                   Write copy.json and a census-<recovery point>.md under -out.
+  -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
+  -rank            Rank the largest issues through Dispatch and update copy.json.
+
+Use -dsn-file for the database credential. The in-cluster guard uses the
+KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT environment variables.
+copy.json records the copy's identity, recovery point, size and preparation results.
+`)
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
@@ -446,12 +455,7 @@ const (
 func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	var cfg copyCLIConfig
 	fs := newCopyFlagSet(&cfg)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			fs.SetOutput(os.Stderr)
-			fmt.Fprintln(os.Stderr, "Usage of loadgen copy:")
-			fs.PrintDefaults()
-		}
+	if err := parseCommandFlags(fs, args); err != nil {
 		return nil, copyOptions{}, err
 	}
 	if fs.NArg() > 0 {
@@ -669,9 +673,6 @@ func parseWriteTargetsWindow(day, fromRaw, toRaw string) (time.Time, time.Time, 
 func runCopy(args []string) error {
 	target, opts, err := parseCopyCLI(args)
 	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
 		return err
 	}
 	_, err = copyDatabase(context.Background(), target, opts)

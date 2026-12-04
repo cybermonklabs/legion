@@ -3,6 +3,7 @@
 # proposals documents and against the specs its answers name (the Verification document's check
 # c-answers of dispatch://INFRA-7159).
 #
+#   answers-check.sh -h | --help
 #   answers-check.sh --issue <KEY> [--table <file>]
 #
 # The table is one JSON array of rows, each
@@ -12,6 +13,7 @@
 # (`dispatch handoff-read --issue <KEY> --phase implement` prints a header line and then the JSON
 # body; the body's `answers` array is the table). With --table <file> the array is read from that
 # file instead, which is the array itself.
+# Both flags also accept --issue=KEY and --table=FILE.
 #
 # The ids are every entry id of the issue's findings and proposals documents at version 2
 # (`dispatch doc-read --issue <KEY> --artifact findings-md --version 2`, the same for proposals-md):
@@ -57,7 +59,10 @@ while [ $# -gt 0 ]; do
     --issue=*) issue=${1#--issue=}; shift ;;
     --table) [ $# -ge 2 ] || usage "--table needs a value"; table_file=$2; have_table=true; shift 2 ;;
     --table=*) table_file=${1#--table=}; have_table=true; shift ;;
-    -h | --help) usage "help" ;;
+    -h | --help)
+      sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
+      exit 0
+      ;;
     *) usage "unknown argument '$1'" ;;
   esac
 done

@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -69,37 +68,37 @@ const vmMachineRolePrefix = "vm-"
 func parseVMTarget(spec string) (*vmTarget, error) {
 	target, roles, ok := strings.Cut(spec, ":")
 	if !ok {
-		return nil, fmt.Errorf("-vm %q names no role: write <user@host:role[=cgroup dir][,role...]>", spec)
+		return nil, errors.New("argument names no role: write <user@host:role[=cgroup dir][,role...]>")
 	}
 	if strings.TrimSpace(target) == "" {
-		return nil, fmt.Errorf("-vm %q names no ssh target", spec)
+		return nil, errors.New("argument names no ssh target")
 	}
 	host := target
 	if _, after, found := strings.Cut(target, "@"); found {
 		host = after
 	}
 	if host == "" {
-		return nil, fmt.Errorf("-vm %q names no host after its user", spec)
+		return nil, errors.New("argument names no host after its user")
 	}
 	t := &vmTarget{ssh: target, host: host, machineRole: vmMachineRolePrefix + host}
 	for _, field := range strings.Split(roles, ",") {
 		name, dir, hasDir := strings.Cut(field, "=")
 		name = strings.TrimSpace(name)
 		if name == "" {
-			return nil, fmt.Errorf("-vm %q has an empty role", spec)
+			return nil, errors.New("argument has an empty role")
 		}
 		if !hasDir {
 			dir = path.Join(vmCgroupRoot, name)
 		}
 		if dir = strings.TrimSpace(dir); dir == "" {
-			return nil, fmt.Errorf("-vm %q gives role %s an empty cgroup directory", spec, name)
+			return nil, errors.New("a role has an empty cgroup directory")
 		}
 		if name == t.machineRole {
-			return nil, fmt.Errorf("-vm %q names a role %s, which is the role of the machine's own series", spec, name)
+			return nil, errors.New("a role uses the reserved name of the machine's own series")
 		}
 		for _, r := range t.roles {
 			if r.name == name {
-				return nil, fmt.Errorf("-vm %q names the role %s twice", spec, name)
+				return nil, errors.New("argument names the same role twice")
 			}
 		}
 		t.roles = append(t.roles, vmRole{name: name, dir: dir})
@@ -165,11 +164,18 @@ func (ts *vmTargets) Set(value string) error {
 	}
 	for _, prev := range *ts {
 		if prev.machineRole == t.machineRole {
-			return fmt.Errorf("-vm %s names host %s twice", value, t.host)
+			// Report an ordinary hostname, not a malformed target (which could
+			// include user info, a query or other parts of a pasted URL).
+			if !strings.ContainsFunc(t.host, func(r rune) bool {
+				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_')
+			}) {
+				return fmt.Errorf("argument names host %s twice", t.host)
+			}
+			return errors.New("argument names the same host twice")
 		}
 		for _, r := range t.roles {
 			if prev.knows(r.name) {
-				return fmt.Errorf("-vm %s names the role %s, which %s already samples: a role is one series in cgroup.json", value, r.name, prev.ssh)
+				return errors.New("another VM already samples this role: a role is one series in cgroup.json")
 			}
 		}
 	}
@@ -438,7 +444,7 @@ func runVMSample(args []string) error {
 // by ending ctx once the file holds the readings it waits for, not after a span that a loaded
 // machine can use up before the first reading.
 func sampleVMs(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("vm-sample", flag.ExitOnError)
+	fs := newCommandFlagSet("vm-sample", "", "")
 	out := fs.String("out", "", "the cgroup.jsonl to append every sample to (required)")
 	var targets vmTargets
 	fs.Var(&targets, "vm", "a sampled VM, <user@host:role[=cgroup dir][,role...]>; repeatable. A role with no directory is read at "+vmCgroupRoot+"/<role>, and the machine's own series takes the role "+vmMachineRolePrefix+"<host>")
@@ -446,12 +452,14 @@ func sampleVMs(ctx context.Context, args []string) error {
 	interval := fs.Duration("interval", 5*time.Second, "how often each VM prints a reading")
 	until := fs.Duration("until", 0, "stop this long after the start; 0 samples until a signal")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh <command>] [-interval <duration>] [-until <duration>]")
 		fmt.Fprintln(fs.Output(), "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,")
 		fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	sshFields := strings.Fields(*sshCmd)
 	switch {
 	case fs.NArg() > 0:
