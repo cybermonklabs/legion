@@ -2832,7 +2832,9 @@ export interface DrawnWords extends Drawn {
 }
 
 /** One change of the rows' count or the document's height, which `trail` keeps the last of: the
- *  frame it was read in, as `performance.now()` read it. */
+ *  frame whose tick saw it, as `performance.now()` read it. Observers keep the count and the
+ *  height as the DOM and the layout change, and no frame asks the document for them: that read
+ *  was itself a long task on the views seed (see `recordActsInPage`). */
 export interface RowsChange {
   readonly at: number;
   readonly height: number;
@@ -2840,8 +2842,9 @@ export interface RowsChange {
 }
 
 /** What the recorder says of a load that has not ended (`coldLoad`): the time of the read, the
- *  view's rows and the document's height at the last frame, whether an outline still carries
- *  `ROWS_PENDING`, and the last changes of the rows' count and the height. */
+ *  view's rows and the document's height as the observers last had them (neither is asked of the
+ *  document at the read), whether an outline still carries `ROWS_PENDING`, and the last changes
+ *  of the rows' count and the height. */
 export interface LoadTrail {
   readonly at: number;
   readonly changes: readonly RowsChange[];
@@ -2997,7 +3000,16 @@ declare global {
  *   viewport; Enter takes its own `keydown` and the editor's `focusin`.
  * - `quiet(ms)` says that nothing of the view's rows, the document's height or the main thread
  *   has changed for `ms`; `ended(ms)` adds, for a load, that the view's first rows have been
- *   drawn (or that the load has run 30 s without them).
+ *   drawn (or that the load has run 30 s without them). A `longtask` entry sets the time of the
+ *   last change, so the recorder's own work must stay small: on the views seed (2,244 rows) with
+ *   the processor slowed four times, a `querySelectorAll` of the rows over the whole document at
+ *   every frame took 300 to 540 ms, so every frame was a long task and the load never ended. So
+ *   no frame asks the document for the count or the height. A `MutationObserver` on the document
+ *   keeps the count: it adds the rows that each added node holds, and a removed row, or a change
+ *   of the view, asks for one whole recount at the next frame. A `ResizeObserver` on the root
+ *   element reads the height in its callback, which runs after the browser's layout, so the read
+ *   forces none. A still page then makes no query of the document, no layout read and no long
+ *   task of its own.
  * - `trail` is what a load that does not end shows of what kept it from ending: the last 20
  *   changes of the view's rows' count and of the document's height, each with its time, and
  *   whether an outline still carries the mark of rows to come, which the caller names.
@@ -3100,6 +3112,9 @@ function recordActsInPage(): void {
   let changedAt = 0;
   let rowCount = -1;
   let height = -1;
+  let counted: string | null = null;
+  let recount = true;
+  let watching = false;
   const pending: ((at: number) => void)[] = [];
   const trail: { at: number; height: number; rows: number }[] = [];
 
@@ -3126,6 +3141,45 @@ function recordActsInPage(): void {
     if (loadOpen && !shift.hadRecentInput) {
       load.shifts.push({ at: round(entry.startTime), value: shift.value });
     }
+  });
+
+  // The count of the view's rows `counted` names, kept as nodes come: each added node adds the
+  // rows it holds, once, even when an ancestor of it came in the same batch. A removed node that
+  // is or holds a row, or a view other than `counted`, asks the next frame for a whole recount,
+  // and the observer does no more until then.
+  const ANY_ROW = "[data-node-row], [data-thread-row]";
+  const insideAnother = (node: Element, nodes: Set<Element>) => {
+    for (let up = node.parentElement; up !== null; up = up.parentElement) {
+      if (nodes.has(up)) return true;
+    }
+    return false;
+  };
+  new MutationObserver((records) => {
+    const view = viewOf();
+    if (view !== counted) recount = true;
+    const selector = ROWS[view];
+    if (recount || selector === undefined) return;
+    const added = new Set<Element>();
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (node instanceof Element && (node.matches(ANY_ROW) || node.querySelector(ANY_ROW))) {
+          recount = true;
+          return;
+        }
+      }
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) added.add(node);
+      }
+    }
+    for (const node of added) {
+      if (insideAnother(node, added)) continue;
+      rowCount += (node.matches(selector) ? 1 : 0) + node.querySelectorAll(selector).length;
+    }
+  }).observe(document, { childList: true, subtree: true });
+  // The height, read in the callback, which runs after the frame's layout. The root element is
+  // observed from the first frame that has one: there is none when this script runs.
+  const resizes = new ResizeObserver(() => {
+    height = Math.round(document.documentElement.scrollHeight);
   });
 
   window.addEventListener(
@@ -3169,14 +3223,21 @@ function recordActsInPage(): void {
   const tick = () => {
     const now = round(performance.now());
     for (const done of pending.splice(0)) done(now);
-    const selector = ROWS[viewOf()];
-    const rows = selector === undefined ? 0 : document.querySelectorAll(selector).length;
-    const tall = Math.round(document.documentElement.scrollHeight);
-    if (rows !== rowCount || tall !== height) {
-      rowCount = rows;
-      height = tall;
+    if (!watching && document.documentElement !== null) {
+      resizes.observe(document.documentElement);
+      watching = true;
+    }
+    const view = viewOf();
+    if (recount || view !== counted) {
+      const selector = ROWS[view];
+      rowCount = selector === undefined ? 0 : document.querySelectorAll(selector).length;
+      counted = view;
+      recount = false;
+    }
+    const last = trail.at(-1);
+    if (last === undefined || last.rows !== rowCount || last.height !== height) {
       changedAt = now;
-      trail.push({ at: now, height: tall, rows });
+      trail.push({ at: now, height, rows: rowCount });
       if (trail.length > TRAIL) trail.shift();
     }
     if (loadOpen) {
@@ -3309,9 +3370,10 @@ function recordActsInPage(): void {
       pending: document.querySelector(rowsPending) !== null,
     }),
     quiet: (ms) => performance.now() - changedAt >= ms,
-    // The load's record is read once it is stopped, so its observers are taken out with what
-    // they hold: on a page that stays busy, a long task after the load's end still came in, and
-    // two reads a poll apart never agreed (`coldLoad`).
+    // The load's record is read once it is stopped, so its performance observers are taken out
+    // with what they hold: on a page that stays busy, a long task after the load's end still came
+    // in, and two reads a poll apart never agreed (`coldLoad`). The observers of the rows' count
+    // and the height stay, since `quiet` still reads them after the load.
     stop: () => {
       for (const { observer, take } of observers) {
         for (const entry of observer.takeRecords()) take(entry);
