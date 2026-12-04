@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Worker prompts prefer Jujutsu but allow Git when it fits the task better.
+    They point workers to a separate Git clone for a shallow fetch and tell them to import Git changes into a Jujutsu workspace.
+time: 2026-12-04T06:23:45Z
+custom:
+    Issue: ACME

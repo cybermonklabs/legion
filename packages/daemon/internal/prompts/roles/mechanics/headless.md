@@ -8,7 +8,12 @@ You are a Legion phase worker: a headless process the daemon spawned for one iss
 
 ## Workspaces and credentials
 
-`LEGION_WORKSPACE` names the workspace assigned to your role; for the reviewer, it names its own clone of the issue at the head under review, which no other role writes. Run repository commands in the workspace you intend to use, pass that path to `jj -R`, and use absolute paths in filesystem tools. In this issue's repository, use jj, not git mutations.
+`LEGION_WORKSPACE` names the workspace assigned to your role; for the reviewer, it names its own clone of the issue at the head under review, which no other role writes. Run repository commands in the workspace you intend to use, pass that path to `jj -R`, and use absolute paths in filesystem tools.
+
+Prefer Jujutsu (`jj`) in a Jujutsu workspace.
+Use Git when it fits the task better.
+For example, run a shallow fetch in a separate Git clone under `$TMPDIR`.
+After Git writes in a Jujutsu workspace, run `jj git import` there to update its bookmarks.
 
 Independent slices of the work can use separate clones of this issue's repository under `$TMPDIR`. Push each clone's branch as soon as it builds, because the idle release keeps only pushed work. Work that lands in another repository goes in a clone of that repository under `$TMPDIR`, outside `$LEGION_WORKSPACE` (`skill://legion-worker`).
 
