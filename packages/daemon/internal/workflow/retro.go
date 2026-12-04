@@ -334,11 +334,11 @@ func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || open == nil {
 		return false, err
 	}
-	worker, err := e.workerClaim(ctx, tx, issue, role)
+	worker, err := e.stepWorker(ctx, tx, issue, role, nil)
 	if err != nil {
 		return false, err
 	}
-	return worker == open.Agent, nil
+	return worker != "" && worker == open.Agent, nil
 }
 
 // retroReported takes the report of a retro after a close (intake.RetroReport, which the
