@@ -62,7 +62,7 @@ export interface KeptFiles {
    *  written - a browser with no IndexedDB, an open it refused (a private window, a storage
    *  policy, a quota), a file it can no longer read, and a put a `delete` of its key or a sweep
    *  marked on the way past. The write's own record waits on this answer, since a record naming
-   *  a file that is not there is one a reload drops with nothing shown and nothing sent
+   *  a file that is not there is one a reload shows as unreadable and never sends
    *  (`write-store.ts`). */
   put(key: string, login: string, file: File): Promise<boolean>;
   get(key: string): Promise<File | undefined>;

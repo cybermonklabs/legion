@@ -2972,20 +2972,60 @@ test("a kept write of a kind this build cannot read stays in storage until Disca
   const key = keyMinted(Date.now());
   keptEntry(tab, key, { status: "sending" }, patch, { detail: null, kind: "removed-kind" });
   const raw = tab.storage.getItem(slot(key));
-  writes.resume("alice");
-  expect(tab.storage.getItem(slot(key))).toBe(raw);
-  expect(sends.calls).toEqual([]);
-  expect(writes.rows()).toEqual([]);
-  const unread = writes.unreadable();
-  expect(writes.unreadable()).toBe(unread);
-  expect(unread).toMatchObject([{ key, label: "CORE-1 set to done", reloadable: true }]);
-  const changed = jest.fn();
-  const unsubscribe = writes.subscribe(changed);
-  expect(writes.discardUnreadable(slot(key))).toBe(true);
-  expect(tab.storage.getItem(slot(key))).toBeNull();
-  expect(writes.unreadable()).toEqual([]);
-  expect(changed).toHaveBeenCalledTimes(1);
-  unsubscribe();
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(writes.rows()).toEqual([]);
+    const unread = writes.unreadable();
+    expect(writes.unreadable()).toBe(unread);
+    expect(unread).toMatchObject([{ key, label: "CORE-1 set to done", reloadable: true }]);
+    const changed = jest.fn();
+    const unsubscribe = writes.subscribe(changed);
+    try {
+      expect(writes.discardUnreadable(slot(key))).toBe(true);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(writes.unreadable()).toEqual([]);
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("resume announces unreadable entries together without replacing the write rows", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const { key } = await stopInline(writes);
+    const rows = writes.rows();
+    expect(rows).toMatchObject([{ key, status: "refused" }]);
+    const unknownKind = keyMinted(Date.now() - 2);
+    const wrongVersion = keyMinted(Date.now() - 1);
+    keptEntry(tab, unknownKind, { status: "sending" }, patch, {
+      detail: null,
+      kind: "removed-kind",
+    });
+    keptEntry(tab, wrongVersion, { status: "sending" });
+    revise(tab, wrongVersion, { version: 42 });
+    const snapshots: (readonly string[])[] = [];
+    const unsubscribe = writes.subscribe(() => {
+      snapshots.push(writes.unreadable().map((row) => row.key));
+    });
+    try {
+      writes.resume("alice");
+      expect(writes.rows()).toBe(rows);
+      expect(snapshots).toEqual([[wrongVersion, unknownKind]]);
+      expect(writes.discardUnreadable(slot(unknownKind))).toBe(true);
+      expect(writes.rows()).toBe(rows);
+      expect(snapshots).toEqual([[wrongVersion, unknownKind], [wrongVersion]]);
+    } finally {
+      unsubscribe();
+      tab.close();
+    }
+  });
 });
 
 test("a kept write whose record its kind rejects stays in storage and runs no kind callbacks", async () => {
@@ -3028,12 +3068,17 @@ test("a kept write of another format version stays shown with Reload and Discard
   keptEntry(tab, key, { status: "sending" });
   revise(tab, key, { version: 42 });
   const raw = tab.storage.getItem(slot(key));
-  writes.resume("alice");
-  expect(tab.storage.getItem(slot(key))).toBe(raw);
-  expect(sends.calls).toEqual([]);
-  expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
-  expect(writes.discardUnreadable(slot(key))).toBe(true);
-  expect(tab.storage.getItem(slot(key))).toBeNull();
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
 });
 
 test("an entry with no login stays across another login sign-in and leaves on dropLogin and clear", () => {
@@ -3042,24 +3087,29 @@ test("an entry with no login stays across another login sign-in and leaves on dr
   keptEntry(tab, key, { status: "sending" });
   revise(tab, key, { label: "private-label-7698", login: undefined });
   const raw = tab.storage.getItem(slot(key));
-  const alice = storeOf(tab).writes;
-  alice.resume("alice");
-  alice.signedIn("bob");
-  expect(tab.storage.getItem(slot(key))).toBe(raw);
-  const bob = storeOf(tab, "bob").writes;
-  bob.resume("bob");
-  expect(tab.storage.getItem(slot(key))).toBe(raw);
-  expect(sends.calls).toEqual([]);
-  expect(bob.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
-  bob.dropLogin("alice");
-  expect(tab.storage.getItem(slot(key))).toBeNull();
-  expect(bob.unreadable()).toEqual([]);
-  tab.storage.setItem(slot(key), raw ?? "");
-  const after = storeOf(tab).writes;
-  after.resume("alice");
-  after.clear();
-  expect(tab.storage.getItem(slot(key))).toBeNull();
-  expect(after.unreadable()).toEqual([]);
+  const send = spyOn(api, "send");
+  try {
+    const alice = storeOf(tab).writes;
+    alice.resume("alice");
+    alice.signedIn("bob");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    const bob = storeOf(tab, "bob").writes;
+    bob.resume("bob");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(bob.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
+    bob.dropLogin("alice");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(bob.unreadable()).toEqual([]);
+    tab.storage.setItem(slot(key), raw ?? "");
+    const after = storeOf(tab).writes;
+    after.resume("alice");
+    after.clear();
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(after.unreadable()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
 });
 
 test("a kept write of another login is dropped on resume and signedIn (cannot read)", () => {
@@ -3067,17 +3117,22 @@ test("a kept write of another login is dropped on resume and signedIn (cannot re
   const key = keyMinted(Date.now());
   keptEntry(tab, key, { status: "sending" });
   revise(tab, key, { login: "bob", version: 42 });
-  writes.resume("alice");
-  expect(tab.storage.getItem(slot(key))).toBeNull();
-  keptEntry(tab, key, stopped);
-  revise(tab, key, { version: 42 });
-  const sameLogin = storeOf(tab).writes;
-  sameLogin.resume("alice");
-  expect(tab.storage.getItem(slot(key))).not.toBeNull();
-  sameLogin.signedIn("bob");
-  expect(tab.storage.getItem(slot(key))).toBeNull();
-  expect(sends.calls).toEqual([]);
-  expect(sameLogin.unreadable()).toEqual([]);
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    keptEntry(tab, key, stopped);
+    revise(tab, key, { version: 42 });
+    const sameLogin = storeOf(tab).writes;
+    sameLogin.resume("alice");
+    expect(tab.storage.getItem(slot(key))).not.toBeNull();
+    sameLogin.signedIn("bob");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(sameLogin.unreadable()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
 });
 
 test("a kept upload whose file this build cannot read stays shown with Discard and sends nothing", async () => {
@@ -3092,14 +3147,19 @@ test("a kept upload whose file this build cannot read stays shown with Discard a
   keptUpload(tab, key);
   revise(tab, key, { kind: "missing-file" });
   const raw = tab.storage.getItem(slot(key));
-  writes.resume("alice");
-  await settle();
-  expect(tab.storage.getItem(slot(key))).toBe(raw);
-  expect(sends.calls).toEqual([]);
-  expect(resume).not.toHaveBeenCalled();
-  expect(writes.unreadable()).toMatchObject([{ key, reloadable: false }]);
-  expect(writes.discardUnreadable(slot(key))).toBe(true);
-  expect(tab.storage.getItem(slot(key))).toBeNull();
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    await settle();
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(resume).not.toHaveBeenCalled();
+    expect(writes.unreadable()).toMatchObject([{ key, reloadable: false }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
 });
 
 function delayedUpload() {
@@ -3120,31 +3180,46 @@ test("a delayed kept-file lookup across sign-out or login change never resurrect
     (writes: Writes) => writes.dropLogin("alice"),
     (writes: Writes) => writes.signedIn("bob"),
   ]) {
-    const { files, key, lookup, tab, writes } = delayedUpload();
-    leave(writes);
-    lookup.resolve(once);
-    await settle();
-    expect(sends.calls).toEqual([]);
-    expect(writes.rows()).toEqual([]);
-    expect(tab.storage.getItem(slot(key))).toBeNull();
-    const fresh = new Writes(signedIn(), tab.page(), files);
-    fresh.resume("alice");
-    expect(fresh.rows()).toEqual([]);
-    expect(sends.calls).toEqual([]);
+    const send = spyOn(api, "send");
+    try {
+      const { files, key, lookup, tab, writes } = delayedUpload();
+      leave(writes);
+      lookup.resolve(once);
+      await settle();
+      expect(writes.rows()).toEqual([]);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+      const fresh = new Writes(signedIn(), tab.page(), files);
+      fresh.resume("alice");
+      await settle();
+      expect(fresh.rows()).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
   }
 });
 
 test("a delayed kept-file lookup sends nothing after a 409 LOGIN_CHANGED for its login, before whoami answers (cannot read)", async () => {
-  const { client, key, lookup, tab, writes } = delayedUpload();
-  const whoami = spyOn(client, "invalidateQueries").mockReturnValue(noAnswer);
-  const refused = new ApiError(409, { code: "LOGIN_CHANGED" });
-  await expect(statusWrite(writes, () => Promise.reject(refused))).rejects.toBe(refused);
-  expect(whoami).toHaveBeenCalled();
-  lookup.resolve(once);
-  await settle();
-  expect(sends.calls).toEqual([]);
-  expect(writes.rows()).toEqual([]);
-  expect(tab.storage.getItem(slot(key))).toBeNull();
+  const send = spyOn(api, "send");
+  try {
+    const { client, key, lookup, tab, writes } = delayedUpload();
+    const whoami = spyOn(client, "invalidateQueries").mockReturnValue(noAnswer);
+    try {
+      const refused = new ApiError(409, { code: "LOGIN_CHANGED" });
+      await expect(statusWrite(writes, () => Promise.reject(refused))).rejects.toBe(refused);
+      expect(whoami).toHaveBeenCalled();
+      lookup.resolve(once);
+      await settle();
+      expect(writes.rows()).toEqual([]);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      whoami.mockRestore();
+    }
+  } finally {
+    send.mockRestore();
+  }
 });
 
 test("a delayed kept-file lookup survives another login's sign-out notice and keeps the upload reachable (cannot read)", async () => {
@@ -3384,14 +3459,19 @@ test("a stopped write stays kept across a reload with Retry and Discard", async 
     const { key } = await stopInline(writes);
     expect(tab.kept(key)).toMatchObject({ state: stopped });
     const reloaded = storeOf(tab).writes;
-    reloaded.resume("alice");
-    expect(sends.calls).toEqual([]);
-    expect(row(reloaded)).toMatchObject({
-      claimed: false,
-      key,
-      refusal: new SendStoppedError(),
-      status: "refused",
-    });
+    const send = spyOn(api, "send");
+    try {
+      reloaded.resume("alice");
+      expect(row(reloaded)).toMatchObject({
+        claimed: false,
+        key,
+        refusal: new SendStoppedError(),
+        status: "refused",
+      });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
   });
 });
 
@@ -3867,12 +3947,17 @@ test("an entry that does not parse stays in storage and shows with Discard", () 
   const { tab, writes } = storeOf();
   const key = keyMinted(Date.now());
   tab.storage.setItem(slot(key), "{ not json");
-  writes.resume("alice");
-  expect(tab.storage.getItem(slot(key))).toBe("{ not json");
-  expect(sends.calls).toEqual([]);
-  expect(writes.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
-  expect(writes.discardUnreadable(slot(key))).toBe(true);
-  expect(tab.storage.getItem(slot(key))).toBeNull();
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe("{ not json");
+    expect(writes.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
 });
 
 /** Puts an upload of `old.bin` under `key` into `files` as a page did more than

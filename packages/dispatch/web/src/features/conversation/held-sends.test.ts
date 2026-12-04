@@ -6,10 +6,10 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -23,9 +23,10 @@ import {
   SendExpiredError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { carriedIdsOf } from "./block-spans";
-import { type HeldSend, type HeldSends, heldSends, stoppable } from "./held-sends";
+import { type HeldSend, type HeldSends, heldSends, stoppable, useHeldSend } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
 import { type SentRequest, saveCommentEdit } from "./send-request";
@@ -1243,34 +1244,51 @@ test("a stopped write stays kept as a composer send and after a reload shows in 
 // send, so the shell's line shows it with Retry and Discard whatever its composer does.
 test("a stopped write stays kept as a composer send whose composer went before the stop settled, and shows in Pending changes with Retry and Discard", async () => {
   await onFakeClock(async () => {
-    const tab = keptTab();
     const answer = Promise.withResolvers<Message>();
     const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
-    const { held, writes } = heldOf(tab);
+    const client = signedIn();
+    const held = heldSends(client);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    let unmountComposer: (() => void) | undefined;
+    let unmountIndicator: (() => void) | undefined;
     try {
-      held.send(agentKey, agentSend);
-      for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
-        jest.advanceTimersByTime(500);
-        await settle();
-      }
-      expect(held.stop(agentKey)).toBe(true);
+      const composer = renderHook(() => useHeldSend(agentKey), { wrapper });
+      unmountComposer = composer.unmount;
+      const indicator = render(createElement(PendingWritesIndicator), { wrapper });
+      unmountIndicator = indicator.unmount;
+      act(() => expect(held.send(agentKey, agentSend)).toBe(true));
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(composer.result.current?.status).toBe("late");
+      act(() => expect(held.stop(agentKey)).toBe(true));
       // The composer goes while the attempt in flight is still out.
-      answer.reject(
-        new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("x"))
+      unmountComposer();
+      unmountComposer = undefined;
+      await act(async () =>
+        answer.reject(
+          new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("x"))
+        )
       );
-      await settle();
-      expect(writes.rows()).toMatchObject([
-        { claimed: false, key: agentSend.sendKey, status: "refused" },
-      ]);
-      expect(tab.kept(agentSend.sendKey)).toMatchObject({ state: refusedByStop });
+      await tick(0);
+      const slot = `dispatch.write:${agentSend.sendKey}`;
+      expect(JSON.parse(sessionStorage.getItem(slot) ?? "null")).toMatchObject({
+        state: refusedByStop,
+      });
+      expect(held.get(agentKey)?.status).toBe("refused");
+      expect(screen.getByRole("button", { name: "Discard" })).toBeVisible();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const attempts = createAgentMessage.mock.calls.length;
       createAgentMessage.mockResolvedValue(sentMessage);
-      writes.retry(writes.rows()[0]?.id ?? 0);
-      await settle();
+      act(() => retry.click());
+      await tick(0);
+      expect(createAgentMessage).toHaveBeenCalledTimes(attempts + 1);
       expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(agentSend.sendKey);
-      expect(writes.rows()).toEqual([]);
+      expect(held.get(agentKey)).toBeUndefined();
+      expect(sessionStorage.getItem(slot)).toBeNull();
     } finally {
+      unmountComposer?.();
+      unmountIndicator?.();
       createAgentMessage.mockRestore();
-      tab.close();
     }
   });
 });

@@ -2,8 +2,9 @@
  * What the page keeps in the tab for a reload, and how it reads it back: the held writes
  * (`write-storage.ts`) and the draft stores (`draft-store.ts`) each keep their entries in the
  * page's `sessionStorage` under a prefix of their own, as JSON of one versioned format stamped with
- * the login of the person it is kept for, and drop on load every entry of another person's or of
- * another format. What is read back is trusted only once its shape is checked (`shape`).
+ * the login of the person it is kept for. Both drop another login's entries on load. The draft
+ * store drops entries of another format; the write store keeps them unread. What is read back is
+ * trusted only once its shape is checked (`shape`).
  */
 
 /** The page's sessionStorage, or undefined where the browser refuses it the page. */

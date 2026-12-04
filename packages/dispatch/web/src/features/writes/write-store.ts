@@ -1230,8 +1230,9 @@ export class Writes {
     // resumes in the shell's effect, which React runs after every effect of the shell's children,
     // so a write a child makes as it mounts is pressed first.
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
+    const unreadable: UnreadableWrite[] = [];
     for (const unread of this.#kept.unreadable(login)) {
-      if (!held.has(unread.key)) this.#unread(unread, true);
+      if (!held.has(unread.key)) unreadable.push(this.#unreadableOf(unread, true));
     }
     // The take-up each line waits on: a write behind an upload on its line is taken up after it.
     const lines = new Map<string, Promise<void>>();
@@ -1247,14 +1248,15 @@ export class Writes {
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
-        this.#unread(kept, true);
+        unreadable.push(this.#unreadableOf(kept, true));
         continue;
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       const file = kept.request !== null && "form" in kept.request;
       const ahead = kept.target === null ? undefined : lines.get(kept.target);
       if (!file && ahead === undefined) {
-        this.#resume(kept, kind, detail, now, undefined);
+        const unread = this.#resume(kept, kind, detail, now);
+        if (unread !== undefined) unreadable.push(unread);
         continue;
       }
       const lookup: Lookup = { file, key: kept.key, login };
@@ -1262,28 +1264,34 @@ export class Writes {
       const found = file ? this.#files.get(kept.key).catch(() => undefined) : undefined;
       const taken = Promise.all([ahead, found]).then(([, got]) => {
         if (!this.#lookups.delete(lookup)) return;
-        this.#resume(kept, kind, detail, now, got);
+        const unread = this.#resume(kept, kind, detail, now, got);
+        if (unread !== undefined) this.#setUnreadable([...this.#unreadable, unread]);
         this.#supersedeUnsent("all");
       });
       if (kept.target !== null) lines.set(kept.target, taken);
     }
+    if (unreadable.length > 0) this.#setUnreadable([...this.#unreadable, ...unreadable]);
     this.#supersedeUnsent("all");
     void this.#files.keepOnly(login);
   }
 
-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
+  #resume(
+    kept: KeptWrite,
+    kind: AnyKind,
+    detail: unknown,
+    now: number,
+    file?: File
+  ): UnreadableWrite | undefined {
     // An upload whose file the browser no longer holds has nothing to send it with.
     if (kept.request !== null && "form" in kept.request && file === undefined) {
-      this.#unread(kept, false);
-      return;
+      return this.#unreadableOf(kept, false);
     }
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     if (attempt === undefined) {
-      this.#unread(kept, true);
-      return;
+      return this.#unreadableOf(kept, true);
     }
     const { state } = kept;
     const stopping = state.status === "late" && state.stopping;
@@ -1873,15 +1881,14 @@ export class Writes {
     if (file) void this.#files.delete(key);
   }
 
-  /** Shows a kept write this build cannot take up in `unreadable`, under its storage slot (its
-   *  key's, where `unread` names none), with Reload where `reloadable`. */
-  #unread(
+  /** Describes a kept write this build cannot take up, under its storage slot (its key's
+   *  slot, where `unread` names none), with Reload where `reloadable`. */
+  #unreadableOf(
     unread: Omit<UnreadableKeptWrite, "storageKey"> & { readonly storageKey?: string },
     reloadable: boolean
-  ): void {
+  ): UnreadableWrite {
     const { key, label, login, storageKey = keptSlot(key) } = unread;
-    const id = this.#nextId();
-    this.#setUnreadable([...this.#unreadable, { id, key, label, login, reloadable, storageKey }]);
+    return { id: this.#nextId(), key, label, login, reloadable, storageKey };
   }
 
   /** Lets go of every kept write this build cannot take up that `drops` names, leaving what is
@@ -1892,9 +1899,10 @@ export class Writes {
   }
 
   #setUnreadable(unreadable: readonly UnreadableWrite[]): void {
-    if (unreadable === this.#unreadable) return;
-    this.#unreadable = unreadable.length === 0 ? NO_UNREADABLE : unreadable;
-    this.#publish();
+    const next = unreadable.length === 0 ? NO_UNREADABLE : unreadable;
+    if (next === this.#unreadable) return;
+    this.#unreadable = next;
+    this.#notify();
   }
 
   /** Cancels each take-up `resume` holds back for a file lookup (`Lookup`) of a login `drops`
@@ -1917,6 +1925,10 @@ export class Writes {
       .map((entry) => entry.write)
       .sort((a, b) => a.id - b.id);
     this.#rows = rows.length === 0 ? NO_WRITES : rows;
+    this.#notify();
+  }
+
+  #notify(): void {
     for (const listener of this.#listeners) listener();
   }
 

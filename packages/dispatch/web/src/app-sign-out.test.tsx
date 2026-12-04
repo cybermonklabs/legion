@@ -217,8 +217,8 @@ test("a stopped sign-out is not sent again by the next load, which shows what wh
     expect(screen.queryByText(wholeText("Signed in as alice"))).not.toBeInTheDocument();
     expect(signOuts).toBe(stoppedAt);
   } finally {
-    app.teardown();
     realClock();
+    app.teardown();
   }
 });
 

@@ -462,12 +462,15 @@ test.each([
     }
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
-    patchIssue.mockRejectedValue(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" }));
+    const refused = new ApiError(422, { code: "ISSUE_INPUT", error: "refused" });
+    patchIssue.mockRejectedValue(refused);
+    const attempts = patchIssue.mock.calls.length;
     act(() => writes.retry(row?.id ?? 0));
     await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts + 1);
     expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(row?.key);
     const [retried] = writes.rows();
-    expect(retried?.status).toBe("refused");
+    expect(retried?.status === "refused" && retried.refusal).toBe(refused);
     act(() => expect(writes.discard(retried?.id ?? 0)).toBe(true));
     expect(keptWrites()).toEqual([]);
   } finally {

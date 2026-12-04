@@ -1,7 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: The table quotes TypeScript source, including template placeholders.
 
 import { test } from "bun:test";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
 import { calleeName, type Mod, readProgram, text, where } from "./composer-census/program";
@@ -25,7 +24,7 @@ interface Holder {
   readonly module: string;
   readonly test: string;
   readonly titles: readonly [string, string, ...string[]];
-  readonly listener?: "writes.subscribe";
+  readonly listeners?: readonly ("writes.subscribe" | "useHeldStops" | "useHeldOfferState")[];
 }
 
 type Kind = "hook-render" | "store-row" | "not-shown" | "held";
@@ -57,7 +56,7 @@ const holders: Readonly<Record<string, Holder>> = {
   picker: {
     module: "features/issue/useIssueFieldWrite.ts",
     test: "features/issue/useIssueFieldWrite.test.tsx",
-    listener: "writes.subscribe",
+    listeners: ["writes.subscribe"],
     titles: [
       "a stopped write stays kept and Discard in Pending changes ends the picker's stopped note and Retry",
       "a stopped write stays kept and a Retry in Pending changes ends the picker's stopped note before its answer arrives",
@@ -74,7 +73,7 @@ const holders: Readonly<Record<string, Holder>> = {
   table: {
     module: "features/project/issues-table-recovery.ts",
     test: "features/project/IssuesTable.test.tsx",
-    listener: "writes.subscribe",
+    listeners: ["writes.subscribe"],
     titles: [
       "a stopped write stays kept and Discard in Pending changes ends the table's note of it",
       "a stopped write stays kept and a Retry in Pending changes ends the table's note of it before its answer arrives",
@@ -112,6 +111,8 @@ const holders: Readonly<Record<string, Holder>> = {
   sendToAgentOffer: {
     module: "features/search/SendToAgentOffer.tsx",
     test: "features/search/SendToAgentOffer.test.tsx",
+    // The shared offer hook calls stillShown itself.
+    listeners: ["useHeldStops", "useHeldOfferState"],
     titles: offerTitles,
   },
 };
@@ -447,8 +448,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "dismissStoppedText",
       "held",
       [
-        'stoppedWriteNote(`the move of ${threadsOf(count)} back to the Inbox`, "made", { anew: `Moving ${them} back again sends a new write.`, })',
-        'stoppedWriteNote(`the dismissal of ${threadsOf(count)}`, "made", { anew: `Dismissing ${them} again sends a new write.`, })',
+        'stoppedWriteNote(dismissWhat(input), "made", { anew: input.restore === true ? `Moving ${them} back again sends a new write.` : `Dismissing ${them} again sends a new write.`, })',
       ],
       "dismiss",
     ],
@@ -524,6 +524,7 @@ const entries: Readonly<Record<string, readonly Group[]>> = {
       "picker",
     ],
     ["join", "held", ["row.refusal instanceof SendStoppedError"], "picker"],
+    ["make", "held", ["again.refusal instanceof SendStoppedError"], "picker"],
     ["note", "held", ["current.refusal instanceof SendStoppedError"], "picker"],
   ],
   "features/issue-page/IssueClaimControl.tsx": [
@@ -791,17 +792,12 @@ function heldContext(node: ts.Node): boolean {
   return false;
 }
 
-function hasListener(mod: Mod, listener: Holder["listener"]): boolean {
+function hasListeners(mod: Mod, listeners: readonly string[]): boolean {
+  const missing = new Set(listeners);
   function visit(node: ts.Node): true | undefined {
     if (ts.isCallExpression(node)) {
-      const callee = calleeName(node);
-      if (
-        listener === undefined
-          ? callee === "useHeldStops" || callee === "stillShown"
-          : text(node.expression) === listener
-      ) {
-        return true;
-      }
+      missing.delete(text(node.expression));
+      if (missing.size === 0) return true;
     }
     return ts.forEachChild(node, visit);
   }
@@ -867,20 +863,21 @@ test("every surface that holds a stopped note shows it only while the store hold
   for (const [name, holder] of Object.entries(holders)) {
     if (!seenHolders.has(name)) failures.push(`No site names holder ${name}`);
     const mod = program.mods.get(holder.module);
-    if (mod === undefined || !hasListener(mod, holder.listener)) {
-      failures.push(
-        `${holder.module}: no call to ${holder.listener ?? "useHeldStops or stillShown"}`
-      );
+    const listeners = holder.listeners ?? ["useHeldStops", "stillShown"];
+    if (mod === undefined || !hasListeners(mod, listeners)) {
+      failures.push(`${holder.module}: missing ${listeners.join(" and ")}`);
     }
-    const path = join(root, holder.test);
-    if (!existsSync(path)) {
-      failures.push(`${holder.test}: test file is missing`);
-      continue;
-    }
-    const { titles, unread } = testTitles(path);
-    for (const title of holder.titles) {
-      if (!titles.has(title))
-        failures.push(`${holder.test}: missing test ${JSON.stringify(title)} ${unread.join("; ")}`);
+    try {
+      const { titles, unread } = testTitles(join(root, holder.test));
+      for (const title of holder.titles) {
+        if (!titles.has(title)) {
+          failures.push(
+            `${holder.test}: missing test ${JSON.stringify(title)} ${unread.join("; ")}`
+          );
+        }
+      }
+    } catch (error) {
+      failures.push(`${holder.test}: could not read test titles: ${error}`);
     }
   }
   if (failures.length > 0) throw new Error(failures.join("\n"));

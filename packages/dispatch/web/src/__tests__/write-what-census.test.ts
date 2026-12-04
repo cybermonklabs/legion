@@ -72,10 +72,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
     "features/inbox/useAskSnooze.ts#useAskSnoozeMany",
     'ids.length === 1 ? "the snooze of 1 ask" : `the snooze of ${ids.length} asks`',
   ],
-  [
-    "features/inbox/useInboxDismiss.ts#write",
-    '(input) => "rows" in input ? input.restore === true ? `the move of ${threadsOf(input.rows.length)} back to the Inbox` : `the dismissal of ${threadsOf(input.rows.length)}` : "the move of every selected thread back to the Inbox"',
-  ],
+  ["features/inbox/useInboxDismiss.ts#write", "dismissWhat"],
   ["features/issue-page/DecisionActions.tsx#keep", fallback],
   ["features/issue-page/DecisionActions.tsx#send", '"your change"'],
   ["features/issue-page/FocusedNodeFacts.tsx#retry", fallback],
@@ -109,6 +106,7 @@ const expected: ReadonlyMap<string, string | null> = new Map([
   ["features/margin/useCommentActionQueue.ts#action", '"this action"'],
   ["features/priorities/IssuePriorityLine.tsx#write", '"what this issue advances"'],
   ["features/priorities/priority-writes.ts#add", fallback],
+  ["features/priorities/priority-writes.ts#heldId", fallback],
   ["features/priorities/priority-writes.ts#patch", fallback],
   ["features/priorities/priority-writes.ts#text", fallback],
   ["features/project/board-moves.ts#patch", boardMoveWhat],
@@ -240,6 +238,7 @@ test("every write of the app names the words of its own surface", () => {
       if (ts.isCallExpression(node)) {
         const name = calleeName(node);
         let write = name === "useKeyedWrite" || name === "useOutstandingAnswerWrite";
+        if (name === "claimUnsent" && ts.isPropertyAccessExpression(node.expression)) write = true;
         if (name === "run" && ts.isPropertyAccessExpression(node.expression)) {
           const receiver = text(node.expression.expression);
           write =

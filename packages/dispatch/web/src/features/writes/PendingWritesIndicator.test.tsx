@@ -1365,10 +1365,13 @@ test("storage-refused surface inventory says which changes will not survive a re
 
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const restoreStorage = replaceSetItem(refuseStorage);
-  const { client, unmount } = mountIndicator();
-  const writes = writesOf(client);
+  let restore: (() => void) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    restore = replaceSetItem(refuseStorage);
+    const page = mountIndicator();
+    unmount = page.unmount;
+    const writes = writesOf(page.client);
     for (const { label, what, inline, presentation = "indicator", useDefault } of surfaces) {
       const answer = Promise.withResolvers<unknown>();
       const conflict = typeof inline === "function";
@@ -1430,8 +1433,8 @@ test("storage-refused surface inventory says which changes will not survive a re
       expect(asksBeforeUnload()).toBe(false);
     }
   } finally {
-    unmount();
-    restoreStorage();
+    restore?.();
+    unmount?.();
     realClock();
   }
 });
@@ -1597,11 +1600,14 @@ test.each([
     true,
   ],
 ] as const)("%s", async (_title, inline) => {
-  const restore = replaceSetItem(refuseStorage);
-  const { client, unmount } = mountIndicator();
-  const writes = writesOf(client);
-  const answer = Promise.withResolvers<unknown>();
+  let restore: (() => void) | undefined;
+  let unmount: (() => void) | undefined;
   try {
+    restore = replaceSetItem(refuseStorage);
+    const page = mountIndicator();
+    unmount = page.unmount;
+    const writes = writesOf(page.client);
+    const answer = Promise.withResolvers<unknown>();
     act(() => {
       void writes
         .run({
@@ -1634,8 +1640,8 @@ test.each([
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(asksBeforeUnload()).toBe(false);
   } finally {
-    unmount();
-    restore();
+    restore?.();
+    unmount?.();
   }
 });
 
@@ -1749,15 +1755,18 @@ test.each([
   ],
 ] as const)("%s", async (_title, storageRefused) => {
   jest.useFakeTimers();
-  const restore = storageRefused ? replaceSetItem(refuseStorage) : undefined;
+  let restore: (() => void) | undefined;
+  let unmount: (() => void) | undefined;
   const attempt = Promise.withResolvers<never>();
   const patch = spyOn(api, "patchIssue").mockImplementation((_key, _input, bounds) => {
     bounds?.sent?.({ body: { title: "Draft" }, method: "PATCH", path: "/api/v1/issues/CORE-1" });
     return attempt.promise;
   });
-  const user = userOnFakeClock();
-  const { client, unmount } = mountIndicator(<InlineSurface />);
   try {
+    if (storageRefused) restore = replaceSetItem(refuseStorage);
+    const { client, unmount: unmountPage } = mountIndicator(<InlineSurface />);
+    unmount = unmountPage;
+    const user = userOnFakeClock();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await jump(SEND_DEADLINE_MS + 1_000);
     await user.click(within(pendingRow("Save draft")).getByRole("button", { name: "Stop trying" }));
@@ -1787,9 +1796,9 @@ test.each([
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(asksBeforeUnload()).toBe(false);
   } finally {
-    unmount();
-    patch.mockRestore();
     restore?.();
+    unmount?.();
+    patch.mockRestore();
     realClock();
   }
 });
@@ -1925,8 +1934,9 @@ test.each([
       return;
     }
 
-    const restore = action === "Retry without storage" ? replaceSetItem(refuseStorage) : undefined;
+    let restore: (() => void) | undefined;
     try {
+      if (action === "Retry without storage") restore = replaceSetItem(refuseStorage);
       await user.click(within(row).getByRole("button", { name: "Retry" }));
     } finally {
       restore?.();
@@ -1991,8 +2001,9 @@ test("a composer write whose storage refused while queued will not survive a rel
     send(preceding, () => answer.promise);
     expect(writes.rows()).toMatchObject([{ status: "sending", storageRefused: false }]);
     expect(screen.queryByTestId("pending-writes")).toBeNull();
-    const restore = replaceSetItem(refuseStorage);
+    let restore: (() => void) | undefined;
     try {
+      restore = replaceSetItem(refuseStorage);
       send("Later comment", queued);
       expect(writes.rows()).toMatchObject([
         { label: preceding, status: "sending" },
@@ -2006,7 +2017,7 @@ test("a composer write whose storage refused while queued will not survive a rel
       await userEvent.setup().click(within(row).getByRole("button", { name: "Discard" }));
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
-      restore();
+      restore?.();
     }
     await act(async () => answer.resolve({}));
     expect(queued).not.toHaveBeenCalled();

@@ -168,6 +168,16 @@ test("a press under the narrowing changes the threads the list answers at or bef
   );
 });
 
+test("a dismissal under the narrowing says dismiss, not move to the Inbox", () => {
+  const input = { filters: {}, through: AS_OF };
+  expect(dismissRefusalText(input, "not found")).toBe(
+    "Could not dismiss every selected thread: not found."
+  );
+  expect(dismissStoppedText(input)).toBe(
+    "Dispatch has not confirmed the dismissal of every selected thread: it may have been made. Dismissing them again sends a new write."
+  );
+});
+
 test("the row's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();

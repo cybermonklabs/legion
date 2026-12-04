@@ -143,16 +143,20 @@ function threadsOf(count: number | undefined): string {
     : `${count} ${count === 1 ? "thread" : "threads"}`;
 }
 
+/** What a press asked Dispatch to do, for the stopped note and Pending changes. */
+function dismissWhat(input: InboxDismissInput): string {
+  const count = "rows" in input ? input.rows.length : undefined;
+  return input.restore === true
+    ? `the move of ${threadsOf(count)} back to the Inbox`
+    : `the dismissal of ${threadsOf(count)}`;
+}
+
 /** What the page says about a press the server refused: the rows are back, so it says what did
  *  not happen and the reason the server gave, as a refused bulk snooze does (`snoozeRefusalText`
  *  in `useInboxSelection.ts`). */
 export function dismissRefusalText(input: InboxDismissInput, reason: string): string {
-  const what =
-    "rows" in input
-      ? input.restore === true
-        ? `move ${threadsOf(input.rows.length)} back to the Inbox`
-        : `dismiss ${threadsOf(input.rows.length)}`
-      : "move every selected thread back to the Inbox";
+  const threads = threadsOf("rows" in input ? input.rows.length : undefined);
+  const what = input.restore === true ? `move ${threads} back to the Inbox` : `dismiss ${threads}`;
   return `Could not ${what}: ${reason}.`;
 }
 
@@ -162,13 +166,12 @@ export function dismissRefusalText(input: InboxDismissInput, reason: string): st
 export function dismissStoppedText(input: InboxDismissInput): string {
   const count = "rows" in input ? input.rows.length : undefined;
   const them = count === 1 ? "it" : "them";
-  return input.restore === true || count === undefined
-    ? stoppedWriteNote(`the move of ${threadsOf(count)} back to the Inbox`, "made", {
-        anew: `Moving ${them} back again sends a new write.`,
-      })
-    : stoppedWriteNote(`the dismissal of ${threadsOf(count)}`, "made", {
-        anew: `Dismissing ${them} again sends a new write.`,
-      });
+  return stoppedWriteNote(dismissWhat(input), "made", {
+    anew:
+      input.restore === true
+        ? `Moving ${them} back again sends a new write.`
+        : `Dismissing ${them} again sends a new write.`,
+  });
 }
 
 /** One row a press took out of a cached read, and where it stood in it, so a refusal puts it back
@@ -288,12 +291,7 @@ export function useInboxDismiss({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
     label: (input) => (input.restore === true ? "Threads moved to the Inbox" : "Threads dismissed"),
-    what: (input) =>
-      "rows" in input
-        ? input.restore === true
-          ? `the move of ${threadsOf(input.rows.length)} back to the Inbox`
-          : `the dismissal of ${threadsOf(input.rows.length)}`
-        : "the move of every selected thread back to the Inbox",
+    what: dismissWhat,
     onError: (error, input, rollback) => {
       setRefusal({
         refusal: error,

@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -11,7 +12,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, issuePatchRequest, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
@@ -264,13 +265,54 @@ test("a stopped write stays kept when the picker unmounts before the stop settle
     expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([`dispatch.write:${late?.key}`]);
 
+    const attempts = patchIssue.mock.calls.length;
     act(() => writes.retry(row?.id ?? 0));
     await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts + 1);
     expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(late?.key);
     const [retried] = writes.rows();
-    expect(retried?.status).toBe("refused");
+    expect(retried?.status === "refused" && retried.refusal).toBe(notAllowed);
     act(() => expect(writes.discard(retried?.id ?? 0)).toBe(true));
     expect(keptWrites()).toEqual([]);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    realClock();
+  }
+});
+
+test("the picker retries an expired pick under a new key and replaces the stopped row", async () => {
+  jest.useFakeTimers();
+  const answer = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockReturnValueOnce(answer.promise)
+    .mockRejectedValue(notAllowed);
+  const { client, hook } = renderAssignee();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.submit("alice"));
+    await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+    await act(async () => answer.reject(unreachable));
+    await tick(60_000);
+
+    const [stopped] = writes.rows();
+    expect(stopped).toMatchObject({ refusal: expect.any(SendExpiredError), status: "refused" });
+    expect(keptWrites()).toEqual([`dispatch.write:${stopped?.key}`]);
+    const { retry } = hook.result.current;
+    expect(retry).toBeDefined();
+    act(() => retry?.());
+    await tick(0);
+
+    const newKey = patchIssue.mock.calls[1]?.[2].key;
+    expect(newKey).toBeDefined();
+    expect(newKey).not.toBe(stopped?.key);
+    expect(writes.rows()).toEqual([
+      expect.objectContaining({ key: newKey, refusal: notAllowed, status: "refused" }),
+    ]);
+    expect(keptWrites()).toEqual([`dispatch.write:${newKey}`]);
+    expect(patchIssue).toHaveBeenCalledTimes(2);
   } finally {
     hook.unmount();
     patchIssue.mockRestore();

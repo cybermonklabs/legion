@@ -704,6 +704,7 @@ export function usePriorityWrites(
         refusal: CHANGED_MEANWHILE,
         request: textRequest(write),
         target: `priority:${write.id}`,
+        what: DEFAULT_WRITE_WHAT,
       });
       if (gone.current) {
         writes.unclaim(heldId);

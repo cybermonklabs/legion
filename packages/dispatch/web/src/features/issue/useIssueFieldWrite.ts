@@ -255,17 +255,20 @@ export function useIssueFieldWrite<F extends IssueField>(
       }
     );
   };
-  /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again. */
+  /** Makes `pick`, replacing the stopped pick if it was the same and reusing its key if allowed. */
   const make = (pick: IssueFieldPick, value: Value): void => {
     const again = reported.current;
     const replaced =
       again !== undefined &&
-      retriesUnderItsKey(again.refusal) &&
+      again.refusal instanceof SendStoppedError &&
       sameField(again.write.detail, pick) &&
       Object.is(again.write.detail.value, pick.value)
-        ? again.write
+        ? again
         : undefined;
-    const key = replaced?.key ?? newSendKey();
+    const key =
+      replaced !== undefined && retriesUnderItsKey(replaced.refusal)
+        ? replaced.write.key
+        : newSendKey();
     const hold: Held<Value> = { issueKey: pick.issueKey, value };
     // A board move of the field still waiting its turn is newer than this pick (`waitingMoveOf`):
     // the picker draws `host`, which draws the move's lane, as the caches do.
@@ -276,7 +279,7 @@ export function useIssueFieldWrite<F extends IssueField>(
     // reload included - so the picker renders the press as pending before the pick shows: a
     // surface that keeps its control while its write is live (the Inbox's Assign to me, whose row
     // the pick moves out of the Unassigned filter) has said so by then.
-    queueMicrotask(() => join(pick, key, hold, replaced?.id));
+    queueMicrotask(() => join(pick, key, hold, replaced?.write.id));
   };
   const submit = (value: Value): void => {
     // `value` is the value of `field`, which the type checker cannot pair across the union of

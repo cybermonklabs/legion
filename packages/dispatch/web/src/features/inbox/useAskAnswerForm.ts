@@ -365,8 +365,8 @@ export function useAskAnswerForm({
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
   // made once a host has drawn the form for the next one names the question it answers.
   const question = useQuestionLabel(ask);
-  // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
-  // the shell's indicator shows the answer only while it is out. The row's removal from the
+  // The card says why an answer was refused, in the ask's own words, beside the draft it holds.
+  // Pending changes also shows a stopped answer. The row's removal from the
   // Inbox, its restore on a refusal and the hold that keeps the question where the reader
   // pressed it are the decline's too, and are written once beside the hold itself. Each press
   // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the

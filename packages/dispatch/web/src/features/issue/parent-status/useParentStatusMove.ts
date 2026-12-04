@@ -133,7 +133,7 @@ export interface ParentStatusQuestion extends StatusPick {
   readonly choices: readonly ParentStatusChoice[];
   /** The option whose write is out. */
   readonly writing: ParentStatusOption | undefined;
-  /** Why the chosen write was refused, while the store still holds a stopped write. */
+  /** Why the chosen write was refused; for a stopped write, only while the store holds it. */
   readonly refusal: string | undefined;
   /** The chosen write ended without resolving the question. No new choice can be sent. */
   readonly choiceEnded: boolean;
