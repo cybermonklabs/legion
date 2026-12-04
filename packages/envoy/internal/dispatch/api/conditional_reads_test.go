@@ -1,0 +1,436 @@
+package api
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"mime"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// conditional_reads_test.go holds the conditional-read layer (conditional_reads.go) to
+// dispatch://INFRA-7742's spec: every /api/v2 GET whose answer is JSON carries a strong ETag of the
+// bytes it sends and answers 304 to it (R1), a route that makes its own validator keeps it (R2), a
+// row that names NoETag carries none (R3), and If-None-Match is read as RFC 9110 §13.1.2 reads it
+// (R4). The route tour's subtest conditional-reads reads every route the tour walks through
+// requireConditionalReads, and TestTheTwoINFRA979ReadsAnswerAnETagAndA304 the two the tour leaves out.
+
+// routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
+// handler sets, each with that value, which the layer keeps rather than its own
+// (revalidateEachUse). They are the routes a search of the package's non-test files for
+// Cache-Control finds: the others it finds set it on a file's bytes, a Markdown download, an event
+// stream or a /api/v1 answer alone. Every other tagged answer carries taggedAnswerCacheControl.
+var routeCacheControls = map[string]string{
+	// getProjectController: a project's controller binding, which no cache may keep.
+	"GET /api/v2/projects/{key}/controller": "private, no-store",
+}
+
+// routesWithTheirOwnValidator are the five /api/v2 reads that answered 304 before the layer
+// existed (R2): each handler reads its validator from a metadata row or from its own answer and
+// sets it (answerNotModified), and the layer passes that tag through rather than hashing the body,
+// so it is the same tag for each content coding.
+var routesWithTheirOwnValidator = map[string]bool{
+	"GET /api/v2/artifacts/{id}/comments": true,
+	"GET /api/v2/issues/{key}/comments":   true,
+	"GET /api/v2/issues/{key}/events":     true,
+	"GET /api/v2/issues/{key}/references": true,
+	"GET /api/v2/reference-targets":       true,
+}
+
+// conditionalRead sends one GET of the route under test, under gzip where gzip is true and with no
+// Accept-Encoding otherwise, naming ifNoneMatch in If-None-Match where it is not empty.
+type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
+
+// requireConditionalReads reads route four times through read and holds the answers to what R1
+// and R3 say of a /api/v2 GET: read 1 plain, read 2 under gzip, read 3 plain naming read 1's tag,
+// read 4 under gzip naming read 2's. It logs one line naming the route, whether its row names
+// NoETag and each read's status, so a run shows which routes it read, and it reports whether read
+// 1 answered JSON, the one kind of answer the layer tags: any other passes as its handler wrote it,
+// and nothing more is asked of it.
+func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead) bool {
+	t.Helper()
+	name := route.Method + " " + route.Pattern
+	noETag := route.Shape.NoETag != ""
+	plain := read(false, "")
+	if plain.Code != http.StatusOK {
+		t.Logf("%s NoETag=%t reads %d", name, noETag, plain.Code)
+		t.Fatalf("%s: read 1 answered %d %s, want 200", name, plain.Code, plain.Body.String())
+	}
+	if mediaType, _, _ := mime.ParseMediaType(plain.Header().Get("Content-Type")); mediaType != "application/json" {
+		t.Logf("%s NoETag=%t reads %d: not JSON (%s): not held", name, noETag, plain.Code, plain.Header().Get("Content-Type"))
+		return false
+	}
+	gzipped := read(true, "")
+	plainTag, gzipTag := plain.Header().Get("ETag"), gzipped.Header().Get("ETag")
+	if noETag {
+		// The row's answer has no tag to name, so its revalidations name every tag, which the layer
+		// would match had it been mounted around the route.
+		plainTag, gzipTag = "*", "*"
+	}
+	revalidated := read(false, plainTag)
+	gzipRevalidated := read(true, gzipTag)
+	t.Logf("%s NoETag=%t reads %d %d %d (gzip conditional %d)", name, noETag, plain.Code, gzipped.Code, revalidated.Code, gzipRevalidated.Code)
+
+	if noETag {
+		for index, answer := range []*httptest.ResponseRecorder{plain, gzipped, revalidated, gzipRevalidated} {
+			if tag := answer.Header().Get("ETag"); tag != "" {
+				t.Errorf("%s names NoETag (%s), and read %d carries ETag %s, want none", name, route.Shape.NoETag, index+1, tag)
+			}
+		}
+		if revalidated.Code != http.StatusOK || gzipRevalidated.Code != http.StatusOK {
+			t.Errorf("%s names NoETag, and its reads naming If-None-Match: * answered %d and %d under gzip, want 200: no layer is there to match it",
+				name, revalidated.Code, gzipRevalidated.Code)
+		}
+		return true
+	}
+
+	ownValidator := routesWithTheirOwnValidator[name]
+	wantCacheControl := cmp.Or(routeCacheControls[name], taggedAnswerCacheControl)
+	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
+		tag := answer.Header().Get("ETag")
+		if answer.Code != http.StatusOK {
+			t.Errorf("%s: read %d answered %d %s, want 200", name, index+1, answer.Code, answer.Body.String())
+		}
+		if !strongETag(tag) {
+			t.Errorf("%s: read %d carries ETag %q, want a strong tag: quoted, with no W/", name, index+1, tag)
+		}
+		if !ownValidator && tag != bodyETag(answer.Body.Bytes()) {
+			t.Errorf("%s: read %d carries ETag %s, want %s, the SHA-256 of the %d bytes it sent", name, index+1, tag,
+				bodyETag(answer.Body.Bytes()), answer.Body.Len())
+		}
+		if got := answer.Header().Get("Cache-Control"); got != wantCacheControl {
+			t.Errorf("%s: read %d carries Cache-Control %q, want %q", name, index+1, got, wantCacheControl)
+		}
+	}
+	switch encoding := gzipped.Header().Get("Content-Encoding"); {
+	case ownValidator:
+		if gzipTag != plainTag {
+			t.Errorf("%s makes its own validator, and read 2 under gzip carries %s where read 1 carries %s, want one tag for both codings",
+				name, gzipTag, plainTag)
+		}
+	case encoding == "gzip":
+		if gzipTag == plainTag {
+			t.Errorf("%s: read 2 under gzip carries read 1's tag %s, want a tag of its own coding", name, plainTag)
+		}
+	case encoding == "":
+		// An answer under compressibleMinimum goes out as it is, under gzip too, so its bytes and
+		// its tag are read 1's.
+		if gzipTag != plainTag {
+			t.Errorf("%s: read 2 under gzip was not compressed, and carries %s where read 1 carries %s, want the same tag", name, gzipTag, plainTag)
+		}
+	default:
+		t.Errorf("%s: read 2 under gzip carries Content-Encoding %q, want gzip or none", name, encoding)
+	}
+
+	if revalidated.Code != http.StatusNotModified {
+		t.Errorf("%s: read 3, naming read 1's tag %s, answered %d, want 304%s", name, plainTag, revalidated.Code,
+			whereTheAnswerMoved(plain.Body.Bytes(), revalidated.Body.Bytes()))
+	} else {
+		if revalidated.Body.Len() != 0 {
+			t.Errorf("%s: read 3's 304 carries %d bytes of body, want none", name, revalidated.Body.Len())
+		}
+		if got := revalidated.Header().Get("ETag"); got != plainTag {
+			t.Errorf("%s: read 3's 304 carries ETag %s, want read 1's %s", name, got, plainTag)
+		}
+		if got, want := revalidated.Header().Get("Cache-Control"), plain.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: read 3's 304 carries Cache-Control %q, want read 1's %q", name, got, want)
+		}
+		if got, want := revalidated.Header().Values("Vary"), plain.Header().Values("Vary"); !slices.Equal(got, want) {
+			t.Errorf("%s: read 3's 304 carries Vary %q, want read 1's %q", name, got, want)
+		}
+		for _, describesABody := range []string{"Content-Type", "Content-Encoding", "Content-Length"} {
+			if got := revalidated.Header().Values(describesABody); len(got) > 0 {
+				t.Errorf("%s: read 3's 304 carries %s %q, want none: it has no body", name, describesABody, got)
+			}
+		}
+	}
+	if gzipRevalidated.Code != http.StatusNotModified || gzipRevalidated.Header().Get("ETag") != gzipTag {
+		t.Errorf("%s: read 4 under gzip, naming read 2's tag %s, answered %d with ETag %q, want 304 with that tag",
+			name, gzipTag, gzipRevalidated.Code, gzipRevalidated.Header().Get("ETag"))
+	}
+	return true
+}
+
+// strongETag reports whether tag is a strong entity-tag (RFC 9110 §8.8.3): quoted, and not
+// marked weak by W/.
+func strongETag(tag string) bool {
+	return len(tag) >= 2 && !strings.HasPrefix(tag, "W/") && strings.HasPrefix(tag, `"`) && strings.HasSuffix(tag, `"`)
+}
+
+// bodyETag is the tag the layer gives an answer whose bytes are body: their SHA-256 in hex,
+// quoted.
+func bodyETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// whereTheAnswerMoved names where two plain answers of one read part, for a read that should have
+// answered 304: the first byte at which they differ, with the bytes before and after it in each,
+// which is where a time that moves on every read shows.
+func whereTheAnswerMoved(first, again []byte) string {
+	at := 0
+	for at < len(first) && at < len(again) && first[at] == again[at] {
+		at++
+	}
+	if at == len(first) && at == len(again) {
+		return fmt.Sprintf(", with the same %d bytes as read 1", len(first))
+	}
+	from := max(at-120, 0)
+	return fmt.Sprintf(", its body parting from read 1's at byte %d: read 1 …%s… read 3 …%s…", at,
+		first[from:min(at+60, len(first))], again[from:min(at+60, len(again))])
+}
+
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows of the INFRA-979 tree
+// that name no NoETag as the route tour's conditional-reads reads every route it walks: the tour
+// leaves that tree's rows out, and its four other GET rows name NoETag (R3).
+func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "CONDREAD")
+	nameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.internal:13370")
+	routes := served.routes()
+	for _, read := range []struct{ pattern, target string }{
+		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
+		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
+	} {
+		t.Run(read.pattern, func(t *testing.T) {
+			index := slices.IndexFunc(routes, func(route apiRoute) bool {
+				return route.Method == http.MethodGet && route.Pattern == read.pattern
+			})
+			if index < 0 {
+				t.Fatalf("the server mounts no GET %s", read.pattern)
+			}
+			route := routes[index]
+			if !route.OfINFRA979 {
+				t.Fatalf("GET %s is no row of the INFRA-979 tree, so the route tour reads it", read.pattern)
+			}
+			held := requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+				return listRead(t, handler, read.target, listReadOptions{gzip: gzip, etag: ifNoneMatch})
+			})
+			if !held {
+				t.Fatalf("UNKNOWN: GET %s answered no JSON, so its reads prove nothing of the layer", read.target)
+			}
+		})
+	}
+}
+
+// TestAWriteChangesTheTagOfTheReadThatShowsIt holds R1's "a write that changes the answer changes
+// its tag": a comment raises the issue read's comment_count, so a reader holding the tag it had
+// before is answered the whole new answer, not a 304 that would keep the old count on its page.
+func TestAWriteChangesTheTagOfTheReadThatShowsIt(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	key := issueWithComments(t, handler, "TAGMOVES", 1)
+	// The spec's settlement writes after the create answers, and would move the answer between
+	// the first read and the control.
+	awaitSettledDocuments(t, database)
+	target := "/api/v2/issues/" + key + "?include=comment_count"
+	type commentCount struct {
+		CommentCount int `json:"comment_count"`
+	}
+
+	first := listRead(t, handler, target, listReadOptions{})
+	tag := listETagOf(t, first, "GET "+target)
+	before := decodeBody[commentCount](t, first).CommentCount
+	requireNotModified(t, listRead(t, handler, target, listReadOptions{etag: tag}), tag, "GET "+target+" holding its own tag, before the write")
+
+	writeAs(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "A comment the issue read counts."}, http.StatusCreated)
+	after := listRead(t, handler, target, listReadOptions{etag: tag})
+	if after.Code != http.StatusOK {
+		t.Fatalf("GET %s holding the tag it had before a comment answered %d %s, want 200 and the new answer", target, after.Code, after.Body.String())
+	}
+	if moved := after.Header().Get("ETag"); moved == "" || moved == tag {
+		t.Errorf("GET %s after a comment carries ETag %q, want a tag other than the %s it had before", target, moved, tag)
+	}
+	if count := decodeBody[commentCount](t, after).CommentCount; count <= before {
+		t.Errorf("GET %s after a comment answers comment_count %d, want more than the %d it answered before", target, count, before)
+	}
+}
+
+// TestEachContentCodingHasItsOwnTag holds R1's "a gzip answer and a plain answer of one read carry
+// different tags, and the tag of one never matches the other" (RFC 9110 §8.8.3.3) on the route
+// index, an answer well over compressibleMinimum: a reader that names one coding's tag while it
+// takes the other is answered that other coding's bytes whole, never a 304 for bytes it does not
+// hold.
+func TestEachContentCodingHasItsOwnTag(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const target = "/api/v2"
+	plain := listRead(t, handler, target, listReadOptions{})
+	plainTag := listETagOf(t, plain, "GET "+target)
+	if plain.Body.Len() < compressibleMinimum {
+		t.Fatalf("GET %s answers %d bytes, under the %d a compressed answer needs", target, plain.Body.Len(), compressibleMinimum)
+	}
+	gzipped := listRead(t, handler, target, listReadOptions{gzip: true})
+	gzipTag := listETagOf(t, gzipped, "GET "+target+" under gzip")
+	if encoding := gzipped.Header().Get("Content-Encoding"); encoding != "gzip" {
+		t.Fatalf("GET %s under gzip carries Content-Encoding %q, want gzip: with one coding the test proves nothing", target, encoding)
+	}
+	if gzipTag == plainTag {
+		t.Fatalf("GET %s carries one tag %s plain and under gzip, want one for each coding", target, plainTag)
+	}
+
+	for _, read := range []struct {
+		name    string
+		gzip    bool
+		etag    string
+		want    int
+		wantTag string
+	}{
+		{"plain naming its own tag (control)", false, plainTag, http.StatusNotModified, plainTag},
+		{"under gzip naming its own tag (control)", true, gzipTag, http.StatusNotModified, gzipTag},
+		{"under gzip naming the plain answer's tag", true, plainTag, http.StatusOK, gzipTag},
+		{"plain naming the gzip answer's tag", false, gzipTag, http.StatusOK, plainTag},
+	} {
+		answer := listRead(t, handler, target, listReadOptions{gzip: read.gzip, etag: read.etag})
+		if answer.Code != read.want || answer.Header().Get("ETag") != read.wantTag {
+			t.Errorf("GET %s %s answered %d with ETag %q, want %d with %s", target, read.name, answer.Code,
+				answer.Header().Get("ETag"), read.want, read.wantTag)
+		}
+	}
+}
+
+// v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, as the /api/v1
+// code path answered them before the conditional-read layer existed, the Link that names the
+// route's /api/v2 successor (v1_successor.go) among them: the layer never wraps a /api/v1 mount
+// (apiRoute.tagsItsAnswers), so this is the set the base answered.
+var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
+
+// TestAV1ReadAnswersAsItDidBefore holds INFRA-2946 R3.1, which keeps /api/v1 answers as they were:
+// the issue read carries no ETag and no Cache-Control and the same header names as before, and a
+// read that names any tag, the /api/v2 read's of the same issue among them, is answered the same
+// bytes whole.
+func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	key := issueWithComments(t, handler, "VONE", 1)
+	// The spec's settlement writes after the create answers, and would move the answer between
+	// two reads.
+	awaitSettledDocuments(t, database)
+	target := "/api/v1/issues/" + key
+	first := listRead(t, handler, target, listReadOptions{})
+	if first.Code != http.StatusOK {
+		t.Fatalf("GET %s answered %d %s, want 200", target, first.Code, first.Body.String())
+	}
+	for _, name := range []string{"ETag", "Cache-Control"} {
+		if got := first.Header().Values(name); len(got) > 0 {
+			t.Errorf("GET %s carries %s %q, want none", target, name, got)
+		}
+	}
+	if got := slices.Sorted(maps.Keys(first.Header())); !slices.Equal(got, v1IssueReadHeaders) {
+		t.Errorf("GET %s answers the headers %q, want %q as before", target, got, v1IssueReadHeaders)
+	}
+
+	v2Tag := listETagOf(t, listRead(t, handler, "/api/v2/issues/"+key, listReadOptions{}), "GET /api/v2/issues/"+key)
+	for _, tag := range []string{"*", v2Tag} {
+		again := listRead(t, handler, target, listReadOptions{etag: tag})
+		if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+			t.Errorf("GET %s naming If-None-Match: %s answered %d with %d bytes, want 200 with the %d bytes it answered without",
+				target, tag, again.Code, again.Body.Len(), first.Body.Len())
+		}
+	}
+}
+
+// TestAnAnswerThatCarriesItsOwnETagKeepsIt holds R2 and the rule of a route's own Cache-Control on
+// two made-up /api/v2 reads served through the server's own chain (routeHandler): an answer whose
+// handler set an ETag keeps it on its 200 and on the 304 its handler answers, where a hash of the
+// body would discard a validator the route chose, and an answer whose handler set a Cache-Control
+// keeps it beside the layer's tag.
+func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	ownTag := madeUpRow()
+	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", onlyV2
+	ownTag.Handler = func(w http.ResponseWriter, r *http.Request) {
+		if answerNotModified(w, r, `"own"`) {
+			return
+		}
+		WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
+	}
+	ownCacheControl := madeUpRow()
+	ownCacheControl.Pattern, ownCacheControl.Versions = "/widgets-with-a-cache-control", onlyV2
+	ownCacheControl.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, http.StatusOK, []string{"a widget with a Cache-Control of its own"})
+	}
+	mux := http.NewServeMux()
+	for _, row := range []routeRow{ownTag, ownCacheControl} {
+		for _, route := range mountRow(row) {
+			if !route.tagsItsAnswers() {
+				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
+			}
+			mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
+		}
+	}
+
+	const tagged = "/api/v2/widgets-with-a-tag"
+	answered := listRead(t, mux, tagged, listReadOptions{})
+	if answered.Code != http.StatusOK || answered.Header().Get("ETag") != `"own"` ||
+		answered.Header().Get("Cache-Control") != taggedAnswerCacheControl {
+		t.Errorf("GET %s answered %d with ETag %q and Cache-Control %q, want 200 with its handler's \"own\" and %q", tagged,
+			answered.Code, answered.Header().Get("ETag"), answered.Header().Get("Cache-Control"), taggedAnswerCacheControl)
+	}
+	notModified := listRead(t, mux, tagged, listReadOptions{etag: `"own"`})
+	requireNotModified(t, notModified, `"own"`, "GET "+tagged+` naming "own"`)
+	if got := notModified.Header().Get("Cache-Control"); got != taggedAnswerCacheControl {
+		t.Errorf("GET %s naming \"own\": its 304 carries Cache-Control %q, want %q as its 200 does", tagged, got, taggedAnswerCacheControl)
+	}
+
+	const cached = "/api/v2/widgets-with-a-cache-control"
+	kept := listRead(t, mux, cached, listReadOptions{})
+	if kept.Code != http.StatusOK || kept.Header().Get("ETag") != bodyETag(kept.Body.Bytes()) || kept.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("GET %s answered %d with ETag %q and Cache-Control %q, want 200 with the layer's %s and its handler's no-store", cached,
+			kept.Code, kept.Header().Get("ETag"), kept.Header().Get("Cache-Control"), bodyETag(kept.Body.Bytes()))
+	}
+}
+
+// TestIfNoneMatchMatchesAListAWeakTagAndAStar holds ifNoneMatchMatches, the one reading of
+// If-None-Match for every /api/v2 route, to RFC 9110 §13.1.2 (R4): the field is a list over every
+// field line, compared weakly, or `*` alone, and a field that does not parse, or names no tag,
+// matches nothing, so its read answers 200.
+func TestIfNoneMatchMatchesAListAWeakTagAndAStar(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		values []string
+		match  bool
+	}{
+		{"the tag", []string{`"a"`}, true},
+		{"the tag marked weak", []string{`W/"a"`}, true},
+		{"a list naming the tag", []string{`"b", "a"`}, true},
+		{"two field lines, the second naming the tag", []string{`"b"`, `"a"`}, true},
+		{"a star", []string{`*`}, true},
+		{"an empty field", []string{""}, false},
+		{"no field", nil, false},
+		{"another tag", []string{`"b"`}, false},
+		{"an unquoted tag", []string{`a`}, false},
+		{"an unterminated quote", []string{`"a`}, false},
+		{"a star inside a list", []string{`"b", *`}, false},
+	} {
+		if got := ifNoneMatchMatches(row.values, `"a"`); got != row.match {
+			t.Errorf("%s: ifNoneMatchMatches(%q, %q) = %t, want %t", row.name, row.values, `"a"`, got, row.match)
+		}
+	}
+}
+
+// TestACommentListAnswers304ToAListOfTags holds R4 on one of the five routes that make their own
+// validator (R2): a reader that holds several answers, and names each tag in one If-None-Match,
+// is answered 304 for the one the comment list still stands at.
+func TestACommentListAnswers304ToAListOfTags(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	target := "/api/v2/issues/" + issueWithComments(t, handler, "TAGLIST", 1) + "/comments"
+	// The spec's settlement writes after the create answers, and would move the list's validator
+	// between the two reads.
+	awaitSettledDocuments(t, database)
+	tag := listETagOf(t, listRead(t, handler, target, listReadOptions{}), "GET "+target)
+	requireNotModified(t, listRead(t, handler, target, listReadOptions{etag: `"other", ` + tag}), tag,
+		"GET "+target+` naming "other" and its own tag`)
+}
