@@ -7,6 +7,7 @@ import {
   createAsk,
   createBroadcast,
   createComment,
+  createHandoff,
   createIssue,
   createIssueArtifact,
   createMessage,
@@ -15,6 +16,7 @@ import {
   createProjectDocument,
   editArtifact,
   editAsk,
+  publishAgentStreamFrame,
   replyToMessageDelivery,
   requestApproval,
   resolveAsk,
@@ -22,12 +24,13 @@ import {
   withOpenedAsk,
 } from "./api";
 import { connectedDot, documentEditor, openSpec, setSheet } from "./editor";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { frontLiveView } from "./live-views";
 import {
   conversationTurn,
   openMarginThread,
@@ -51,7 +54,19 @@ export const POST_TABLE = "div.dispatch-markdown table";
 type OpenPlace = () => Promise<Locator>;
 
 type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
-export type TablePlaceGroup = "editors" | PostPlaceGroup;
+export type TablePlaceGroup = "control-posts" | "editors" | PostPlaceGroup;
+
+/** The six post places Verification k-places names, in its order: a comment in the margin,
+ *  a reply in the reading pane of the Inbox, an ask's card, a message in the Conversation tab,
+ *  a handoff in the Conversation tab, and an agent's turn in the live view. */
+export const CONTROL_POST_SURFACES: readonly DispatchReadingSurface[] = [
+  "margin-comment-body",
+  "inbox-thread-turn",
+  "ask-card-question",
+  "conversation-message",
+  "conversation-handoff-body",
+  "agent-turn-text",
+];
 
 interface PostPlace {
   group: PostPlaceGroup;
@@ -256,6 +271,7 @@ export async function visitTablePlaces(
         AGENT
       );
     }
+    let askCardId: string | undefined;
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
       "activity-event-body": turns(async () => {
         await createComment(key, { body: markdown }, AGENT);
@@ -283,6 +299,32 @@ export async function visitTablePlaces(
         if (!("id" in reply)) throw new Error("the delivery did not create a reply turn");
         const row = await openAgentRow();
         return row.locator(`li[data-reply][data-turn="message:${reply.id}"]`);
+      }),
+      "agent-turn-text": agents(async () => {
+        await publishAgentStreamFrame(
+          SESSION_ID,
+          {
+            frames: [
+              {
+                kind: "message",
+                message: {
+                  at: 1_000,
+                  id: "a1000",
+                  parts: [{ text: markdown, type: "text" }],
+                  role: "assistant",
+                  streaming: false,
+                },
+                seq: 1,
+                v: 1,
+              },
+            ],
+            session_id: SESSION_ID,
+            v: 1,
+          },
+          "replay"
+        );
+        await page.goto(`/agents/${SESSION_ID}/live`);
+        return frontLiveView(page).getByTestId("agent-message-assistant");
       }),
       "answered-ask": inbox(async () => {
         const asked = await ask(markdown);
@@ -345,6 +387,7 @@ export async function visitTablePlaces(
       }),
       "ask-card-question": inbox(async () => {
         const asked = await ask(markdown);
+        askCardId = asked.id;
         return openAsk(asked.id);
       }),
       "ask-edit-history": inbox(async () => {
@@ -377,6 +420,21 @@ export async function visitTablePlaces(
         return page
           .getByRole("region", { name: "Broadcast" })
           .getByRole("article", { name: SESSION_TITLE });
+      }),
+      "conversation-handoff-body": turns(async () => {
+        await createHandoff(
+          key,
+          "implement",
+          { issue: key, phase: "implement", schemaVersion: 1, summary: markdown },
+          AGENT.actor
+        );
+        await page.goto(conversation);
+        const card = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator(':scope > li[data-turn^="handoff:"]')
+          .first();
+        await card.getByRole("button", { name: "Show fields" }).click();
+        return card.locator('[data-handoff-field="summary"]');
       }),
       "conversation-message": turns(async () => {
         const message = await createMessage(key, { body: markdown }, AGENT);
@@ -482,9 +540,30 @@ export async function visitTablePlaces(
         return record;
       }),
     };
+    if (group === "control-posts") {
+      for (const surface of CONTROL_POST_SURFACES) {
+        const route = routes[surface];
+        if (route === undefined) {
+          throw new Error(`${surface}: missing route for k-places post`);
+        }
+        await test.step(surface, async () => {
+          await visit(surface, (await route.open()).locator(POST_TABLE));
+          if (surface === "ask-card-question" && askCardId !== undefined) {
+            // inbox-ask-row is listed in noBlockTable as MarkdownPreview: one-line draws no frame.
+            const row = inboxRow(page, askCardId);
+            await expect(row, "inbox-ask-row is drawn beside the ask card").toBeVisible();
+            await expect(
+              row.locator("[data-markdown-table-frame]"),
+              "inbox-ask-row (one-line MarkdownPreview) draws no table frame"
+            ).toHaveCount(0);
+          }
+        });
+      }
+    }
     for (const { record, rendered, surface } of DISPATCH_READING_SURFACES) {
-      if (!record || !rendered) continue;
+      if (!rendered) continue;
       const route = routes[surface];
+      if (!record && route === undefined) continue;
       if (route?.group === group) {
         await test.step(surface, async () => {
           // Its excerpt budget does not allow the three extra columns to reach 24em each.
@@ -502,7 +581,7 @@ export async function visitTablePlaces(
             if (viewport !== null) await page.setViewportSize(viewport);
           }
         });
-      } else if (route === undefined) {
+      } else if (record && route === undefined) {
         expect(
           noBlockTable[surface],
           `${surface}: missing a block table route or a reason`

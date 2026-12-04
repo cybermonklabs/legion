@@ -486,7 +486,7 @@ export async function openMarginThread(
   await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
-  await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
+  await expect(card.locator(':scope > button[aria-expanded="false"]')).toHaveCount(0);
   return card;
 }
 
