@@ -918,6 +918,7 @@ for (const trigger of ["@", "#", "[["] as const) {
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    // One read is safe here: the poll above settled both rows, and the selection moved already.
     const picked = candidates.get((await pickerRows(list))[1]);
     if (picked === undefined) throw new Error("The selected row was not a seeded reference");
     await page.keyboard.press("Enter");

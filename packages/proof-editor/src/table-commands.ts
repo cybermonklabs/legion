@@ -130,6 +130,7 @@ function selectCell(tr: Transaction, tableStart: number, row: number, column: nu
 function finishAtCell(tr: Transaction, cellPos: number): Transaction {
   // The position in the cell's paragraph, past the cell and paragraph open tokens.
   tr.setSelection(TextSelection.create(tr.doc, cellPos + 2));
+  // ProseMirror's own transaction flag: it shows the cell where the reader's pick put the caret.
   return closeHistory(tr).scrollIntoView();
 }
 
