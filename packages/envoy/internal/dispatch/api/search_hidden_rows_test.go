@@ -294,10 +294,15 @@ select w.word from words w left join df on df.lexeme = w.lexeme
 //
 // The reversal: readable issue A holds "aurora" three times and "tidewater" once, readable
 // comment b the reverse, and the ten hidden comments hold "aurora" three times when the step adds
-// them and "tidewater" four times when it changes them. A ranking whose term statistics count the
-// hidden rows (default BM25 over the whole table) weighs "aurora" down after the add and
-// "tidewater" down after the change, and so swaps A and b; one whose statistics count no hidden
-// row keeps their order.
+// them and "tidewater" four times when it changes them. Those ten match the two-term query, which
+// is an AND, so each of them holds both words and moves the two words' document counts together:
+// alone, they leave the two words' weights equal, and A and b keep their order whatever a
+// ranking's statistics count. So the add and change steps also write ten hidden comments of the
+// same class that hold "tidewater" alone of the two words (hiddenStepsTidewaterAdd and
+// hiddenStepsTidewaterChange), which match no query of the steps. A ranking whose term statistics
+// count the hidden rows (default BM25 over the whole table) counts "tidewater" in ten more rows
+// than "aurora" after the add and after the change, weighs "tidewater" below "aurora", and so
+// swaps A and b; one whose statistics count no hidden row keeps their order.
 //
 // The broadened query is the eight words of the broadening rows above, which match nothing
 // together. The readable rows give each of its first seven words one match but "chronometer",
@@ -331,6 +336,14 @@ const (
 	hiddenStepsItems  = 10
 	hiddenStepsAdd    = "Concealed aurora aurora aurora tidewater mooring harbour entry %d."
 	hiddenStepsChange = "Concealed tidewater tidewater tidewater tidewater aurora alidade quadrant revised entry %d."
+	// hiddenStepsTidewaterItems hidden comments hold "tidewater" alone of the two query words:
+	// once when the add step writes them, twice with "brackish" when the change step edits them.
+	// BM25 with statistics over every row swaps A and b from five such rows in the private-project
+	// class and from seven in the author-only class (its near copies raise the mean length); ten,
+	// as many as the matching comments, swap them in both with room to spare.
+	hiddenStepsTidewaterItems  = 10
+	hiddenStepsTidewaterAdd    = "Concealed tidewater estuary entry %d."
+	hiddenStepsTidewaterChange = "Concealed tidewater tidewater brackish estuary entry %d."
 
 	hiddenStepsRelatedTitle = "Aurora tidewater chronometer alidade quill"
 	hiddenStepsRelatedText  = "The aurora over the tidewater, timed by chronometer, sighted by alidade and logged by quill."
@@ -382,9 +395,11 @@ type hiddenStepsWorld struct {
 	// an answer is compared by its labels. A label starts with "hidden" for an item the reader may
 	// not read.
 	labels map[string]string
-	// hiddenHost is the issue the hidden comments are posted on, and hidden the comments.
-	hiddenHost string
-	hidden     []string
+	// hiddenHost is the issue the hidden comments are posted on, hidden the comments that match the
+	// two-term query, and tidewaterOnly the comments that hold "tidewater" alone of its words.
+	hiddenHost    string
+	hidden        []string
+	tidewaterOnly []string
 	// nearCopies are the author-only issues of the gate's project whose title and spec are near
 	// copies of the reader's create, each with its spec's artifact id.
 	nearCopies []hiddenNearCopy
@@ -537,17 +552,25 @@ func (w *hiddenStepsWorld) index(t *testing.T) {
 	}
 }
 
-// addHidden posts the ten hidden comments, each reserved for alice with its `keyword` mark where
-// the class is author-only, and, in that class, the gate's author-only near copies.
+// addHidden posts the ten hidden comments and the hidden comments that hold "tidewater" alone,
+// each reserved for alice with its `keyword` mark where the class is author-only, and, in that
+// class, the gate's author-only near copies.
 func (w *hiddenStepsWorld) addHidden(t *testing.T) {
 	t.Helper()
-	for index := range hiddenStepsItems {
-		id := searchComment(t, w.handler, w.hiddenHost, "alice", fmt.Sprintf(hiddenStepsAdd, index+1))
-		w.name("comment", id, fmt.Sprintf("hidden comment %d", index+1))
+	post := func(text, label string) string {
+		id := searchComment(t, w.handler, w.hiddenHost, "alice", text)
+		w.name("comment", id, label)
 		if w.class.authorOnly {
 			w.writeVisibility(t, graphstore.KindComment, id, graphstore.VisibilityAuthor, "comment", id)
 		}
-		w.hidden = append(w.hidden, id)
+		return id
+	}
+	for index := range hiddenStepsItems {
+		w.hidden = append(w.hidden, post(fmt.Sprintf(hiddenStepsAdd, index+1), fmt.Sprintf("hidden comment %d", index+1)))
+	}
+	for index := range hiddenStepsTidewaterItems {
+		w.tidewaterOnly = append(w.tidewaterOnly, post(fmt.Sprintf(hiddenStepsTidewaterAdd, index+1),
+			fmt.Sprintf("hidden tidewater-only comment %d", index+1)))
 	}
 	if !w.class.authorOnly {
 		return
@@ -565,7 +588,8 @@ func (w *hiddenStepsWorld) addHidden(t *testing.T) {
 	}
 }
 
-// changeHidden edits each hidden comment to more matches and other words, and retitles each near
+// changeHidden edits each hidden comment to more matches and other words, each "tidewater"-only
+// comment to more "tidewater" and another word, still without "aurora", and retitles each near
 // copy, still a near copy.
 func (w *hiddenStepsWorld) changeHidden(t *testing.T) {
 	t.Helper()
@@ -573,32 +597,37 @@ func (w *hiddenStepsWorld) changeHidden(t *testing.T) {
 		wantStatus(t, "edit "+w.label("comment", id), dispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/comments/"+id,
 			map[string]any{"body": fmt.Sprintf(hiddenStepsChange, index+1)}, "alice"), http.StatusOK)
 	}
+	for index, id := range w.tidewaterOnly {
+		wantStatus(t, "edit "+w.label("comment", id), dispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/comments/"+id,
+			map[string]any{"body": fmt.Sprintf(hiddenStepsTidewaterChange, index+1)}, "alice"), http.StatusOK)
+	}
 	for _, copied := range w.nearCopies {
 		wantStatus(t, "retitle "+w.label("issue", copied.key), dispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/issues/"+copied.key,
 			map[string]any{"title": hiddenStepsNearCopyRetitle}, "alice"), http.StatusOK)
 	}
 }
 
-// deleteHidden deletes each hidden comment. The near copies stay: no route deletes an issue.
+// deleteHidden deletes each hidden comment, the "tidewater"-only ones too. The near copies stay: no
+// route deletes an issue.
 func (w *hiddenStepsWorld) deleteHidden(t *testing.T) {
 	t.Helper()
-	for _, id := range w.hidden {
+	for _, id := range slices.Concat(w.hidden, w.tidewaterOnly) {
 		if response := dispatchRequest(t, w.handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); response.Code != http.StatusOK && response.Code != http.StatusNoContent {
 			t.Fatalf("delete %s: status=%d body=%s", w.label("comment", id), response.Code, response.Body.String())
 		}
 	}
 }
 
-// requireObserverSees holds the class's observer's search for query to answer every hidden
-// comment where want, and none of them otherwise.
-func (w *hiddenStepsWorld) requireObserverSees(t *testing.T, query string, want bool) {
+// requireObserverSees holds the class's observer's search for query to answer every comment of
+// comments where want, and none of them otherwise.
+func (w *hiddenStepsWorld) requireObserverSees(t *testing.T, query string, comments []string, want bool) {
 	t.Helper()
 	answer := runSearchForLogin(t, w.handler, w.class.observer, url.Values{"q": {query}, "limit": {fmt.Sprint(searchMaxLimit)}})
 	held := map[string]bool{}
 	for _, hit := range answer.Results {
 		held[hit.Kind+" "+hit.ID] = true
 	}
-	for _, id := range w.hidden {
+	for _, id := range comments {
 		if held["comment "+id] != want {
 			t.Errorf("%s's search for %q answered %s: %t, want %t (hits %s)",
 				w.class.observer, query, w.label("comment", id), !want, want, w.resultLabels(answer.Results))
@@ -949,16 +978,18 @@ func hiddenRowsProjectAccessRule(t *testing.T, database *store.Store) (string, b
 //
 // For the reader (bob) it records the answer of each request, a search at a past time, and the
 // near-copy gate's answer, which is let in, naming nothing, since the reader may read no near
-// copy. Then, one step at a time, it adds ten hidden comments (in the author-only class, also the
-// gate's two author-only near copies), changes them (more matches, other words; the near copies
-// retitled) and deletes them (the near copies stay: no route deletes an issue). After each step
-// it reads every request, the search at a past time and the gate (author-only class) before the
-// keyword index takes the step and again after; each answer must equal the one before the steps.
-// The search at a past time compares the two states of the one world that differ only in the
-// hidden rows written before their cuts: the answer at a cut taken before the steps, and the
-// answer at a cut taken after each step's writes. Each step's observer control has the class's
-// observer find every hidden comment after the index took the step (after the change, by a word
-// only the changed text holds), and none after the delete.
+// copy. Then, one step at a time, it adds ten hidden comments and ten that hold "tidewater" alone
+// of the query's words (in the author-only class, also the gate's two author-only near copies),
+// changes them (more matches, other words; the near copies retitled) and deletes them (the near
+// copies stay: no route deletes an issue). After each step it reads every request, the search at
+// a past time and the gate (author-only class) before the keyword index takes the step and again
+// after; each answer must equal the one before the steps. The search at a past time compares the
+// two states of the one world that differ only in the hidden rows written before their cuts: the
+// answer at a cut taken before the steps, and the answer at a cut taken after each step's writes.
+// Each step's observer control has the class's observer find every hidden comment after the index
+// took the step (the ten by the two-term query, the "tidewater"-only ones, which match no query of
+// the two terms, by "tidewater"; after the change, each by a word only its changed text holds),
+// and none after the delete.
 //
 // Last it sends the keyed create (author-only class), takes the revoked item's access away by a
 // change of visibility alone, and reads every request before the keyword index takes the change
@@ -1011,9 +1042,18 @@ func runHiddenRowSteps(t *testing.T, class hiddenStepsClass) {
 		write   func(w *hiddenStepsWorld, t *testing.T)
 		observe func(t *testing.T)
 	}{
-		{"add ten hidden items", (*hiddenStepsWorld).addHidden, func(t *testing.T) { world.requireObserverSees(t, hiddenStepsQuery, true) }},
-		{"change them, more matches and other words", (*hiddenStepsWorld).changeHidden, func(t *testing.T) { world.requireObserverSees(t, "revised", true) }},
-		{"delete them", (*hiddenStepsWorld).deleteHidden, func(t *testing.T) { world.requireObserverSees(t, hiddenStepsQuery, false) }},
+		{"add ten hidden items", (*hiddenStepsWorld).addHidden, func(t *testing.T) {
+			world.requireObserverSees(t, hiddenStepsQuery, world.hidden, true)
+			world.requireObserverSees(t, "tidewater", world.tidewaterOnly, true)
+		}},
+		{"change them, more matches and other words", (*hiddenStepsWorld).changeHidden, func(t *testing.T) {
+			world.requireObserverSees(t, "revised", world.hidden, true)
+			world.requireObserverSees(t, "brackish", world.tidewaterOnly, true)
+		}},
+		{"delete them", (*hiddenStepsWorld).deleteHidden, func(t *testing.T) {
+			world.requireObserverSees(t, hiddenStepsQuery, world.hidden, false)
+			world.requireObserverSees(t, "tidewater", world.tidewaterOnly, false)
+		}},
 	} {
 		step.write(world, t)
 		step.write(twin, t)
