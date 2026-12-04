@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -265,4 +269,151 @@ func TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned(t *testing.T) {
 	if blockID != "" {
 		t.Fatalf("cross-block quote block_id = %q, want empty", blockID)
 	}
+}
+
+// anchorBlockID is the block id the row's stored anchor names, "" where it names none. It is read
+// from the anchor column rather than through model.Anchor, so a row that holds no block_id key at
+// all - the legacy row this command exists for - reads as naming none.
+func anchorBlockID(t *testing.T, service *Service, table, id string) string {
+	t.Helper()
+	var block *string
+	if err := service.store.Pool.QueryRow(context.Background(),
+		"select anchor->>'block_id' from "+table+" where id = $1", id).Scan(&block); err != nil {
+		t.Fatalf("read the block id of the %s row %s: %v", table, id, err)
+	}
+	if block == nil {
+		return ""
+	}
+	return *block
+}
+
+// The backfill pins a row only to the block that holds the row's own mark, never to a copy of its
+// quote: an orphaned row with no block id, whose quote stands once in the document as unmarked
+// text, is left with no block and counted skipped, so an orphan is placed nowhere.
+func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n\nOther passage.\n")
+	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
+	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
+	rows := []struct{ table, id string }{{"comments", commentID}, {"asks", askID}}
+
+	// A peer writes the document again with no mark in it and one word changed, so the markdown
+	// changes and the settlement that follows writes a version: each row's quote still stands
+	// once, as unmarked text, and that settlement's refresh orphans the two rows.
+	browserReplaceText(t, service, artifactID, "Introduction, revised.\n\nTarget passage.\n\nOther passage.\n",
+		model.Actor{Kind: "user", ID: "alice"})
+	settleCurrentGeneration(t, service, artifactID)
+	for _, row := range rows {
+		if stored := loadAnchor(t, service, row.table, row.id); !stored.Orphaned {
+			t.Fatalf("the %s row is not orphaned before the backfill, so this is no orphan's row", row.table)
+		}
+		if block := anchorBlockID(t, service, row.table, row.id); block != "" {
+			t.Fatalf("the %s row names the block %q before the backfill, so the backfill would pass it by", row.table, block)
+		}
+	}
+
+	report, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill anchor blocks: %v", err)
+	}
+	if report.Comments != 0 || report.Asks != 0 || report.Skipped != len(rows) {
+		t.Errorf("the backfill reports %#v, want no row pinned and the two orphans skipped", report)
+	}
+	for _, row := range rows {
+		if block := anchorBlockID(t, service, row.table, row.id); block != "" {
+			t.Errorf("the backfill pinned the orphaned %s row to %q, want it left with no block", row.table, block)
+		}
+	}
+}
+
+// A repeated block id is no reason to pin a row to the wrong half. While a peer's split leaves
+// one id on both halves and no settlement has repaired it, a read resolves that id to the first
+// half, which is not the half holding the row's mark, so the backfill leaves the row unpinned.
+// The settlement then repairs the repeat, and its own refresh pins the row to the second half's
+// new id; a second run of the backfill pins nothing, the row already holding its block.
+func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Introduction.\n\nAlpha beta.\n")
+	commentID := insertAnchoredComment(t, service, artifactID, "beta")
+	held := blockIDOfText(t, liveTree(t, service, artifactID), "Alpha beta.")
+
+	editLiveTree(t, service, artifactID, splitKeepingOneBlockID("beta"))
+	tree := liveTree(t, service, artifactID)
+	if holders := blockIDHolders(tree, held); holders != 2 {
+		t.Fatalf("%d blocks hold %q after the peer's split, want the two halves a merged edit leaves", holders, held)
+	}
+
+	report, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill anchor blocks over the repeat: %v", err)
+	}
+	if report.Comments != 0 || report.Asks != 0 || report.Skipped != 1 {
+		t.Errorf("the backfill over the repeat reports %#v, want the one row skipped and none pinned", report)
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != "" {
+		t.Errorf("the backfill pinned the row to %q while both halves held %q, want it left unpinned", block, held)
+	}
+
+	settleCurrentGeneration(t, service, artifactID)
+	repaired := blockIDOfText(t, liveTree(t, service, artifactID), "beta.")
+	if repaired == held {
+		t.Fatalf("the settlement left the second half under %q, want the repair to give it an id of its own", held)
+	}
+	if block := anchorBlockID(t, service, "comments", commentID); block != repaired {
+		t.Errorf("after the repair the row names the block %q, want the second half's new id %q", block, repaired)
+	}
+
+	second, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill anchor blocks after the repair: %v", err)
+	}
+	if second.Comments != 0 || second.Asks != 0 || second.Skipped != 0 {
+		t.Errorf("the backfill after the repair reports %#v, want it to pass the pinned row by", second)
+	}
+}
+
+// splitKeepingOneBlockID splits the top-level block holding word in two, before the run that
+// holds it, with both halves keeping the block's id: what peers' merged edits leave until a
+// settlement repairs it. Each half keeps the marks of the runs it holds, so the mark on word
+// lies in the second half alone.
+func splitKeepingOneBlockID(word string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for index, child := range tree.Children {
+			cut := -1
+			for run, node := range child.Children {
+				if node.Type == "text" && strings.Contains(node.Text, word) {
+					cut = run
+					break
+				}
+			}
+			if cut <= 0 {
+				continue
+			}
+			first := &pmdoc.Node{Type: child.Type, Attrs: child.Attrs, Children: child.Children[:cut]}
+			second := &pmdoc.Node{Type: child.Type, Attrs: maps.Clone(child.Attrs), Children: child.Children[cut:]}
+			if last := first.Children[len(first.Children)-1]; last.Type == "text" {
+				last.Text = strings.TrimRight(last.Text, " ")
+			}
+			tree.Children = slices.Concat(tree.Children[:index], []*pmdoc.Node{first, second}, tree.Children[index+1:])
+			return tree
+		}
+		return tree
+	}
+}
+
+// blockIDHolders is how many blocks of tree hold id, which is two while a peer's split has left
+// one id on both halves.
+func blockIDHolders(tree *pmdoc.Node, id string) int {
+	holders := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if held, _ := node.Attrs[pmdoc.BlockIDAttr].(string); held == id {
+			holders++
+		}
+		return true
+	})
+	return holders
 }
