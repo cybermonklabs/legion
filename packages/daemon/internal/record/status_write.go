@@ -108,9 +108,12 @@ type StatusWrite struct {
 	IncludeChildren bool `json:"includeChildren,omitempty"`
 	UnlinkChildren  bool `json:"unlinkChildren,omitempty"`
 	IncludeParent   bool `json:"includeParent,omitempty"`
-	// After is the outbox row whose write this one waits for: a child's write whose parent is
-	// written in the same release wave waits until the parent's row has finished (decision 5).
-	// Zero waits for none.
+	// After is the outbox row this write waits to finish. In a release wave
+	// a child waits for its parent's write; the parent's result does not
+	// settle the child's own count. An ordinary phase write without a caller
+	// can also wait for the todo that resumed that phase on the same issue.
+	// Refusing that todo takes back the count its waiting phase row still
+	// owns. Zero waits for none.
 	After int64 `json:"after,omitempty"`
 	// Controller says the controller asked for the write (its set_status), so a refusal the
 	// record undoes is told to the project's controller rather than to the issue's architect

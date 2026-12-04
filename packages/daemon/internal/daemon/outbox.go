@@ -949,29 +949,19 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 }
 
 // statusRefusalTold queues a permanent refusal notice to the caller or architect only while the
-// row still holds its lease and its fence is current. The caller holds the fact lock:
-// finishRefused takes it alongside the finish, and settleMoved already holds it in the
-// transaction that takes back the counts. The notice must precede any undo that moves the fence.
+// row still holds its lease. A daemon-owned row must also still stand at its
+// fence. finishRefused and settleMoved call this under the fact lock, before
+// the count settlement can move the fence.
 func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) outboxFollow {
 	wrote := statusWritesOf(cause)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-		if err != nil || !leased {
+		told, err := workflow.EnqueueStatusRefusalNotice(ctx, tx, r.records, row, payload, statusWriteRefused(row.Issue, payload, cause, wrote), r.now)
+		if err != nil || !told {
 			return err
 		}
-		fence, err := record.ReadFence(ctx, tx, r.records, row.Issue, false)
-		if err != nil || record.LateAt(fence, payload) {
-			return err
-		}
-		notice := statusWriteRefused(row.Issue, payload, cause, wrote)
-		var effect record.OutboxPayload = notice
 		line := "outbox status write refused by Dispatch; its architect is told what the issue holds now"
 		if payload.CallFenced() && payload.Controller {
-			effect = record.ControllerNotice{Kind: notice.Kind, Reason: notice.Reason}
 			line = "outbox status write refused by Dispatch; its controller is told what the issue holds now"
-		}
-		if err := record.EnqueueFenced(ctx, tx, r.records, row.Issue, effect, r.now().UTC()); err != nil {
-			return err
 		}
 		store.OnCommit(ctx, func() {
 			r.log.Error(line,

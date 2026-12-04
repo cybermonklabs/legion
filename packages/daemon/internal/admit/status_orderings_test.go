@@ -1,17 +1,21 @@
 package admit
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // statusOrderCase describes the two caller requests and the intervening person's move.
@@ -42,6 +46,47 @@ const (
 	allStatusOrders = "LEGION_ALL_STATUS_ORDERINGS"
 )
 
+type orderDaemonMove string
+
+const (
+	orderPromotion orderDaemonMove = "promotion"
+	orderPhaseMove orderDaemonMove = "phase"
+	orderClose     orderDaemonMove = "close"
+)
+
+// statusOrderCases pairs each legal first call with every distinct target the
+// follow-up can name on the same issue. The set_status route allows children
+// options only on backlog or icebox and parent=include only on todo.
+func statusOrderCases() []statusOrderCase {
+	kinds := []struct{ name, key, person, children, parent string }{
+		{"plain", ownerChild, ownerChild, "", ""},
+		{"children_include", ownerRoot, ownerChild, intake.IncludeArgument, ""},
+		{"children_unlink", ownerRoot, ownerChild, intake.UnlinkArgument, ""},
+		{"parent_include", ownerChild, ownerRoot, "", intake.IncludeArgument},
+	}
+	statuses := []string{"backlog", "icebox", "todo"}
+	var cases []statusOrderCase
+	for _, kind := range kinds {
+		for _, from := range statuses {
+			if kind.children != "" && from == "todo" || kind.parent != "" && from != "todo" {
+				continue
+			}
+			for _, to := range statuses {
+				if from == to {
+					continue
+				}
+				first := intake.StatusCallIssue{Key: kind.key, Status: from, Children: kind.children, Parent: kind.parent}
+				second := intake.StatusCallIssue{Key: kind.key, Status: to}
+				if to != "todo" {
+					second.Children = kind.children
+				}
+				cases = append(cases, statusOrderCase{kind.name + "/" + from + "_then_" + to, first, second, kind.person})
+			}
+		}
+	}
+	return cases
+}
+
 // TestStatusCallOrderings runs the linear extensions of the causal order, not wall-clock races.
 // A send after a drop cannot start a request. A request sent before it can keep committing steps
 // and answer after it. In particular later-steps can be before, between, or after the old option
@@ -49,28 +94,44 @@ const (
 func TestStatusCallOrderings(t *testing.T) {
 	t.Parallel()
 	all := os.Getenv(allStatusOrders) == "1"
-	cases := []statusOrderCase{
-		{"plain", intake.StatusCallIssue{Key: ownerChild, Status: "backlog"}, intake.StatusCallIssue{Key: ownerChild, Status: "icebox"}, ownerChild},
-		{"children_include", intake.StatusCallIssue{Key: ownerRoot, Status: "backlog", Children: intake.IncludeArgument}, intake.StatusCallIssue{Key: ownerRoot, Status: "backlog", Children: intake.IncludeArgument}, ownerChild},
-		{"children_unlink", intake.StatusCallIssue{Key: ownerRoot, Status: "backlog", Children: intake.UnlinkArgument}, intake.StatusCallIssue{Key: ownerRoot, Status: "icebox", Children: intake.IncludeArgument}, ownerChild},
-		{"parent_include", intake.StatusCallIssue{Key: ownerChild, Status: "todo", Parent: intake.IncludeArgument}, intake.StatusCallIssue{Key: ownerChild, Status: "icebox"}, ownerRoot},
-	}
-	for _, tc := range cases {
-		for _, answer := range []string{"taken", "parent-rule", "for-good"} {
-			t.Run(tc.name+"/"+answer, func(t *testing.T) {
-				t.Parallel()
-				orders := statusOrders(tc.first.Children != "" || tc.first.Parent != "")
-				count := len(orders)
-				if !all {
-					orders = sampleStatusOrders(orders)
-				}
-				t.Logf("running %d of %d orderings", len(orders), count)
-				for _, order := range orders {
-					t.Run(strings.Join(order, "."), func(t *testing.T) {
-						runStatusOrder(t, tc, answer, order)
-					})
-				}
-			})
+	for ci, tc := range statusOrderCases() {
+		orders := statusOrders(tc.first.Children != "" || tc.first.Parent != "")
+		sample := sampleStatusOrders(orders)
+		for ai, answer := range []string{"taken", "parent-rule", "for-good"} {
+			for mi, move := range []orderDaemonMove{orderPromotion, orderPhaseMove, orderClose} {
+				t.Run(tc.name+"/"+answer+"/"+string(move), func(t *testing.T) {
+					t.Parallel()
+					selected := orders
+					if !all {
+						// The default suite exercises every combination, cycling through the
+						// existing deterministic sample instead of multiplying its size.
+						selected = sample[(ci+3*ai+mi)%len(sample):][:1]
+						if move == orderPhaseMove && (tc.name == "children_include/backlog_then_icebox" ||
+							tc.name == "parent_include/todo_then_icebox" && answer == "taken") {
+							// Keep the partial include, refusal, and dropped-parent witnesses.
+							selected = sample
+						}
+						if tc.name == "plain/icebox_then_todo" {
+							witness := ""
+							switch {
+							case move == orderPromotion && answer == "taken":
+								witness = "call.send.drop.answer.person-stop-return.later-steps.daemon-move"
+							case move == orderPhaseMove && answer == "for-good":
+								witness = "person-stop-return.call.send.drop.later-steps.daemon-move.answer"
+							}
+							if witness != "" && strings.Join(selected[0], ".") != witness {
+								selected = append(slices.Clone(selected), strings.Split(witness, "."))
+							}
+						}
+					}
+					t.Logf("running %d of %d orderings", len(selected), len(orders))
+					for _, order := range selected {
+						t.Run(strings.Join(order, "."), func(t *testing.T) {
+							runStatusOrderWithDaemon(t, tc, answer, order, move)
+						})
+					}
+				})
+			}
 		}
 	}
 }
@@ -185,7 +246,9 @@ type orderRequest struct {
 	steps   []orderStep
 	// refusal is the simulated refusal or the reason the request was never sent.
 	refusal string
-	// written reports whether Dispatch committed any step.
+	// toldAfter separates this refusal's notice from notices for previous attempts.
+	toldAfter int64
+	// written reports whether the named status decision was satisfied.
 	written bool
 	// rejected reports whether admission refused the request synchronously.
 	rejected bool
@@ -209,10 +272,20 @@ type statusOrderRig struct {
 // runStatusOrder applies each event and checks the invariants during and after delivery.
 func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []string) {
 	t.Helper()
+	runStatusOrderWithDaemon(t, tc, answer, order, "")
+}
+
+// An empty move keeps the direct echo used by the tester's named regressions.
+func runStatusOrderWithDaemon(t *testing.T, tc statusOrderCase, answer string, order []string, move orderDaemonMove) {
+	t.Helper()
 	rig := seedOwnerTree(t, func(tree map[string]*record.Issue) {
 		delete(tree, ownerGrandchild)
 		delete(tree, ownerSibling)
 		delete(tree, ownerNephew)
+		if move == orderPromotion {
+			// A promotion sees todo at Dispatch before counting in_progress.
+			tree[tc.person].Status, tree[tc.person].DispatchStatus = "todo", "todo"
+		}
 	})
 	seedApprovedGate(t, rig.pool, ownerRoot, 1, 1)
 	r := &statusOrderRig{ownerRig: rig, dispatch: make(map[string]orderIssue), rootRuns: map[string]bool{ownerRoot: true}}
@@ -224,9 +297,12 @@ func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []str
 		// The parent option must have a parent to bring back, not just a flag on a plain write.
 		r.person(ownerChild, "backlog")
 		r.person(ownerRoot, "backlog")
+	} else if move != "" && tc.first.Status == "todo" {
+		r.person(tc.first.Key, "backlog")
 	}
 	r.lastRow = irrLastID(t, rig)
-	var first, second orderRequest
+	var first, second, daemon orderRequest
+	laterReady := false
 	for _, event := range order {
 		switch statusOrderEvent(event) {
 		case orderCall:
@@ -254,25 +330,35 @@ func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []str
 			}
 			r.answer(&first)
 		case orderLater:
-			r.send(&second)
-			for _, step := range second.steps {
-				r.step(&second, step)
-				r.checkPass(event + ":" + step.key)
-			}
-			r.answer(&second)
+			laterReady = true
 		case orderPerson:
 			r.person(tc.person, "icebox")
 			r.checkPass("person-stop")
 			r.person(tc.person, "todo")
 		case orderDaemon:
-			// A daemon-owned plain phase write is neither caller's decision. The fake
-			// Dispatch takes it only if it obeys the parent rule, just like a PATCH.
-			key := tc.person
-			if r.permits(key, "testing") && r.dispatch[key].status != "testing" {
+			if move != "" {
+				daemon = r.daemonMove(tc.person, move)
+			} else if key := tc.person; r.permits(key, "testing") && r.dispatch[key].status != "testing" {
 				r.echo(key, "testing")
 				v := r.dispatch[key]
 				v.status, v.seq = "testing", v.seq+1
 				r.dispatch[key] = v
+			}
+		}
+		// Later rows on the same issue's lane cannot overtake a row that
+		// still exists. A dropped row's already-sent request can still land.
+		if laterReady && !r.queued(&first) {
+			r.deliver(&second)
+			laterReady = false
+		}
+		if daemon.row.id != 0 {
+			rows := ansStatusRows(r.t, r.ownerRig, daemon.key)
+			switch {
+			case len(rows) == 0 || rows[0].id > daemon.row.id:
+				daemon = orderRequest{} // A stop dropped it before it could send.
+			case rows[0].id == daemon.row.id:
+				r.deliver(&daemon)
+				daemon = orderRequest{}
 			}
 		}
 		r.checkPass(event)
@@ -287,9 +373,12 @@ func (r *statusOrderRig) call(id string, request intake.StatusCallIssue) orderRe
 	request.Seq = r.dispatch[request.Key].seq
 	before := irrLastID(r.t, r.ownerRig)
 	out := orderRequest{key: request.Key, rejected: ansCall(r.t, r.ownerRig, id, request) != nil}
+	// The controller's todo on an issue in work can be taken locally without a row.
+	out.written = !out.rejected && request.Status == "todo" && record.InLegionsWork(issue(r.t, r.pool, request.Key))
 	for _, row := range ansStatusRows(r.t, r.ownerRig, request.Key) {
 		if row.id > before && row.write.Call == string(intake.SetStatusCall) {
 			out.row = row
+			out.written = false
 		}
 	}
 	return out
@@ -322,6 +411,7 @@ func (r *statusOrderRig) send(req *orderRequest) {
 			}
 		})
 		if req.refusal == "late-unsent" {
+			req.written = false
 			return
 		}
 	}
@@ -332,6 +422,9 @@ func (r *statusOrderRig) send(req *orderRequest) {
 	if !write.HasOption() && expected == r.dispatch[req.key].seq && write.Status == r.dispatch[req.key].status {
 		req.written = true
 		return // A PATCH is not sent if Dispatch already shows the target.
+	}
+	if write.TracksCount && !write.CallFenced() && issue(r.t, r.pool, req.key).StatusOwner != req.row.id {
+		return // A phase row cannot send after its count was taken by another writer.
 	}
 	req.attempt++
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
@@ -373,6 +466,7 @@ func (r *statusOrderRig) namedStep(req *orderRequest, answer string) {
 		return
 	}
 	r.step(req, req.steps[len(req.steps)-1])
+	r.checkPass("named-step:" + req.key)
 }
 
 // step is fake Dispatch, not a mutation of the daemon record. A conflicting step stops the
@@ -392,6 +486,10 @@ func (r *statusOrderRig) step(req *orderRequest, step orderStep) {
 		req.refusal = "parent-rule"
 		return
 	}
+	if step.status == record.DoneStatus && r.dispatch[ownerChild].parent == step.key && r.dispatch[ownerChild].status != record.DoneStatus {
+		req.refusal = "parent-rule"
+		return
+	}
 	if step.key == req.key {
 		req.written = true
 	}
@@ -405,9 +503,13 @@ func (r *statusOrderRig) step(req *orderRequest, step orderStep) {
 	v.seq++
 	r.dispatch[step.key] = v
 	req.changes = append(req.changes, record.StatusObservation{MovedStatus: record.MovedStatus{Issue: step.key, Status: v.status}, Seq: v.seq})
+	kind := "issue.updated"
+	if v.status == record.DoneStatus {
+		kind = "issue.closed"
+	}
 	got := issue(r.t, r.pool, step.key)
 	r.applyEvent(fmt.Sprintf("echo-%s-%d", step.key, v.seq), intake.DispatchIssue{
-		Key: step.key, ResolvedRepo: got.Repo, Seq: v.seq, Type: "issue.updated", Status: v.status,
+		Key: step.key, ResolvedRepo: got.Repo, Seq: v.seq, Type: kind, Status: v.status,
 		Title: got.Title, Rank: got.Rank, Parent: v.parent, HandedOver: got.HandedOver, DaemonActor: true,
 	})
 }
@@ -443,6 +545,9 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 	// settle any count the dropped row no longer owns.
 	req.dropped = !r.queued(req)
 	req.finished = true
+	if req.refusal != "" && req.row.write.Call != "" {
+		req.toldAfter = irrLastID(r.t, r.ownerRig)
+	}
 	row, w := req.row.id, req.row.write
 	if !req.dropped && req.attempt > 0 {
 		inTx(r.t, r.pool, func(tx pgx.Tx) {
@@ -484,6 +589,13 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 			Issue: req.key, Row: row, Unsent: true,
 		})
 	case "parent-rule", "changed":
+		if w.Kind == record.CloseStatusRow && req.refusal == "parent-rule" {
+			child := fmt.Sprintf("%s (%s)", ownerChild, r.dispatch[ownerChild].status)
+			ansFact(r.t, r.ownerRig, fmt.Sprintf("close-refused:%s:%d", req.key, row), intake.CloseRefused{
+				Issue: req.key, Generation: w.Generation, Entry: w.Entry, Returns: w.Returns, Children: []string{child},
+			})
+			break
+		}
 		code := "PARENT_STATUS_CONFLICT"
 		if req.refusal == "changed" {
 			code = "ISSUE_CHANGED"
@@ -494,12 +606,109 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 		})
 	default:
 		if len(shown) != 0 || len(undo) != 0 || req.refusal != "" || w.UnlinkChildren {
-			ansFact(r.t, r.ownerRig, fmt.Sprintf("status-moved:%s:%d", req.key, row), intake.MovedSettled{
-				Issue: req.key, Row: row, Undo: undo, Shown: shown, Kept: req.refusal == "",
-			})
+			fact := intake.MovedSettled{Issue: req.key, Row: row, Undo: undo, Shown: shown, Kept: req.refusal == ""}
+			id := fmt.Sprintf("status-moved:%s:%d", req.key, row)
+			if req.refusal == "for-good" && w.Call != "" {
+				r.permanentRefusal(req, id, fact)
+			} else {
+				ansFact(r.t, r.ownerRig, id, fact)
+			}
 		}
 	}
+	if w.Call != "" && req.refusal != "" {
+		r.checkNotice(*req)
+	}
 	r.finish(req.key, row)
+}
+
+type orderSettleFollow func(context.Context, pgx.Tx) error
+
+func (f orderSettleFollow) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	return intake.Result{}, f(ctx, tx)
+}
+
+// permanentRefusal runs the production lease/fence-and-notice handler before
+// the settle, just as the outbox does. Dispatch's refusal text is simulated.
+func (r *statusOrderRig) permanentRefusal(req *orderRequest, id string, fact intake.MovedSettled) {
+	r.t.Helper()
+	row := record.OutboxRow{ID: req.row.id, Issue: req.key, LeaseToken: "test-send"}
+	notice := record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Dispatch refused a write Legion was making on %s and the daemon will not make it again. The status %s is not set.",
+		req.key, req.row.write.Status)}
+	tell := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := workflow.EnqueueStatusRefusalNotice(ctx, tx, record.NewStore(), row, req.row.write, notice, func() time.Time { return fixedNow })
+		return err
+	}
+	if result, err := intake.ApplyFact(r.t.Context(), r.pool, "outbox", id, fact, orderSettleFollow(tell), r.engine, r.admission); err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply permanent refusal of row %d: %+v, %v", row.ID, result.Refusal, err)
+	}
+}
+
+// daemonMove injects the workflow's own outbox write at the schedule boundary.
+// Promotion and a phase move own their count before the send. A close keeps the
+// issue at work with PendingClose until the issue.closed echo lands.
+func (r *statusOrderRig) daemonMove(key string, move orderDaemonMove) orderRequest {
+	r.t.Helper()
+	got := issue(r.t, r.pool, key)
+	if !record.InLegionsWork(got) {
+		return orderRequest{}
+	}
+	status := "testing"
+	switch move {
+	case orderPromotion:
+		rows := ansStatusRows(r.t, r.ownerRig, key)
+		if len(rows) > 0 && rows[0].write.Call == "" && rows[0].write.Status == "in_progress" && rows[0].write.TracksCount {
+			// The admission pass may already have counted the promotion.
+			// Send that row here rather than letting drain send it at the end.
+			return orderRequest{key: key, row: rows[0]}
+		}
+		if got.Status != "todo" {
+			return orderRequest{}
+		}
+		status = "in_progress"
+	case orderClose:
+		status = record.DoneStatus
+	}
+	if got.Status == status {
+		return orderRequest{}
+	}
+	before := irrLastID(r.t, r.ownerRig)
+	ctx := r.t.Context()
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if move == orderClose {
+			fence, err := record.ReadFence(ctx, tx, records, key, false)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			got.PendingClose = &record.PendingClose{Generation: fence.Generation, Entry: fence.Entry, Kind: "close_root"}
+			if err := records.PutIssue(ctx, tx, got); err != nil {
+				r.t.Fatal(err)
+			}
+			write := record.CloseStatusWrite(status, got.Status, "", fence.Generation)
+			if err := record.EnqueueFenced(ctx, tx, records, key, write, fixedNow); err != nil {
+				r.t.Fatal(err)
+			}
+			return
+		}
+		write := record.OrdinaryStatusWrite(status, got.Status, "")
+		got.Status = status
+		if err := records.PutIssue(ctx, tx, got); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := r.admission.enqueueCountedStatus(ctx, tx, key, write, fixedNow); err != nil {
+			r.t.Fatal(err)
+		}
+	})
+	for _, row := range ansStatusRows(r.t, r.ownerRig, key) {
+		if row.id <= before {
+			continue
+		}
+		r.checkPass("daemon-" + string(move) + "-queued")
+		return orderRequest{key: key, row: row}
+	}
+	r.t.Fatalf("daemon %s queued no status row on %s", move, key)
+	return orderRequest{}
 }
 
 // finish removes only the answered row. A bulk finish would delete a newer caller's pending row.
@@ -513,6 +722,26 @@ func (r *statusOrderRig) finish(key string, id int64) {
 	}
 }
 
+// deliver runs a daemon or replay row to completion at its schedule boundary.
+func (r *statusOrderRig) deliver(req *orderRequest) bool {
+	r.t.Helper()
+	r.send(req)
+	if req.plan == nil {
+		return false
+	}
+	write, shown := req.row.write, r.dispatch[req.key].status
+	if write.CallFenced() || shown == write.ObservedStatus || shown == write.Status || shown == write.DispatchStatus ||
+		write.Kind == record.CloseStatusRow && record.InWorkStatus(shown) {
+		for _, step := range req.steps {
+			r.step(req, step)
+			r.checkPass("outbox:" + step.key)
+		}
+	}
+	r.answer(req)
+	r.checkPass("outbox-answer")
+	return true
+}
+
 // drain delivers phase writes and new writes queued in response to a late echo.
 func (r *statusOrderRig) drain() {
 	r.t.Helper()
@@ -521,21 +750,7 @@ func (r *statusOrderRig) drain() {
 		for _, key := range []string{ownerRoot, ownerChild} {
 			for _, row := range ansStatusRows(r.t, r.ownerRig, key) {
 				req := orderRequest{key: key, row: row}
-				r.send(&req)
-				if req.plan == nil {
-					continue // An earlier write in this batch dropped this row.
-				}
-				if req.refusal == "" {
-					shown := r.dispatch[key].status
-					if row.write.CallFenced() || shown == row.write.ObservedStatus || shown == row.write.Status || shown == row.write.DispatchStatus {
-						for _, step := range req.steps {
-							r.step(&req, step)
-						}
-					}
-				}
-				r.answer(&req)
-				r.checkPass("daemon-outbox-drain")
-				worked = true
+				worked = r.deliver(&req) || worked
 			}
 		}
 		if !worked {
@@ -545,68 +760,121 @@ func (r *statusOrderRig) drain() {
 	r.t.Fatal("daemon phase writes did not drain")
 }
 
-// checkPass checks each newly queued child start against the recorded and simulated ancestor.
+// checkPass reads every new start before the next event can change its chain.
+// A pending unlink is the one case in which a member can start as a root
+// before Dispatch shows it detached.
 func (r *statusOrderRig) checkPass(event string) {
 	r.t.Helper()
+	r.checkOwners(event)
 	for _, row := range irrRowsAfter(r.t, r.ownerRig, r.lastRow) {
 		r.lastRow = row.id
 		start, ok := row.payload.(record.SuperviseRequest)
-		if row.issue != ownerChild || !ok || start.Op != "start" {
+		if !ok || start.Op != "start" {
 			continue
 		}
-		child, root := issue(r.t, r.pool, ownerChild), issue(r.t, r.pool, ownerRoot)
-		if !record.InLegionsWork(child) {
+		member := issue(r.t, r.pool, row.issue)
+		parent := r.dispatch[member.Key].parent
+		if parent == "" || issue(r.t, r.pool, parent).StatusUnlink {
+			if record.InLegionsWork(member) {
+				r.rootRuns[member.Key] = true
+			}
 			continue
 		}
-		if r.dispatch[ownerChild].parent == "" || root.StatusUnlink {
-			r.rootRuns[ownerChild] = true
-		} else if !record.InLegionsWork(root) {
-			r.t.Errorf("%s: invariant 3 after %s: %s started beneath %s; record=%s/%s (owners=%d/%d) Dispatch=%s/%s",
-				r.t.Name(), event, child.Key, root.Key, root.Status, child.Status, root.StatusOwner, child.StatusOwner,
-				r.dispatch[root.Key].status, r.dispatch[child.Key].status)
+		for ; parent != ""; parent = r.dispatch[parent].parent {
+			ancestor := issue(r.t, r.pool, parent)
+			if !record.InLegionsWork(ancestor) {
+				r.t.Errorf("%s: invariant 3 after %s: %s started beneath %s; record=%s/%s (owners=%d/%d) Dispatch=%s/%s",
+					r.t.Name(), event, member.Key, ancestor.Key, ancestor.Status, member.Status, ancestor.StatusOwner, member.StatusOwner,
+					r.dispatch[parent].status, r.dispatch[member.Key].status)
+			}
 		}
 	}
+}
+
+// checkOwners finds a stale status or gate owner immediately, even if a later
+// event would overwrite the count and make the final record appear correct.
+func (r *statusOrderRig) checkOwners(event string) {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select key, status, coalesce(status_owner, 0), coalesce(gate_mark_owner, 0)
+		from issues i where
+		(status_owner is not null and not exists (select from outbox where id = i.status_owner))
+		or (gate_mark_owner is not null and not exists (select from outbox where id = i.gate_mark_owner))
+		order by key`)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, status string
+		var count, gate int64
+		if err := rows.Scan(&key, &status, &count, &gate); err != nil {
+			r.t.Fatal(err)
+		}
+		r.t.Errorf("%s: invariant 2 after %s: %s record=%s Dispatch=%s names a finished or dropped owner (status owner=%d, gate owner=%d)",
+			r.t.Name(), event, key, status, r.dispatch[key].status, count, gate)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// checkNotice requires each ended request that Dispatch refused to be told.
+// The drop or unsent path can tell the caller instead if it already ended the
+// decision; unlike a refusal notice, a drop notice may precede the HTTP reply.
+func (r *statusOrderRig) checkNotice(req orderRequest) {
+	r.t.Helper()
+	var notices int
+	for _, row := range irrRowsAfter(r.t, r.ownerRig, req.row.id) {
+		notice, ok := row.payload.(record.ControllerNotice)
+		if !ok || row.issue != req.key || notice.Kind != "message-refused" {
+			continue
+		}
+		if req.row.write.Call != "" && !strings.Contains(notice.Reason, req.row.write.Call) {
+			continue
+		}
+		write := req.row.write.Status + " on " + req.key
+		switch {
+		case (req.dropped || req.refusal == "late-unsent") && strings.Contains(notice.Reason, "did not send another attempt to write "+write+" "):
+			notices++
+		case row.id <= req.toldAfter:
+			continue
+		case req.refusal == "for-good" && strings.Contains(notice.Reason, "The status "+req.row.write.Status+" is not set."):
+			notices++
+		case strings.Contains(notice.Reason, "Dispatch refused the daemon's write of "+write):
+			notices++
+		}
+	}
+	if notices == 1 {
+		return
+	}
+	if notices > 1 {
+		r.t.Errorf("%s: invariant 5: row %d (%s on %s) queued %d caller notices, want one",
+			r.t.Name(), req.row.id, req.row.write.Status, req.key, notices)
+		return
+	}
+	r.t.Errorf("%s: invariant 5: row %d (%s on %s) ended %q without a caller notice; record=%s Dispatch=%s",
+		r.t.Name(), req.row.id, req.row.write.Status, req.key, req.refusal, issue(r.t, r.pool, req.key).Status, r.dispatch[req.key].status)
 }
 
 // checkFinal checks status convergence, released ownership, and exactly the expected caller notices.
 func (r *statusOrderRig) checkFinal(first, second orderRequest) {
 	r.t.Helper()
-	for _, req := range []*orderRequest{&first, &second} {
-		if req.row.id != 0 && !req.finished {
-			req.dropped = !r.queued(req)
-		}
-	}
+	r.checkOwners("final")
 	for _, key := range []string{ownerRoot, ownerChild} {
 		got, remote := issue(r.t, r.pool, key), r.dispatch[key]
 		if got.Status != remote.status {
 			r.t.Errorf("%s: invariant 1: %s record=%s/%s (owner=%d) Dispatch=%s (seq=%d)", r.t.Name(), key, got.Phase, got.Status, got.StatusOwner, remote.status, remote.seq)
-		}
-		for _, req := range []orderRequest{first, second} {
-			if req.dropped && (got.StatusOwner == req.row.id || got.GateMarkOwner == req.row.id) {
-				r.t.Errorf("%s: invariant 2: %s record=%s Dispatch=%s still names dropped row %d (status owner=%d, gate owner=%d)",
-					r.t.Name(), key, got.Status, remote.status, req.row.id, got.StatusOwner, got.GateMarkOwner)
-			}
 		}
 		if remote.parent != "" && got.HoldsGate && !r.rootRuns[key] {
 			r.t.Errorf("%s: invariant 4: %s holds a gate (owner=%d) without a root start; record=%s Dispatch=%s under %s",
 				r.t.Name(), key, got.GateMarkOwner, got.Status, remote.status, remote.parent)
 		}
 	}
-	for i, req := range []orderRequest{first, second} {
-		if req.rejected || req.written || req.refusal != "" && req.refusal != "late-unsent" {
+	for _, req := range []orderRequest{first, second} {
+		if req.rejected || req.written || req.finished && req.refusal != "" {
 			continue
 		}
-		notified := false
-		for _, row := range irrRowsAfter(r.t, r.ownerRig, req.row.id) {
-			if notice, ok := row.payload.(record.ControllerNotice); ok && row.issue == req.key && notice.Kind == "message-refused" &&
-				strings.Contains(notice.Reason, "write "+req.row.write.Status+" on "+req.key) {
-				notified = true
-				break
-			}
-		}
-		if !notified {
-			r.t.Errorf("%s: invariant 5: call %d row %d on %s ended unwritten without refusal or caller notice; record=%s Dispatch=%s",
-				r.t.Name(), i+1, req.row.id, req.key, issue(r.t, r.pool, req.key).Status, r.dispatch[req.key].status)
-		}
+		req.dropped = req.row.id != 0 && !r.queued(&req)
+		r.checkNotice(req)
 	}
 }

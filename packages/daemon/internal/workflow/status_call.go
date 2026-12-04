@@ -132,6 +132,8 @@ type callWrite struct {
 	follows string
 	// moved lists other issues this write counts in Dispatch's write order.
 	moved []movedWrite
+	// phaseAfter is this return's row, which must land before its own phase write.
+	phaseAfter int64
 }
 
 // callDrops holds the counts the new call can keep and the ancestors losing counts.
@@ -490,6 +492,8 @@ func movedAbove(chains *record.Chains, links []string) []movedWrite {
 // A return queues first, ahead of the phase writes it causes. After both actions,
 // the row takes ownership of the status on its issue and each issue its option
 // moved, including counts that prepareCallDrops preserved.
+// A return can also queue a later phase write on the named issue. That row
+// keeps ownership of the phase's count: the earlier todo did not count it.
 func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.StatusCall, write callWrite, rows map[string]int64) error {
 	key := write.issue.Key
 	if write.status == "" {
@@ -535,6 +539,7 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 		if err := queue(); err != nil {
 			return err
 		}
+		write.phaseAfter = rows[key]
 		if err := e.countCallWrite(ctx, tx, write); err != nil {
 			return err
 		}
@@ -548,6 +553,12 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 	}
 	if write.record == nil && write.issue.View == nil {
 		return nil
+	}
+	if !stop {
+		_, owner, _, err := e.store.StatusForSend(ctx, tx, key)
+		if err != nil || owner > rows[key] {
+			return err
+		}
 	}
 	return e.store.SetStatusOwner(ctx, tx, key, rows[key], payload.UnlinkChildren)
 }
@@ -597,6 +608,9 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 			return err
 		}
 		return e.keepDispatchStatus(ctx, tx, write.issue.Key, write.observed)
+	}
+	if write.phaseAfter != 0 {
+		ctx = context.WithValue(ctx, returnedPhaseKey{}, returnedPhase{issue: write.issue.Key, after: write.phaseAfter})
 	}
 	return e.countOwnWrite(ctx, tx, *write.record, write.status, write.newRun)
 }

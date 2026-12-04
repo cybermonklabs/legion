@@ -1251,7 +1251,7 @@ func statusMoved(rule statusRowRule, payload record.StatusWrite, issue dispatch.
 // (callWriteRefused).
 func statusRefusedFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.StatusRefused {
 	return intake.StatusRefused{Issue: row.Issue, Row: row.ID, Code: "PARENT_STATUS_CONFLICT", Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns,
-		Status: payload.Status, Issues: named, Controller: payload.Controller, Undo: undo}
+		Status: payload.Status, Issues: named, Controller: payload.Controller, Undo: undo, Call: payload.Call, Seq: payload.ObservedSeq}
 }
 
 // ordinaryRule judges the workflow moving an issue along inside the workflow
@@ -1634,20 +1634,21 @@ func (r *outbox) statusSendAllowed(ctx context.Context, row record.OutboxRow, pa
 			return err
 		}
 		switch {
+		case !payload.CallFenced():
+			// A tracked phase write cannot send after losing its count, including
+			// when the daemon no longer records the issue.
+			allowed = found && owner == row.ID
 		case !found:
 			allowed = true
 		case row.ID == 0:
 			// An unqueued status request may not replace an already-counted newer stop.
 			allowed = status == payload.Status || status != read.Status || !record.OutOfWorkflow(status)
 		case owner > row.ID:
-			allowed = false
-			if payload.CallFenced() {
-				// A later workflow write may change the phase status without replacing
-				// the caller's decision. A newer caller's row does replace it.
-				hasCall, err := r.records.OutboxRowHasCall(ctx, tx, owner)
-				allowed = err == nil && !hasCall
-				return err
-			}
+			// A later workflow write may change the phase status without replacing
+			// the caller's decision. A newer caller's row does replace it.
+			hasCall, err := r.records.OutboxRowHasCall(ctx, tx, owner)
+			allowed = err == nil && !hasCall
+			return err
 		}
 		return nil
 	})

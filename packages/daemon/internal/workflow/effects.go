@@ -305,8 +305,20 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, sta
 	return e.queueStatusCount(ctx, tx, issue, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
+type returnedPhaseKey struct{}
+
+// returnedPhase identifies the call whose return queues a write for the
+// resumed phase on the same issue, before the call has reached Dispatch.
+type returnedPhase struct {
+	issue string
+	after int64
+}
+
 // queueStatusCount queues a counted phase status and gives the next issue write its owner.
 func (e *Engine) queueStatusCount(ctx context.Context, tx pgx.Tx, issue *record.Issue, write record.StatusWrite) error {
+	if ret, ok := ctx.Value(returnedPhaseKey{}).(returnedPhase); ok && ret.issue == issue.Key {
+		write.After = ret.after
+	}
 	var err error
 	issue.StatusOwner, err = record.EnqueueCountedStatus(ctx, tx, e.store, issue.Key, write, e.now())
 	issue.StatusUnlink, issue.CountsStatus = false, true

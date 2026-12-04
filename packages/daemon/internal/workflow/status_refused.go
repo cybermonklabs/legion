@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,8 +25,9 @@ import (
 // named, or for ISSUE_CHANGED the reading it was decided on (issueChangedReason): the issue's
 // architect, or the project's controller for its set_status. A refusal of a write of an earlier
 // run or phase entry, or of one queued before a return of its issue (its count of returns below
-// the issue's, record.LateAt's rule), changes and tells nothing of its issue, since the issue no
-// longer stands where the write was asked for.
+// the issue's, record.LateAt's rule), does not undo a newer decision. A still-queued
+// caller's row tells its caller even if the fence advanced; a dropped row was
+// already told why it would not send another attempt.
 //
 // The outbox read the issues the write's option moves before it applied the refusal, and names
 // each Dispatch shows unmoved (intake.StatusRefused.Undo); each is undone after the row's issue,
@@ -39,6 +41,23 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
+	late := record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns})
+	tell := true
+	if late {
+		write, queued, err := e.store.QueuedStatusWrite(ctx, tx, fact.Row, fact.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		tell = queued && write.CallFenced()
+	}
+	// Reserve the refusal notice before an undo can drop this row. If the
+	// caller was already told by a drop, still settle the row's counts.
+	if tell && fact.Call != "" {
+		tell, err = markStatusCallNotice(ctx, tx, e.store, fact.Row)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if err := e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false); err != nil {
 		return intake.Result{}, err
 	}
@@ -49,11 +68,11 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
-	undone, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown)
+	undone, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown, false)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}) {
+	if late && !tell {
 		legacy, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 		if err != nil {
 			return intake.Result{}, err
@@ -70,8 +89,12 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	holds := "the daemon records nothing of it"
 	if issue != nil {
 		holds = fmt.Sprintf("the daemon's record of it reads %s", issue.Status)
-		if len(fact.Shown) == 0 {
-			back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status, owner)
+		if !late && len(fact.Shown) == 0 {
+			namedOwner, err := e.dependentStatusOwner(ctx, tx, *issue, owner)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status, namedOwner)
 			if err != nil {
 				return intake.Result{}, err
 			}
@@ -85,6 +108,9 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 		return intake.Result{}, err
 	}
 	undone = append(undone, legacy...)
+	if !tell {
+		return intake.Result{}, nil
+	}
 	var reason string
 	if fact.Code == "ISSUE_CHANGED" {
 		reason = issueChangedReason(fact, holds)
@@ -96,12 +122,53 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 		reason = fmt.Sprintf("Dispatch refused the daemon's write of %s on %s with PARENT_STATUS_CONFLICT, since it would leave a parent's status out of line with its children's: %s. The write is not made again, and %s. Move those issues, or ask for the write again with the option that moves or unlinks them.",
 			fact.Status, fact.Issue, named, holds)
 	}
+	if fact.Call != "" && fact.Code != "ISSUE_CHANGED" {
+		reason += fmt.Sprintf(" The call was %s.", fact.Call)
+	}
 	e.logOnCommit(ctx, "workflow: a refused status write is undone and its caller told", "issue", fact.Issue, "status", fact.Status,
 		"code", fact.Code, "call", fact.Call, "issues", fact.Issues, "controller", fact.Controller, "undone", undone)
 	if fact.Controller {
 		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.ControllerNotice{Kind: "message-refused", Reason: reason})
 	}
 	return intake.Result{}, e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason})
+}
+
+// EnqueueStatusRefusalNotice tells the caller or architect of a permanent refusal
+// while the row still holds its lease. A daemon-owned row must also stand at
+// its fence. Call it under the fact lock before settling the row's counts.
+func EnqueueStatusRefusalNotice(ctx context.Context, tx pgx.Tx, records record.Store, row record.OutboxRow, write record.StatusWrite, notice record.Notice, now func() time.Time) (bool, error) {
+	leased, err := records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+	if err != nil || !leased {
+		return false, err
+	}
+	fence, err := record.ReadFence(ctx, tx, records, row.Issue, false)
+	if err != nil || record.LateAt(fence, write) && !write.CallFenced() {
+		return false, err
+	}
+	if write.CallFenced() {
+		fresh, err := markStatusCallNotice(ctx, tx, records, row.ID)
+		if err != nil || !fresh {
+			return false, err
+		}
+		notice.Reason += fmt.Sprintf(" The call was %s.", write.Call)
+	}
+	var effect record.OutboxPayload = notice
+	if write.CallFenced() && write.Controller {
+		effect = record.ControllerNotice{Kind: notice.Kind, Reason: notice.Reason}
+	}
+	if err := record.EnqueueFenced(ctx, tx, records, row.Issue, effect, now().UTC()); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// A refusal and the drop that ends the row may both try to tell its caller.
+// They use the same mark in the transaction that queues the notice.
+func markStatusCallNotice(ctx context.Context, tx pgx.Tx, records record.Store, row int64) (bool, error) {
+	if row == 0 {
+		return true, nil
+	}
+	return records.MarkProcessed(ctx, tx, "status-call-notice", fmt.Sprint(row))
 }
 
 // issueChangedReason is the notice of Dispatch's ISSUE_CHANGED of a status call's write (fact),
@@ -194,7 +261,7 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 		return intake.Result{}, err
 	}
 	if len(fact.Shown) > 0 {
-		if _, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown); err != nil {
+		if _, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown, fact.Kept); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, fact.Kept)
@@ -223,22 +290,33 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 }
 
 // settleStatusAnswers restores the named issue first, then the option's counts in reverse
-// write order. A newer event or a different owner always wins over the answer.
-func (e *Engine) settleStatusAnswers(ctx context.Context, tx pgx.Tx, row int64, shown []record.StatusObservation) ([]string, error) {
+// write order. A newer event or a different owner wins, except a refused
+// return takes back the phase count that its own return queued.
+func (e *Engine) settleStatusAnswers(ctx context.Context, tx pgx.Tx, row int64, shown []record.StatusObservation, kept bool) ([]string, error) {
 	if len(shown) == 0 {
 		return nil, nil
 	}
 	var changed []string
-	settle := func(answer record.StatusObservation) error {
+	settle := func(answer record.StatusObservation, named bool) error {
 		issue, err := e.store.Issue(ctx, tx, answer.Issue)
-		if err != nil || issue == nil || issue.StatusOwner != row {
+		if err != nil || issue == nil {
 			return err
+		}
+		owner := row
+		if named && !kept {
+			owner, err = e.dependentStatusOwner(ctx, tx, *issue, row)
+			if err != nil {
+				return err
+			}
+		}
+		if issue.StatusOwner != owner {
+			return nil
 		}
 		previous := issue.Status
 		if answer.Status != "" && answer.Seq >= issue.LastDispatchSeq {
 			issue.DispatchStatus = answer.Status
 		}
-		back, err := e.undoRefusedStatus(ctx, tx, *issue, previous, row)
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, previous, owner)
 		if err != nil {
 			return err
 		}
@@ -250,15 +328,29 @@ func (e *Engine) settleStatusAnswers(ctx context.Context, tx pgx.Tx, row int64, 
 		}
 		return nil
 	}
-	if err := settle(shown[0]); err != nil {
+	if err := settle(shown[0], true); err != nil {
 		return nil, err
 	}
 	for _, answer := range slices.Backward(shown[1:]) {
-		if err := settle(answer); err != nil {
+		if err := settle(answer, false); err != nil {
 			return nil, err
 		}
 	}
 	return changed, nil
+}
+
+// dependentStatusOwner identifies a phase count queued by this return. A
+// child release elsewhere in a wave and an independent phase write are
+// never successors for this purpose.
+func (e *Engine) dependentStatusOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, row int64) (int64, error) {
+	if row == 0 || issue.StatusOwner <= row {
+		return row, nil
+	}
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, issue.StatusOwner, issue.Key)
+	if queued && write.After == row && write.TracksCount && write.Kind == record.OrdinaryStatusRow && write.Call == "" {
+		return issue.StatusOwner, err
+	}
+	return row, err
 }
 
 // undoUnsentRow takes back the counts a late row still owns, in reverse order,
@@ -281,11 +373,18 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 	if err != nil {
 		return err
 	}
+	namedOwner := id
+	if named != nil {
+		namedOwner, err = e.dependentStatusOwner(ctx, tx, *named, id)
+		if err != nil {
+			return err
+		}
+	}
 	droppedWithLeave := false
-	if named != nil && named.StatusOwner == id {
+	if named != nil && named.StatusOwner == namedOwner {
 		droppedWithLeave = !record.OutOfWorkflow(named.Status) && named.DispatchStatus != "" &&
 			record.OutOfWorkflow(named.DispatchStatus)
-		if _, err := e.undoRefusedStatus(ctx, tx, *named, write.Status, id); err != nil {
+		if _, err := e.undoRefusedStatus(ctx, tx, *named, write.Status, namedOwner); err != nil {
 			return err
 		}
 	}
@@ -299,7 +398,7 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 		return nil
 	}
 	return e.tellDroppedStatusCall(ctx, tx, key, record.DroppedStatusWrite{
-		Status: write.Status, Call: write.Call, Controller: write.Controller,
+		Row: id, Status: write.Status, Call: write.Call, Controller: write.Controller,
 	}, "The issue's run or phase entry changed before the write.")
 }
 
@@ -335,6 +434,16 @@ func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id, 
 	}
 	if record.LateAt(fence, write) {
 		return nil, nil
+	}
+	if owner != 0 {
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return nil, err
+		}
+		owner, err = e.dependentStatusOwner(ctx, tx, *issue, owner)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return e.undoMoved(ctx, tx, []record.MovedStatus{{Issue: key, Status: write.Status}}, owner)
 }
@@ -384,6 +493,10 @@ func (e *Engine) dropStatusWrites(ctx context.Context, tx pgx.Tx, issue string, 
 func (e *Engine) tellDroppedStatusCall(ctx context.Context, tx pgx.Tx, issue string, row record.DroppedStatusWrite, why string) error {
 	if row.Call == "" {
 		return nil
+	}
+	fresh, err := markStatusCallNotice(ctx, tx, e.store, row.Row)
+	if err != nil || !fresh {
+		return err
 	}
 	reason := fmt.Sprintf("Legion did not send another attempt to write %s on %s for %s. %s", row.Status, issue, row.Call, why)
 	if row.Controller {
