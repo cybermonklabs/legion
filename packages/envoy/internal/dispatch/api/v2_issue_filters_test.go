@@ -1555,11 +1555,24 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 	anyPriority := func(string) bool { return true }
+	for _, indexRow := range []struct {
+		name, target string
+		keep         func(storedIssueMeta) bool
+	}{
+		{"plain_index_continued", "/api/v2/issues?continuation=true&limit=1", func(storedIssueMeta) bool { return true }},
+		{"plain_project_index_continued", "/api/v2/issues?project=" + corpus.PrivateProject + "&continuation=true&limit=1", func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+	} {
+		inventory = append(inventory, textRow{
+			name: indexRow.name, target: indexRow.target, continued: true,
+			expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, indexRow.keep) },
+		})
+	}
 	for _, set := range []struct {
 		prefix, query string
 		keep          func(storedIssueMeta) bool
 	}{
 		{"plain", "", func(storedIssueMeta) bool { return true }},
+		{"plain_project", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
 		{"key", keyPair, isKeyPair},
 		{"ancestor", "ancestor=" + corpus.Root, func(m storedIssueMeta) bool { return rootSub[m.Key] }},
 		{"ancestor_key", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
@@ -1569,12 +1582,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				{}, {priority: true}, {advances: true}, {advances: true, own: true}, {priority: true, advances: true}, {priority: true, advances: true, own: true},
 			} {
 				for _, routes := range []bool{false, true} {
+					openOnly := strings.HasPrefix(set.prefix, "plain") && !pinned && !form.priority && !form.advances && !routes
 					target := withQuery("/api/v2/issues", "continuation=true&limit=1")
 					for _, query := range []struct {
 						set   bool
 						query string
 					}{
-						{set.query != "", set.query}, {pinned, "pinned=true"},
+						{set.query != "", set.query}, {openOnly, "open=true"}, {pinned, "pinned=true"},
 						{form.priority, "priority=" + strconv.Itoa(int(level))}, {form.advances, "advances=any"}, {form.own, "own=true"},
 						{routes, "route_status=live"},
 					} {
@@ -1587,7 +1601,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						pinned: pinned, continued: true,
 						expected: func(c accessCred) []storedIssueMeta {
 							return filterOracle(c, func(m storedIssueMeta) bool {
-								return set.keep(m) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
+								return set.keep(m) && (!openOnly || m.ClosedAt == nil) && (!pinned || isPinned(c, m)) && (!routes || isLiveRoute(m)) &&
 									(!form.priority || oracleResolvesTo(issues, m.Key, level)) &&
 									(!form.advances || oracleAdvances(issues, stated, m.Key, anyPriority, form.own))
 							})

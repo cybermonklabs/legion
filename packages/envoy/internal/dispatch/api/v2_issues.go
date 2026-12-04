@@ -815,10 +815,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
 	}
+	// A request whose only filters are project= and status=, pinning nothing, reads its keys (and,
+	// without continuation, its count) through the columns the list's order indexes hold alone
+	// (issuePlainIndexListingV2Query, issuePlainIndexContinuedV2Query).
+	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 &&
+		len(priorities) == 0 && !unsetPriority && len(advances) == 0 && !noAdvances && !anyAdvances &&
+		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	read := v2IssueListRead{
 		filters: filterSet, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), priorities, unsetPriority, advances, noAdvances, anyAdvances, filters.Own),
 		common: common,
-		anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery,
 	}
@@ -827,18 +833,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
+		if !filterSet.hasFilter() {
+			read.filters.ProjectScan = len(projects) == 1
+			read.index = index && routeStatus == ""
+		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
 	case filterSet.hasFilter():
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
-
-	// A request whose only filters are project= and status=, pinning nothing, reads its keys and
-	// its count through the columns the list's order indexes hold alone (issuePlainIndexListingV2Query).
-	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 &&
-		len(priorities) == 0 && !unsetPriority && len(advances) == 0 && !noAdvances && !anyAdvances &&
-		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	s.answerPlainIssueListV2(w, r, v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, pinned: filters.Pinned, index: index,

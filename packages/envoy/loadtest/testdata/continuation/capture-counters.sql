@@ -100,25 +100,39 @@ analyze issue_continuation_keys;
 insert into duty_passes (lease, boundary, period_ns) values (:'passkey', date_trunc('minute', now()), 60000000000);
 
 -- The measured continuation, 2,700 keys of 25 projects in 11 chunks, written as the first page's
--- statement writes one (issueContinuationWrite), between two reads of pg_stat_wal.
+-- statement writes one (issueContinuationWrite): the list's keys as one array in `listed`, the row,
+-- and the key rows cut from the array in three levels of slices (20,000, 2,500 and 250 keys),
+-- between two reads of pg_stat_wal. The script holds no projects table, so the row's projects are
+-- the keys' own project prefixes, the projects the statement reads for these keys.
 select pg_stat_force_next_flush();
 select pg_temp.wal('before');
-with kept as (
-  select 'P' || lpad((1 + g % 25)::text, 2, '0') || '-' || (g + 1) as key,
-         'P' || lpad((1 + g % 25)::text, 2, '0') as project_key, g as place
+with listed as materialized (
+  select array_agg('P' || lpad((1 + g % 25)::text, 2, '0') || '-' || (g + 1) order by g) as keys
     from generate_series(0, 2699) g
 ), continuation as (
   insert into issue_continuations (id, owner, route, path, filters, projects, total, created_at, expires_at)
   select :'cid'::uuid, 'person-0', 'GET /api/v2/issues', '', encode(sha256(convert_to('', 'UTF8')), 'hex'),
-         array(select distinct k.project_key from kept k order by k.project_key), count(*),
+         array(select distinct split_part(k, '-', 1) from unnest(l.keys) as k order by 1), cardinality(l.keys),
          now(), now() + interval '900 seconds'
-    from kept
+    from listed l
+   where cardinality(l.keys) > 250
   returning id, expires_at
+), lvl1 as materialized (
+  select c.id, a.i1, l.keys[a.i1 * 20000 + 1 : (a.i1 + 1) * 20000] as k1
+    from continuation c
+    cross join listed l
+    cross join generate_series(0, (cardinality(l.keys) - 1) / 20000) as a(i1)
+), lvl2 as materialized (
+  select lvl1.id, lvl1.i1 * 8 + b.i2 as g2, lvl1.k1[b.i2 * 2500 + 1 : (b.i2 + 1) * 2500] as k2
+    from lvl1
+    cross join generate_series(0, 7) as b(i2)
+   where b.i2 * 2500 < cardinality(lvl1.k1)
 ), chunks as (
   insert into issue_continuation_keys (continuation_id, chunk, keys)
-  select c.id, k.place / 250, array_agg(k.key order by k.place)
-    from continuation c cross join kept k
-   group by c.id, k.place / 250
+  select lvl2.id, lvl2.g2 * 10 + g.i3, lvl2.k2[g.i3 * 250 + 1 : (g.i3 + 1) * 250]
+    from lvl2
+    cross join generate_series(0, 9) as g(i3)
+   where g.i3 * 250 < cardinality(lvl2.k2)
 )
 select c.expires_at from continuation c;
 select pg_stat_force_next_flush();

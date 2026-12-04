@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -618,15 +619,16 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, lastEven
 
 // keyStatementName is the inventory name (v2IssueListTextKey.name) of the key statement of a first
 // page with continuation=true over the set of the list's own filters prefix names (plain,
-// ancestor, key or ancestor_key), pinned or not, in the form of filter terms its priority=,
-// advances= and own= filters need, or its routes form. own= counts beside advances= over the plain
-// list alone, since a set with ancestor= or key= tests it over the one term filter_advances.
+// plain_project, ancestor, key or ancestor_key), pinned or not, in the form of filter terms its
+// priority=, advances= and own= filters need, or its routes form. own= counts beside advances= over
+// the plain list alone, since a set with ancestor= or key= tests it over the one term
+// filter_advances.
 func keyStatementName(prefix string, pinned, priority, advances, own, routes bool) string {
 	name := prefix
 	for _, part := range []struct {
 		set  bool
 		name string
-	}{{pinned, "_pinned"}, {priority, "_priority"}, {advances, "_advances"}, {advances && own && prefix == "plain", "_own"}, {routes, "_routes"}} {
+	}{{pinned, "_pinned"}, {priority, "_priority"}, {advances, "_advances"}, {advances && own && strings.HasPrefix(prefix, "plain"), "_own"}, {routes, "_routes"}} {
 		if part.set {
 			name += part.name
 		}
@@ -763,10 +765,20 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		{"/api/v2/issues", "GET /api/v2/issues", ""},
 		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject},
 	} {
+		plainPrefix := "plain"
+		if on.project != "" {
+			plainPrefix = "plain_project"
+		}
+		rows = append(rows, row{
+			name: plainPrefix + "_index_continued",
+			path: on.path, route: on.route, query: url.Values{"limit": {strconv.Itoa(limit)}},
+			limit: limit, crossesChunk: true,
+			keep: func(m storedIssueMeta) bool { return on.project == "" || m.Project == on.project },
+		})
 		for _, set := range []struct {
 			prefix        string
 			ancestor, key bool
-		}{{"plain", false, false}, {"ancestor", true, false}, {"key", false, true}, {"ancestor_key", true, true}} {
+		}{{plainPrefix, false, false}, {"ancestor", true, false}, {"key", false, true}, {"ancestor_key", true, true}} {
 			for _, pinned := range []bool{false, true} {
 				for _, form := range forms {
 					for _, routes := range []bool{false, true} {
@@ -775,6 +787,12 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 							limit = keyLimit
 						}
 						query := url.Values{"limit": {strconv.Itoa(limit)}}
+						// Without any other filter, a plain non-pinned non-route_status list takes
+						// the index form; add open=true to exercise the lean plain key statement.
+						openOnly := !set.ancestor && !set.key && !pinned && !form.priority && !form.advances && !routes
+						if openOnly {
+							query.Set("open", "true")
+						}
 						if set.ancestor {
 							query.Set("ancestor", corpus.Root)
 						}
@@ -801,7 +819,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 							path: on.path, route: on.route, query: query, limit: limit, routeStatus: routes,
 							crossesChunk: !set.key && !form.priority && !form.advances,
 							keep: func(m storedIssueMeta) bool {
-								return (on.project == "" || m.Project == on.project) && (!set.ancestor || corpus.subtree[m.Key]) &&
+								return (on.project == "" || m.Project == on.project) && (!openOnly || m.ClosedAt == nil) &&
+									(!set.ancestor || corpus.subtree[m.Key]) &&
 									(!set.key || corpus.keySet[m.Key]) && (!pinned || corpus.pinned[m.Key]) && (!routes || corpus.live(m)) &&
 									(!form.priority || oracleResolvesTo(corpus.issues, m.Key, corpus.level)) &&
 									(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
@@ -812,12 +831,21 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	rows = append(rows, row{
-		name: keyStatementName("key", false, false, false, false, false), label: " by ref",
-		path: "/api/v2/issues", route: "GET /api/v2/issues",
-		query: url.Values{"limit": {"1"}, "ref": {corpus.ghRef}}, limit: 1,
-		keep: func(m storedIssueMeta) bool { return corpus.linked[m.Key] },
-	})
+	rows = append(rows,
+		row{
+			name: "plain_project_index_continued", label: " by project query",
+			path: "/api/v2/issues", route: "GET /api/v2/issues",
+			query: url.Values{"limit": {strconv.Itoa(limit)}, "project": {corpus.PublicProject}},
+			limit: limit, crossesChunk: true,
+			keep: func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject },
+		},
+		row{
+			name: keyStatementName("key", false, false, false, false, false), label: " by ref",
+			path: "/api/v2/issues", route: "GET /api/v2/issues",
+			query: url.Values{"limit": {"1"}, "ref": {corpus.ghRef}}, limit: 1,
+			keep: func(m storedIssueMeta) bool { return corpus.linked[m.Key] },
+		},
+	)
 
 	routesOf := map[string]map[string]bool{}
 	for _, r := range rows {
@@ -830,11 +858,17 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		routesOf[r.name][r.route] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(texts)) {
-		if isKeyStatementName(name) && len(routesOf[name]) < 2 {
-			t.Errorf("the key statement %s has a row on %d of the two routes", name, len(routesOf[name]))
+		if !isKeyStatementName(name) {
+			continue
+		}
+		wantRoutes := 2
+		if strings.HasPrefix(name, "plain_") {
+			wantRoutes = 1
+		}
+		if len(routesOf[name]) < wantRoutes {
+			t.Errorf("the key statement %s has a row on %d route(s), want at least %d", name, len(routesOf[name]), wantRoutes)
 		}
 	}
-
 	for _, r := range rows {
 		t.Run(r.name+" on "+r.path+r.label, func(t *testing.T) {
 			want := oracleKeys(corpus.issues, r.keep)
@@ -913,10 +947,16 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				t.Errorf("the list of %d issues wrote %d chunk, want at least two so the row crosses a chunk boundary", len(want), len(stored.chunks))
 			}
 
-			inTransaction := []string{texts[r.name], byKeyText}
-			if r.routeStatus {
-				inTransaction = []string{texts[r.name], texts["route_status_continued"], byKeyText}
+			var inTransaction []string
+			if strings.HasPrefix(r.name, "plain_") {
+				inTransaction = []string{issueContinuationPinPlanStatement, texts[r.name], issueContinuationRestorePlanStatement}
+			} else {
+				inTransaction = []string{texts[r.name]}
 			}
+			if r.routeStatus {
+				inTransaction = append(inTransaction, texts["route_status_continued"])
+			}
+			inTransaction = append(inTransaction, byKeyText)
 			requireOneRead(t, "continuation=true", answer.statements, inTransaction, r.routeStatus)
 			requireKeyStatementTerms(t, r.name, texts[r.name])
 
@@ -1136,8 +1176,17 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 					requireSamePage(t, label, opted, plain)
 					requireNoNextLink(t, label, opted.resp)
 					requireNoContinuationRows(t, label, database)
-					name := keyStatementName(row.set, false, false, false, false, routeStatus)
-					inTransaction := []string{texts[name]}
+					prefix := row.set
+					if prefix == "plain" && path != "/api/v2/issues" {
+						prefix = "plain_project"
+					}
+					name := keyStatementName(prefix, false, false, false, false, routeStatus)
+					var inTransaction []string
+					if row.set == "plain" {
+						inTransaction = []string{issueContinuationPinPlanStatement, texts[name], issueContinuationRestorePlanStatement}
+					} else {
+						inTransaction = []string{texts[name]}
+					}
 					if len(decodeV2IssueListPage(t, opted.resp).Items) > 0 {
 						inTransaction = append(inTransaction, texts["key_paged"])
 					}
@@ -1399,7 +1448,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the close of %s was never committed before a read by key", closed)
 		}
-		requireSnapshot(t, answer, want, []string{texts["plain_continued"], byKeyText}, closed, issues[closed].Status)
+		requireSnapshot(t, answer, want, []string{issueContinuationPinPlanStatement, texts["plain_project_continued"], issueContinuationRestorePlanStatement, byKeyText}, closed, issues[closed].Status)
 		if after := loadStoredIssues(t, database)[closed]; after.ClosedAt == nil {
 			t.Fatalf("%s is still open after its close committed", closed)
 		}
@@ -1425,7 +1474,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the unpin of %s was never committed before a read by key", unpinned)
 		}
-		requireSnapshot(t, answer, want, []string{texts["plain_pinned_continued"], byKeyText}, unpinned, issues[unpinned].Status)
+		requireSnapshot(t, answer, want, []string{issueContinuationPinPlanStatement, texts["plain_pinned_continued"], issueContinuationRestorePlanStatement, byKeyText}, unpinned, issues[unpinned].Status)
 	})
 
 	t.Run("route_status reads the roster once, before the transaction", func(t *testing.T) {
@@ -1457,7 +1506,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			t.Errorf("the first page called the listener %d times, want once", calls)
 		}
 		requireOneRead(t, "route_status=live", statements,
-			[]string{texts["plain_routes_continued"], texts["route_status_continued"], byKeyText}, true)
+			[]string{issueContinuationPinPlanStatement, texts["plain_routes_continued"], issueContinuationRestorePlanStatement, texts["route_status_continued"], byKeyText}, true)
 		requireSnapshot(t, continuationAnswer{resp: resp, statements: statements}, want, nil, "", "")
 	})
 }
@@ -2927,5 +2976,369 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	})
 	t.Run("two callers of the shared agent token read one continuation", func(t *testing.T) {
 		reads(t, "the second caller", bySharedSecond, begin(t, bySharedFirst, requestKeyAgentToken))
+	})
+}
+
+// planSettings are the three planner settings a plain continued first page pins off for its key
+// statement alone (enable_seqscan, enable_bitmapscan and enable_sort).
+type planSettings struct {
+	seqScan    string
+	bitmapScan string
+	sort       string
+}
+
+var pinnedPlanSettings = planSettings{seqScan: "off", bitmapScan: "off", sort: "off"}
+
+// observedPlanSettings is one statement a request sent on a connection together with the three
+// planner settings the connection held right before that statement ran.
+type observedPlanSettings struct {
+	sql      string
+	settings planSettings
+}
+
+// readPlanSettings reads enable_seqscan, enable_bitmapscan and enable_sort on connection using a
+// context without countedRead, so the probe itself runs no trace hook and adds no statement to
+// speedTrace.
+func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) planSettings {
+	t.Helper()
+	var got planSettings
+	if err := connection.QueryRow(ctx, `select current_setting('enable_seqscan'), current_setting('enable_bitmapscan'), current_setting('enable_sort')`).Scan(
+		&got.seqScan, &got.bitmapScan, &got.sort,
+	); err != nil {
+		t.Fatalf("read planner settings: %v", err)
+	}
+	return got
+}
+
+// requirePlanPins holds observed, the statements a continued first page sent with the planner
+// settings the connection held right before each ran, to the plan-pin rule (spec v9,
+// dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e): where wantPinned is true
+// (a plain list), keyText ran with all three settings off, the restore statement ran right after
+// it, and every other statement of the request ran with baseline, the settings the connection held
+// before the transaction; where wantPinned is false (ancestor= or key=), no statement sets
+// config and every statement ran with baseline. It reports through Errorf alone so a negative
+// control can hold it to failing and naming the statement.
+func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, keyText string, wantPinned bool, baseline planSettings) {
+	t.Helper()
+	sawKey := false
+	for index, entry := range observed {
+		if entry.sql == keyText {
+			sawKey = true
+			want := baseline
+			if wantPinned {
+				want = pinnedPlanSettings
+			}
+			if entry.settings != want {
+				t.Errorf("%s: statement %d (key statement %s) ran with settings %+v, want %+v", label, index, abbreviated(entry.sql), entry.settings, want)
+			}
+			continue
+		}
+		isRestore := index > 0 && observed[index-1].sql == keyText && strings.Contains(entry.sql, "set_config")
+		if wantPinned && isRestore {
+			if entry.settings != pinnedPlanSettings {
+				t.Errorf("%s: statement %d (restore %s) ran with settings %+v, want %+v", label, index, abbreviated(entry.sql), entry.settings, pinnedPlanSettings)
+			}
+			continue
+		}
+		if !wantPinned && strings.Contains(entry.sql, "set_config") {
+			t.Errorf("%s: statement %d sent a settings statement (%s), want none for a non-plain key statement", label, index, abbreviated(entry.sql))
+		}
+		if entry.settings != baseline {
+			t.Errorf("%s: statement %d (%s) ran with settings %+v, want baseline %+v", label, index, abbreviated(entry.sql), entry.settings, baseline)
+		}
+	}
+	if !sawKey {
+		t.Errorf("%s: never saw key statement %s among %d statements", label, abbreviated(keyText), len(observed))
+	}
+}
+
+// TestAPlainContinuedFirstPagePinsItsKeyStatementAlone holds the plan pins of a first page with
+// continuation=true to spec v9 (dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e):
+// a plain first page (both the index form and the routes form under route_status, on both routes)
+// runs its key statement alone with enable_seqscan, enable_bitmapscan and enable_sort off, and
+// every other statement of the request (including keepIssueList and readPageSummaries) with the
+// values the connection held before the transaction; an ancestor= first page sends no settings
+// statement at all and runs every statement with those baseline values. Its negative control runs
+// a scratch hook that re-disables enable_seqscan right before readPageSummaries (skipping the
+// restore) and requires requirePlanPins to fail naming that statement.
+//
+// Base verdict: fails at the base commit (plain_index_continued does not exist, and no key
+// statement runs with enable_seqscan, enable_bitmapscan and enable_sort off).
+func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	roster := &fakeRoster{}
+	listenerURL := newFakeListenerServer(t, roster)
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where closed_at is null`, "role:"+continuationLiveRole); err != nil {
+		t.Fatalf("route the open issues: %v", err)
+	}
+	roster.set("ses_continuation_live", continuationLiveRole)
+	rig := newContinuationRig(t, database, listenerURL)
+	texts := builtV2IssueListTexts(rig.served)
+	byKeyText := texts["key_paged"]
+	reader := corpus.Member
+
+	observe := func(t *testing.T, target string, extraHook func(connection *pgx.Conn, sql string)) (continuationAnswer, []observedPlanSettings, planSettings) {
+		t.Helper()
+		var observed []observedPlanSettings
+		var baseline planSettings
+		haveBaseline := false
+		rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
+			if extraHook != nil {
+				extraHook(connection, sql)
+			}
+			settings := readPlanSettings(t, ctx, connection)
+			if !haveBaseline {
+				baseline = settings
+				haveBaseline = true
+			}
+			observed = append(observed, observedPlanSettings{sql: sql, settings: settings})
+		})
+		defer rig.trace.setHook(nil)
+		answer := rig.get(t, reader, target)
+		if answer.resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, answer.resp.Code, answer.resp.Body.String())
+		}
+		if !haveBaseline {
+			t.Fatalf("GET %s: trace hook observed no statements", target)
+		}
+		return answer, observed, baseline
+	}
+
+	for _, row := range []struct {
+		name, target, keyName string
+		wantPinned            bool
+	}{
+		{"plain index on /api/v2/issues", "/api/v2/issues?continuation=true&limit=5", "plain_index_continued", true},
+		{"plain index on project route", "/api/v2/projects/" + corpus.PublicProject + "/issues?continuation=true&limit=5", "plain_project_index_continued", true},
+		{"plain routes on /api/v2/issues", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_routes_continued", true},
+		{"plain routes on project route", "/api/v2/projects/" + corpus.PublicProject + "/issues?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_project_routes_continued", true},
+		{"ancestor key statement takes no pins", "/api/v2/issues?continuation=true&limit=5&ancestor=" + corpus.Root, "ancestor_continued", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			keyText, ok := texts[row.keyName]
+			if !ok {
+				t.Fatalf("builder wrote no key statement %q", row.keyName)
+			}
+			_, observed, baseline := observe(t, row.target, nil)
+			if baseline != (planSettings{seqScan: "on", bitmapScan: "on", sort: "on"}) {
+				t.Fatalf("connection baseline settings %+v, want all on", baseline)
+			}
+			requirePlanPins(t, row.name, observed, keyText, row.wantPinned, baseline)
+		})
+	}
+
+	t.Run("negative control: a hook that keeps enable_seqscan off for readPageSummaries fails the check", func(t *testing.T) {
+		keyText, ok := texts["plain_index_continued"]
+		if !ok {
+			t.Fatalf("builder wrote no key statement plain_index_continued")
+		}
+		_, observed, baseline := observe(t, "/api/v2/issues?continuation=true&limit=5", func(connection *pgx.Conn, sql string) {
+			if sql != byKeyText {
+				return
+			}
+			if _, err := connection.Exec(ctx, `select set_config('enable_seqscan', 'off', true)`); err != nil {
+				t.Errorf("control set_config: %v", err)
+			}
+		})
+		failures := &collectedFailures{TB: t}
+		requirePlanPins(failures, "the control", observed, keyText, true, baseline)
+		named := slices.ContainsFunc(failures.failures, func(failure string) bool {
+			return strings.Contains(failure, abbreviated(byKeyText))
+		})
+		if !named {
+			t.Errorf("requirePlanPins passed a request whose readPageSummaries ran with enable_seqscan=off, or failed without naming the statement: %q", failures.failures)
+		} else {
+			t.Logf("the check fails the control, as it must:\n  %s", strings.Join(failures.failures, "\n  "))
+		}
+	})
+}
+
+// requireContinuedIndexPlan holds plan, an analyzed generic plan of an index-form key statement,
+// to scanning issues by an Index Only Scan of wantIndex with no Seq Scan on issues and no Sort
+// node over issues. It reports through Errorf alone so a negative control can hold it to failing.
+func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage, wantIndex string) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	sawIndexOnly := false
+	for index, node := range nodes {
+		if node.Relation == issuesTable {
+			switch {
+			case node.Type == "Index Only Scan" && node.Index == wantIndex:
+				sawIndexOnly = true
+			case node.Type == "Seq Scan":
+				t.Errorf("%s: plan runs %s on issues, want Index Only Scan of %s\n%s", label, node, wantIndex, explaintest.Outline(t, plan))
+			}
+		}
+		if node.Type == "Sort" {
+			sortsIssues := false
+			for _, sub := range explaintest.Subtree(nodes, index) {
+				if nodes[sub].Relation == issuesTable {
+					sortsIssues = true
+					break
+				}
+			}
+			if sortsIssues {
+				t.Errorf("%s: plan runs a Sort node over issues (%s), want no sort over issues\n%s", label, node, explaintest.Outline(t, plan))
+			}
+		}
+	}
+	if !sawIndexOnly {
+		t.Errorf("%s: plan has no Index Only Scan of %s on issues\n%s", label, wantIndex, explaintest.Outline(t, plan))
+	}
+}
+
+// TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex verifies that the index form of
+// the first page's key statement, on both project shapes (plain_index_continued and
+// plain_project_index_continued), under plan_cache_mode = force_generic_plan and the three plan
+// pins (enable_seqscan, enable_bitmapscan, enable_sort off), plans an Index Only Scan of
+// issues_list_order (every project) or issues_project_list_order (one project) with no Sort node
+// over issues. Its negative control runs the same generic-plan EXPLAIN on the lean plain form
+// (plain_continued, which names columns no index holds) without the pins and verifies that the
+// planner picks a Seq Scan on issues (failing requireContinuedIndexPlan). It also logs the plans
+// and execution times of an ancestor= key statement on a small subtree under the pins and without
+// them, recording the evidence behind leaving ancestor= unpinned (spec v9).
+//
+// Base verdict: fails at the base commit (the builder writes neither plain_index_continued nor
+// plain_project_index_continued).
+func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus := newContinuationCorpus(t, database)
+	// Vacuum issues twice after analyze so the visibility map marks all pages all-visible, as
+	// vacuumV2PageCorpus does.
+	for _, stmt := range []string{`vacuum (analyze) issues`, `vacuum issues`} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	viewer := model.Viewer{
+		Person: corpus.Member,
+		Open:   true,
+		Sees:   []string{corpus.PublicProject, corpus.PrivateProject},
+	}
+	viewerArg := access.VisibilityArgument(viewer)
+	pins := []string{
+		"set local enable_seqscan = off",
+		"set local enable_bitmapscan = off",
+		"set local enable_sort = off",
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection: %v", err)
+	}
+	defer conn.Release()
+
+	executionTime := func(t *testing.T, raw []byte) float64 {
+		t.Helper()
+		var top []struct {
+			ExecutionTime float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &top); err != nil || len(top) != 1 {
+			t.Fatalf("parse Execution Time: err=%v len=%d", err, len(top))
+		}
+		return top[0].ExecutionTime
+	}
+
+	for _, row := range []struct {
+		name, keyName, wantIndex, route, path string
+		projects                              []string
+	}{
+		{
+			name: "every project", keyName: "plain_index_continued", wantIndex: "issues_list_order",
+			route: "GET /api/v2/issues", path: "", projects: []string{},
+		},
+		{
+			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_list_order",
+			route: "GET /api/v2/projects/{key}/issues", path: corpus.PublicProject, projects: []string{corpus.PublicProject},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, ok := builtV2IssueListTexts(&server{})[row.keyName]
+			if !ok {
+				t.Fatalf("builder wrote no key statement %q", row.keyName)
+			}
+			args := []any{
+				row.projects, []string{}, viewerArg, 40,
+				uuid.NewString(), model.CanonicalLogin(corpus.Member), row.route, row.path, strings.Repeat("0", 64),
+			}
+			params, literals := sqlParamsAndLiterals(t, args)
+			plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "continued_index_"+strings.ReplaceAll(row.name, " ", "_"), text, params, literals, pins...)
+			t.Logf("%s (%s, generic plan under pins):\n%s", row.name, row.keyName, explaintest.Outline(t, plan))
+			requireContinuedIndexPlan(t, row.name, plan, row.wantIndex)
+		})
+	}
+
+	t.Run("negative control: lean plain form without pins", func(t *testing.T) {
+		text, ok := builtV2IssueListTexts(&server{})["plain_continued"]
+		if !ok {
+			t.Fatalf("builder wrote no key statement plain_continued")
+		}
+		args := []any{
+			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false,
+			[]int16{}, false, (*time.Time)(nil), (*time.Time)(nil),
+			[]string{}, false, false, false, false, "", "", (*time.Time)(nil),
+			viewerArg, 40,
+			uuid.NewString(), model.CanonicalLogin(corpus.Member), "GET /api/v2/issues", "", strings.Repeat("0", 64),
+		}
+		params, literals := sqlParamsAndLiterals(t, args)
+		plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "continued_lean_control", text, params, literals)
+		t.Logf("negative control (plain_continued, generic plan without pins):\n%s", explaintest.Outline(t, plan))
+		if !explaintest.SeqScansRelation(t, plan, issuesTable) {
+			t.Errorf("negative control: plain_continued without pins did not Seq Scan issues:\n%s", explaintest.Outline(t, plan))
+		}
+		failures := &collectedFailures{TB: t}
+		requireContinuedIndexPlan(failures, "negative control", plan, "issues_list_order")
+		if len(failures.failures) == 0 {
+			t.Errorf("requireContinuedIndexPlan passed the unpinned lean plain form")
+		} else {
+			t.Logf("the check fails the negative control, as it must:\n  %s", strings.Join(failures.failures, "\n  "))
+		}
+	})
+
+	t.Run("measurement: ancestor key statement under pins vs without pins", func(t *testing.T) {
+		text, ok := builtV2IssueListTexts(&server{})["ancestor_continued"]
+		if !ok {
+			t.Fatalf("builder wrote no key statement ancestor_continued")
+		}
+		args := []any{
+			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false,
+			[]int16{}, false, (*time.Time)(nil), (*time.Time)(nil),
+			[]string{}, false, false, false, false, "", "", (*time.Time)(nil),
+			viewerArg, corpus.ThreeBelowRoot, 40,
+			uuid.NewString(), model.CanonicalLogin(corpus.Member), "GET /api/v2/issues", "", strings.Repeat("0", 64),
+		}
+		for _, mode := range []struct {
+			name     string
+			settings []string
+		}{
+			{"without pins", nil},
+			{"under pins", pins},
+		} {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin (%s): %v", mode.name, err)
+			}
+			for _, s := range mode.settings {
+				if _, err := tx.Exec(ctx, s); err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatalf("%s (%s): %v", s, mode.name, err)
+				}
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+text, args...).Scan(&raw); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("explain ancestor_continued (%s): %v", mode.name, err)
+			}
+			_ = tx.Rollback(ctx)
+			plan := explaintest.OnePlan(t, raw)
+			t.Logf("ancestor_continued (%s, Execution Time %.3f ms):\n%s", mode.name, executionTime(t, raw), explaintest.Outline(t, plan))
+		}
 	})
 }
