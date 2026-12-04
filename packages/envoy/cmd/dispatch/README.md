@@ -2949,7 +2949,7 @@ The loader refuses the whole set, naming the file and the line, for a comment th
 A non-transactional migration's concurrent build, and the drop of its leftover, run under the bound the migration declares, else `pgmigrate.IndexBuildStatementTimeout`, twice the build's lock bound, ten minutes, set session-local beside the build's `lock_timeout` and restored on return.
 A build that outlasts it fails with SQLSTATE 57014, prefixed with the migration's file name.
 
-Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67 s, and that the server still sends keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only that band is known:
+Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work is to take a lock (below), keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only that band is known:
 
 | Path (under `internal/dispatch`) | Constant | Bound |
 | --- | --- | --- |
