@@ -1930,10 +1930,14 @@ at its last good sample. A pod that a snapshot names and of which `cgroup.jsonl`
 sample is a process too, with every reading missing and its `ended` from the snapshots alone; it
 lives at the first reading alone when only the snapshot before names it, and at the last reading
 alone when only the snapshot after does. In a run without them, as on a VM or through
-`-access-log`, only the sampler says which processes ran: each pod of which `cgroup.jsonl` holds a
-sample of the run, good or the sampler's error line, is a process, and it lives over the whole run,
-so a read the sampler missed is a missing reading. A run's process that did not run to its end is
-a miss of the `processes` clause either way. Its `readings` are at each time t of the memory
+`-access-log`, only the sampler says which processes ran: each pod that a sample of the run in
+`cgroup.jsonl` names, good or the sampler's error line, is a process (a line naming no pod names
+none), and it lives over the whole run, so a read the sampler missed is a missing reading. Such a
+run also fails on a Dispatch pod replaced just before the drive started, whose last error line
+can fall inside the run; on a cluster, give `-snapshot-before` and `-snapshot-after` as
+`cluster.sh` does. A run's process whose good samples stop more than 30 s before the drive's end is
+`gone`, a miss of `processes`; one the sampler never read well has every reading missing, a miss of
+`readings`. Its `readings` are at each time t of the memory
 cadence whose interval (t − the cadence, t] overlaps its life, each `at`, `working_set` and `limit`
 in bytes, and `limit_text` when `memory.max`'s text is not a number (`max`, no limit). A missing
 reading has `working_set` and `limit` `null`: its interval holds no good sample (a run) or no point
@@ -2157,6 +2161,10 @@ does on the copy. Dispatch's access lines on a machine are its container's stand
     -access-log <process>=<file> ... -out <dir>
   "$LOADTEST_ROOT/bin/loadgen" open-docs-judge -series <dir>/series.json -out <dir>
   ```
+
+  With no container snapshots, the sampler that writes `cgroup.jsonl` (the VM step's, or
+  `loadgen vm-sample`) must run from at least 15 s before the drive's `started` until after its
+  `ended`: a reading it did not cover is a missing reading, and the judge exits 1 on it.
 
   Where that surface's Dispatch logs to Cloud Logging as the copy's does (the container
   `envoy-dispatch`, its pods labelled `dispatch-loadtest/run`),

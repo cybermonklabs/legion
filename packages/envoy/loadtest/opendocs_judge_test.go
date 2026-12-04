@@ -397,7 +397,8 @@ func TestOpenDocsJudgeNamesReadingsMissingOfAProcessTheSnapshotsName(t *testing.
 // each process the sampler names, by a good sample or its error line, is there for the whole run.
 // So the series and the judge exit 1 naming the process when its reads fail until s+50 s, when
 // cgroup.jsonl holds nothing of it before s+50 s, and when it holds only error lines of a second
-// process; a run whose one process the sampler read throughout passes.
+// process; a run whose one process the sampler read throughout passes, also beside a sampler line
+// that names no pod.
 func TestOpenDocsJudgeNamesReadingsMissingOfARunWithoutSnapshots(t *testing.T) {
 	s := openDocsSeriesTestStart
 	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }
@@ -423,6 +424,9 @@ func TestOpenDocsJudgeNamesReadingsMissingOfARunWithoutSnapshots(t *testing.T) {
 		{"a second process of which it holds only error lines",
 			append(good("vm-dispatch-a", sec(-13), sec(92)), failedReads("vm-dispatch-b", sec(-13), sec(92))...), "vm-dispatch-b"},
 		{"the sampler read its one process throughout", good("vm-dispatch-a", sec(-13), sec(92)), ""},
+		// A sampler line naming no pod (it found none to read) names no process.
+		{"one line naming no pod beside a process read throughout",
+			append(good("vm-dispatch-a", sec(-13), sec(92)), failedReads("", sec(40), sec(45))...), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			record := openDocsReportSocket{Doc: "doc-0", Caller: "opendocs-0-0", Process: "vm-dispatch-a",

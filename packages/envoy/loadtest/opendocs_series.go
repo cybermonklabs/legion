@@ -576,9 +576,10 @@ func openDocsReadSnapshot(path, role string) (map[string]openDocsContainerState,
 // sample, to the last of times when after names its pod (it was there when the drive ended), else
 // to its last good sample; a pod with no good sample lives at times[0] alone when only before names
 // it, and at the last of times alone when only after does. Without them, as on a VM, where nothing
-// but the sampler says which processes ran, the processes are each pod with a sample of the run,
-// good or the sampler's error line, and each lives over the whole run: a process of a run that did
-// not run to its end is a miss already, and a read the sampler missed is a missing reading. Its
+// but the sampler says which processes ran, the processes are each pod that a sample of the run
+// names, good or the sampler's error line (a line naming no pod says the sampler found none, and
+// names no process), and each lives over the whole run, so a read the sampler missed is a missing
+// reading; its end is still openDocsRunEnd's, from its good samples alone. Its
 // readings are at each of times whose interval (t − 15 s, t] overlaps its life: the highest working
 // set of the interval's good samples, with that sample's memory.max as the limit, or null for both
 // when the interval holds none.
@@ -590,7 +591,9 @@ func openDocsRunProcesses(samples []cgroupSample, times []time.Time, ended time.
 		if !s.At.After(runFrom) || s.At.After(ended) {
 			continue
 		}
-		sampled[s.Pod] = true
+		if s.Pod != "" {
+			sampled[s.Pod] = true
+		}
 		if s.good() {
 			byPod[s.Pod] = append(byPod[s.Pod], s)
 		}
