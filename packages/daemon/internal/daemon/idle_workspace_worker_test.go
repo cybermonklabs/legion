@@ -138,3 +138,66 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 		t.Fatalf("workspace decline reached older role claim %s: %v", rig.token, got)
 	}
 }
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a, checkClaim picks the live
+// claim of each open step's own agent (record.StepAgentClaim) and never reads the role's phases
+// row:
+//   - when a is held so only b is open and both impl-a and impl-b are live, checkClaim picks
+//     impl-b;
+//   - when both a and b are open and only impl-b and the architect are live, checkClaim picks
+//     impl-b instead of falling back to the architect.
+//
+// The fault it catches is checkClaim reading record.WorkerClaim over view.Phases alone (its
+// control: removing the StepAgentClaim branch in checkClaim, under which subtest 1 returns impl-a
+// and subtest 2 falls back to the architect).
+func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	implA, err := claim.AgentToken("legion", issue, "impl-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	implB, err := claim.AgentToken("legion", issue, "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch := mustClaimToken(t, issue, claim.RoleArchitect)
+
+	for _, tc := range []struct {
+		name   string
+		aHeld  bool
+		aState supervise.ClaimState
+	}{
+		{name: "task a is held and both agents are live", aHeld: true, aState: supervise.StateIdle},
+		{name: "both tasks are open and only task b's agent is live", aHeld: false, aState: supervise.StateSuspended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			view := pods.IdleView{
+				Project: "legion", Issue: issue, Tree: issue, Generation: 1,
+				StepStanding: pods.StepStanding{
+					Phase:   phase.Implementing,
+					Planned: true,
+					Running: []pods.RunningRow{
+						{Task: "a", Held: tc.aHeld, Kind: "step", Position: 1, Role: string(claim.RoleImplementer), Agent: "impl-a", At: 1, ByTask: true},
+						{Task: "b", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), Agent: "impl-b", At: 1, ByTask: true},
+					},
+				},
+				Phases: map[claim.Role]pods.IdlePhase{
+					claim.RoleImplementer: {Claim: implA, StepTask: "a"},
+				},
+				Claims: []pods.IdleClaim{
+					{Token: arch, Role: claim.RoleArchitect, State: supervise.StateIdle},
+					{Token: implA, Role: claim.RoleImplementer, State: tc.aState},
+					{Token: implB, Role: claim.RoleImplementer, State: supervise.StateIdle},
+				},
+			}
+			live := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+			got := checkClaim(view, live)
+			if got.Token != implB {
+				t.Fatalf("checkClaim = %+v, want task b's agent %s", got, implB)
+			}
+		})
+	}
+}
