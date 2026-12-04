@@ -585,16 +585,21 @@ const WITH_RAIL_ROOM = `
 `;
 
 // Mirror the box-changing declarations of the touch floor: styles.css's
-// `@media (width < 80rem) and (any-pointer: coarse)` blocks and the classes of its `touch-floor`
-// variant. It holds only where a pointer of the device is coarse, which a desktop row's browser
-// reports as fine, so there this style takes nothing off; it holds the reading wherever a row's
-// browser does report a coarse pointer. The touch floor belongs to the shell, so compare without
-// it when only the reference window has it. Keep other window rules in the comparison. The floor
+// `@media (width < 80rem) and (any-pointer: coarse)` blocks, the classes of its `touch-floor`
+// variant, and a `max-xl:` class a control carries that sizes it for touch. The first two hold
+// only where a pointer of the device is coarse, which a desktop row's browser reports as fine, so
+// there they take nothing off; they hold the reading wherever a row's browser does report a coarse
+// pointer. The touch floor belongs to the shell, so compare without it when only the reference
+// window has it. Keep other window rules in the comparison. The floor
 // also sets the copy control's height, `--copy-box`, which an ask header's lines take: a
 // reference window here is at least 896 px, past `md`, where the page without the floor draws
 // that box 2rem tall. And it holds a text box that grows with its text (`growingField`,
 // `web/src/theme/classes.ts`) to two of its lines, an `!important` utility that only a later rule
-// of its own layer outranks: without the floor the box keeps its own `min-h-24`, 6rem.
+// of its own layer outranks: without the floor the box keeps its own `min-h-24`, 6rem. One member
+// is a window class that holds at any pointer, so it is taken off in a desktop row too: the list
+// trigger over a badge (`badgeSelectTrigger`, `web/src/features/issue/badge-select.ts`)
+// overhangs its 32 px wrapper by 6 px above and below `xl` with `layout-md:max-xl:-my-1.5`, the
+// 44 px target a touch needs; without the floor it is its wrapper's height, with no margin.
 const WITHOUT_TOUCH_FLOOR = `
   input, select, textarea,
   [data-issue-page] [data-issue-header] :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
@@ -616,6 +621,7 @@ const WITHOUT_TOUCH_FLOOR = `
   :root, [data-page-frame] > * { --copy-box: 2rem; }
   @layer utilities {
     [class~="min-h-24"][class~="touch-floor:min-h-[calc(2lh+1rem+2px)]!"] { min-height: 6rem !important; }
+    [class~="layout-md:max-xl:-my-1.5"] { margin-block: 0; }
   }
 `;
 
