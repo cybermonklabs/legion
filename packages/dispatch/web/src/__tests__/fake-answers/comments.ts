@@ -34,6 +34,14 @@ const comment1 = {
 /** `POST /api/v2/issues/{key}/comments` at 201: the comment a post made. */
 export const postedComment = answerBuilder("post", "/api/v2/issues/{key}/comments", comment1);
 
+/** `POST /api/v2/artifacts/{id}/comments` at 201: the comment a post made on a document that
+ *  belongs to no issue. */
+export const postedArtifactComment = answerBuilder("post", "/api/v2/artifacts/{id}/comments", {
+  ...comment1,
+  artifact_id: "artifact-1",
+  issue_key: null,
+});
+
 /** `PATCH /api/v2/comments/{id}`: the comment an edit's save left. */
 export const editedComment = answerBuilder("patch", "/api/v2/comments/{id}", {
   ...comment1,

@@ -6,14 +6,21 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { received, serve } from "../../__tests__/fake-server";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
+import type { Result } from "../../api/paths";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
-import { marksOf } from "../agents/marks-fixture";
+import { markOf, marksOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture } from "./margin-fixture";
+import { buildIssuePath } from "../refs/page-routes";
+import { Margin } from "./Margin";
+import { MarginProvider } from "./margin-context";
+import { comment as commentFixture, issue } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
@@ -70,9 +77,6 @@ test("PinnedTab renders pinned event bodies as Markdown", async () => {
 
 test("a pinned lifecycle event remains removable", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
   const lifecycleEvent: Extract<DispatchEvent, { type: "comment.resolved" }> = {
     actor: { id: "alice", kind: "user" },
     created_at: "2026-09-10T00:01:00Z",
@@ -104,22 +108,74 @@ test("a pinned lifecycle event remains removable", async () => {
     seq: 2,
     type: "comment.resolved",
   };
-  const removed: number[] = [];
+  // Alice pinned the event on CORE-1, and the margin lists it from the issue's events.
+  const pinned = markOf("issue", "CORE-1", {
+    last_read_seq: 0,
+    pinned: false,
+    pinned_items: ["pinned_items:event:2"],
+    seq: 1,
+  });
+  serve("get", "/api/v2/issues/{key}", issue);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/asks", asksPage());
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    { ...emptyPage, items: [pinned], total: 1 },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/me/marks/{kind}/{id}", pinned);
+  serve(
+    "patch",
+    "/api/v2/me/marks/{kind}/{id}",
+    markOf("issue", "CORE-1", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 2 })
+  );
+  serve(
+    "get",
+    "/api/v2/issues/{key}/events",
+    () =>
+      ({
+        ...emptyPage,
+        items: [{ ...lifecycleEvent, artifact_id: null, project: "CORE" }],
+        total: 1,
+      }) as unknown as Result<"/api/v2/issues/{key}/events", "get">
+  );
   const view = render(
-    <QueryClientProvider client={queryClient}>
-      <PinnedTab
-        conversations={[]}
-        events={[lifecycleEvent]}
-        onUnpin={(eventId) => removed.push(eventId)}
-        onUnpinConversation={() => {}}
-        pinnedIds={["2"]}
-      />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={[buildIssuePath({ key: "CORE-1", kind: "issue" })]}>
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+          })
+        }
+      >
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 
   try {
+    await user.click(await screen.findByRole("tab", { name: "Pinned" }));
+    // The lifecycle event's card has the control that takes it off the tab.
     await user.click(await screen.findByRole("button", { name: "Unpin" }));
-    expect(removed).toEqual([2]);
+
+    expect(await screen.findByText("No pinned items.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unpin" })).not.toBeInTheDocument();
+    // Dispatch was asked to write the issue's pins again with that event left out, as the next
+    // pin of the issue after the one it holds.
+    await waitFor(() =>
+      expect(received({ method: "patch" })).toEqual([
+        expect.objectContaining({
+          body: { pinned_items: [], seq: 2 },
+          idempotencyKey: expect.any(String),
+          params: { id: "CORE-1", kind: "issue" },
+          route: "/api/v2/me/marks/{kind}/{id}",
+        }),
+      ])
+    );
   } finally {
     view.unmount();
   }

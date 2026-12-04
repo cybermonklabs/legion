@@ -16,8 +16,9 @@ export const asksPage = answerBuilder("get", "/api/v2/asks", {
   waiting_on_agent: 0,
   waiting_on_human: 0,
 });
-/** `PUT /api/v2/asks/{id}/state`: an ask whose state a write moved, answered by default. */
-export const answeredAsk = answerBuilder("put", "/api/v2/asks/{id}/state", {
+/** The members every answer of the question asked on CORE-1 holds: an open question of alice's,
+ *  with no answer, anchor or reply. */
+const ask1 = {
   anchor: null,
   answer: null,
   artifact_id: null,
@@ -40,6 +41,23 @@ export const answeredAsk = answerBuilder("put", "/api/v2/asks/{id}/state", {
   priority: null,
   question: "Which release path?",
   ref: "dispatch://CORE-1/ask/ask-1",
-  state: "answered",
+  state: "open",
   urgency: "med",
+} as const;
+
+/** `PUT /api/v2/asks/{id}/state`: an ask whose state a write moved, answered by default. */
+export const answeredAsk = answerBuilder("put", "/api/v2/asks/{id}/state", {
+  ...ask1,
+  state: "answered",
+});
+
+/** `POST /api/v2/issues/{key}/asks` at 201: the question a post made on CORE-1, open. */
+export const postedAsk = answerBuilder("post", "/api/v2/issues/{key}/asks", ask1);
+
+/** `POST /api/v2/artifacts/{id}/asks` at 201: the question a post made on a document, open. */
+export const postedArtifactAsk = answerBuilder("post", "/api/v2/artifacts/{id}/asks", {
+  ...ask1,
+  artifact_id: "artifact-1",
+  issue_key: null,
+  ref: "dispatch://artifact/artifact-1/ask/ask-1",
 });

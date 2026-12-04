@@ -1,17 +1,21 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AcceptSuggestionResponse } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { postedComment } from "../../__tests__/fake-answers/comments";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   ArtifactV2,
@@ -23,7 +27,9 @@ import type {
 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { Margin } from "./Margin";
+import { MarginProvider } from "./margin-context";
+import { issue as marginIssue } from "./margin-fixture";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
@@ -999,27 +1005,56 @@ test("a comment somebody else writes while a resolve is out shows once the resol
 // An action the reader stopped may have been saved, so the card does not say it failed: its Retry
 // makes that action again under its key (`retryItem`), and the card says what that does.
 test("an action the reader stopped says Retry makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v2/comments/A/state", new TypeError("Failed to fetch"))
+  // Dispatch holds a suggestion on the spec of CORE-1. The page's fetch of its accept fails each
+  // time (`failTransport`, not a held request, which would time out and be sent again), so the
+  // accept is sent again under its key until it is late, and the reader stops it.
+  serve("get", "/api/v2/issues/{key}", marginIssue);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues/{key}/comments", {
+    ...emptyPage,
+    items: [
+      postedComment({
+        anchor: anchorOn(artifact.id, "selected text"),
+        body: "Suggested replacement.",
+        id: "A",
+        suggestion: { accepted: null, replace_with: "Replacement" },
+      }),
+    ],
+    total: 1,
+  });
+  failTransport("put", "/api/v2/comments/{id}/state", "failed fetch");
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues/CORE-1/spec"] },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(MarginProvider, null, createElement(Margin))
+      )
+    )
   );
-  const { listComments, queryClient, unmount } = renderActionButtons();
   try {
-    await user.click(screen.getByRole("button", { name: "Accept A" }));
+    const accept = await screen.findByRole("button", { name: "Accept suggestion" });
+    jest.useFakeTimers();
+    await userOnFakeClock().click(accept);
     await stopTheLateWrite(queryClient);
 
-    expect(actionFailureShown()).toEqual({
-      message: stoppedWriteNote("this action", "saved", {
-        stopped: new SendStoppedError(),
-      }),
-      retryable: true,
-    });
+    // The card does not say the accept failed: it may have been made, and Retry makes it again.
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText(
+        "Dispatch has not confirmed this action: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
+      )
+    ).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
   } finally {
-    unmount();
-    acceptComment.mockRestore();
-    listComments.mockRestore();
     realClock();
+    view.unmount();
   }
 });
 

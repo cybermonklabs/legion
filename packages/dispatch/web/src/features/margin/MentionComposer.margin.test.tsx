@@ -5,15 +5,29 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { uploadedArtifact } from "../../__tests__/fake-answers/artifacts";
+import { asksPage, postedArtifactAsk, postedAsk } from "../../__tests__/fake-answers/asks";
+import {
+  commentRead,
+  editedComment,
+  postedArtifactComment,
+  postedComment,
+} from "../../__tests__/fake-answers/comments";
+import { commentsPage } from "../../__tests__/fake-answers/issues";
+import { received, serve, serveError } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import type { Result } from "../../api/paths";
+import type { ArtifactV2, AskV2 } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { MentionComposer } from "../conversation/MentionComposer";
 import type { RecordMarkPlacement } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { askRow, withThread } from "../refs/reference-fixture";
 import { Margin } from "./Margin";
 import {
   BRIDGE_BIND_WAIT_MS,
@@ -41,7 +55,7 @@ function Composer({
   closed?: boolean;
   edit?: { body: string; id: string };
   inline?: boolean;
-  kind: ComposerKind;
+  kind?: ComposerKind;
   onClose: () => void;
   onSaved?: () => void;
   owner: MarginOwner;
@@ -76,42 +90,31 @@ test("Composer uploads dropped files and inserts their references", async () => 
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
-    artifact: {
-      created_at: "2026-09-09T00:00:00Z",
-      created_by: { id: "alice", kind: "user" },
-      id: "artifact-1",
-      issue_key: "CORE-1",
-      kind: "file",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: [],
-    },
-    version: {
-      authors: [{ id: "alice", kind: "user" }],
-      created_at: "2026-09-09T00:00:00Z",
-      mime: "text/markdown",
-      named: false,
-      number: 1,
-      sha256: "sha",
-      size: 1,
-      summary: null,
-    },
-  });
+  serve(
+    "post",
+    "/api/v2/issues/{key}/artifacts",
+    uploadedArtifact({
+      artifact: {
+        ...uploadedArtifact().artifact,
+        kind: "file",
+        name: "notes.md",
+        primary: false,
+        slug: "notes-md",
+      },
+    })
+  );
 
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Composer
+        anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "text" }}
+        owner={{ key: "CORE-1", kind: "issue" }}
+        kind="comment"
+        onClose={() => {}}
+      />
+    </QueryClientProvider>
+  );
   try {
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <Composer
-          anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "text" }}
-          owner={{ key: "CORE-1", kind: "issue" }}
-          kind="comment"
-          onClose={() => {}}
-        />
-      </QueryClientProvider>
-    );
-
     const textarea = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     // user-event's drop carries no files, and the upload is what this row is about.
     fireEvent.drop(textarea, {
@@ -121,85 +124,62 @@ test("Composer uploads dropped files and inserts their references", async () => 
     });
 
     await waitFor(() => expect(textarea.value).toBe("dispatch://CORE-1/artifact/notes-md"));
-    view.unmount();
+    expect(received({ method: "post" })).toEqual([
+      expect.objectContaining({
+        params: { key: "CORE-1" },
+        route: "/api/v2/issues/{key}/artifacts",
+      }),
+    ]);
   } finally {
-    uploadArtifact.mockRestore();
+    view.unmount();
   }
 });
 
 test("Composer posts a document ask and comment to the artifact routes", async () => {
   const user = userEvent.setup();
-  const createArtifactAsk = spyOn(api, "createArtifactAsk").mockResolvedValue(undefined as never);
-  const createArtifactComment = spyOn(api, "createArtifactComment").mockResolvedValue(
-    undefined as never
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const owner = {
-    artifactId: "document-1",
-    kind: "document" as const,
-    project: "CORE",
-    slug: "design-notes",
-  };
+  serveDocumentMargin();
 
+  const asking = renderDocumentMargin("ask");
   try {
-    const ask = render(
-      <QueryClientProvider client={queryClient}>
-        <Composer
-          anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "selected" }}
-          kind="ask"
-          onClose={() => {}}
-          owner={owner}
-        />
-      </QueryClientProvider>
-    );
-    await user.click(screen.getByLabelText("Question"));
-    await user.paste("Why this text?");
-    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await sendMarginAsk(user, "Why this text?");
+    // The ask is the document's now: Dispatch lists it and the margin draws it.
+    expect(await screen.findByTestId("ask-ask-1")).toHaveTextContent("Why this text?");
     await waitFor(() =>
-      expect(createArtifactAsk).toHaveBeenCalledWith(
-        "document-1",
-        {
-          anchor: { artifact: "document-1", mark_id: "mark-1" },
-          multiple: false,
-          options: [],
-          question: "Why this text?",
-          urgency: "med",
-        },
-        keyedAttempt
-      )
+      expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
-    ask.unmount();
-
-    const comment = render(
-      <QueryClientProvider client={queryClient}>
-        <Composer
-          anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "selected" }}
-          kind="comment"
-          onClose={() => {}}
-          owner={owner}
-        />
-      </QueryClientProvider>
-    );
-    await user.click(screen.getByLabelText("Comment"));
-    await user.paste("Please revise.");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(createArtifactComment).toHaveBeenCalledWith(
-        "document-1",
-        {
-          anchor: { artifact: "document-1", mark_id: "mark-1" },
-          body: "Please revise.",
-          reply_to: undefined,
-        },
-        keyedAttempt
-      )
-    );
-    comment.unmount();
   } finally {
-    createArtifactAsk.mockRestore();
-    createArtifactComment.mockRestore();
+    asking.unmount();
+  }
+
+  const commenting = renderDocumentMargin("comment");
+  try {
+    await sendMarginComment(user, "Please revise.");
+    expect(await screen.findByTestId("margin-comment-comment-1")).toHaveTextContent(
+      "Please revise."
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
+    );
+    expect(await screen.findByTestId("ask-ask-1")).toHaveTextContent("Why this text?");
+
+    // Each went to its document's own route, carrying the mark's id and not the selected words.
+    const anchor = { artifact: designNotes.id, mark_id: MARK_ANCHOR.mark_id };
+    expect(received({ method: "post" })).toEqual([
+      expect.objectContaining({
+        body: { anchor, multiple: false, options: [], question: "Why this text?", urgency: "med" },
+        idempotencyKey: expect.any(String),
+        params: { id: designNotes.id },
+        route: "/api/v2/artifacts/{id}/asks",
+      }),
+      expect.objectContaining({
+        body: { anchor, body: "Please revise." },
+        idempotencyKey: expect.any(String),
+        params: { id: designNotes.id },
+        route: "/api/v2/artifacts/{id}/comments",
+      }),
+    ]);
+  } finally {
+    commenting.unmount();
   }
 });
 
@@ -221,55 +201,69 @@ function renderComposer(kind: "ask" | "comment" | "suggestion") {
 
 test("Composer sends the browser mark id for asks, comments, and suggestions", async () => {
   const user = userEvent.setup();
-  const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  const anchor = { artifact: "document-1", mark_id: "mark-1", quote: "selected" };
+  serve("post", "/api/v2/issues/{key}/asks", postedAsk());
+  serve("post", "/api/v2/issues/{key}/comments", postedComment());
+  const anchor = { artifact: "document-1", mark_id: "mark-1" };
 
+  const ask = renderComposer("ask");
   try {
-    const ask = renderComposer("ask");
-    await user.click(screen.getByLabelText("Question"));
+    const question = screen.getByLabelText<HTMLTextAreaElement>("Question");
+    await user.click(question);
     await user.paste("Why this text?");
     await user.click(screen.getByRole("button", { name: "Ask" }));
-    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
-    const askPayload = createAsk.mock.calls[0]?.[1];
-    expect(askPayload).toMatchObject({
-      multiple: false,
-      options: [],
-      question: "Why this text?",
-      urgency: "med",
-    });
-    expect(askPayload?.anchor).toEqual({ artifact: anchor.artifact, mark_id: anchor.mark_id });
+    // The ask landed, so the box is empty for the next one.
+    await waitFor(() => expect(question.value).toBe(""));
+  } finally {
     ask.unmount();
+  }
 
-    const comment = renderComposer("comment");
-    await user.click(screen.getByLabelText("Comment"));
+  const comment = renderComposer("comment");
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
     await user.paste("Please revise.");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    const commentPayload = createComment.mock.calls[0]?.[1];
-    expect(commentPayload).toMatchObject({ body: "Please revise." });
-    expect(commentPayload?.anchor).toEqual({ artifact: anchor.artifact, mark_id: anchor.mark_id });
+    await waitFor(() => expect(field.value).toBe(""));
+  } finally {
     comment.unmount();
+  }
 
-    const suggestion = renderComposer("suggestion");
-    await user.click(screen.getByLabelText("Replacement"));
+  const suggestion = renderComposer("suggestion");
+  try {
+    const replacement = screen.getByLabelText<HTMLTextAreaElement>("Replacement");
+    await user.click(replacement);
     await user.paste("replacement");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    const suggestionPayload = createComment.mock.calls[1]?.[1];
-    expect(suggestionPayload).toMatchObject({
-      body: "Suggested replacement.",
-      suggestion: { replace_with: "replacement" },
-    });
-    expect(suggestionPayload?.anchor).toEqual({
-      artifact: anchor.artifact,
-      mark_id: anchor.mark_id,
-    });
-    suggestion.unmount();
+    await waitFor(() => expect(replacement.value).toBe(""));
   } finally {
-    createAsk.mockRestore();
-    createComment.mockRestore();
+    suggestion.unmount();
   }
+
+  // Each write carries the mark's id and the document, and not the words the reader selected.
+  expect(received({ method: "post" })).toEqual([
+    expect.objectContaining({
+      body: { anchor, multiple: false, options: [], question: "Why this text?", urgency: "med" },
+      idempotencyKey: expect.any(String),
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/asks",
+    }),
+    expect.objectContaining({
+      body: { anchor, body: "Please revise." },
+      idempotencyKey: expect.any(String),
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/comments",
+    }),
+    expect.objectContaining({
+      body: {
+        anchor,
+        body: "Suggested replacement.",
+        suggestion: { replace_with: "replacement" },
+      },
+      idempotencyKey: expect.any(String),
+      params: { key: "CORE-1" },
+      route: "/api/v2/issues/{key}/comments",
+    }),
+  ]);
 });
 
 // A closed issue's document holds no provisional mark: the composer names the text by quote and
@@ -294,7 +288,7 @@ test("Composer on a closed issue sends a quote anchor by its quote and occurrenc
       </QueryClientProvider>
     );
     expect(screen.queryByRole("button", { name: "Suggest" })).toBeNull();
-    expect(screen.queryByRole("button", { exact: true, name: "Ask" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
     await user.click(screen.getByLabelText("Comment"));
     await user.paste("After the close");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -471,7 +465,7 @@ test("Close over a typed margin comment prompts before discarding, as Escape doe
     await waitFor(() => expect(screen.getByText("Discard draft?")).toBeDefined());
     expect(closed).toBe(0);
     expect(field.value).toBe("A note worth keeping");
-    await user.click(screen.getByRole("button", { exact: true, name: "Discard" }));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(closed).toBe(1);
   } finally {
     view.unmount();
@@ -527,6 +521,42 @@ function ComposeOnMark({ kind }: { kind: ComposerKind }): ReactNode {
   );
 }
 
+/** Answers what the margin of CORE-1 reads and what it posts, by the fake server: Dispatch holds
+ *  the comments a post made and lists them on the next read, as it does when each send re-reads
+ *  the issue, its comments and the inbox. */
+function serveIssueMargin(): void {
+  const comments: Result<"/api/v2/issues/{key}/comments", "post">[] = [];
+  serve("get", "/api/v2/issues/{key}", issue);
+  serve("get", "/api/v2/issues/{key}/comments", () =>
+    commentsPage({ items: comments, total: comments.length })
+  );
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/asks", asksPage());
+  serve("post", "/api/v2/issues/{key}/comments", ({ body }) => {
+    const posted = postedComment({
+      anchor: anchorOf(body.anchor?.artifact, body.anchor?.mark_id),
+      body: body.body,
+      id: `comment-${comments.length + 1}`,
+    });
+    comments.push(posted);
+    return posted;
+  });
+}
+
+/** The anchor Dispatch answers for a write that named the mark `markId` of the document
+ *  `artifact`: the words the margin's compose selected, in that document. */
+function anchorOf(artifact: string | undefined, markId: string | undefined) {
+  if (artifact === undefined || markId === undefined) return null;
+  return {
+    artifact_id: artifact,
+    block_id: null,
+    mark_id: markId,
+    orphaned: false,
+    quote: MARK_ANCHOR.quote,
+    version: 1,
+  };
+}
+
 /** The margin of an issue whose document `bridge` is, with the selection bar's compose on a
  *  press, as the document page renders it. `bindOnPress` leaves the document unregistered until
  *  the test presses for it, as a document still building its editor is. */
@@ -535,6 +565,7 @@ function renderMarginCompose(
   kind: ComposerKind = "comment",
   bindOnPress = false
 ) {
+  serveIssueMargin();
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -546,14 +577,7 @@ function renderMarginCompose(
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // Each send re-reads the issue, its comments and the inbox; the answers are the ones the
-  // cache above was seeded with, so a refetch leaves the margin showing what the test set up.
-  const reads = [
-    spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-  ];
-  const view = render(
+  return render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
@@ -564,13 +588,88 @@ function renderMarginCompose(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return {
-    ...view,
-    unmount: () => {
-      view.unmount();
-      for (const read of reads) read.mockRestore();
-    },
-  };
+}
+
+/** The project document the margin below stands beside, which no issue owns. Its id is the
+ *  document `MARK_ANCHOR` names. */
+const designNotes: ArtifactV2 = {
+  ...specArtifact,
+  issue_key: null,
+  primary: false,
+  ref_key: "CORE/design-notes",
+  slug: "design-notes",
+};
+
+/** Answers what the margin of `designNotes` reads and what it posts, by the fake server: Dispatch
+ *  holds the asks and comments the posts made and lists them on the next read. */
+function serveDocumentMargin(): void {
+  const asks: AskV2[] = [];
+  const comments: Result<"/api/v2/artifacts/{id}/comments", "post">[] = [];
+  serve("get", "/api/v2/projects/{key}/artifacts", {
+    ...emptyPage,
+    items: [designNotes],
+    total: 1,
+  });
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/artifacts/{id}/asks", () => ({
+    ...emptyPage,
+    items: asks,
+    total: asks.length,
+  }));
+  serve("get", "/api/v2/artifacts/{id}/comments", () => ({
+    ...emptyPage,
+    items: comments,
+    total: comments.length,
+  }));
+  serve("get", "/api/v2/asks/{id}", ({ params }) => {
+    const ask = asks.find((candidate) => candidate.id === params.id);
+    if (ask === undefined) throw new Error(`no posted ask ${params.id}`);
+    return withThread(ask);
+  });
+  serve("post", "/api/v2/artifacts/{id}/asks", ({ body, params }) => {
+    const fields = {
+      anchor: anchorOf(body.anchor?.artifact, body.anchor?.mark_id),
+      artifact_id: params.id,
+      id: `ask-${asks.length + 1}`,
+      issue_key: null,
+      question: body.question,
+    };
+    asks.push(askRow(fields));
+    return postedArtifactAsk(fields);
+  });
+  serve("post", "/api/v2/artifacts/{id}/comments", ({ body, params }) => {
+    const posted = postedArtifactComment({
+      anchor: anchorOf(body.anchor?.artifact, body.anchor?.mark_id),
+      artifact_id: params.id,
+      body: body.body,
+      id: `comment-${comments.length + 1}`,
+    });
+    comments.push(posted);
+    return posted;
+  });
+}
+
+/** The margin of the project document `designNotes`, whose editor is registered, with the
+ *  selection bar's compose of `kind` on a press. */
+function renderDocumentMargin(kind: ComposerKind) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  return render(
+    <MemoryRouter
+      initialEntries={[
+        buildProjectPath({ kind: "document", project: "CORE", slug: designNotes.slug }),
+      ]}
+    >
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <RegisterDocument bridge={stubDocumentBridge(designNotes.id)} />
+          <ComposeOnMark kind={kind} />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
 }
 
 /** Writes the draft `body` in the margin's composer and presses Send. */
@@ -596,11 +695,11 @@ async function sendMarginAsk(user: UserEvent, question: string): Promise<HTMLEle
 
 test("the margin marks the words again and sends once more, under a key of its own, when the server refuses the anchor", async () => {
   const user = userEvent.setup();
-  const remarked: [string, string, string, RecordMarkPlacement | null][] = [];
+  const remarked: [string, string, string, RecordMarkPlacement | undefined][] = [];
   const bridge = stubDocumentBridge(specArtifact.id, {
     remarkMark(markId, kind, quote, placement) {
       remarked.push([markId, kind, quote, placement]);
-      return { markId: "m-2", placement, quote: MARK_ANCHOR.quote };
+      return { markId: "m-2", placement: placement ?? null, quote: MARK_ANCHOR.quote };
     },
   });
   let attempts = 0;
@@ -677,7 +776,11 @@ test("the composer never shows the server's words between the re-mark and the re
   const sent = Promise.withResolvers<void>();
   let waiting = false;
   const bridge = stubDocumentBridge(specArtifact.id, {
-    remarkMark: (_markId, _kind, quote, placement) => ({ markId: "m-2", placement, quote }),
+    remarkMark: (_markId, _kind, quote, placement) => ({
+      markId: "m-2",
+      placement: placement ?? null,
+      quote,
+    }),
     whenSent: async () => {
       waiting = true;
       return sent.promise;
@@ -960,33 +1063,32 @@ test("Escape on a suggestion with only a replacement shows the discard prompt in
   }
 });
 
-test("Composer reports onSaved before onClose", async () => {
+test("a margin comment that is saved is listed in the margin, and its composer is closed", async () => {
   const user = userEvent.setup();
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  const calls: string[] = [];
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Composer
-        anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "selected" }}
-        owner={{ key: "CORE-1", kind: "issue" }}
-        kind="comment"
-        onClose={() => calls.push("closed")}
-        onSaved={() => calls.push("saved")}
-      />
-    </QueryClientProvider>
-  );
+  const view = renderMarginCompose(stubDocumentBridge(specArtifact.id));
 
   try {
-    await user.click(screen.getByLabelText("Comment"));
-    await user.paste("Please revise.");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(calls).toEqual(["saved", "closed"]));
+    await sendMarginComment(user, "Please revise.");
+
+    expect(await screen.findByTestId("margin-comment-comment-1")).toHaveTextContent(
+      "Please revise."
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
+    );
+    expect(received({ method: "post" })).toEqual([
+      expect.objectContaining({
+        body: {
+          anchor: { artifact: MARK_ANCHOR.artifact, mark_id: MARK_ANCHOR.mark_id },
+          body: "Please revise.",
+        },
+        idempotencyKey: expect.any(String),
+        params: { key: "CORE-1" },
+        route: "/api/v2/issues/{key}/comments",
+      }),
+    ]);
   } finally {
     view.unmount();
-    createComment.mockRestore();
   }
 });
 
@@ -1038,7 +1140,7 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
-    item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
+    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1081,13 +1183,22 @@ test("edit Composer saves the text in the field at Save time, not the text of th
   // A keystroke and the Save click can land in the same frame under load: the textarea already
   // holds the new text while React has not re-rendered with the new state. Saving the render's
   // text would PATCH the unedited body and mark it "edited".
-  const editComment = spyOn(api, "editComment").mockResolvedValue(undefined as never);
   // The edit reads the comment's blocks; this comment is not indexed, so the save carries none.
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
-  });
+  serve(
+    "get",
+    "/api/v2/comments/{id}",
+    commentRead({
+      blocks: {
+        blocks: [],
+        indexed: false,
+        item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
+      },
+      body: "Original comment",
+    })
+  );
+  serve("patch", "/api/v2/comments/{id}", ({ body }) =>
+    editedComment({ body: body.body ?? "Original comment" })
+  );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1104,23 +1215,33 @@ test("edit Composer saves the text in the field at Save time, not the text of th
 
   try {
     const comment = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await waitFor(() =>
+      expect(received({ method: "get", route: "/api/v2/comments/{id}" }).length).toBeGreaterThan(0)
+    );
     // The browser has applied the keystroke; no change event has reached React yet.
     comment.value = "Edited comment";
     // user-event has no form for this: its click renders before the press, and that render
     // would put the last rendered body back into the field, undoing the keystroke above.
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(
-        "comment-1",
-        { body: "Edited comment" },
-        keyedAttempt
-      )
-    );
+    // The save landed, so the editor lets the saved draft go: its field is empty and Save asks
+    // for a message again.
+    await waitFor(() => {
+      expect(comment.value).toBe("");
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+        "Type a message first."
+      );
+    });
+    expect(received({ method: "patch" })).toEqual([
+      expect.objectContaining({
+        body: { body: "Edited comment" },
+        idempotencyKey: expect.any(String),
+        params: { id: "comment-1" },
+        route: "/api/v2/comments/{id}",
+      }),
+    ]);
   } finally {
     view.unmount();
-    editComment.mockRestore();
-    commentBlocks.mockRestore();
   }
 });
 
@@ -1133,29 +1254,52 @@ test("the margin's own re-send carries what the reader typed while it waited", a
   const user = userEvent.setup();
   const sent = Promise.withResolvers<void>();
   const bridge = stubDocumentBridge(specArtifact.id, {
-    remarkMark: (_markId, _kind, quote, placement) => ({ markId: "m-2", placement, quote }),
+    remarkMark: (_markId, _kind, quote, placement) => ({
+      markId: "m-2",
+      placement: placement ?? null,
+      quote,
+    }),
     whenSent: () => sent.promise,
   });
-  let attempts = 0;
-  const createComment = spyOn(api, "createComment").mockImplementation(async () => {
-    attempts += 1;
-    if (attempts === 1) throw ANCHOR_MISSING;
-    return undefined as never;
-  });
   const view = renderMarginCompose(bridge);
+  // The first send is refused because its mark is not in the document; the re-send is taken.
+  serveError(
+    "post",
+    "/api/v2/issues/{key}/comments",
+    409,
+    { code: "ANCHOR_MISSING", error: "anchor mark is not in the document" },
+    { once: true }
+  );
 
   try {
     const composer = await sendMarginComment(user, "Please revise.");
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(received({ method: "post" })).toHaveLength(1));
     // The mark is written again and the margin is waiting for it; the reader is still writing.
     await user.click(within(composer).getByLabelText("Comment"));
     await user.paste(" And say which dog.");
     sent.resolve();
 
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    expect(createComment.mock.calls[1]?.[1].body).toBe("Please revise. And say which dog.");
+    // The margin lists the comment as the reader wrote it, with what they typed meanwhile.
+    expect(await screen.findByTestId("margin-comment-comment-1")).toHaveTextContent(
+      "Please revise. And say which dog."
+    );
+    const anchor = { artifact: MARK_ANCHOR.artifact };
+    expect(received({ method: "post" })).toEqual([
+      expect.objectContaining({
+        body: { anchor: { ...anchor, mark_id: "m-1" }, body: "Please revise." },
+        idempotencyKey: expect.any(String),
+        route: "/api/v2/issues/{key}/comments",
+      }),
+      expect.objectContaining({
+        body: {
+          anchor: { ...anchor, mark_id: "m-2" },
+          body: "Please revise. And say which dog.",
+        },
+        idempotencyKey: expect.any(String),
+        route: "/api/v2/issues/{key}/comments",
+      }),
+    ]);
   } finally {
     view.unmount();
-    createComment.mockRestore();
   }
 });

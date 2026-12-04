@@ -8,8 +8,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
+import { issueDecisions } from "../../__tests__/fake-answers/issues";
 import { settle } from "../../__tests__/fake-clock";
+import { serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -26,8 +29,12 @@ import type { WholeList } from "../../api/whole-list";
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { askRow, pageOf, questionsRead, type ReferenceTargets } from "../refs/reference-fixture";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { Margin } from "./Margin";
+import { MarginProvider } from "./margin-context";
+import { issue as marginIssue, ReportEmptyLayoutButton, SelectedItemLabel } from "./margin-fixture";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -67,13 +74,13 @@ function item(decision: Partial<Decision>): DecisionMarginItem {
 /** A card's decisions here hold their statements' words, or shape none: no name is read. */
 const NO_EXCERPT = (): StatementWords => ({});
 
-function renderCard(decision: Partial<Decision>, onSelect: (id: string) => void = () => {}) {
+function renderCard(decision: Partial<Decision>) {
   return render(
     <MemoryRouter>
       <DecisionCard
         issueKey="CORE-1"
         item={item(decision)}
-        onSelect={onSelect}
+        onSelect={() => {}}
         selected={false}
         statementExcerpt={NO_EXCERPT}
       />
@@ -230,13 +237,71 @@ test("before the engine answers, the card is named after its heading as written"
   expect(html).toContain(">Store notices in a table</a>");
 });
 
+/** The margin of CORE-1 beside its shown spec, which holds `decision`: Dispatch lists it in the
+ *  issue's decisions, and the card the margin draws for it is the page's own. */
+function renderMarginWithDecision(decision: Decision) {
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions({ items: [decision], total: 1 }));
+  // The statements the decision shaped are named by one read, which names none here.
+  serve("get", "/api/v2/reference-targets", emptyPage);
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", marginIssue.key], marginIssue);
+  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["asks", marginIssue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", marginIssue.key], []);
+  return render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: marginIssue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <ReportEmptyLayoutButton />
+          <SelectedItemLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
 test("selecting a decision card selects its margin item", async () => {
   const user = userEvent.setup();
-  const selected: string[] = [];
-  const view = renderCard({}, (id) => selected.push(id));
+  const view = renderMarginWithDecision(
+    item({
+      links: [
+        {
+          created_at: "2026-10-01T00:00:00Z",
+          created_version: 1,
+          from_block: "d-1",
+          stale: false,
+          to: graphNode({
+            block_id: "p-plan",
+            id: "dispatch://CORE-1/spec#p-plan",
+            kind: "block",
+            ref: "dispatch://CORE-1/spec#p-plan",
+          }),
+        },
+      ],
+    }).decision
+  );
   try {
-    await user.click(screen.getByRole("article", { name: "Decision: Store notices in a table" }));
-    expect(selected).toEqual(["decision:d-1:p-plan"]);
+    // The margin draws the decisions once the spec beside it has reported its layout.
+    await user.click(screen.getByRole("button", { name: "Report layout" }));
+    const card = await screen.findByRole("article", {
+      name: "Decision: Store notices in a table",
+    });
+    expect(card).not.toHaveAttribute("aria-current");
+    expect(screen.getByLabelText("Selected margin item")).toHaveTextContent("none");
+
+    await user.click(card);
+
+    expect(
+      screen.getByRole("article", { name: "Decision: Store notices in a table" })
+    ).toHaveAttribute("aria-current", "true");
+    expect(screen.getByLabelText("Selected margin item")).toHaveTextContent("decision:d-1:p-plan");
   } finally {
     view.unmount();
   }
