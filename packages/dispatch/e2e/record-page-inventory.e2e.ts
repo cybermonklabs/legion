@@ -110,7 +110,7 @@ interface PageInventoryFixture {
 const fixturePath = fileURLToPath(new URL("./fixtures/issue-page-inventory.json", import.meta.url));
 
 /** Whether this run records the fixture. The guard is read as an assertion: a value the spec does
- *  not understand fails the test instead of being taken for "skip". */
+ *  not understand fails the file's load instead of being taken for "skip". */
 function recording(): boolean {
   const guard = process.env.RECORD_PAGE_INVENTORY ?? "";
   expect(
@@ -239,12 +239,14 @@ async function recordState(
   return mergeInventory(found);
 }
 
+// A recorder, not a check: it reads today's page through its tabs, so it runs only when a person
+// asks it to record (the header above). It is skipped where it is declared, so a run that does not
+// record weighs no row of it.
+test.skip(!recording(), "set RECORD_PAGE_INVENTORY=1 to record today's page");
+
 test("the issue page's landmarks and controls, open and closed, at 1440 and at 390", async ({
   browser,
 }) => {
-  // A recorder, not a check: it reads today's page through its tabs, so it runs only when a
-  // person asks it to record (the header above).
-  test.skip(!recording(), "set RECORD_PAGE_INVENTORY=1 to record today's page");
   test.setTimeout(600_000);
   await resetDatabase();
   // The fixture describes today's page at the branch's merge-base with `main`, which is the
