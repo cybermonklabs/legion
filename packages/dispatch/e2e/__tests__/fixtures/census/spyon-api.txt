@@ -1,0 +1,46 @@
+Job: the planted inputs of the spyon-api rows of census-rules.test.ts, kept in a text file so that
+no census rule counts a planted spy where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-S1 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { spyOn, test } from "bun:test";
+import { api } from "../../api/client";
+
+test("the title saves", () => {
+  spyOn(api, "patchIssue").mockResolvedValue(undefined);
+});
+=== R-S2 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { spyOn, test } from "bun:test";
+import { api } from "../../api/client";
+
+test("the title saves", () => {
+  spyOn(
+    api,
+    "patchIssue"
+  ).mockResolvedValue(undefined);
+});
+=== R-S3 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { test } from "bun:test";
+
+test("the title saves", () => {
+  // No row here calls spyOn(api, "patchIssue"): the request goes to the stubbed server.
+  /* spyOn(api, "getIssue") */
+  const words = 'spyOn(api, "getIssue")';
+  void words;
+});
+=== R-S4 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { spyOn, test } from "bun:test";
+import { apiClient } from "../../api/client";
+
+test("the title saves", () => {
+  spyOn(apiClient, "patchIssue");
+});
+=== R-S5 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { test, vi } from "bun:test";
+import { api } from "../../api/client";
+
+test("the title saves", () => {
+  vi.spyOn(api, "patchIssue");
+});

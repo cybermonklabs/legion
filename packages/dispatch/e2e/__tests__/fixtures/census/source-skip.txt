@@ -1,0 +1,267 @@
+Job: the planted inputs of the source-skip rows of census-rules.test.ts, kept in a text file so that
+no census rule counts a planted gate on a source file where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-K1 packages/dispatch/e2e/issue-page-dashboard.e2e.ts
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "./test";
+
+/** Whether the head holds the Details facts of a focused node, which the Details row reads. */
+const PART_M_DETAILS = existsSync(
+  fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
+);
+
+/** The rows the dashboard lists, a table long enough that the gate stands far above its row. */
+const ROWS = [
+  ["CORE-1", "row 1 of the table"],
+  ["CORE-2", "row 2 of the table"],
+  ["CORE-3", "row 3 of the table"],
+  ["CORE-4", "row 4 of the table"],
+  ["CORE-5", "row 5 of the table"],
+  ["CORE-6", "row 6 of the table"],
+  ["CORE-7", "row 7 of the table"],
+  ["CORE-8", "row 8 of the table"],
+  ["CORE-9", "row 9 of the table"],
+  ["CORE-10", "row 10 of the table"],
+  ["CORE-11", "row 11 of the table"],
+  ["CORE-12", "row 12 of the table"],
+  ["CORE-13", "row 13 of the table"],
+  ["CORE-14", "row 14 of the table"],
+  ["CORE-15", "row 15 of the table"],
+  ["CORE-16", "row 16 of the table"],
+  ["CORE-17", "row 17 of the table"],
+  ["CORE-18", "row 18 of the table"],
+  ["CORE-19", "row 19 of the table"],
+  ["CORE-20", "row 20 of the table"],
+  ["CORE-21", "row 21 of the table"],
+  ["CORE-22", "row 22 of the table"],
+  ["CORE-23", "row 23 of the table"],
+  ["CORE-24", "row 24 of the table"],
+  ["CORE-25", "row 25 of the table"],
+  ["CORE-26", "row 26 of the table"],
+  ["CORE-27", "row 27 of the table"],
+  ["CORE-28", "row 28 of the table"],
+  ["CORE-29", "row 29 of the table"],
+  ["CORE-30", "row 30 of the table"],
+  ["CORE-31", "row 31 of the table"],
+  ["CORE-32", "row 32 of the table"],
+  ["CORE-33", "row 33 of the table"],
+  ["CORE-34", "row 34 of the table"],
+  ["CORE-35", "row 35 of the table"],
+  ["CORE-36", "row 36 of the table"],
+  ["CORE-37", "row 37 of the table"],
+  ["CORE-38", "row 38 of the table"],
+  ["CORE-39", "row 39 of the table"],
+  ["CORE-40", "row 40 of the table"],
+  ["CORE-41", "row 41 of the table"],
+  ["CORE-42", "row 42 of the table"],
+  ["CORE-43", "row 43 of the table"],
+  ["CORE-44", "row 44 of the table"],
+  ["CORE-45", "row 45 of the table"],
+  ["CORE-46", "row 46 of the table"],
+  ["CORE-47", "row 47 of the table"],
+  ["CORE-48", "row 48 of the table"],
+  ["CORE-49", "row 49 of the table"],
+  ["CORE-50", "row 50 of the table"],
+  ["CORE-51", "row 51 of the table"],
+  ["CORE-52", "row 52 of the table"],
+  ["CORE-53", "row 53 of the table"],
+  ["CORE-54", "row 54 of the table"],
+  ["CORE-55", "row 55 of the table"],
+  ["CORE-56", "row 56 of the table"],
+  ["CORE-57", "row 57 of the table"],
+  ["CORE-58", "row 58 of the table"],
+  ["CORE-59", "row 59 of the table"],
+  ["CORE-60", "row 60 of the table"],
+  ["CORE-61", "row 61 of the table"],
+  ["CORE-62", "row 62 of the table"],
+  ["CORE-63", "row 63 of the table"],
+  ["CORE-64", "row 64 of the table"],
+  ["CORE-65", "row 65 of the table"],
+  ["CORE-66", "row 66 of the table"],
+  ["CORE-67", "row 67 of the table"],
+  ["CORE-68", "row 68 of the table"],
+  ["CORE-69", "row 69 of the table"],
+  ["CORE-70", "row 70 of the table"],
+  ["CORE-71", "row 71 of the table"],
+  ["CORE-72", "row 72 of the table"],
+  ["CORE-73", "row 73 of the table"],
+  ["CORE-74", "row 74 of the table"],
+  ["CORE-75", "row 75 of the table"],
+  ["CORE-76", "row 76 of the table"],
+  ["CORE-77", "row 77 of the table"],
+  ["CORE-78", "row 78 of the table"],
+  ["CORE-79", "row 79 of the table"],
+  ["CORE-80", "row 80 of the table"],
+  ["CORE-81", "row 81 of the table"],
+  ["CORE-82", "row 82 of the table"],
+  ["CORE-83", "row 83 of the table"],
+  ["CORE-84", "row 84 of the table"],
+  ["CORE-85", "row 85 of the table"],
+  ["CORE-86", "row 86 of the table"],
+  ["CORE-87", "row 87 of the table"],
+  ["CORE-88", "row 88 of the table"],
+  ["CORE-89", "row 89 of the table"],
+  ["CORE-90", "row 90 of the table"],
+  ["CORE-91", "row 91 of the table"],
+  ["CORE-92", "row 92 of the table"],
+  ["CORE-93", "row 93 of the table"],
+  ["CORE-94", "row 94 of the table"],
+  ["CORE-95", "row 95 of the table"],
+  ["CORE-96", "row 96 of the table"],
+  ["CORE-97", "row 97 of the table"],
+  ["CORE-98", "row 98 of the table"],
+  ["CORE-99", "row 99 of the table"],
+  ["CORE-100", "row 100 of the table"],
+  ["CORE-101", "row 101 of the table"],
+  ["CORE-102", "row 102 of the table"],
+  ["CORE-103", "row 103 of the table"],
+  ["CORE-104", "row 104 of the table"],
+  ["CORE-105", "row 105 of the table"],
+  ["CORE-106", "row 106 of the table"],
+  ["CORE-107", "row 107 of the table"],
+  ["CORE-108", "row 108 of the table"],
+  ["CORE-109", "row 109 of the table"],
+  ["CORE-110", "row 110 of the table"],
+  ["CORE-111", "row 111 of the table"],
+  ["CORE-112", "row 112 of the table"],
+  ["CORE-113", "row 113 of the table"],
+  ["CORE-114", "row 114 of the table"],
+  ["CORE-115", "row 115 of the table"],
+  ["CORE-116", "row 116 of the table"],
+  ["CORE-117", "row 117 of the table"],
+  ["CORE-118", "row 118 of the table"],
+  ["CORE-119", "row 119 of the table"],
+  ["CORE-120", "row 120 of the table"],
+  ["CORE-121", "row 121 of the table"],
+  ["CORE-122", "row 122 of the table"],
+  ["CORE-123", "row 123 of the table"],
+  ["CORE-124", "row 124 of the table"],
+  ["CORE-125", "row 125 of the table"],
+  ["CORE-126", "row 126 of the table"],
+  ["CORE-127", "row 127 of the table"],
+  ["CORE-128", "row 128 of the table"],
+  ["CORE-129", "row 129 of the table"],
+  ["CORE-130", "row 130 of the table"],
+  ["CORE-131", "row 131 of the table"],
+  ["CORE-132", "row 132 of the table"],
+  ["CORE-133", "row 133 of the table"],
+  ["CORE-134", "row 134 of the table"],
+  ["CORE-135", "row 135 of the table"],
+  ["CORE-136", "row 136 of the table"],
+  ["CORE-137", "row 137 of the table"],
+  ["CORE-138", "row 138 of the table"],
+  ["CORE-139", "row 139 of the table"],
+  ["CORE-140", "row 140 of the table"],
+  ["CORE-141", "row 141 of the table"],
+  ["CORE-142", "row 142 of the table"],
+  ["CORE-143", "row 143 of the table"],
+  ["CORE-144", "row 144 of the table"],
+  ["CORE-145", "row 145 of the table"],
+  ["CORE-146", "row 146 of the table"],
+  ["CORE-147", "row 147 of the table"],
+  ["CORE-148", "row 148 of the table"],
+  ["CORE-149", "row 149 of the table"],
+  ["CORE-150", "row 150 of the table"],
+  ["CORE-151", "row 151 of the table"],
+  ["CORE-152", "row 152 of the table"],
+  ["CORE-153", "row 153 of the table"],
+  ["CORE-154", "row 154 of the table"],
+  ["CORE-155", "row 155 of the table"],
+  ["CORE-156", "row 156 of the table"],
+  ["CORE-157", "row 157 of the table"],
+  ["CORE-158", "row 158 of the table"],
+  ["CORE-159", "row 159 of the table"],
+  ["CORE-160", "row 160 of the table"],
+  ["CORE-161", "row 161 of the table"],
+  ["CORE-162", "row 162 of the table"],
+  ["CORE-163", "row 163 of the table"],
+  ["CORE-164", "row 164 of the table"],
+  ["CORE-165", "row 165 of the table"],
+  ["CORE-166", "row 166 of the table"],
+  ["CORE-167", "row 167 of the table"],
+  ["CORE-168", "row 168 of the table"],
+  ["CORE-169", "row 169 of the table"],
+  ["CORE-170", "row 170 of the table"],
+  ["CORE-171", "row 171 of the table"],
+  ["CORE-172", "row 172 of the table"],
+  ["CORE-173", "row 173 of the table"],
+  ["CORE-174", "row 174 of the table"],
+  ["CORE-175", "row 175 of the table"],
+  ["CORE-176", "row 176 of the table"],
+  ["CORE-177", "row 177 of the table"],
+  ["CORE-178", "row 178 of the table"],
+  ["CORE-179", "row 179 of the table"],
+  ["CORE-180", "row 180 of the table"],
+  ["CORE-181", "row 181 of the table"],
+  ["CORE-182", "row 182 of the table"],
+  ["CORE-183", "row 183 of the table"],
+  ["CORE-184", "row 184 of the table"],
+  ["CORE-185", "row 185 of the table"],
+  ["CORE-186", "row 186 of the table"],
+  ["CORE-187", "row 187 of the table"],
+  ["CORE-188", "row 188 of the table"],
+  ["CORE-189", "row 189 of the table"],
+  ["CORE-190", "row 190 of the table"],
+  ["CORE-191", "row 191 of the table"],
+  ["CORE-192", "row 192 of the table"],
+  ["CORE-193", "row 193 of the table"],
+  ["CORE-194", "row 194 of the table"],
+  ["CORE-195", "row 195 of the table"],
+  ["CORE-196", "row 196 of the table"],
+  ["CORE-197", "row 197 of the table"],
+  ["CORE-198", "row 198 of the table"],
+  ["CORE-199", "row 199 of the table"],
+  ["CORE-200", "row 200 of the table"],
+];
+
+test.describe("the issue page's dashboard", () => {
+  test("the rows of the table are drawn @pr", async ({ page }) => {
+    await page.goto("/issues");
+    await expect(page.getByRole("row")).toHaveCount(ROWS.length + 1);
+  });
+
+  test("Details on a focused ask reads that ask and its references", async ({ page }) => {
+    test.skip(
+      !PART_M_DETAILS,
+      "the head holds no Details facts of a focused node yet"
+    );
+    await page.goto("/issues/CORE-1");
+  });
+});
+=== R-K2 packages/dispatch/e2e/issue-page-foot.e2e.ts
+import { existsSync } from "node:fs";
+import { test } from "./test";
+
+test("the foot draws the writing box", async ({ page }) => {
+  test.skip(!existsSync("../web/src/x.tsx"));
+  await page.goto("/issues/CORE-1");
+});
+=== R-K3 packages/dispatch/e2e/terminal.e2e.ts
+import { existsSync } from "node:fs";
+import { test } from "./test";
+
+test("the terminal opens a shell", async ({ page }) => {
+  test.skip(!existsSync("/usr/bin/zsh"));
+  await page.goto("/terminal");
+});
+=== R-K4 packages/dispatch/e2e/issue-page-foot.e2e.ts
+import { existsSync } from "node:fs";
+import { expect, test } from "./test";
+
+const hasComposer = existsSync("../web/src/x.tsx");
+
+test("the foot draws the writing box", async ({ page }) => {
+  await page.goto("/issues/CORE-1");
+  await expect(page.getByRole("textbox")).toHaveCount(hasComposer ? 1 : 0);
+});
+=== R-K5 packages/proof-editor/tests/typed-blocks.test.ts
+import { existsSync } from "node:fs";
+import { test } from "bun:test";
+
+test("a typed block draws its frame", () => {
+  test.skip(!existsSync("../web/src/x.tsx"));
+});

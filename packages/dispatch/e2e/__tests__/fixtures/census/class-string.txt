@@ -1,0 +1,131 @@
+Job: the planted inputs of the class-string rows of census-rules.test.ts, kept in a text file so
+that no census rule counts a planted class comparison where it stands in the tree.
+
+Each case starts with a line "=== <row id> <path>": the row it belongs to and the code file path the
+test hands its lines to the rule under. Its lines run to the next such line.
+
+=== R-C1 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { render } from "@testing-library/react";
+
+test("the list keeps its layout", () => {
+  const view = render(<ApprovalList />);
+  const el = view.getByRole("list");
+  expect(el.getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-2");
+});
+=== R-C2 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { render } from "@testing-library/react";
+
+test("the chip keeps its class", () => {
+  const el = render(<Chip />).getByRole("button");
+  expect(el.className).toEqual("a b-c d");
+});
+=== R-C3 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+const want = { list: "flex gap-2", item: "min-w-0 flex-wrap" };
+
+test("the default shapes keep their recorded class strings", () => {
+  const read: Record<string, string | null> = {};
+  const classAt = (name: string, el: Element | null) => {
+    read[name] = el?.getAttribute("class") ?? null;
+  };
+  for (const name of ["list", "item"]) {
+    classAt(name, screen.queryByTestId(name));
+  }
+  expect(read).toEqual(want);
+});
+=== R-C4 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the chip carries exactly its classes", () => {
+  expect(screen.getByRole("button")).toHaveClass("a b c-d", { exact: true });
+});
+=== R-C5 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the chip is the primary colour", () => {
+  expect(screen.getByRole("button")).toHaveClass("bg-sky-700");
+});
+=== R-C6 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the closed panel is hidden", () => {
+  const el = screen.getByTestId("panel");
+  expect(el.className).toContain("hidden");
+});
+=== R-C7 packages/dispatch/web/src/features/refs/stored-text.test.tsx
+import { expect, test } from "bun:test";
+import { render } from "@testing-library/react";
+
+test("a hit is drawn in the surface's class", () => {
+  const view = render(<Preview />);
+  const mark = view.container.querySelector("mark");
+  expect(mark?.className).toBe("hit");
+});
+=== R-C8 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the chip is marked", () => {
+  const el = screen.getByRole("button");
+  expect(el.classList.contains("x")).toBe(true);
+});
+=== R-C9 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+function classOf(element: Element): string {
+  return element.className;
+}
+
+test("the chip keeps its recorded class", () => {
+  const el = screen.getByRole("button");
+  expect(classOf(el)).toEqual("a b");
+});
+=== R-C10 packages/dispatch/web/src/features/issue-page/approval-list.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("the save button reads Save", () => {
+  const el = screen.getByRole("button");
+  expect(el.textContent).toBe("Save");
+  expect(el.classList.contains("primary")).toBe(true);
+});
+=== R-C11 packages/dispatch/web/src/features/refs/stored-text.test.tsx
+import { expect, test } from "bun:test";
+import { render } from "@testing-library/react";
+
+test("every hit is drawn in the surface's class", () => {
+  const view = render(<Preview />);
+  const marks = [...view.container.querySelectorAll("mark")];
+  expect(marks.every((mark) => mark.className === "hit")).toBe(true);
+});
+=== R-C12 packages/dispatch/web/src/features/refs/stored-text.test.tsx
+import { expect, test } from "bun:test";
+import { screen } from "@testing-library/react";
+
+test("a hit carries the hit class", () => {
+  const el = screen.getByText("deploy");
+  expect(el.className.includes("hit")).toBe(true);
+});
+=== R-C13 packages/dispatch/e2e/search-marks.e2e.ts
+import { expect, test } from "./test";
+
+test("a hit is drawn in its surface's class", async ({ page }) => {
+  await page.goto("/search?q=deploy");
+  const mark = await page.evaluate(() => document.querySelector("mark"));
+  expect(mark?.className).toBe("hit");
+});
+=== R-C13 packages/proof-editor/tests/search-marks.test.ts
+import { expect, test } from "bun:test";
+
+test("a hit is drawn in its surface's class", () => {
+  const mark = editorView().dom.querySelector("mark");
+  expect(mark?.className).toBe("hit");
+});
