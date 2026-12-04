@@ -101,6 +101,10 @@ const agentEditSettlementDuration = "no log of the server records a settlement's
 // (docs.TreesAtVersions) - and flags each with the layout's own function. It prints counts,
 // shares and a verdict, and never a document's text, a path, an id or a caller.
 //
+// After every line above it, and before it answers, it prints the diagnostic of the states it
+// cannot flag and of the states behind the classes it is sure of (agentEditDiagnostic): counts
+// and shares alone, which change no line, count, share or verdict the command printed before.
+//
 // `--from <RFC 3339> --hours <n>` is the window measured. `--print-filter` prints the `gcloud
 // logging read` filter of that window's lines and reads nothing, so the call that pipes it into
 // `gcloud` and the command that reads the lines bound the range once. `--tally` reads the
@@ -275,6 +279,9 @@ type agentEditMeasurement struct {
 	// write, which makes the day inconclusive.
 	pastTheBound bool
 	requests     []agentEditRequest
+	// diagnostic is what the run's diagnostic counted of the requests whose states left their
+	// class unknown, and of the states behind the requests whose class is exact.
+	diagnostic agentEditDiagnostic
 }
 
 func newAgentEditMeasurement(window agentEditWindow) *agentEditMeasurement {
@@ -403,6 +410,78 @@ func (m *agentEditMeasurement) classifyDocument(ctx context.Context, db agentEdi
 	for index, at := range requests {
 		m.requests[at].flag(cursors[index], states)
 	}
+	return m.diagnose(ctx, db, document, history, requests, cursors, states)
+}
+
+// agentEditDiagnosed is one request the diagnostic reads: the two states it reads of it, and
+// which of its counts that request stands in.
+type agentEditDiagnosed struct {
+	// before and after are the cursors of the request's two states (agentEditHistory.boundaries).
+	before, after int64
+	// unknownState is whether the run counts the request `unknown_state`, which the diagnostic's
+	// three groups are of. Every other request it reads has an exact class, which the table of
+	// that class against the stored markdown's is over.
+	unknownState bool
+}
+
+// diagnose counts what the diagnostic holds of one document's requests, once their classes are
+// known (agentEditDiagnostic): the three groups over the requests the run counts
+// `unknown_state`, and the two states of every request with an exact class as two rows of the
+// table. It reads the stored version markdown at those states' cursors, and the document's
+// current stored state where any request of it is counted `unknown_state`; each read is its own
+// read-only transaction over this document's rows.
+func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, document string,
+	history agentEditHistory, requests []int, cursors [][]int64, states map[int64]agentEditState) error {
+	read := make([]agentEditDiagnosed, 0, len(requests))
+	asked := make(map[int64]bool, 2*len(requests))
+	anyUnknown := false
+	for index, at := range requests {
+		request := &m.requests[at]
+		unknownState := request.uncertain() && request.reason() == agentEditUnknownState
+		// Every request left is one the diagnostic reads, and each of them has states: a
+		// request with none counts under no_state, which stands before unknown_state, and a
+		// request whose class is exact was flagged by the states it read.
+		if request.uncertain() && !unknownState {
+			continue
+		}
+		before, after := history.boundaries(cursors[index])
+		read = append(read, agentEditDiagnosed{before: before, after: after, unknownState: unknownState})
+		asked[before], asked[after] = true, true
+		anyUnknown = anyUnknown || unknownState
+	}
+	if len(read) == 0 {
+		return nil
+	}
+	markdown, err := docs.MarkdownTreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
+	if err != nil {
+		return err
+	}
+	parsed := make(map[int64]agentEditClass, len(markdown))
+	for _, state := range markdown {
+		parsed[state.Cursor] = agentEditClassOf(state)
+	}
+	current := agentEditNoStateRead
+	if anyUnknown {
+		state, err := docs.CurrentStoredTree(ctx, db, document)
+		if err != nil {
+			return err
+		}
+		current = agentEditClassOf(state)
+	}
+	for _, row := range read {
+		if !row.unknownState {
+			m.diagnostic.count(states[row.before].flagged, parsed[row.before])
+			m.diagnostic.count(states[row.after].flagged, parsed[row.after])
+			continue
+		}
+		m.diagnostic.requests++
+		m.diagnostic.before[parsed[row.before]]++
+		m.diagnostic.after[parsed[row.after]]++
+		m.diagnostic.current[current]++
+		if !history.versionAbove(row.after) {
+			m.diagnostic.noLaterVersion++
+		}
+	}
 	return nil
 }
 
@@ -418,13 +497,20 @@ type agentEditState struct {
 // top-level block: a state is flagged where any block holds text the renderer writes as it
 // stands. A state read back from a version's markdown has no flag of its own, whatever its parse
 // shows: a later front-matter node never parses back, and a parse can add a flag the live tree
-// did not hold. A state with no tree has none either.
+// did not hold. A state with no tree has none either. What such a parse does show is what the
+// diagnostic counts (agentEditClassOf).
 func agentEditFlag(state docs.StoredTree) agentEditState {
 	if state.Tree == nil || state.FromMarkdown {
 		return agentEditState{}
 	}
+	return agentEditFlagTree(state.Tree)
+}
+
+// agentEditFlagTree is the layout's flag over one tree's top-level blocks, with the causes it
+// stands on, whatever the tree was read from: the record's own rule (pmdoc.VerbatimTextCause).
+func agentEditFlagTree(tree *pmdoc.Node) agentEditState {
 	flag := agentEditState{known: true}
-	for at, block := range state.Tree.Children {
+	for at, block := range tree.Children {
 		cause := pmdoc.VerbatimTextCause(block, at == 0)
 		if cause == "" || slices.Contains(flag.causes, cause) {
 			continue
@@ -433,6 +519,39 @@ func agentEditFlag(state docs.StoredTree) agentEditState {
 		flag.causes = append(flag.causes, cause)
 	}
 	return flag
+}
+
+// agentEditClass is what the diagnostic makes of one state it read, in the order the output
+// names the classes.
+type agentEditClass int
+
+const (
+	// agentEditFlagged is a state whose tree holds text the renderer writes as it stands.
+	agentEditFlagged agentEditClass = iota
+	// agentEditNotFlagged is a state whose tree holds none.
+	agentEditNotFlagged
+	// agentEditNoStateRead is a state the store holds nothing of: no version stands at the
+	// cursor whose stored markdown was read, or the document holds no stored update at all.
+	agentEditNoStateRead
+	// agentEditStateRefused is a state refused: markdown the parse would not read back, or a
+	// fold that an update does not apply to.
+	agentEditStateRefused
+	agentEditClasses
+)
+
+// agentEditClassOf is the class of one state the diagnostic read, by the layout's own flag over
+// the tree it came back with: a refusal first, since a refused state carries no tree, then a
+// state with no tree at all.
+func agentEditClassOf(state docs.StoredTree) agentEditClass {
+	switch {
+	case state.Refused != "":
+		return agentEditStateRefused
+	case state.Tree == nil:
+		return agentEditNoStateRead
+	case agentEditFlagTree(state.Tree).flagged:
+		return agentEditFlagged
+	}
+	return agentEditNotFlagged
 }
 
 // flag classifies one request by the states it could have read: flagged where every one of them
@@ -577,6 +696,35 @@ func (h agentEditHistory) cursors(request agentEditRequest) []int64 {
 	return cursors
 }
 
+// boundaries are the cursors of the two states the diagnostic reads of one request: the before
+// state, its before boundary, which is the first cursor this history gave it (cursors); and the
+// after state, the newest version cursor among its cursors - the version that request most
+// plausibly wrote - or its newest cursor where none of its cursors is a version's standing
+// above the before boundary. cursors is one request's own, which holds at least one: a request
+// with no state at all is counted under no_state and read no further.
+func (h agentEditHistory) boundaries(cursors []int64) (before, after int64) {
+	before = cursors[0]
+	for _, version := range h.versions {
+		if version.cursor > max(before, after) && slices.Contains(cursors, version.cursor) {
+			after = version.cursor
+		}
+	}
+	if after == 0 {
+		for _, cursor := range cursors {
+			after = max(after, cursor)
+		}
+	}
+	return before, after
+}
+
+// versionAbove reports whether the document holds a version standing above cursor, which is a
+// version written after the one a request at that cursor most plausibly wrote: without one, the
+// document's current tree is the state that edit left, apart from the margins the measurement
+// cannot see (agentEditResidue).
+func (h agentEditHistory) versionAbove(cursor int64) bool {
+	return slices.ContainsFunc(h.versions, func(version agentEditVersion) bool { return version.cursor > cursor })
+}
+
 // report prints what the run measured, one line per fact, and answers the verdict's exit status.
 // No line holds a document's text, a path, an id or a caller.
 func (m *agentEditMeasurement) report(out io.Writer) int {
@@ -666,7 +814,85 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 		fmt.Fprintf(out, "%s: residue %s\n", agentEditShareLabel, residue)
 	}
 	fmt.Fprintf(out, "%s: residue settlement duration: %s\n", agentEditShareLabel, agentEditSettlementDuration)
+	m.diagnostic.report(out)
 	return code
+}
+
+// agentEditDiagnostic is what a run's diagnostic counted, which the architect's decisions on the
+// first measurement's `inconclusive` verdict ask of it
+// (dispatch://INFRA-7453/comment/018bb0cd-0044-4da7-a9cf-ca9ae2cdb7f1 and
+// dispatch://INFRA-7453/comment/da07355f-7dfb-4fb9-9519-b82106c91f72): what the stored version
+// markdown and the document's current state say of the requests no state could flag, and how far
+// that markdown agrees with the states that did flag a request.
+type agentEditDiagnostic struct {
+	// requests is how many requests counted `unknown_state` the diagnostic read, the whole the
+	// three groups' shares are of.
+	requests int
+	// before, after and current are the classes of those requests' states, one count per
+	// request in each: the parse of the stored version markdown at the request's before
+	// boundary and at its after state (agentEditHistory.boundaries), and the fold of the
+	// document's whole stored history (docs.CurrentStoredTree).
+	before, after, current [agentEditClasses]int
+	// noLaterVersion is how many of those requests stand under a document holding no version
+	// above their after state's cursor.
+	noLaterVersion int
+	// exact is the 2x2 of a state's exact class, the flag of the tree the fold read, against
+	// the class of the parse of the stored version markdown at the same cursor, over the before
+	// and after states of every request whose class is exact, each state one row of the table.
+	// The first index is the exact class and the second the markdown's: 0 flagged, 1 not
+	// flagged (agentEditTableAt).
+	exact [2][2]int
+	// exactNoMarkdown and exactRefused are the states of those requests the table holds no cell
+	// for: a cursor no stored version stands at, and one whose markdown the parse refused.
+	exactNoMarkdown, exactRefused int
+}
+
+// agentEditTableAt is the row, or the column, one flag stands in: 0 flagged, 1 not flagged.
+func agentEditTableAt(flagged bool) int {
+	if flagged {
+		return 0
+	}
+	return 1
+}
+
+// count takes one state of a request whose class is exact into the table: into its cell, or
+// beside the table where no stored version stands at its cursor or the parse refused what one
+// holds.
+func (d *agentEditDiagnostic) count(flagged bool, markdown agentEditClass) {
+	switch markdown {
+	case agentEditNoStateRead:
+		d.exactNoMarkdown++
+	case agentEditStateRefused:
+		d.exactRefused++
+	default:
+		d.exact[agentEditTableAt(flagged)][agentEditTableAt(markdown == agentEditFlagged)]++
+	}
+}
+
+// report prints the diagnostic under the command's own label, each line marked `diagnostic`:
+// the three groups over the requests counted `unknown_state`, each with the shares of flagged
+// and not flagged among them as the lines above write a share, and the table of the exact class
+// against the stored markdown's. It holds counts and shares alone, as every line before it does.
+func (d agentEditDiagnostic) report(out io.Writer) {
+	for _, group := range []struct {
+		name, missing string
+		counts        [agentEditClasses]int
+	}{
+		{"before", "no_markdown", d.before},
+		{"after", "no_markdown", d.after},
+		{"current", "no_state", d.current},
+	} {
+		fmt.Fprintf(out, "%s: diagnostic unknown_state %s flagged=%d not_flagged=%d %s=%d refused=%d share_flagged=%.2f share_not_flagged=%.2f\n",
+			agentEditShareLabel, group.name, group.counts[agentEditFlagged], group.counts[agentEditNotFlagged],
+			group.missing, group.counts[agentEditNoStateRead], group.counts[agentEditStateRefused],
+			agentEditShareOf(group.counts[agentEditFlagged], d.requests),
+			agentEditShareOf(group.counts[agentEditNotFlagged], d.requests))
+	}
+	fmt.Fprintf(out, "%s: diagnostic unknown_state no_later_version requests=%d\n", agentEditShareLabel, d.noLaterVersion)
+	fmt.Fprintf(out, "%s: diagnostic exact_class flagged_markdown_flagged=%d flagged_markdown_not_flagged=%d not_flagged_markdown_flagged=%d not_flagged_markdown_not_flagged=%d\n",
+		agentEditShareLabel, d.exact[0][0], d.exact[0][1], d.exact[1][0], d.exact[1][1])
+	fmt.Fprintf(out, "%s: diagnostic exact_class no_markdown=%d refused=%d\n",
+		agentEditShareLabel, d.exactNoMarkdown, d.exactRefused)
 }
 
 // agentEditShareOf is part over whole, and zero where nothing was counted.

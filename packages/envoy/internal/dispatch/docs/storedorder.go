@@ -732,16 +732,10 @@ func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, c
 	if len(trees) == 0 {
 		return trees, nil
 	}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("begin the fold of the document's states: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := treesAtVersionsTx(ctx, tx, artifactID, trees); err != nil {
+	if err := inStoredStateTx(ctx, db, "the fold of the document's states", func(tx pgx.Tx) error {
+		return treesAtVersionsTx(ctx, tx, artifactID, trees)
+	}); err != nil {
 		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit the fold of the document's states: %w", err)
 	}
 	return trees, nil
 }
