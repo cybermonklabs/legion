@@ -91,6 +91,10 @@ import {
 } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
+// INV-3's colour states and the parts the colours row reads them in are `e2e/colour-states.ts`'s,
+// data the bun case `colour-state-parts.test.ts` reads too; this module passes them on to its rows.
+export { COLOUR_STATE_PARTS, COLOUR_STATES } from "./colour-states";
+
 /** Opens an issue's spec at its own address and waits until its editor shows `text` and its
  *  document is connected (`expectDocumentConnected`), so a selection or a margin card the row
  *  reaches for next is live. `e2e/editor.ts`'s `openSpec` opens `/spec`, which on the new page is
@@ -120,39 +124,6 @@ export async function expectDocumentConnected(page: Page): Promise<void> {
 export function zoomCrumbs(page: Page): Locator {
   return issuePage(page).locator(SELECTORS.crumb);
 }
-
-/** INV-3 (part N's R13, c-page-colours): the states of R7's seed whose every colour the row "every
- *  colour of the page and of Details is a page colour" reads, each at 1440 px and at 390 px, in
- *  light and in dark, with the header's pull request link drawn in each: Conversation, with Details
- *  open at its history, its people's two lists, the facts of a focused row with what references it,
- *  and its Referenced by list; Dashboard, which the issue's bare address draws; Documents' list; a
- *  view's loading line, Verification's while its reads are held; a document opened from Documents'
- *  list; the spec opened at an address whose `?mark=` is a short id two comments share, which lists
- *  both over it (`document-matches`); that spec with its question card's Decline to answer dialog
- *  open (`decline-dialog`); that spec with a question its asker reworded, a person answered and a
- *  session replied under, with the open question's Reaches list opened (`settled-question`);
- *  Conversation with Details at the facts of that question's row, which draw its earlier wording
- *  (`reworded-facts`); the issue's address of a comment written short that two comments share,
- *  which lists both in the outline's place (`item-matches`); and each of the four views and
- *  Threads, drawn whole.
- */
-export const COLOUR_STATES = [
-  "conversation",
-  "dashboard",
-  "documents",
-  "loading",
-  "document",
-  "document-matches",
-  "decline-dialog",
-  "settled-question",
-  "reworded-facts",
-  "item-matches",
-  "spec",
-  "verification",
-  "plan",
-  "decisions",
-  "threads",
-] as const;
 
 /** The elements drawn in a colour a person or an agent chose, which R13 lets the page draw (a
  *  label's or a project's own colour, a picture): none. Dispatch stores no colour of a label or

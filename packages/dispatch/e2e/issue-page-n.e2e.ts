@@ -152,7 +152,8 @@ import {
 import {
   ACT_VIEWPORT_HEIGHT,
   ACT_WIDTHS,
-  COLOUR_STATES,
+  COLOUR_STATE_PARTS,
+  type COLOUR_STATES,
   COUNT_AFTER_FIRST_CHIP,
   DETAILS_TEXT_PLACES,
   type DetailsTextPlaceId,
@@ -3446,6 +3447,21 @@ async function seedColourStates(): Promise<ColourSeed> {
   return { ...seeded, settledQuestion: askId };
 }
 
+/** Each part's bound keeps a margin of two against its slowest run under four workers on 4 CPUs:
+ *  each part ran four times at once beside the other parts' runs, sixteen runs on four workers, in
+ *  builds Job `e2e-rows-wx8j6` on the merge of `main` at `37a578d5`, every run passing, and each
+ *  bound is twice its part's slowest run there as the runner reported it, to the tenth of a minute. */
+const COLOUR_PART_BOUNDS: Readonly<Record<(typeof COLOUR_STATE_PARTS)[number]["name"], number>> = {
+  // Its slowest run there: 1.7 min.
+  "Conversation with Details open": 210_000,
+  // Its slowest run there: 1.0 min.
+  "Dashboard, Documents' list, a view's loading line and an item address's matches": 130_000,
+  // Its slowest run there: 1.2 min.
+  "an opened document, its short marks and its questions": 150_000,
+  // Its slowest run there: 1.0 min.
+  "the four views and Threads": 130_000,
+};
+
 // R13 (c-page-colours, INV-3): every colour an element of the new page or of Details computes -
 // its text, its ground and each border it draws - is one of B's `PAGE_COLORS` in the scheme
 // drawn, a transparent one, or one a person or an agent chose (`CHOSEN_COLOURS`, none), on R7's
@@ -3455,53 +3471,60 @@ async function seedColourStates(): Promise<ColourSeed> {
 // `styles.css` eases a control's colours over 150 ms, so each load turns transitions off before
 // its scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's
 // top left corner, so no element is read in its hover colours.
-// SLOW(>=2s): R7's seed, thirty loads, four of Details' lists opened at each width, and
-// sixty readings of every element of the page and of Details.
-test("every colour of the page and of Details is a page colour", async ({ browser }) => {
-  // Not measured in a browser yet: thirty loads, at the 1.7 s a load that "the filter row is
-  // one line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at
-  // each width; the bound is several times that, for a slow leg.
-  test.setTimeout(180_000);
-  await phase(browser, seedColourStates, async (page, seeded) => {
-    await writePullRequestHead({
-      event: "2026-11-10T10:00:00Z",
-      issue: seeded.key,
-      number: 101,
-      state: "open",
-      url: `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`,
-    });
-    for (const size of [DESKTOP, PHONE]) {
-      await page.setViewportSize({ height: size.height, width: size.width });
-      for (const state of COLOUR_STATES) {
-        const where = `${state} at ${size.width} px`;
-        const release = state === "loading" ? await holdVerificationReads(page, seeded) : undefined;
-        try {
-          await openColourState(page, seeded, state, where);
-          await expect(
-            page.getByTestId("issue-pull-request"),
-            `${where}: the header draws no pull request link`
-          ).toBeVisible();
-          await page.addStyleTag({
-            content: "*, *::before, *::after { transition: none !important; }",
-          });
-          for (const scheme of ["light", "dark"] as const) {
-            await page.emulateMedia({ colorScheme: scheme });
-            await nextFrames(page);
-            await page.mouse.move(0, 0);
-            expect
-              .soft(
-                await pageOffThePalette(page, scheme),
-                `${where} in the ${scheme} scheme draws a colour that is no page colour`
-              )
-              .toEqual([]);
+// The row is in four parts (`COLOUR_STATE_PARTS`), each a row titled by its part's name, on a
+// seed of its own, that reads its part's states at both widths, so that each stays well inside
+// its bound beside a shard's other workers; together the parts read every state once, which
+// `e2e/__tests__/colour-state-parts.test.ts` holds.
+// SLOW(>=2s): R7's seed in each part, and in each a load of every state of its part at both
+// widths, Details' lists opened where its states open them, and two readings of every element
+// of the page and of Details after each load.
+test.describe("every colour of the page and of Details is a page colour", () => {
+  for (const part of COLOUR_STATE_PARTS) {
+    test(part.name, async ({ browser }) => {
+      test.setTimeout(COLOUR_PART_BOUNDS[part.name]);
+      await phase(browser, seedColourStates, async (page, seeded) => {
+        await writePullRequestHead({
+          event: "2026-11-10T10:00:00Z",
+          issue: seeded.key,
+          number: 101,
+          state: "open",
+          url: `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`,
+        });
+        for (const size of [DESKTOP, PHONE]) {
+          await page.setViewportSize({ height: size.height, width: size.width });
+          for (const state of part.states) {
+            const where = `${state} at ${size.width} px`;
+            const release =
+              state === "loading" ? await holdVerificationReads(page, seeded) : undefined;
+            try {
+              await openColourState(page, seeded, state, where);
+              await expect(
+                page.getByTestId("issue-pull-request"),
+                `${where}: the header draws no pull request link`
+              ).toBeVisible();
+              await page.addStyleTag({
+                content: "*, *::before, *::after { transition: none !important; }",
+              });
+              for (const scheme of ["light", "dark"] as const) {
+                await page.emulateMedia({ colorScheme: scheme });
+                await nextFrames(page);
+                await page.mouse.move(0, 0);
+                expect
+                  .soft(
+                    await pageOffThePalette(page, scheme),
+                    `${where} in the ${scheme} scheme draws a colour that is no page colour`
+                  )
+                  .toEqual([]);
+              }
+            } finally {
+              await page.emulateMedia({ colorScheme: "light" });
+              await release?.();
+            }
           }
-        } finally {
-          await page.emulateMedia({ colorScheme: "light" });
-          await release?.();
         }
-      }
-    }
-  });
+      });
+    });
+  }
 });
 
 /** R23's first label: `ISSUE_LABEL_MAX` characters, the longest label Dispatch takes. */
