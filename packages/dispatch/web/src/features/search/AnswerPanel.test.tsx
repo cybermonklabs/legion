@@ -594,7 +594,7 @@ test("a wait frame says the answer waits for the model service until its time, u
     await type(user, "astrolabe");
     await tick(pauseRest);
     await waitFor(() => expect(streams).toHaveLength(1));
-    const until = "2026-12-04T10:05:01Z";
+    const until = new Date(Date.now() + 5 * 60_000).toISOString();
     const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
     send(streams[0], { data: { until }, event: "wait" });
     await waitFor(() => expect(screen.getByTestId("going-answer-wait").textContent).toBe(words));
@@ -613,6 +613,49 @@ test("a wait frame says the answer waits for the model service until its time, u
         "The astrolabe is kept in the tower."
       )
     );
+    expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+});
+
+// The card's wait words go once the wait's time has passed though no later frame came, as from a
+// run that stopped during the wait: the answer is still asked. A wait frame whose time has already
+// passed says nothing at all.
+test("the card's wait words go once their time has passed, with no later frame, and a wait already past says nothing", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const until = new Date(Date.now() + 60_000).toISOString();
+    send(streams[0], { data: { until }, event: "wait" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-wait").textContent).toBe(
+        `Waiting for the model service until ${clockWords(Date.parse(until))}`
+      )
+    );
+    // `waitFor` moves the held clock as it polls, so the time left is read off the clock.
+    await tick(Date.parse(until) - Date.now() - 1_000);
+    expect(screen.getByTestId("going-answer-wait")).toBeInTheDocument();
+    await tick(1_000);
+    expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "asking");
+    expect(within(card).getByTestId("going-answer-status")).toHaveTextContent("Answering…");
+
+    send(streams[0], {
+      data: { until: new Date(Date.now() + 60_000).toISOString() },
+      event: "wait",
+    });
+    expect(screen.getByTestId("going-answer-wait")).toBeInTheDocument();
+    send(streams[0], {
+      data: { until: new Date(Date.now() - 1_000).toISOString() },
+      event: "wait",
+    });
+    // Read in the render the frame brings, before the clock moves: the words never show at all.
     expect(screen.queryByTestId("going-answer-wait")).toBeNull();
   } finally {
     bar.unmount();
@@ -641,7 +684,7 @@ test("the answer to the newer words takes the card at its wait frame, in place o
     await tick(MEANING_PAUSE_MS);
     await waitFor(() => expect(streams).toHaveLength(2));
 
-    const until = "2026-12-04T10:05:01Z";
+    const until = new Date(Date.now() + 5 * 60_000).toISOString();
     send(streams[1], { data: { until }, event: "wait" });
     await waitFor(() =>
       expect(screen.getByTestId("going-answer-wait").textContent).toBe(

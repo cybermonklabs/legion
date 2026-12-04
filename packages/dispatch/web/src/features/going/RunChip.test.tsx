@@ -23,9 +23,9 @@ import { RunChip } from "./RunChip";
 // The chip at the top of the page and the notice at its bottom right (spec R11; design v3, state
 // 11): while no conversation is on the screen, the chip names one conversation of the page and
 // how it stands in words, the most urgent where more than one goes on, with how many more, and a
-// click opens it; a run that waits on a 429 the model service answered says until when, and still
-// works; and a run that ends, or comes to wait on its plan, while the bar is closed shows a notice
-// for 6 s, and none while the bar is open.
+// click opens it; a run that waits on a 429 the model service answered says until when, until that
+// time has passed, and still works; and a run that ends, or comes to wait on its plan, while the
+// bar is closed shows a notice for 6 s, and none while the bar is open.
 
 const CONTEXT = { path: "/projects/CORE/issues" };
 
@@ -233,7 +233,7 @@ test("a run that waits on a 429 reads Working and waits for the model service un
   try {
     renderChip();
     await begin("count the moons");
-    const until = "2026-12-04T10:05:01Z";
+    const until = new Date(Date.now() + 5 * 60_000).toISOString();
     const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
     runs.send("r-1", "wait", { until });
     expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "working");
@@ -251,6 +251,36 @@ test("a run that waits on a 429 reads Working and waits for the model service un
     expect(chipText()).toBe("Working · Count the moons");
   } finally {
     runs.restore();
+  }
+});
+
+// The chip's wait words go once the wait's time has passed though no later frame came, as from an
+// agent that stopped during the wait: the run still reads Working. A wait frame whose time has
+// already passed says nothing at all.
+test("a run's wait words leave the chip once their time has passed, with no later frame, and a wait already past says nothing", async () => {
+  jest.useFakeTimers();
+  const runs = answerRuns(record("r-1", "c-1", "count the moons"));
+  try {
+    renderChip();
+    await begin("count the moons");
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+    runs.send("r-1", "wait", { until });
+    expect(chipText()).toBe(`Working · ${words} · Count the moons`);
+    await tick(59_000);
+    expect(chipText()).toBe(`Working · ${words} · Count the moons`);
+    await tick(1_000);
+    expect(screen.queryByTestId("going-chip-wait")).toBeNull();
+    expect(chipText()).toBe("Working · Count the moons");
+
+    runs.send("r-1", "wait", { until: new Date(Date.now() + 60_000).toISOString() });
+    expect(screen.getByTestId("going-chip-wait")).toBeInTheDocument();
+    runs.send("r-1", "wait", { until: new Date(Date.now() - 1_000).toISOString() });
+    expect(screen.queryByTestId("going-chip-wait")).toBeNull();
+    expect(chipText()).toBe("Working · Count the moons");
+  } finally {
+    runs.restore();
+    realClock();
   }
 });
 

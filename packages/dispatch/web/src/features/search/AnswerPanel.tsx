@@ -20,7 +20,8 @@ import {
   secondaryButtonCompact,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { endWords, waitWords } from "../going/run-states";
+import { endWords } from "../going/run-states";
+import { useWaitWords } from "../going/useWaitWords";
 import { ItemChip } from "../refs/ItemChip";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { nodeRouteFromHref } from "../refs/routes";
@@ -157,11 +158,11 @@ function issueOf(href: string): string | undefined {
  * where the answer draws one, follows the text, as its frame follows the text's; a table's column
  * of issue keys links each issue too (`TableBlock`), a key the server's steps put there from the
  * run's own reads. Each line below says what the stream said about the answer: that it waits for
- * the model service until a time, while it does and answers the words in the box now, that it was
- * cut, that the server changed it, that the model wrote none, that it rests on no source, how fresh
- * the roster it read was, or that it failed - or that the person stopped it, or that their stop
- * did not reach Dispatch. A failure says why and its own next step (`errorText`), which the button
- * is.
+ * the model service until a time, while it does and answers the words in the box now, until that
+ * time has passed (`useWaitWords`), that it was cut, that the server changed it, that the model
+ * wrote none, that it rests on no source, how fresh the roster it read was, or that it failed - or
+ * that the person stopped it, or that their stop did not reach Dispatch. A failure says why and its
+ * own next step (`errorText`), which the button is.
  *
  * An answer to words the person has typed past (`stale`) is drawn as it stood when they typed
  * on, its links, block and lines with it, inside a dashed outline with its text muted, under a
@@ -253,6 +254,9 @@ function AnswerBody({
   readonly stale: boolean;
 }): ReactNode {
   const stopped = stale && !answerSettled(answer);
+  // What the line of the wait says while the answer to the words in the box waits on a 429 whose
+  // time has not passed.
+  const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   // An answer that ended citing nothing and drawing no block rests on no source of Dispatch's; a
   // block is filled from a read the server made, so an answer that draws one rests on that read.
   // One the model wrote no text for says that instead, and its end frame's count of nothing says
@@ -363,11 +367,11 @@ function AnswerBody({
           </ul>
         )}
         <div className="mt-2 space-y-1">
-          {!stale && !answerSettled(answer) && answer.waitingUntil !== undefined ? (
+          {wait === undefined ? null : (
             <p className={noteClassName} data-testid="going-answer-wait" role="status">
-              {waitWords(answer.waitingUntil)}
+              {wait}
             </p>
-          ) : null}
+          )}
           {answer.none ? (
             <p className={noteClassName} data-testid="going-answer-none" role="status">
               no answer found

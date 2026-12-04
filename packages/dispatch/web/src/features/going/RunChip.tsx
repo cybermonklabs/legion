@@ -15,7 +15,8 @@ import {
 } from "./going-store";
 import { showNotice } from "./Notice";
 import { planTitle } from "./plan-rows";
-import { type RunState, runEnded, waitWords } from "./run-states";
+import { type RunState, runEnded } from "./run-states";
+import { useWaitWords } from "./useWaitWords";
 
 /** How long the notice of a run that ended while the bar was closed shows (design v3, state 11). */
 const RUN_NOTICE_MS = 6_000;
@@ -172,13 +173,14 @@ function ChipMark({ state }: { readonly state: RunState }): ReactNode {
  *  44 px floor (`data-run-chip`, styles.css); it keeps that height rather than stretching. A run
  *  that works and waits on a 429 the model service answered says until when between its state
  *  and its title ("Working · Waiting for the model service until 10:05 · ‹title›"), so a narrow
- *  chip cuts the title rather than the wait. */
+ *  chip cuts the title rather than the wait, and drops those words once that time has passed
+ *  (`useWaitWords`). */
 function RunPill({ going, more }: { readonly going: GoingOn; readonly more: number }): ReactNode {
   const waiting = going.state === "waiting";
   const plan = useQuery({ ...goingPlanQuery(going.run.id), enabled: waiting });
   const named =
     waiting && plan.data?.state === "waiting" ? planTitle(plan.data.rows ?? []) : going.title;
-  const until = going.state === "working" ? going.run.frames.waitingUntil : undefined;
+  const wait = useWaitWords(going.state === "working" ? going.run.frames.waitingUntil : undefined);
   const look = waiting
     ? `${badgeHigh.bg} ${badgeHigh.text} ${calloutWarningBorder}`
     : `${card} ${borderDefault} ${textPrimaryOnSurface}`;
@@ -200,9 +202,9 @@ function RunPill({ going, more }: { readonly going: GoingOn; readonly more: numb
         <ChipMark state={going.state} />
         <span className="min-w-0 truncate" data-testid="going-chip-text">
           {CHIP_STATES[going.state]?.word} ·{" "}
-          {until === undefined ? null : (
+          {wait === undefined ? null : (
             <>
-              <span data-testid="going-chip-wait">{waitWords(until)}</span> ·{" "}
+              <span data-testid="going-chip-wait">{wait}</span> ·{" "}
             </>
           )}
           {named}

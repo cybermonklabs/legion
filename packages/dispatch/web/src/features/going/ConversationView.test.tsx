@@ -1440,7 +1440,7 @@ test("a run that waits on a 429 says it waits for the model service until its ti
   try {
     openConversation({ id: "c-1", newest_at: new Date().toISOString(), runs: [record("working")] });
     renderWithQueries(<Conversation />);
-    const until = "2026-12-04T10:05:01Z";
+    const until = new Date(Date.now() + 5 * 60_000).toISOString();
     const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
     expect(screen.queryByTestId("going-run-wait")).toBeNull();
 
@@ -1474,6 +1474,46 @@ test("a run that waits on a 429 says it waits for the model service until its ti
   } finally {
     stream.mockRestore();
   }
+});
+
+// The wait's words go once its time has passed though no later frame came, as from an agent that
+// stopped during the wait or a resume that sends nothing before its first model call returns: the
+// run never says it waits until a time already past. A wait frame whose time has already passed
+// says nothing at all.
+test("a run's wait words go once their time has passed, with no later frame, and a wait already past says nothing", async () => {
+  await onFakeClock(async () => {
+    let send: ((name: string, data: unknown) => void) | undefined;
+    const stream = spyOn(api, "streamGoingRunEvents").mockImplementation((_id, onFrame) => {
+      send = onFrame;
+      return new Promise<void>(() => {});
+    });
+    try {
+      openConversation({
+        id: "c-1",
+        newest_at: new Date().toISOString(),
+        runs: [record("working")],
+      });
+      renderWithQueries(<Conversation />);
+      const until = new Date(Date.now() + 60_000).toISOString();
+      act(() => send?.("wait", { until }));
+      expect(screen.getByTestId("going-run-wait").textContent).toBe(
+        `Waiting for the model service until ${clockWords(Date.parse(until))}`
+      );
+      await tick(59_000);
+      expect(screen.getByTestId("going-run-wait")).toBeInTheDocument();
+      await tick(1_000);
+      expect(screen.queryByTestId("going-run-wait")).toBeNull();
+      // The run still works: only the words went.
+      expect(screen.getByTestId("going-run")).toHaveAttribute("data-state", "working");
+
+      act(() => send?.("wait", { until: new Date(Date.now() + 60_000).toISOString() }));
+      expect(screen.getByTestId("going-run-wait")).toBeInTheDocument();
+      act(() => send?.("wait", { until: new Date(Date.now() - 1_000).toISOString() }));
+      expect(screen.queryByTestId("going-run-wait")).toBeNull();
+    } finally {
+      stream.mockRestore();
+    }
+  });
 });
 
 test("the question shows with Thinking from the moment of Enter, before Dispatch answers the start", async () => {

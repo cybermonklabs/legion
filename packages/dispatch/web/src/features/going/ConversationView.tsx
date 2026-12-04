@@ -53,10 +53,10 @@ import {
   type RunState,
   runEnded,
   WITHDRAWN_WORDS,
-  waitWords,
 } from "./run-states";
 import { foldWords, RunTimer, StepSection } from "./step-section/StepSection";
 import { type PlanAnswering, usePlan } from "./usePlan";
+import { useWaitWords } from "./useWaitWords";
 
 /** How a run that has not stopped or failed stands, in the person's words, for the line under its
  *  steps; a stop and a failure read as their end says (`endWords`), and a plan that waits as its
@@ -366,9 +366,9 @@ interface WholeBlock {
  *  post, so the person still reads what the run changed and that its delete is deleted, not
  *  undone. The newest run's turn, while its plan waits, is where the conversation's scroll stops
  *  (`FOLLOW_ANCHOR`). While the run works and waits on a 429 the model service answered, a line
- *  under its steps says until when (`waitWords`), and goes once the run goes on. `asks` is whether
- *  its answer asks the person a question and waits for their answer; `onShowAll` opens one of its
- *  tables whole over the bar or the panel. */
+ *  under its steps says until when (`useWaitWords`), and goes once the run goes on or that time
+ *  has passed. `asks` is whether its answer asks the person a question and waits for their
+ *  answer; `onShowAll` opens one of its tables whole over the bar or the panel. */
 function RunTurn({
   answering,
   asks,
@@ -391,6 +391,9 @@ function RunTurn({
   const answer = run.frames.replies.at(-1);
   const waitsForSteps = thinking(run);
   const working = state === "working";
+  // What the line under the steps says while the run works and waits on a 429 whose time has not
+  // passed.
+  const waitLine = useWaitWords(working ? run.frames.waitingUntil : undefined);
   // Whether an undo of the run landed, and how many of its changes stay, are Dispatch's word,
   // read off the run's record (`undoRecord`); an answer of this page's Undo says only what became
   // of each change, on the card.
@@ -464,15 +467,15 @@ function RunTurn({
         steps={steps}
         workedMs={workedMs(run)}
       />
-      {working && run.frames.waitingUntil !== undefined ? (
+      {waitLine === undefined ? null : (
         <p
           className={`text-[13px] ${textSecondaryOnSurface}`}
           data-testid="going-run-wait"
           role="status"
         >
-          {waitWords(run.frames.waitingUntil)}
+          {waitLine}
         </p>
-      ) : null}
+      )}
       {run.reconnecting ? (
         <p
           className={`text-xs ${textMutedOnSurface}`}
