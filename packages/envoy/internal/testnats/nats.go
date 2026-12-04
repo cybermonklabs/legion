@@ -1578,6 +1578,23 @@ func RecreateKeyValue(t testing.TB, js natsgo.JetStreamContext, config *natsgo.K
 	return kv
 }
 
+// RecreateStream adds the stream config names in place of one the test has just deleted, and
+// returns the server's answer: the create is retried on the stream store failure, for the reason
+// RecreateKeyValue gives.
+func RecreateStream(t testing.TB, js natsgo.JetStreamContext, config *natsgo.StreamConfig) *natsgo.StreamInfo {
+	t.Helper()
+	var info *natsgo.StreamInfo
+	err := retryStreamStoreFailure(t, func() error {
+		var err error
+		info, err = js.AddStream(config)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("recreate stream %s: %v", config.Name, err)
+	}
+	return info
+}
+
 // retryStreamStoreFailure runs create again while it fails with the server's stream store
 // failure, until the end of a wait on a server's own fact (until, testDeadline), and returns its
 // first other answer.
