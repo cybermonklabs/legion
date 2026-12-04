@@ -158,12 +158,13 @@ func TestTheSignInClassRefusesPastTheRateLimit(t *testing.T) {
 	}
 }
 
-// TestARefusalWrittenWithAnotherPackagesConstantsIsRead reads the broker's own source, as the
-// docs build does. authenticate's authService case answers a token whose issuer the broker cannot
-// read through writeIssuerUnavailable, which writes its code and its sentence as two constants of
-// package oidc, the pair Dispatch answers the same fault with. refgen has to read both as the
-// text they hold, or it refuses the whole build for a refusal whose code it cannot read.
-func TestARefusalWrittenWithAnotherPackagesConstantsIsRead(t *testing.T) {
+// TestTheServiceClassRefusesAnUnreadableIssuer503 reads the broker's own source, as the docs build
+// does. authenticate's authService case answers a token whose issuer's discovery document or key
+// set the broker cannot read through refuseIssuerUnavailable, which writes 503 ISSUER_UNAVAILABLE
+// with one sentence, the answer every route that checks a ServiceAccount token gives that fault.
+// refgen has to read both through that call, so the routes page lists the 503 among the class's
+// refusals.
+func TestTheServiceClassRefusesAnUnreadableIssuer503(t *testing.T) {
 	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +174,7 @@ func TestARefusalWrittenWithAnotherPackagesConstantsIsRead(t *testing.T) {
 		t.Fatalf("no serviceAuth class among %+v", a.classes)
 	}
 	class := a.classes[i]
-	const code, sentence = "OIDC_ISSUER_UNAVAILABLE", "the service-account token issuer cannot be reached; try again in a minute"
+	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's key set could not be read: send it again after Retry-After"
 	if !slices.ContainsFunc(class.Refusals, func(o outcome) bool {
 		return o.Status == http.StatusServiceUnavailable && o.Code == code && slices.Equal(o.Messages, []string{sentence})
 	}) {
