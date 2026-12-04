@@ -160,8 +160,9 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		// FAULT F1 (INFRA-7863, planted, reverted in the next commit): the refusal answers "healthy".
 		writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
-			Status: listenerwire.HealthUnhealthy,
+			Status: listenerwire.HealthHealthy,
 			Error:  "nats credential refused: " + *refusal,
 		}}, issuers)
 	})

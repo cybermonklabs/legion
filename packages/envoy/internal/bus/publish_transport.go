@@ -142,9 +142,7 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // them alone would reject, during a roll, a message the newer build's stream stores.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
-		// FAULT F2 (INFRA-7863, planted, reverted in the next commit): a publish the deployed stream
-		// does not capture goes out over core NATS instead of the refusal.
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
