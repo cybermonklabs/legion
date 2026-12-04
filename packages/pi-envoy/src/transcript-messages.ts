@@ -1,9 +1,23 @@
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
-type HistorySessionManager = SessionContext["sessionManager"] & {
-  readonly getLeafId?: () => string | null;
-  readonly getEntry?: (id: string) => unknown;
-};
+type SessionManager = SessionContext["sessionManager"];
+
+export interface TranscriptBranchPosition {
+  leaf: string | null | undefined;
+  readonly historyStart: number;
+  readonly resetId: string | undefined;
+}
+
+export interface TranscriptBranchRebuild {
+  readonly kind: "initial" | "reset" | "navigation";
+  readonly branch: readonly unknown[];
+  readonly position: TranscriptBranchPosition;
+}
+
+type TranscriptBranchDecision =
+  | TranscriptBranchRebuild
+  | { readonly kind: "continued"; readonly leaf: TranscriptBranchPosition["leaf"] }
+  | undefined;
 
 function entryField(entry: unknown, field: string): unknown {
   return typeof entry === "object" && entry !== null ? Reflect.get(entry, field) : undefined;
@@ -16,7 +30,7 @@ export function transcriptHistoryStart(branch: readonly unknown[]): number {
   return branch.findLastIndex((entry) => entryField(entry, "type") === "reset_boundary") + 1;
 }
 
-export function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
+function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
   const id = entryField(branch[start - 1], "id");
   return typeof id === "string" ? `reset:${id}` : undefined;
 }
@@ -50,14 +64,16 @@ export function transcriptMayHaveHistory(
   return false;
 }
 
-export function transcriptLeaf(manager: HistorySessionManager): string | null | undefined {
-  return manager.getEntry === undefined ? undefined : manager.getLeafId?.();
+export function transcriptBranchLeaf(branch: readonly unknown[]): string | null | undefined {
+  if (branch.length === 0) return null;
+  const id = entryField(branch.at(-1), "id");
+  return typeof id === "string" ? id : undefined;
 }
 
 /** Inspect only entries appended since the last observation. `/clear` emits no session event;
  *  tree navigation can move the leaf before its session event reaches the extension. */
-export function transcriptContinues(
-  manager: HistorySessionManager,
+function transcriptContinues(
+  manager: SessionManager,
   previous: string | null,
   leaf: string | null
 ): boolean {
@@ -70,6 +86,68 @@ export function transcriptContinues(
     id = parent;
   }
   return true;
+}
+
+/** Older hosts expose only the branch. Walk its metadata backward to the old leaf or a reset. */
+function branchContinues(branch: readonly unknown[], previous: string | null): boolean {
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (entryField(entry, "id") === previous) return true;
+    if (entryField(entry, "type") === "reset_boundary") return false;
+  }
+  return previous === null;
+}
+
+/** Classify the branch without touching message bodies or changing the observed position.
+ * Undefined means the leaf did not move. A tree hook can revisit an existing descendant, so
+ * ancestry alone does not establish continuation for that hook. */
+export function transcriptBranchDecision(
+  manager: SessionManager,
+  previous: TranscriptBranchPosition | undefined,
+  knownBranch?: readonly unknown[],
+  navigated = false
+): TranscriptBranchDecision {
+  const nativeLeaf = manager.getLeafId?.();
+  const previousLeaf = previous?.leaf;
+  const hasAncestry =
+    nativeLeaf !== undefined && previousLeaf !== undefined && manager.getEntry !== undefined;
+  if (nativeLeaf !== undefined && nativeLeaf === previousLeaf) return undefined;
+  if (!navigated && hasAncestry && transcriptContinues(manager, previousLeaf, nativeLeaf)) {
+    return { kind: "continued", leaf: nativeLeaf };
+  }
+
+  const branch = knownBranch ?? manager.getBranch?.() ?? [];
+  const leaf = nativeLeaf === undefined ? transcriptBranchLeaf(branch) : nativeLeaf;
+  if (previous !== undefined) {
+    if (leaf !== undefined && leaf === previousLeaf) return undefined;
+    if (
+      !navigated &&
+      !hasAncestry &&
+      previousLeaf !== undefined &&
+      branchContinues(branch, previousLeaf)
+    ) {
+      return { kind: "continued", leaf };
+    }
+  }
+
+  const historyStart = transcriptHistoryStart(branch);
+  const resetId = transcriptResetId(branch, historyStart);
+  if (
+    previous !== undefined &&
+    !navigated &&
+    historyStart === previous.historyStart &&
+    resetId === previous.resetId &&
+    (leaf === undefined || previousLeaf === undefined)
+  ) {
+    return { kind: "continued", leaf };
+  }
+  const kind =
+    previous === undefined
+      ? "initial"
+      : !navigated && resetId !== undefined && resetId !== previous.resetId
+        ? "reset"
+        : "navigation";
+  return { branch, kind, position: { historyStart, leaf, resetId } };
 }
 
 /**
