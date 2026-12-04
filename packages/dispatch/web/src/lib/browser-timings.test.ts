@@ -7,6 +7,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import { realClock } from "../__tests__/fake-clock";
+import { mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
@@ -759,77 +760,28 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
   async (outcome) => {
     // A static import would share the first-visit flag and the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${outcome}`);
-    const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
-    const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
-    const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
-    const originalURL = location.href;
-    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
-    const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
     const main = document.createElement("main");
     main.id = "main-content";
     const content = document.createElement("p");
     content.setAttribute("elementtiming", "inbox-content");
     content.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
     main.append(content);
-    document.body.append(main);
 
-    let emitPaint: (() => void) | undefined;
-    class ElementObserver {
-      static readonly supportedEntryTypes = ["element"];
-      constructor(
-        notify: (list: { getEntries: () => { element: Element; renderTime: number }[] }) => void
-      ) {
-        emitPaint = () => notify({ getEntries: () => [{ element: content, renderTime: 20 }] });
-      }
-      observe() {}
-      takeRecords() {
-        return [];
-      }
-    }
-
-    jest.useFakeTimers();
-    const now = spyOn(performance, "now").mockReturnValue(0);
-    let pendingFrame: FrameRequestCallback | undefined;
-    const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation(
-      (callback) => {
-        pendingFrame = callback;
-        return 1;
-      }
-    );
-    const cancelFrame = spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {
-      pendingFrame = undefined;
-    });
-    const runFrame = (at: number) => {
-      now.mockReturnValue(at);
-      const callback = pendingFrame;
-      pendingFrame = undefined;
+    const screen = mockFirstScreen(main, content, 20, (callback) => {
       expect(callback).toBeDefined();
-      callback?.(at);
-    };
+    });
+    const { mark, now } = screen;
     try {
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      Object.defineProperty(globalThis, "PerformanceObserver", {
-        configurable: true,
-        value: ElementObserver,
-      });
-      history.replaceState(null, "", "/");
-      // The observer is under test, not the page-lifetime navigation listeners.
-      const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
-      try {
-        timings.observeBrowserTimings();
-      } finally {
-        listeners.mockRestore();
-      }
+      screen.observe("/", timings.observeBrowserTimings);
       timings.startBrowserVisit("/", "/", "inbox", undefined, null);
-      runFrame(16);
-      if (outcome !== "hidden early") runFrame(32);
+      screen.runFrame(16);
+      if (outcome !== "hidden early") screen.runFrame(32);
       expect(mark).not.toHaveBeenCalled();
 
       if (outcome === "element") {
         jest.advanceTimersByTime(65);
         now.mockReturnValue(97);
-        emitPaint?.();
+        screen.emitPaint();
         expect(mark).toHaveBeenCalledWith("dispatch.first-screen", {
           duration_ms: 20,
           render_source: "element",
@@ -841,7 +793,7 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
       } else if (outcome === "hidden" || outcome === "hidden early") {
         Object.defineProperty(document, "hidden", { configurable: true, value: true });
         document.dispatchEvent(new Event("visibilitychange"));
-        expect(pendingFrame).toBeUndefined();
+        expect(screen.pendingFrame).toBeUndefined();
       } else if (outcome === "navigation") {
         history.replaceState(null, "", "/settings");
         timings.startBrowserVisit("/settings", "/settings", undefined, undefined, null);
@@ -858,26 +810,13 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
 
       now.mockReturnValue(2_000);
       jest.advanceTimersByTime(2_000);
-      emitPaint?.();
+      screen.emitPaint();
       expect(mark).toHaveBeenCalledTimes(
         outcome === "element" || outcome === "hidden" || outcome === "timeout" ? 1 : 0
       );
     } finally {
       timings.identifyBrowserUser(undefined);
-      main.remove();
-      history.replaceState(null, "", originalURL);
-      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
-      else Object.defineProperty(document, "hidden", hidden);
-      if (observer === undefined) Reflect.deleteProperty(globalThis, "PerformanceObserver");
-      else Object.defineProperty(globalThis, "PerformanceObserver", observer);
-      requestFrame.mockRestore();
-      cancelFrame.mockRestore();
-      now.mockRestore();
-      realClock();
-      startView.mockRestore();
-      reset.mockRestore();
-      mark.mockRestore();
-      tracking.mockRestore();
+      screen.restore();
     }
   }
 );
