@@ -99,9 +99,9 @@ images:
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
 
   # NATS 2.10: the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts,
-  # scripts/e2e/lib/nats-stream.test.ts, packages/daemon's testnats.SkippingImage and packages/envoy's
-  # testnats.LegacyImage, the older server the daemon's and the listener's refusal tests and
-  # internal/bus's natslive rows of the consumer cap's two pre-2.15 cases run on.
+  # packages/daemon's testnats.SkippingImage and packages/envoy's testnats.LegacyImage, the older
+  # server the daemon's and the listener's refusal tests and internal/bus's natslive rows of the
+  # consumer cap's two pre-2.15 cases run on.
   - upstream: docker.io/library/nats:2.10
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
