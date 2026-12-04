@@ -1663,14 +1663,18 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // the daemon's own delivery of a relaunch's record that no longer tells, the task queued for news
 // of which nothing stands now (currentNews), the task of a retro's wake its tree takes no more
 // and the task of a retro after a close that is no longer open — the retirement's (machine.go's
-// retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
-// dropUpdateTask, which makes it of its own for the three drops a round that is over makes
-// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not
-// run it is currentRootTask's retirement of a root architect's held task that names nothing any
-// more: sendPending's asksRoot branch clears askFirst before it, without asking, so no question is
-// left to answer. Left armed over nothing pending, the question would make the claim's next task
-// the running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
-// that turn's end — and the worker would never receive that task at all.
+// retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask),
+// settle's retirement of a served task, and dropUpdateTask, which makes it of its own for the
+// three drops a round that is over makes through it (leaveRound, endPodUpdate, openPodUpdate's
+// round switch). settle meets the question armed where a prompt's result confirmed the task on a
+// claim working for a compaction, which leaves the question standing (promptResulted), and the
+// compaction's end then gave the claim back out of the turn (compactEnded, dispatch://INFRA-7662).
+// The one drop that does not run it is currentRootTask's retirement of a root architect's held
+// task that names nothing any more: sendPending's asksRoot branch clears askFirst before it,
+// without asking, so no question is left to answer. Left armed over nothing pending, the question
+// would make the claim's next task the running turn's — confirmed by a turn of another cause,
+// never prompted, and retired unsent by that turn's end — and the worker would never receive that
+// task at all.
 //
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
 // an agent the ask finds in a turn only moves the claim to working, dated from the answer
@@ -2563,7 +2567,10 @@ func (m *Machine) settle(ctx context.Context) error {
 	if !turnOver && !suspended {
 		return nil
 	}
-	return m.retirePending(ctx)
+	if err := m.retirePending(ctx); err != nil {
+		return err
+	}
+	return m.answerAskFirstAfterDrop(ctx)
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which

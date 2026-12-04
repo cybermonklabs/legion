@@ -3030,7 +3030,9 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // the task as served (askTurnOver, turnEnded, dispatch://INFRA-7662). A ready or idle claim is out
 // of the turn and the settle below retires the task, so there the result does answer the question
 // and it goes: left armed over the next task, it would take whatever turn runs then for that
-// task's (answerAskFirstAfterDrop).
+// task's (answerAskFirstAfterDrop). Where the claim leaves working by a compaction's end instead,
+// with no turn running under it (compactEnded), the retirement of the task as served answers the
+// question in the same step (settle, answerAskFirstAfterDrop).
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
