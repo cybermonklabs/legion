@@ -75,12 +75,12 @@ export function press<T>(
  *  (`whenSilent` where it gave none). */
 export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
-  | { readonly kind: "stopped" };
+  | { readonly kind: "stopped"; readonly refusal: SendStoppedError };
 
 /** The state a write of an offer is left in by `error`, the write's (`UnconfirmedWrite`). */
 export function unconfirmedWrite(error: unknown, whenSilent: string): UnconfirmedWrite {
   if (error instanceof SendStoppedError) {
-    return { kind: "stopped" };
+    return { kind: "stopped", refusal: error };
   }
   // Dispatch's own refusal where it gave one, and `whenSilent` for whatever else ended the write:
   // a reader told only "could not" has nothing to act on.

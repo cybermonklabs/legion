@@ -46,6 +46,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { stillShown, useHeldStops } from "../writes/write-store";
 import type { InboxFilters } from "./InboxBar";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
@@ -260,7 +261,8 @@ export function useInboxDismiss({
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const [refusal, setRefusal] = useState<string | undefined>(undefined);
+  const [refusal, setRefusal] = useState<{ text: string; refusal: Error }>();
+  const held = useHeldStops();
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myRepliesCountQuery().queryKey;
@@ -294,11 +296,13 @@ export function useInboxDismiss({
       // narrowing names no row, and a restore's rows come out of the Dismissed read rather than
       // the Inbox's, so the count is every row the optimistic apply took out, either side.
       const taken = "rows" in input ? input.rows.length : droppedRows(rollback).length;
-      setRefusal(
-        error instanceof SendStoppedError
-          ? dismissStoppedText(taken, input.restore === true)
-          : dismissRefusalText(taken, input.restore === true, error.message)
-      );
+      setRefusal({
+        refusal: error,
+        text:
+          error instanceof SendStoppedError
+            ? dismissStoppedText(taken, input.restore === true)
+            : dismissRefusalText(taken, input.restore === true, error.message),
+      });
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
         current === undefined ? current : withRows(current, rollback.inbox)
@@ -384,7 +388,7 @@ export function useInboxDismiss({
 
   return {
     pending,
-    refusal,
+    refusal: refusal !== undefined && stillShown(held, refusal.refusal) ? refusal.text : undefined,
     submit: (input) => {
       if ("rows" in input) {
         if (input.rows.length === 0) return;

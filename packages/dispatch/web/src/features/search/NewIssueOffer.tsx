@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { newIssueSettingsQuery } from "../../api/queries";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites, type Writes } from "../writes/write-store";
+import { type SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stillShown, useHeldStops, useWrites, type Writes } from "../writes/write-store";
 import { type FiledIssue, fileNewIssue, type NewIssueWrite } from "./new-issue";
 import {
   barNoteClassName,
@@ -74,7 +74,9 @@ export function useNewIssueOffer({
     ...newIssueSettingsQuery(),
     enabled: offered && project !== undefined,
   });
-  const [here, setState] = useWordsState<OfferState>(words);
+  const [state, setState] = useWordsState<OfferState>(words);
+  const held = useHeldStops();
+  const here = state?.kind === "stopped" && !stillShown(held, state.refusal) ? undefined : state;
   // Nothing pressed and nothing to offer is no offer at all. Once a press has been made the
   // line stays, whatever the list behind it does: the search re-answers after the create and
   // now matches the issue that press just made, which withdraws the row - rightly, since there
@@ -82,7 +84,9 @@ export function useNewIssueOffer({
   // offer is still on the table. Words the person has typed since drop it (`useWordsState`),
   // because then it answers a question they have moved on from.
   if (!offered || project === undefined || settings.data === undefined) {
-    return here === undefined ? undefined : { row: undefined, said: <NewIssueSaid state={here} /> };
+    return here === undefined
+      ? undefined
+      : { row: undefined, said: <NewIssueSaid held={held} state={here} /> };
   }
   const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
@@ -129,14 +133,20 @@ export function useNewIssueOffer({
             select: accept,
           }
         : openRow,
-    said: <NewIssueSaid state={here} />,
+    said: <NewIssueSaid held={held} state={here} />,
   };
 }
 
 /** The one line the bar says about the issue it is making, made, or could not make. An issue
  *  it made that a later write was refused on says which write that was, against the key of the
  *  issue it has: the create landed, so there is an issue whatever the rest of the filing did. */
-function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): ReactNode {
+function NewIssueSaid({
+  held,
+  state,
+}: {
+  readonly held: readonly SendStoppedError[];
+  readonly state: OfferState | undefined;
+}): ReactNode {
   if (state === undefined) {
     return null;
   }
@@ -173,9 +183,14 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
   }
   if (filed.refused !== undefined) {
     const { refused } = filed;
-    // A write onto the issue the person stopped may have landed, and nothing here makes it again
-    // - the bar's writes show no refusal of their own in the shell's indicator (`press`) - so the
-    // line sends them to the issue, which the row opens.
+    if (refused.kind === "stopped" && !stillShown(held, refused.refusal)) {
+      return (
+        <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
+          {filed.issue.key} is made.
+        </p>
+      );
+    }
+    // The create landed; the row opens the issue rather than making it again.
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {refused.kind === "stopped"

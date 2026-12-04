@@ -3,6 +3,7 @@ import { ApiError } from "../../api/client";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
+import { SendStoppedError } from "../writes/keyed-write";
 import { defineWriteKind, useWrites } from "../writes/write-store";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 import { WRITES_IN_FLIGHT } from "./issues-table-limits";
@@ -36,7 +37,7 @@ export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<stri
   return new Map(Object.entries(writes).map(([step, key]) => [key, step]));
 }
 
-export function useTableRecovery(project: string, report: (text: string) => void) {
+export function useTableRecovery(project: string, report: (text: string | undefined) => void) {
   const writes = useWrites();
   const [action, setAction] = useState(() => readTableAction(project));
   const current = useRef(action);
@@ -44,7 +45,9 @@ export function useTableRecovery(project: string, report: (text: string) => void
   const reportRef = useRef(report);
   reportRef.current = report;
   const owned = useRef(new Map<number, { issue: string; step?: string; action?: string }>());
-  const failed = useRef(new Map<number, string>());
+  const failed = useRef(
+    new Map<number, { issue: string; stop?: SendStoppedError; ended?: true }>()
+  );
   const remember = useCallback(
     (next: TableAction | undefined) => {
       writeTableAction(project, next);
@@ -53,15 +56,36 @@ export function useTableRecovery(project: string, report: (text: string) => void
     },
     [project]
   );
+  const remaining = useCallback(() => {
+    const issues: string[] = [];
+    for (const failure of failed.current.values()) {
+      if (!failure.ended) issues.push(failure.issue);
+    }
+    return issues.length === 0
+      ? undefined
+      : `Changes not saved: ${issues.join(", ")}. Retry them in Pending changes.`;
+  }, []);
   useEffect(() => {
     alive.current = true;
     current.current = readTableAction(project);
     setAction(current.current);
     const observeRows = () => {
+      const rows = writes.rows();
+      let ended = false;
+      for (const [id, failure] of failed.current) {
+        if (failure.stop === undefined || failure.ended) continue;
+        const row = rows.find((row) => row.id === id);
+        if (row?.status === "refused" && row.refusal === failure.stop) continue;
+        // Keep the failure for the eventual outcome, but stop reporting it as soon as
+        // Pending changes sends it again or drops it.
+        failure.ended = true;
+        ended = true;
+      }
+      if (ended) reportRef.current(remaining());
       let record = current.current;
       if (!record) return;
       const steps = stepsByWriteKey(record.writes);
-      for (const row of writes.rows()) {
+      for (const row of rows) {
         const step: string | undefined =
           steps.get(row.key) ??
           (owned.current.get(row.id)?.action === record.id
@@ -85,11 +109,12 @@ export function useTableRecovery(project: string, report: (text: string) => void
         setAction(record);
       }
       if (event.kind === "refused") {
-        if (!(event.refusal instanceof ApiError && event.refusal.code === "POSSIBLE_DUPLICATE"))
-          failed.current.set(
-            event.write.id,
-            owned.current.get(event.write.id)?.issue ?? event.write.label
-          );
+        if (!(event.refusal instanceof ApiError && event.refusal.code === "POSSIBLE_DUPLICATE")) {
+          failed.current.set(event.write.id, {
+            issue: owned.current.get(event.write.id)?.issue ?? event.write.label,
+            stop: event.refusal instanceof SendStoppedError ? event.refusal : undefined,
+          });
+        }
       } else if (failed.current.delete(event.write.id)) {
         // Only a write of the interrupted action's own says anything about finishing it: a
         // Move or a Rename retried beside one reports like any other change.
@@ -97,13 +122,12 @@ export function useTableRecovery(project: string, report: (text: string) => void
           current.current !== undefined &&
           owned.current.get(event.write.id)?.action === current.current.id;
         reportRef.current(
-          failed.current.size
-            ? `Changes not saved: ${[...failed.current.values()].join(", ")}. Retry them in Pending changes.`
-            : event.kind === "discarded"
+          remaining() ??
+            (event.kind === "discarded"
               ? "The failed change was discarded."
               : ofAction
                 ? "The retried changes are saved. Finish the interrupted action to complete its remaining steps."
-                : "All changes saved."
+                : "All changes saved.")
         );
       }
       if (event.kind === "discarded") {
@@ -129,13 +153,14 @@ export function useTableRecovery(project: string, report: (text: string) => void
       observe();
       outcome();
     };
-  }, [project, writes, remember]);
+  }, [project, writes, remember, remaining]);
 
   const active = (id: string) => alive.current && current.current?.id === id;
   return {
     action,
     current,
     active,
+    remaining,
     begin: (record: Omit<TableAction, "id" | "project" | "writes" | "startedAt">) => {
       const next = { ...record, id: newSendKey(), project, startedAt: Date.now(), writes: {} };
       remember(next);

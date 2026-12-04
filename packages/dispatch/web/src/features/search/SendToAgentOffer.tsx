@@ -8,7 +8,7 @@ import { claimHoldingFromRead } from "../issue/ClaimChip";
 import { AgentParts, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites } from "../writes/write-store";
+import { stillShown, useHeldStops, useWrites } from "../writes/write-store";
 import {
   barNoteClassName,
   type Offer,
@@ -89,7 +89,9 @@ export function useSendToAgentOffer({
   const claim = detail.data?.claim;
   const registry = useAgentRegistry(claim?.actor.kind === "session");
   const text = useAgentText();
-  const [here, setState] = useWordsState<OfferState>(words);
+  const [state, setState] = useWordsState<OfferState>(words);
+  const held = useHeldStops();
+  const here = state?.kind === "stopped" && !stillShown(held, state.refusal) ? undefined : state;
   const holder = liveHolderOf(detail.data, registry);
   // Nothing to offer and nothing to say: no words, or no live agent on the issue. Once a press
   // has been made the offer stays, so a poll that finds the agent gone does not take back the

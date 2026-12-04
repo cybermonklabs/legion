@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
@@ -17,6 +17,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -380,7 +381,7 @@ test("a daemon save the reader stopped says Retry sends it again, not that it fa
 // A daemon's removal the reader stopped may have been made. The section keeps what it says of a
 // failed write from the write's own error handler (`onError`), so a stopped one is told apart
 // there: the section says what Retry does with it, not that the removal failed.
-test("a daemon removal the reader stopped says Retry makes it again, not that it failed", async () => {
+async function checkStoppedDaemonRemoval(action?: "discard" | "retry") {
   const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
     new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
   );
@@ -402,10 +403,44 @@ test("a daemon removal the reader stopped says Retry makes it again, not that it
         stopped: new SendStoppedError(),
       })
     );
+    if (action === undefined) return;
+    const writes = writesOf(queryClient);
+    const [stopped] = writes.rows();
+    if (stopped?.status !== "refused") throw new Error("No stopped daemon removal");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+    expect(section.getByRole("button", { name: "Retry" })).toBeEnabled();
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(section.queryByRole("alert")).toBeNull();
+      expect(section.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const answer = Promise.withResolvers<void>();
+      const before = deleteLegionDaemon.mock.calls.length;
+      deleteLegionDaemon.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(section.queryByRole("alert")).toBeNull();
+      expect(section.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(writes.rows()).toEqual([
+        expect.objectContaining({ id: stopped.id, status: "sending" }),
+      ]);
+      expect(deleteLegionDaemon).toHaveBeenCalledTimes(before + 1);
+      await act(async () => answer.resolve());
+    }
   } finally {
     realClock();
   }
-});
+}
+
+test("a daemon removal the reader stopped says Retry makes it again, not that it failed", () =>
+  checkStoppedDaemonRemoval());
+test("a stopped write stays kept and Discard in Pending changes ends the daemon section's note", () =>
+  checkStoppedDaemonRemoval("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the daemon section's note before its answer arrives", () =>
+  checkStoppedDaemonRemoval("retry"));
 
 test("a reader who is not a person is shown the daemons and offered no control", async () => {
   const section = await renderSection(legionServer([setting]), false);

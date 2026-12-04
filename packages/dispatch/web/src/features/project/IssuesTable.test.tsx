@@ -13,8 +13,15 @@ import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests_
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  issuePatchRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -497,7 +504,7 @@ test("a stopped epic creation retries its committed request under the same key",
     .find((write) => write.status === "refused");
   expect(refused).toBeDefined();
   if (!refused) throw new Error("The stopped creation was dropped");
-  writesOf(client).retry(refused.id);
+  act(() => writesOf(client).retry(refused.id));
   await waitFor(() => expect(keys).toHaveLength(2));
   expect(keys[1]).toBe(keys[0]);
   expect(created.size).toBe(1);
@@ -1036,6 +1043,101 @@ test("Start next names a stopped step as unconfirmed, not as an issue that did n
     `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
   );
   expect(said).not.toContain("CORE-3, CORE-2");
+});
+
+for (const { title, retry } of [
+  {
+    title: "a stopped write stays kept and Discard in Pending changes ends the table's note of it",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the table's note of it before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    const patch = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"))
+    );
+    const { client } = table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+    ]);
+    await userEvent.setup().click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    jest.useFakeTimers();
+    try {
+      await userOnFakeClock().click(
+        within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+      );
+      await stopTheLateWrite(client);
+      expect(screen.getByRole("alert")).toHaveTextContent(stoppedStep("CORE-2"));
+      const writes = writesOf(client);
+      const [stopped] = writes.rows();
+      if (stopped?.status !== "refused") throw new Error("No stopped rank change");
+      expect(stopped.claimed).toBe(false);
+      expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+      if (retry) {
+        const answer = Promise.withResolvers<Issue>();
+        const before = patch.mock.calls.length;
+        patch.mockReturnValueOnce(answer.promise);
+        act(() => writes.retry(stopped.id));
+        await tick(0);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(writes.rows()).toEqual([
+          expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+        ]);
+        expect(patch).toHaveBeenCalledTimes(before + 1);
+        await act(async () => answer.resolve(savedIssue("CORE-2")));
+      } else {
+        act(() => expect(writes.discard(stopped.id)).toBe(true));
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(writes.rows()).toEqual([]);
+      }
+    } finally {
+      realClock();
+    }
+  });
+}
+
+test("a batch does not show a stopped note for a change retried while another answer was out", async () => {
+  const other = Promise.withResolvers<Issue>();
+  const answer = Promise.withResolvers<Issue>();
+  let retrying = false;
+  const patch = answerIssuePatches().mockImplementation((key) =>
+    key === "CORE-2"
+      ? other.promise
+      : retrying
+        ? answer.promise
+        : Promise.reject(new SendStoppedError())
+  );
+  const { client } = table([issue("CORE-1"), issue("CORE-2")]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
+  const takeOut = screen.getByRole("button", { name: "Take out of epic" });
+  await user.click(takeOut);
+  const writes = writesOf(client);
+  const stopped = await until("the first change to stop", () =>
+    writes.rows().find((row) => row.status === "refused" && row.target === "issue:CORE-1")
+  );
+  expect(takeOut).toHaveAttribute("aria-disabled", "true");
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  retrying = true;
+  act(() => writes.retry(stopped.id));
+  await until(
+    "the stopped change to go out again",
+    () => patch.mock.calls.filter(([key]) => key === "CORE-1").length === 2
+  );
+  await act(async () => other.resolve(savedIssue("CORE-2")));
+  await until("the table action to finish", () => takeOut.getAttribute("aria-disabled") !== "true");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(writes.rows()).toEqual([
+    expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+  ]);
+  await act(async () => answer.resolve(savedIssue("CORE-1")));
 });
 
 // A move of a merge the reader stopped may have been made: the table says so of it, and that the

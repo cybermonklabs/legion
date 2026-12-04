@@ -60,6 +60,8 @@ async function writeOnto<T>(
     await press(writes, label, what, method, write);
     return undefined;
   } catch (error) {
+    // Keep the stop object on the partial filing: Retry or Discard ends only that note, not
+    // the fact that the create already made the issue.
     return { ...unconfirmedWrite(error, "the write did not reach Dispatch."), what };
   }
 }

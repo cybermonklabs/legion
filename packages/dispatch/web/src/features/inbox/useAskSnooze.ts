@@ -105,11 +105,11 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
 
 /** One ask whose snooze Dispatch did not confirm: one it refused, with the reason it gave - the
  *  same message the per-row control shows, so a sign-out never reads like a validation refusal -
- *  or one the reader stopped (`stopped`), which may have been saved and is no refusal, so it
- *  carries no reason. */
+ *  or one the reader stopped (`stopped`), which may have been saved and carries the store's
+ *  stopped error so the bar knows when Pending changes retries or discards it. */
 export type AskSnoozeFailure =
   | { readonly askId: string; readonly reason: string; readonly stopped: false }
-  | { readonly askId: string; readonly stopped: true };
+  | { readonly askId: string; readonly refusal: SendStoppedError; readonly stopped: true };
 
 export interface AskSnoozeManyWrite {
   /** True while a bulk save is in flight. */
@@ -182,7 +182,8 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
           const result = results[index];
           if (result === undefined || result.status !== "rejected") return [];
           const reason: unknown = result.reason;
-          if (reason instanceof SendStoppedError) return [{ askId, stopped: true }];
+          if (reason instanceof SendStoppedError)
+            return [{ askId, refusal: reason, stopped: true }];
           return [
             {
               askId,

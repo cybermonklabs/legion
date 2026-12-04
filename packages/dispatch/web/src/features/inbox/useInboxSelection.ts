@@ -10,7 +10,8 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { type SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stillShown, useHeldStops } from "../writes/write-store";
 import type { InboxFilters } from "./InboxBar";
 import { type InboxListRow, rowId } from "./list-row";
 import { type AskSnoozeFailure, useAskSnoozeMany } from "./useAskSnooze";
@@ -28,16 +29,28 @@ import {
  * snooze the reader stopped is no refusal - it may have been saved - so those are said apart
  * (`snoozeStoppedText`).
  */
-function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): string | undefined {
-  const refused = failed.filter(
-    (failure): failure is Extract<AskSnoozeFailure, { stopped: false }> => !failure.stopped
-  );
-  const unconfirmed = snoozeStoppedText(failed.length - refused.length, of);
-  const first = refused[0];
+function snoozeRefusalText(
+  failed: readonly AskSnoozeFailure[],
+  of: number,
+  held: readonly SendStoppedError[]
+): string | undefined {
+  let stopped = 0;
+  let refused = 0;
+  let first: string | undefined;
+  const reasons = new Set<string>();
+  for (const failure of failed) {
+    if (failure.stopped) {
+      if (stillShown(held, failure.refusal)) stopped++;
+    } else {
+      first ??= failure.reason;
+      reasons.add(failure.reason);
+      refused++;
+    }
+  }
+  const unconfirmed = snoozeStoppedText(stopped, of);
   if (first === undefined) return unconfirmed;
-  const reasons = new Set(refused.map(({ reason }) => reason));
   // The reason is the server's own words for why it refused the snooze.
-  const head = `Could not snooze ${refused.length} of ${of}: ${first.reason}`;
+  const head = `Could not snooze ${refused} of ${of}: ${first}`;
   const others = reasons.size - 1;
   const said =
     others === 0 ? `${head}.` : `${head}, and ${others} other reason${others === 1 ? "" : "s"}.`;
@@ -154,7 +167,15 @@ export function useInboxSelection({
   const bulkWrite = useAskSnoozeMany();
   const [snoozing, setSnoozing] = useState(0);
   const barRef = useRef<HTMLFieldSetElement>(null);
-  const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
+  const [snoozeFailures, setSnoozeFailures] = useState<{
+    failed: readonly AskSnoozeFailure[];
+    total: number;
+  }>();
+  const held = useHeldStops();
+  const snoozeRefusal =
+    snoozeFailures === undefined
+      ? undefined
+      : snoozeRefusalText(snoozeFailures.failed, snoozeFailures.total, held);
   /** The rows the reader has pressed Dismiss on here, by `rowId`, while that press is out: the
    *  list's hand-hold skips them, so a row they dismissed leaves the list at once even with their
    *  hand still on it. An id leaves once its press settles - the rollback of a refused one puts
@@ -172,7 +193,7 @@ export function useInboxSelection({
   const clearSelection = useCallback(() => {
     setMarked(new Set());
     setAllRows(false);
-    setSnoozeRefusal(undefined);
+    setSnoozeFailures(undefined);
   }, [setMarked]);
   const onMark = useCallback(
     (id: string) => {
@@ -199,11 +220,11 @@ export function useInboxSelection({
   // second pick retries exactly those.
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
-    setSnoozeRefusal(undefined);
+    setSnoozeFailures(undefined);
     setSnoozing(ids.length);
     return bulkWrite.submit(ids, until).then(({ failed }) => {
       setSnoozing(0);
-      setSnoozeRefusal(snoozeRefusalText(failed, ids.length));
+      setSnoozeFailures({ failed, total: ids.length });
       const refused = new Set(failed.map(({ askId }) => askId));
       const taken = new Set(ids.filter((id) => !refused.has(id)));
       setMarked((current) => {

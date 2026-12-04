@@ -43,6 +43,7 @@ import {
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { stillShown, useHeldStops } from "../writes/write-store";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
@@ -57,7 +58,9 @@ interface DaemonInput {
  *  the page says about it: the server's own reason where it gave one, what a write the reader
  *  stopped may have done and what Retry does with it (`retry`), else a generic line. An `input`
  *  refusal is the field's, so no Retry is offered for it - the URL has to change first. */
-type FailedAction = { readonly kind: "save" | "remove" | "input"; readonly message: string };
+type FailedAction =
+  | { readonly kind: "save" | "remove"; readonly message: string; readonly refusal: Error }
+  | { readonly kind: "input"; readonly message: string };
 
 /** What a project's entry held before a write changed it: its daemon, `null` for none, or
  *  `undefined` where the entry was never read. */
@@ -117,7 +120,12 @@ export function LegionDaemonsSection(): ReactNode {
   // The form was submitted with no project picked, and says so until one is.
   const [projectMissing, setProjectMissing] = useState(false);
   const [stateUrl, setStateUrl] = useState("");
-  const [failedAction, setFailedAction] = useState<FailedAction>();
+  const [failed, setFailedAction] = useState<FailedAction>();
+  const held = useHeldStops();
+  const failedAction =
+    failed === undefined || failed.kind === "input" || stillShown(held, failed.refusal)
+      ? failed
+      : undefined;
   const legion = useLegionDaemons();
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
   // Both writes show their refusal under the form, with the row they changed put back. Neither
@@ -146,6 +154,7 @@ export function LegionDaemonsSection(): ReactNode {
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
+        refusal: error,
       });
     },
     onMutate: (variables) => {
@@ -196,6 +205,7 @@ export function LegionDaemonsSection(): ReactNode {
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
+        refusal: error,
       });
     },
     onMutate: (named) => {

@@ -168,67 +168,75 @@ test("a stopped write stays kept when its same-key Retry waits its turn and a ne
   }
 });
 
-test.each([
-  [
-    "with the picker mounted: the picker shows its stopped note and Retry beside the indicator's Retry and Discard, and the picker's Retry goes out under the original key",
-    "picker",
-  ],
-  ["and Discard in Pending changes ends the picker's stopped note and Retry", "discard"],
-  [
-    "and a Retry in Pending changes ends the picker's stopped note before its answer arrives",
-    "retry",
-  ],
-] as const)("a stopped write stays kept %s", async (_name, action) => {
-  jest.useFakeTimers();
-  const { held, patchIssue } = dispatchHoldingAssignee();
-  const { client, hook } = renderAssignee();
-  const writes = writesOf(client);
-  try {
-    act(() => hook.result.current.submit("alice"));
-    await stopTheLateWrite(client);
-    const [row] = writes.rows();
-    expect(row).toMatchObject({
-      claimed: false,
-      status: "refused",
-    });
-    expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
-    expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
-    expect(hook.result.current.stopped).toContain("Dispatch has not confirmed");
-    const { retry } = hook.result.current;
-    expect(retry).toBeDefined();
-    const stopped = patchIssue.mock.calls.length;
-    const answer = Promise.withResolvers<Issue>();
+for (const { title, action } of [
+  {
+    title:
+      "a stopped write stays kept with the picker mounted: the picker shows its stopped note and Retry beside the indicator's Retry and Discard, and the picker's Retry goes out under the original key",
+    action: "picker",
+  },
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the picker's stopped note and Retry",
+    action: "discard",
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the picker's stopped note before its answer arrives",
+    action: "retry",
+  },
+] as const) {
+  test(title, async () => {
+    jest.useFakeTimers();
+    const { held, patchIssue } = dispatchHoldingAssignee();
+    const { client, hook } = renderAssignee();
+    const writes = writesOf(client);
+    try {
+      act(() => hook.result.current.submit("alice"));
+      await stopTheLateWrite(client);
+      const [row] = writes.rows();
+      expect(row).toMatchObject({
+        claimed: false,
+        status: "refused",
+      });
+      expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
+      expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+      expect(hook.result.current.stopped).toContain("Dispatch has not confirmed");
+      const { retry } = hook.result.current;
+      expect(retry).toBeDefined();
+      const stopped = patchIssue.mock.calls.length;
+      const answer = Promise.withResolvers<Issue>();
 
-    if (action === "picker") {
-      held.answering = true;
-      act(() => retry?.());
-    } else if (action === "discard") {
-      act(() => expect(writes.discard(row?.id ?? 0)).toBe(true));
-    } else {
-      patchIssue.mockReturnValueOnce(answer.promise);
-      act(() => writes.retry(row?.id ?? 0));
+      if (action === "picker") {
+        held.answering = true;
+        act(() => retry?.());
+      } else if (action === "discard") {
+        act(() => expect(writes.discard(row?.id ?? 0)).toBe(true));
+      } else {
+        patchIssue.mockReturnValueOnce(answer.promise);
+        act(() => writes.retry(row?.id ?? 0));
+      }
+      await tick(0);
+      expect(hook.result.current.stopped).toBeUndefined();
+      expect(hook.result.current.retry).toBeUndefined();
+      if (action !== "discard") {
+        expect(patchIssue).toHaveBeenCalledTimes(stopped + 1);
+        expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(row?.key);
+      }
+      if (action === "retry") {
+        expect(writes.rows()).toEqual([
+          expect.objectContaining({ key: row?.key, status: "sending" }),
+        ]);
+        await act(async () => answer.resolve({ assignee: "alice", key: "CORE-1" } as Issue));
+      }
+      expect(writes.rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+    } finally {
+      hook.unmount();
+      patchIssue.mockRestore();
+      realClock();
     }
-    await tick(0);
-    expect(hook.result.current.stopped).toBeUndefined();
-    expect(hook.result.current.retry).toBeUndefined();
-    if (action !== "discard") {
-      expect(patchIssue).toHaveBeenCalledTimes(stopped + 1);
-      expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(row?.key);
-    }
-    if (action === "retry") {
-      expect(writes.rows()).toEqual([
-        expect.objectContaining({ key: row?.key, status: "sending" }),
-      ]);
-      await act(async () => answer.resolve({ assignee: "alice", key: "CORE-1" } as Issue));
-    }
-    expect(writes.rows()).toEqual([]);
-    expect(keptWrites()).toEqual([]);
-  } finally {
-    hook.unmount();
-    patchIssue.mockRestore();
-    realClock();
-  }
-});
+  });
+}
 
 test("a stopped write stays kept when the picker unmounts before the stop settles, and Pending changes shows it with Retry and Discard without a reload", async () => {
   jest.useFakeTimers();

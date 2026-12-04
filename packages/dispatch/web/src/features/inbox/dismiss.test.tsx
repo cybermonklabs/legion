@@ -16,7 +16,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -32,6 +32,7 @@ import {
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   DispatchEvent,
+  InboxDismissResponse,
   InboxRow,
   IssueDetails,
   MyRepliesResponse,
@@ -40,7 +41,8 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import {
@@ -718,6 +720,80 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
     client.clear();
   }
 });
+
+for (const { title, retry } of [
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the Inbox's dismissal note",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the Inbox's dismissal note before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    const dismissed = answerInboxDismisses();
+    for (const restore of [false, true]) {
+      dismissed.mockRejectedValue(
+        new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
+      );
+      const rows = [replyRow("c1"), replyRow("c9")];
+      const client = seeded(restore ? [] : rows);
+      if (restore) {
+        client.setQueryData(dismissedThreadsQuery().queryKey, {
+          pageParams: [undefined],
+          pages: [threadsRead(rows)],
+        });
+      }
+      jest.useFakeTimers();
+      try {
+        renderInbox(client, restore ? "/?show=dismissed" : "/");
+        await tick(0);
+        expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+        await userOnFakeClock().click(
+          document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]') as HTMLElement
+        );
+        await stopTheLateWrite(client);
+
+        const writes = writesOf(client);
+        const [stopped] = writes.rows();
+        if (stopped?.status !== "refused") throw new Error("No stopped dismissal");
+        expect(stopped.claimed).toBe(false);
+        expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          restore
+            ? "Dispatch has not confirmed the move"
+            : "Dispatch has not confirmed the dismissal"
+        );
+
+        if (retry) {
+          const answer = Promise.withResolvers<InboxDismissResponse>();
+          const before = dismissed.mock.calls.length;
+          dismissed.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(stopped.id));
+          await tick(0);
+          expect(screen.queryByRole("alert")).toBeNull();
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: stopped.id, status: "sending" }),
+          ]);
+          expect(dismissed).toHaveBeenCalledTimes(before + 1);
+          await act(async () => answer.resolve({ dismissed: 1 }));
+        } else {
+          act(() => expect(writes.discard(stopped.id)).toBe(true));
+          expect(screen.queryByRole("alert")).toBeNull();
+          expect(writes.rows()).toEqual([]);
+        }
+      } finally {
+        cleanup();
+        client.clear();
+        realClock();
+      }
+    }
+  });
+}
 
 // A bulk snooze the reader stopped may have been saved: the bar says so apart from any refusal,
 // and that the next pick is a press of its own, rather than "Could not snooze" in the stopped

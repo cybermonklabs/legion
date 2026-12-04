@@ -10,10 +10,14 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
-import { ApiError } from "../../../api/client";
+import { stopTheLateWrite } from "../../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../../__tests__/user";
+import { ApiError, NetworkError } from "../../../api/client";
 import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { SendStoppedError } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
+import { writesOf } from "../../writes/write-store";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
   answerStatusChanges,
@@ -829,3 +833,75 @@ test("asking: a second move while the question is open does nothing", async () =
     surface.unmount();
   }
 });
+
+for (const { title, retry } of [
+  {
+    title:
+      "a stopped write stays kept and Discard in Pending changes ends the parent status dialog's note",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the parent status dialog's note before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    const answer = Promise.withResolvers<StatusChangeAnswer>();
+    let retrying = false;
+    const statusChanges = answerBy({
+      "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+      "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+      "dry run of done with unlink_children": never,
+      "write of done with include_children": () =>
+        retrying
+          ? answer.promise
+          : Promise.reject(
+              new NetworkError(
+                "/api/v1/issues/ACME-4/status-change",
+                new TypeError("Failed to fetch")
+              )
+            ),
+    });
+    const surface = renderSurface();
+    jest.useFakeTimers();
+    try {
+      await surface.start(closeAcme4());
+      await userOnFakeClock().click(choice("Move them with it"));
+      await stopTheLateWrite(surface.client);
+      expect(within(question()).getByRole("alert")).toHaveTextContent(
+        "Dispatch has not confirmed this status change"
+      );
+      const writes = writesOf(surface.client);
+      const [stopped] = writes.rows();
+      if (stopped?.status !== "refused") throw new Error("No stopped status change");
+      expect(stopped.claimed).toBe(false);
+      expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+      if (retry) {
+        const before = statusChanges.mock.calls.length;
+        retrying = true;
+        act(() => writes.retry(stopped.id));
+        await tick(0);
+        expect(within(question()).queryByRole("alert")).toBeNull();
+        expect(choice("Move them with it")).toBeDisabled();
+        expect(choice("Unlink them")).toBeDisabled();
+        expect(writes.rows()).toEqual([
+          expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+        ]);
+        expect(statusChanges).toHaveBeenCalledTimes(before + 1);
+        await act(async () => answer.resolve(fixtureAnswer("changed")));
+      } else {
+        act(() => expect(writes.discard(stopped.id)).toBe(true));
+        expect(within(question()).queryByRole("alert")).toBeNull();
+        expect(choice("Move them with it")).toBeDisabled();
+        expect(choice("Unlink them")).toBeDisabled();
+        expect(writes.rows()).toEqual([]);
+      }
+    } finally {
+      surface.unmount();
+      surface.client.clear();
+      realClock();
+    }
+  });
+}

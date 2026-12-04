@@ -8,17 +8,19 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { issueAsk } from "./inbox-fixture";
+import { type InboxListRow, rowId } from "./list-row";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
+import { useInboxSelection } from "./useInboxSelection";
 
 const UNTIL = "2026-11-20T09:00:00Z";
 
@@ -856,3 +858,109 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     getInbox.mockRestore();
   }
 });
+
+for (const { title, count, retry } of [
+  {
+    title: "a stopped write stays kept and Discard in Pending changes ends the bulk snooze note",
+    count: 1,
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the bulk snooze note before its answer arrives",
+    count: 1,
+    retry: true,
+  },
+  {
+    title:
+      "a stopped write stays kept and Discard of one of three stopped snoozes in Pending changes counts two",
+    count: 3,
+    retry: false,
+  },
+]) {
+  test(title, async () => {
+    const served = {
+      rows: Array.from({ length: count }, (_, index) => issueAsk({ id: `ask-${index + 1}` })),
+    };
+    const candidates = served.rows.map((ask): InboxListRow => ({ ask, kind: "ask" }));
+    const rows = new Map(candidates.map((row) => [rowId(row), row]));
+    const drawnIds = new Set(rows.keys());
+    const { client, getInbox, hook } = renderBesideInbox(served, () =>
+      useInboxSelection({
+        asOf: undefined,
+        candidates,
+        drawnIds,
+        filters: {},
+        rows,
+        showDismissed: false,
+      })
+    );
+    const snooze = answerAskSnoozes().mockRejectedValue(
+      new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
+    );
+    try {
+      await onFakeClock(async () => {
+        act(() => hook.result.current.write.selectAll());
+        const writes = writesOf(client);
+        let submitted: Promise<void> | undefined;
+        act(() => {
+          submitted = hook.result.current.write.snoozePick(UNTIL);
+        });
+        await tick(SEND_DEADLINE_MS + 1_000);
+        const late = writes.rows();
+        expect(late).toHaveLength(count);
+        act(() => {
+          for (const row of late) {
+            expect(row.status).toBe("late");
+            expect(writes.stop(row.id)).toBe(true);
+          }
+        });
+        await tick(60_000);
+        await act(async () => submitted);
+        const stopped = writes.rows();
+        expect(stopped).toHaveLength(count);
+        for (const row of stopped) {
+          if (row.status !== "refused") throw new Error("No stopped snooze");
+          expect(row.claimed).toBe(false);
+          expect(row.refusal).toBeInstanceOf(SendStoppedError);
+        }
+        expect(hook.result.current.write.snoozeRefusal).toContain(
+          `Dispatch has not confirmed the snooze of ${count} of ${count}`
+        );
+        const first = stopped[0];
+        if (first === undefined) throw new Error("No stopped snooze");
+
+        if (retry) {
+          const answer = Promise.withResolvers<AskSnooze>();
+          const before = snooze.mock.calls.length;
+          snooze.mockReturnValueOnce(answer.promise);
+          act(() => writes.retry(first.id));
+          await tick(0);
+          expect(hook.result.current.write.snoozeRefusal).toBeUndefined();
+          expect(writes.rows()).toEqual([
+            expect.objectContaining({ id: first.id, key: first.key, status: "sending" }),
+          ]);
+          expect(snooze).toHaveBeenCalledTimes(before + 1);
+          await act(async () => answer.resolve({ snoozed_until: UNTIL }));
+        } else {
+          act(() => expect(writes.discard(first.id)).toBe(true));
+          expect(writes.rows().map(({ id }) => id)).toEqual(stopped.slice(1).map(({ id }) => id));
+          if (count === 3) {
+            expect(hook.result.current.write.snoozeRefusal).toEqual(
+              expect.stringContaining("Dispatch has not confirmed the snooze of 2 of 3")
+            );
+            act(() => {
+              for (const row of stopped.slice(1)) expect(writes.discard(row.id)).toBe(true);
+            });
+          }
+          expect(hook.result.current.write.snoozeRefusal).toBeUndefined();
+          expect(writes.rows()).toEqual([]);
+        }
+      });
+    } finally {
+      hook.unmount();
+      client.clear();
+      getInbox.mockRestore();
+    }
+  });
+}
