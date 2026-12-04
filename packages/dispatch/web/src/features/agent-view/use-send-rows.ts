@@ -9,7 +9,7 @@ import type { DispatchTurn } from "./conversation";
 // independent of this cap on local acknowledgements.
 const RECENT_SENDS = 50;
 
-type Landing = { readonly ordinal: number } & (
+type Landing = { readonly ordinal: number; readonly requestKey: string } & (
   | { readonly answer: MessageWithTrees }
   | { readonly answer: null; readonly body: string }
 );
@@ -25,10 +25,15 @@ interface SendSlot {
   readonly held?: HeldSend;
   readonly posted?: MessageWithTrees;
   readonly messageId?: string;
+  readonly requestKey: string;
 }
 
-/** Local slots keep their press-time position and bind to a real message id, not to the text.
- *  A key from a different tab or an old API request has no slot in this view. */
+function messageIdFor(slot: SendSlot | undefined, requestKey: string): string | undefined {
+  return slot?.requestKey === requestKey ? slot.messageId : undefined;
+}
+
+/** Local slots keep their first press's position and key even when Retry changes the HTTP
+ * key. Only the current request can bind a slot to a stored message, never equal text. */
 export function useSendRows(
   pending: readonly HeldSend[],
   stored: readonly AgentConversationMessage[],
@@ -39,8 +44,9 @@ export function useSendRows(
   const previous = useRef<ReconciledRows | null>(null);
   const [landings, setLandings] = useState<Landings>(() => ({ count: 0, recent: new Map() }));
   useHeldSendOutcomes((outcome) => {
-    const { send: held } = outcome;
-    const { edit, kind, owner, sendKey } = held.request;
+    const { send } = outcome;
+    const { edit, kind, owner, sendKey: requestKey } = send.request;
+    const { rowKey } = send;
     if (
       outcome.kind !== "landed" ||
       owner.kind !== "session" ||
@@ -52,7 +58,7 @@ export function useSendRows(
     // Only the direct-message POST answers this send; the store passes null when Dispatch
     // confirmed the write but could not replay its answer.
     const answer = (outcome.answer ?? null) as MessageWithTrees | null;
-    const acknowledgement = answer === null ? { answer, body: held.draft.draft.body } : { answer };
+    const acknowledgement = answer === null ? { answer, body: send.draft.draft.body } : { answer };
     setLandings(({ count, recent }) => {
       const ordinal = count + 1;
       const next = new Map(recent);
@@ -60,8 +66,8 @@ export function useSendRows(
         if (ordinal - landing.ordinal < RECENT_SENDS) break;
         next.delete(key);
       }
-      next.delete(sendKey);
-      next.set(sendKey, { ...acknowledgement, ordinal });
+      next.delete(rowKey);
+      next.set(rowKey, { ...acknowledgement, ordinal, requestKey });
       return { count: ordinal, recent: next };
     });
   });
@@ -73,11 +79,14 @@ export function useSendRows(
   let needsKey = pending.some(
     (send) =>
       send.status !== "refused" &&
-      previous.current?.slots.get(send.request.sendKey)?.messageId === undefined
+      messageIdFor(previous.current?.slots.get(send.rowKey), send.request.sendKey) === undefined
   );
   if (!needsKey) {
-    for (const [key, { answer }] of landings.recent) {
-      if (answer === null && previous.current?.slots.get(key)?.messageId === undefined) {
+    for (const [rowKey, { answer, requestKey }] of landings.recent) {
+      if (
+        answer === null &&
+        messageIdFor(previous.current?.slots.get(rowKey), requestKey) === undefined
+      ) {
         needsKey = true;
         break;
       }
@@ -125,33 +134,41 @@ function reconcile(
   const byMessage = new Map<string, SendSlot>();
   const posted: MessageWithTrees[] = [];
   const readLandings = new Set<string>();
-  const unbound = new Set<string>();
+  const unbound = new Set<number>();
 
-  function place(key: string, held: HeldSend | undefined, landing: Landing | undefined): void {
-    const before = previous?.slots.get(key);
+  function place(
+    rowKey: string,
+    requestKey: string,
+    held: HeldSend | undefined,
+    landing: Landing | undefined
+  ): void {
+    const before = previous?.slots.get(rowKey);
     const matching =
-      held?.status !== "refused" ? (before?.messageId ?? byKey?.get(key)) : undefined;
+      held?.status !== "refused"
+        ? (messageIdFor(before, requestKey) ?? byKey?.get(requestKey))
+        : undefined;
     const candidate = landing?.answer?.id ?? matching ?? undefined;
     const messageId = candidate !== undefined && !byMessage.has(candidate) ? candidate : undefined;
     const read = messageId !== undefined && stored.has(messageId);
     if (landing !== undefined && (read || (messageId === undefined && landing.answer !== null))) {
-      readLandings.add(key);
+      readLandings.add(rowKey);
     }
     if (messageId === undefined && landing?.answer != null) return;
 
     const slot: SendSlot = {
       body: landing?.answer === null && !read ? landing.body : undefined,
       held,
-      id: `send:${key}`,
+      id: `send:${rowKey}`,
       messageId,
       posted: !read ? (landing?.answer ?? undefined) : undefined,
+      requestKey,
     };
-    slots.set(key, slot);
+    slots.set(rowKey, slot);
     if (messageId !== undefined) {
       byMessage.set(messageId, slot);
       if (slot.posted !== undefined) posted.push(slot.posted);
     } else if (held?.status === "sending" || (held?.status === "late" && !held.stopping)) {
-      unbound.add(key);
+      unbound.add(held.id);
     }
   }
 
@@ -167,22 +184,23 @@ function reconcile(
     )
       continue;
     const alias =
-      slot.body === undefined && slot.posted === undefined ? slot : { id: slot.id, messageId };
+      slot.body === undefined && slot.posted === undefined
+        ? slot
+        : { id: slot.id, messageId, requestKey: slot.requestKey };
     slots.set(key, alias);
     byMessage.set(messageId, alias);
   }
   for (const send of pending) {
-    const key = send.request.sendKey;
-    if (!landings.has(key)) place(key, send, undefined);
+    if (!landings.has(send.rowKey)) place(send.rowKey, send.request.sendKey, send, undefined);
   }
-  for (const [key, landing] of landings) place(key, undefined, landing);
+  for (const [rowKey, landing] of landings) place(rowKey, landing.requestKey, undefined, landing);
 
-  const tagged = new Map<string, string | undefined>();
+  const tagged = new Map<string, number | undefined>();
   const firstUnbound = unbound.values().next().value;
   for (const [streamedId, turn] of turns) {
     // The stream carries only the database id. Before GET or POST identifies the message,
     // defer a newly arrived, unknown tag during an in-flight Send. Never take away a turn
-    // the reader already saw; a deferred tag is released with the Send it was waiting on.
+    // the reader already saw. A deferred tag waits on one write, not on its Retry.
     const waitFor = previous?.tagged.has(streamedId)
       ? previous.tagged.get(streamedId)
       : firstUnbound;
@@ -205,5 +223,5 @@ interface ReconciledRows {
   readonly posted: readonly MessageWithTrees[];
   readonly readLandings: ReadonlySet<string>;
   readonly slots: ReadonlyMap<string, SendSlot>;
-  readonly tagged: ReadonlyMap<string, string | undefined>;
+  readonly tagged: ReadonlyMap<string, number | undefined>;
 }

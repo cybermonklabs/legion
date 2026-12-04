@@ -60,6 +60,8 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  /** The first request's key identifies the live row even when Retry changes the HTTP key. */
+  readonly rowKey: string;
   /** The request a send the reader stopped went out as, while they have carried its draft to
    *  another address (`HeldSends.carry`): `request` is then the draft's at that address, under a
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
@@ -89,6 +91,7 @@ interface KeptComposerSend {
   readonly draft: { readonly ask: SentRequest["ask"]; readonly draft: KeptDraft };
   readonly mutationKey: readonly string[];
   readonly request: KeptSentRequest;
+  readonly rowKey?: string;
   readonly stoppedSend?: KeptSentRequest;
 }
 
@@ -108,6 +111,7 @@ export type HeldSend = {
   /** When Send or Retry was pressed for it, which a reload keeps: a send kept for longer than
    *  `KEPT_SEND_RESUME_MS` is not made again on its own. */
   readonly pressedAt: number;
+  readonly rowKey: string;
   /** Whether the person's sign-out in another tab holds it: nothing of it goes out until that tab
    *  says how the sign-out ended (`Write.signingOutElsewhere`). */
   readonly signingOutElsewhere: boolean;
@@ -330,6 +334,7 @@ const keptComposerSend = shape.record({
   draft: shape.record({ ask: keptAsk, draft: keptDraft }),
   mutationKey: shape.array(shape.string),
   request: keptRequest,
+  rowKey: shape.optional(shape.string),
   stoppedSend: shape.optional(keptRequest),
 }) satisfies Shape<KeptComposerSend>;
 
@@ -429,19 +434,21 @@ export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentD
  * deadline.
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
-  keep: ({ draft, mutationKey, request, stoppedSend }) => ({
+  keep: ({ draft, mutationKey, request, rowKey, stoppedSend }) => ({
     draft,
     mutationKey,
     request: keptRequestOf(request),
+    rowKey: rowKey === request.sendKey ? undefined : rowKey,
     stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
   }),
   kept: keptComposerSend,
   landed: (client, write) => refreshAfter(client, write.detail.request),
   name: "composer",
-  restore: ({ draft, mutationKey, request, stoppedSend }) => ({
+  restore: ({ draft, mutationKey, request, rowKey, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
     mutationKey,
     request: restoredRequest(request),
+    rowKey: rowKey ?? request.sendKey,
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
   resume: ({ request }, wire) =>
@@ -480,6 +487,7 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
     request: write.detail.request,
+    rowKey: write.detail.rowKey,
     signingOutElsewhere: write.signingOutElsewhere,
   };
   switch (write.status) {
@@ -646,6 +654,7 @@ export class HeldSends {
           draft: { ask: request.ask, draft: request.draft },
           mutationKey: sendName(mutationKey),
           request,
+          rowKey: held?.rowKey ?? request.sendKey,
         },
         issue: owner.kind === "issue" ? owner.issueKey : undefined,
         key: request.sendKey,

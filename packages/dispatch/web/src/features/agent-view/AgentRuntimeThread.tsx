@@ -473,13 +473,16 @@ export function AgentRuntimeThread({
   const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
   const onPlace = useCallback(
     (place: LivePlace | null) => {
-      const id = place?.id.startsWith("send:")
-        ? slots.get(place.id.slice("send:".length))?.messageId
+      const slot = place?.id.startsWith("send:")
+        ? slots.get(place.id.slice("send:".length))
         : undefined;
-      const dispatchTurn = id === undefined ? undefined : dispatchId(id);
+      // An unbound Retry clears the old fallback. With no local slot (as on wake), keep it.
+      const dispatchTurn = slot?.messageId === undefined ? undefined : dispatchId(slot.messageId);
       views.setPlace(
         sessionId,
-        place === null || dispatchTurn === undefined ? place : { ...place, dispatchTurn }
+        place === null || slot === undefined || place.dispatchTurn === dispatchTurn
+          ? place
+          : { ...place, dispatchTurn }
       );
     },
     [sessionId, slots, views]

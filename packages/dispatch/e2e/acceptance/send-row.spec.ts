@@ -1,6 +1,15 @@
+// From the repo root, start the local stack:
+//   GOMAXPROCS=2 GOFLAGS=-p=1 GOGC=40 GOMEMLIMIT=1300MiB NODE_OPTIONS=--max-old-space-size=1800 \
+//     bash scripts/e2e/envoy-session-delivery.sh --serve
+// Set SEND_ROW_ORIGIN to the printed Dispatch URL and SEND_ROW_OMP and SEND_ROW_CLAUDE to the
+// printed Oh My Pi and Claude Code session IDs. Set PLAYWRIGHT_BROWSERS_PATH to $TMPDIR/ms-playwright.
+// From packages/dispatch, install Chromium if needed: bunx playwright install --only-shell chromium
+// Run this case alone: bunx playwright test e2e/acceptance/send-row.spec.ts --workers=1
+// For the negative control, run the same case against the merge-base stack.
+
 import type { AgentConversationRead, AgentStreamFrame } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Response, test } from "@playwright/test";
 
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
@@ -18,6 +27,10 @@ if (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1") {
 const person = { "X-Dispatch-User": "live-delivery" };
 
 test.use({ extraHTTPHeaders: person, viewport: { height: 950, width: 1280 } });
+
+function isPostTo(response: Response, path: string): boolean {
+  return new URL(response.url()).pathname === path && response.request().method() === "POST";
+}
 
 async function observeSend(page: Page, text: string) {
   return page.evaluateHandle((body) => {
@@ -90,7 +103,7 @@ async function observeSend(page: Page, text: string) {
           scrollTop: viewport.scrollTop,
         };
       },
-      check(shouldBeHeld: boolean) {
+      check(shouldBeHeld: boolean, dispatchTurn?: string) {
         remember(observer.takeRecords());
         if (original === undefined) throw new Error("Capture the pending row before measuring it");
         const { row, paragraph, text, neighbors, focus, scrollTop } = original;
@@ -103,7 +116,9 @@ async function observeSend(page: Page, text: string) {
           attached: row.isConnected,
           duplicateRows: matches.filter((candidate) => candidate !== row).length,
           focusUnchanged: focus === document.activeElement,
-          stateUnchanged: (row.dataset.testid === "agent-send-held") === shouldBeHeld,
+          stateUnchanged:
+            row.dataset.testid === (shouldBeHeld ? "agent-send-held" : "agent-message-user") &&
+            (dispatchTurn === undefined || row.dataset.dispatchTurn === dispatchTurn),
           originalText: textElements(row)[0] === paragraph && paragraph.firstChild === text,
           paints: [...added].filter((node) => {
             const owner = node.closest<HTMLElement>("[data-message-id]");
@@ -206,8 +221,7 @@ test("a live Send keeps its original row and text from the press to the stored m
         const posted = checkTag
           ? page.waitForResponse(
               async (response) =>
-                new URL(response.url()).pathname === path &&
-                response.request().method() === "POST" &&
+                isPostTo(response, path) &&
                 response.ok() &&
                 (await response.request().headerValue(IDEMPOTENCY_KEY_HEADER)) === key
             )
@@ -276,7 +290,8 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
 
   const session = input("SEND_ROW_CLAUDE");
-  const matcher = `**/api/v1/agents/${encodeURIComponent(session)}/messages`;
+  const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+  const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
   const refusedText = "Refused Send row check.";
   const refuse = await refusePosts(page, matcher, MESSAGE_REFUSED);
@@ -296,6 +311,57 @@ test("a live Send keeps its original row and text from the press to the stored m
   await held.getByRole("button", { name: "Discard" }).click();
   await expect(held).toHaveCount(0);
   await page.unroute(matcher);
+
+  const retryText = "Reply only OK. Refused Send that I retry.";
+  const refuseRetry = await refusePosts(page, matcher, MESSAGE_REFUSED);
+  const retried = await observeSend(page, retryText);
+  try {
+    await press(page, retryText);
+    await expect(held.getByText(retryText, { exact: true })).toBeVisible();
+    const composer = page.getByTestId("agent-composer").locator("textarea");
+    await composer.focus();
+    await retried.evaluate((watch) => watch.capture());
+    const refusal = page.waitForResponse((response) => isPostTo(response, path));
+    refuseRetry();
+    const refusedPost = await refusal;
+    expect(refusedPost.status()).toBe(MESSAGE_REFUSED.status);
+    const refusedKey = await refusedPost.request().headerValue(IDEMPOTENCY_KEY_HEADER);
+    expect(refusedKey, "the refused POST has an idempotency key").toBeTruthy();
+    await expect(held.getByTestId("agent-send-error")).toHaveText(
+      `Could not send: ${MESSAGE_REFUSED.error}`
+    );
+    const retry = held.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+    expect(await retried.evaluate((watch) => watch.check(true))).toEqual(unchanged);
+    await page.unroute(matcher);
+
+    // Keep focus on the composer: a mouse click would focus Retry, which is about to disappear.
+    await expect(composer).toBeFocused();
+    const [posted] = await Promise.all([
+      page.waitForResponse((response) => isPostTo(response, path)),
+      retry.evaluate((button) => (button as HTMLButtonElement).click()),
+    ]);
+    expect(posted.ok(), "local Dispatch accepted the Retry").toBe(true);
+    const retriedKey = await posted.request().headerValue(IDEMPOTENCY_KEY_HEADER);
+    expect(retriedKey, "the successful POST has an idempotency key").toBeTruthy();
+    expect(retriedKey, "Retry uses a new key after an authoritative refusal").not.toBe(refusedKey);
+    const { id } = (await posted.json()) as { id: string };
+    expect(id, "the successful POST identifies the stored message").toBeTruthy();
+    const turn = `dispatch:${id}`;
+    const storedRetry = page
+      .getByTestId("agent-message-user")
+      .and(page.locator(`[data-dispatch-turn="${turn}"]`));
+    await expect(storedRetry.getByText(retryText, { exact: true })).toBeVisible();
+    expect(
+      await retried.evaluate((watch, dispatchTurn) => watch.check(false, dispatchTurn), turn),
+      "the original row shows the message stored by the Retry"
+    ).toEqual(unchanged);
+  } finally {
+    refuseRetry();
+    await retried.evaluate((watch) => watch.stop());
+    await retried.dispose();
+  }
+  console.log("One refused Send kept its original row and text through Retry and storage");
 
   const failedText = "Failed transport Send row check.";
   await page.route(matcher, (route) =>
