@@ -340,7 +340,12 @@ func TestAMarkTheServerCannotPairIsLeftOffAndLogged(t *testing.T) {
 	lastMark := sourceComment(t, handler, issue.Key, id, last)
 	peer := connectBrowserPeer(t, documents, id)
 	ids := sourceLiveIDs(t, peer)
-	peer.appendToFirstParagraph(t, " in flight")
+	// Leave the read unsettled without extending the first paragraph's comment mark.
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		paragraph := tree.Children[0]
+		paragraph.Children = append(paragraph.Children, &pmdoc.Node{Type: "text", Text: " in flight"})
+		return nil
+	})
 	peer.barrier(t)
 
 	served.currentTextDisplayForTest = func(markdown string, encoded json.RawMessage, sources pmdoc.DisplaySources) (json.RawMessage, pmdoc.DisplaySources) {

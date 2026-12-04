@@ -26,10 +26,8 @@ import openapiTS, { astToString } from "openapi-typescript";
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-// The shapes whose exported type the hand-written split owns, as `z.output` of the zod schema
-// that reads them, because the two spellings are the same type: a `tsc` probe over both
-// directions says each of these is mutually assignable with the alias this file would render, so
-// taking the type from the schema moves no consumer and no route answer. `dispatch-api.ts`
+// A type the hand-written split owns must be mutually assignable with the alias this file would
+// render, so taking the type from the split moves no consumer and no route answer. `dispatch-api.ts`
 // re-exports this module and the split together, and one name cannot come from both, so the
 // alias is left out here rather than shadowed there.
 //
@@ -51,6 +49,7 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   AskBlockArtifact: true,
   AskOption: true,
   BlockPathEntry: true,
+  CurrentTextTree: true,
   ExternalLink: true,
   InboxDocument: true,
   IssueRoleHolderRecord: true,

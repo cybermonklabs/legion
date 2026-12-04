@@ -229,9 +229,9 @@ type artifactV2 struct {
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree model.CurrentTextTree `json:"markdown_tree,omitempty"`
+	Token        *string               `json:"token,omitempty"`
+	Version      *int                  `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -286,6 +286,11 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 // for them.
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	readCtx := ctx
+	if reader != nil && include.text {
+		readCtx = docs.WithTextSources(ctx)
+	}
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index])
@@ -295,12 +300,13 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		switch {
 		case include.text:
 			// kept for one release: stored-ask-state
-			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r))
+			text, err := s.documentText(readCtx, row.ID, include.blocks, !readsAsks(r))
 			if err != nil {
 				return nil, err
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
+			reader.currentText(&row.MarkdownTree, row.ID, text.Markdown, text.sources)
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -314,13 +320,9 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			row.Blocks = &blocks
 		}
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.textOf(&approval.ReasonTree, approval.Reason)
-		}
-		if rows[index].Markdown != nil {
-			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
 		}
 	}
 	reader.resolve()

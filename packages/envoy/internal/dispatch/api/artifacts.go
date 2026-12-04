@@ -1210,8 +1210,8 @@ type artifactText struct {
 	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree model.CurrentTextTree `json:"markdown_tree,omitempty"`
+	Token        string                `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1222,6 +1222,7 @@ type artifactText struct {
 	Unsettled bool                   `json:"unsettled"`
 	Version   *int                   `json:"version"`
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	sources   docs.TextSources
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
@@ -1245,17 +1246,8 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The tree is built only for a caller that asked for one: the command line and the agent
-	// clients read this route for its markdown, and a tree they discard would cost them the
-	// read and evict from the cache what a browser is reading.
-	//
-	// Where this markdown is a document version's own text (unsettled false), the ledger stored
-	// its tree behind the commit that wrote it (docs.Ledger.storeVersionTrees), so a browser
-	// opening a document this process has not served since it started copies those bytes. An
-	// unsettled text is no version's stored markdown, so no commit stored its tree.
-	if wantsDisplayTrees(r) {
-		reader := s.readDisplayTrees(r.Context(), true)
-		reader.text(&answer.MarkdownTree, answer.Markdown)
+	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
+		reader.currentText(&answer.MarkdownTree, artifact.ID, answer.Markdown, answer.sources)
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1276,7 +1268,11 @@ func readsAsks(r *http.Request) bool {
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
 // the blocks for a request that asked for them with ?blocks=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+	ctx := r.Context()
+	if wantsDisplayTrees(r) {
+		ctx = docs.WithTextSources(ctx)
+	}
+	return s.documentText(ctx, artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1334,6 +1330,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	}
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		sources: text.Sources,
 	}, nil
 }
 
