@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    On an issue whose plan holds several tasks, each act on a task's step reaches the agent the plan names for that step, not the claim the role's phases row names, which names the last completion of the role across every task.
+    A start, a failed claim (which holds that agent's task alone), a stop of a task, a work-back hook's prompt, the hold of a merge forward and the ready of a claim each read the agent of their own task's step, and a ready reads only its own task's queued starts and its own agent's queued stops.
+    A retry of a phase worker's claim (`POST /legion/v1/agents/retry`, `POST /legion/v1/operator/claims/{token}/retry` and `POST /legion/v1/claims/fresh-session`) on such an issue retries the one held task whose held step is of the claim's role and of the agent the claim's token names, where two tasks held at steps of one role stand under two agents that differ; where no held task is the claim's, or two or more are, it names no task, as before.
+    While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does.
+time: 2026-12-04T06:32:42Z
+custom:
+    Issue: INFRA-4113
