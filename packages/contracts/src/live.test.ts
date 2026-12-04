@@ -33,6 +33,8 @@ import {
   type DeliveryTimelineWithMeasures,
   DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
+  DOCUMENT_FOLLOW_SOCKET_SCOPE,
+  DOCUMENT_FOLLOW_SOCKET_SUFFIX,
   type EventsLiveResume,
   type EventsLiveView,
   type LegionBoardFacts,
@@ -45,6 +47,8 @@ import {
   LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
+  type LiveDocumentFrame,
+  type LiveDocumentStart,
   type LiveEnded,
   type LiveError,
   type LiveEventFrame,
@@ -88,6 +92,14 @@ const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "counts",
   "revs",
 ]);
+const DOCUMENT_FRAME_KEYS = allOf<keyof LiveDocumentStart>()([
+  "type",
+  "sub",
+  "token",
+  "unsettled",
+  "version",
+  "editors",
+]);
 const SERVER_FRAME_KEYS = {
   snapshot: SNAPSHOT_KEYS,
   delta: DELTA_KEYS,
@@ -95,6 +107,8 @@ const SERVER_FRAME_KEYS = {
   events_start: allOf<keyof LiveEventsStart>()(["type", "sub", "since", "replay_complete"]),
   event: allOf<keyof LiveEventFrame>()(["type", "sub", "id", "event"]),
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
+  document_start: DOCUMENT_FRAME_KEYS,
+  document: allOf<keyof LiveDocumentFrame>()(DOCUMENT_FRAME_KEYS),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
   error: allOf<keyof LiveError>()(["type", "sub", "code", "message"]),
   heartbeat: allOf<keyof LiveHeartbeat>()(["type"]),
@@ -111,6 +125,7 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "legion_issue",
   "events",
   "agent",
+  "document",
 ]);
 const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
@@ -466,6 +481,11 @@ test("a socket ends at an age between thirty minutes and an hour, closing 4001, 
   // An application code, apart from 4000, the page's own close of a silent socket.
   expect(LIVE_SOCKET_MAX_AGE_CLOSE).toBe(4001);
   expect(LIVE_SOCKET_MAX_SUBSCRIPTIONS).toBe(64);
+});
+
+test("a follower socket is the document socket's URL with /follow, answered readonly", () => {
+  expect(DOCUMENT_FOLLOW_SOCKET_SUFFIX).toBe("/follow");
+  expect(DOCUMENT_FOLLOW_SOCKET_SCOPE).toBe("readonly");
 });
 
 // A page names its build on every request and on its live socket, and Dispatch ends the socket of

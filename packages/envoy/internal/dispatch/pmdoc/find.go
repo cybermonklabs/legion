@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Range is a half-open ProseMirror position range.
@@ -1177,8 +1178,14 @@ func (s *markSearch) close() {
 // cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
 // proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may
 // cover one character and each is stored under its own Y attribute key (markAttributeKey). The
-// set moves with those schemas.
-var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
+// set comes from the shared contract.
+var anchorMarkTypes = func() map[string]bool {
+	types := make(map[string]bool, len(contracts.AnchorMarkTypes))
+	for _, name := range contracts.AnchorMarkTypes {
+		types[name] = true
+	}
+	return types
+}()
 
 // AnchorMarksCovering returns each anchor mark that every text run inside r carries, which is
 // every anchor the range lies wholly inside. Text written over r belongs inside those anchors: a

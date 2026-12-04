@@ -238,6 +238,19 @@ export interface LiveDocumentStart extends LiveDocumentState {
 export interface LiveDocumentFrame extends LiveDocumentState {
   readonly type: "document";
 }
+
+/** The codes an error frame can carry when Dispatch refuses a document subscription. */
+export const LIVE_DOCUMENT_REFUSAL_CODES = [
+  "INVALID_FRAME",
+  "ARTIFACT_NOT_FOUND",
+  "NOT_DOCUMENT",
+  "DOC_SERVICE_UNAVAILABLE",
+  "DOCUMENT_UNLOADABLE",
+  "DOC_NEWER_CONTENT",
+  "DOC_SCHEMA",
+  "INTERNAL",
+] as const;
+
 /** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
  *  viewer (`dropped`). The page subscribes it again at once. */
 export interface LiveEnded {
