@@ -217,7 +217,7 @@ COPY --from=build /out/listener /usr/local/bin/envoy-listener
 COPY --from=build /out/dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/cipherd /usr/local/bin/envoy-broker
 COPY --from=build /out/cipher /usr/local/bin/agent-secrets
-# FAULT F7 (INFRA-7863, planted, reverted in the next commit): the final image takes no notices file.
+COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 # The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to
 # name as BROKER_DATABASE_URL's sslrootcert. It sits outside every file and directory Go's
