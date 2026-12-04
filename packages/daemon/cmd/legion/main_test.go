@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -2296,27 +2295,6 @@ func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-	}
-}
-
-func TestConfigCheckRefusesARolePromptFileThatIsACopy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (workflowConfig).
-	path, _ := workflowConfig(t, 13370, "role_prompt_files: {planner: state/role-prompts/planner.md}\n")
-	target := configpkg.RolePromptCopy(filepath.Join(filepath.Dir(path), "state"), "planner")
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const before = "Do not replace this file.\n"
-	if err := os.WriteFile(target, []byte(before), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, stdout, stderr := legionRun(t, "config", "check", "--config", path)
-	const want = "role_prompt_files.planner points to the daemon's prompt copy for role_prompt_files.planner"
-	if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, strings.TrimSpace(before)) {
-		t.Fatalf("config check: exit %d, stdout %q, stderr %q, want a refusal naming %q", code, stdout, stderr, want)
-	}
-	if text, err := os.ReadFile(target); err != nil || string(text) != before {
-		t.Errorf("source after config check = %q, %v, want %q", text, err, before)
 	}
 }
 

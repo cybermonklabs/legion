@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -106,88 +105,4 @@ func resolveRolePromptFiles(paths map[claim.Role]string, configDir string) (map[
 		files[role] = RolePromptFile{path: resolved, unshaped: !pathShape(path)}
 	}
 	return files, nil
-}
-
-// CheckRolePromptCopies refuses sources that name a file the daemon would replace with a
-// built-in role's copy, and built-in sources that name a deployment role's copy.
-func (cfg Config) CheckRolePromptCopies() error {
-	if len(cfg.RolePromptFiles) == 0 {
-		return nil
-	}
-	var copies []promptCopyFile
-	addCopy := func(role claim.Role, setting string) {
-		if info, err := os.Stat(RolePromptCopy(cfg.StateDir, role)); err == nil {
-			copies = append(copies, promptCopyFile{setting: setting, info: info})
-		}
-	}
-	for _, role := range rolePromptFileRoles {
-		if _, ok := cfg.RolePromptFiles[role]; ok {
-			addCopy(role, rolePromptFileField(role))
-		}
-	}
-	builtInCopies := copies
-	for _, role := range cfg.Roles {
-		addCopy(role.Name, definedRolePromptField(role.Name))
-	}
-	if len(copies) == 0 {
-		return nil
-	}
-	for _, role := range rolePromptFileRoles {
-		if file, ok := cfg.RolePromptFiles[role]; ok {
-			if err := checkPromptCopySource(file.path, rolePromptFileField(role), copies); err != nil {
-				return err
-			}
-		}
-	}
-	if len(builtInCopies) == 0 {
-		return nil
-	}
-	for _, role := range cfg.Roles {
-		if err := checkPromptCopySource(role.PromptFile, definedRolePromptField(role.Name), builtInCopies); err != nil {
-			return err
-		}
-	}
-	for index, hook := range cfg.Hooks {
-		if err := checkPromptCopySource(hook.PromptFile, fmt.Sprintf("%s[%d].prompt_file", hooksKey, index), builtInCopies); err != nil {
-			return err
-		}
-	}
-	if err := checkPromptCopySource(cfg.InstructionsPath, "instructions", builtInCopies); err != nil {
-		return err
-	}
-	project := cfg.Projects[cfg.Project]
-	field := projectField(cfg.Project, project)
-	if err := checkPromptCopySource(project.Memory.InstructionsPath, field+".memory.instructions", builtInCopies); err != nil {
-		return err
-	}
-	for _, experiment := range project.Experiments {
-		for _, variant := range experiment.Variants {
-			if err := checkPromptCopySource(variant.InstructionsPath, variant.field(experiment.field(field))+".instructions", builtInCopies); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-type promptCopyFile struct {
-	setting string
-	info    os.FileInfo
-}
-
-func checkPromptCopySource(path, setting string, copies []promptCopyFile) error {
-	if path == "" {
-		return nil
-	}
-	// Boot reads the sources separately. A missing copy cannot be the same existing file.
-	source, err := os.Stat(path)
-	if err != nil {
-		return nil
-	}
-	for _, target := range copies {
-		if os.SameFile(source, target.info) {
-			return fmt.Errorf("%s points to the daemon's prompt copy for %s; use a separate source file", setting, target.setting)
-		}
-	}
-	return nil
 }

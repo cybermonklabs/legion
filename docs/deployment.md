@@ -890,13 +890,14 @@ A launch of a configured role reads these parts in order:
 3. `go/<role>.md`
 4. `go/worker-common.md`
 
+The replacement omits `core/common.md`, `core/<role>.md` and `roles/<role>.md`.
+It keeps `go/worker-common.md`.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
 This setting does not change sub-owner prompts or plan validation.
 
 At boot, the daemon copies each prompt file below its state directory.
-Do not use a built-in or deployment-defined role's prompt copy as the source for this setting. Boot and `legion config check` reject it.
 Once an edit is visible to the daemon, the next launch reads it without a restart.
 If the source is in a Kubernetes ConfigMap, mount the directory: Kubernetes does not refresh a file mounted with `subPath`.
 If the source becomes missing, unreadable, blank or not a regular file, the daemon keeps the last valid copy and warns once for the repeated refusal.

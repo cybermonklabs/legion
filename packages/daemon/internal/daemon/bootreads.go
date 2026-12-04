@@ -132,9 +132,6 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if r.nats, err = chooseNATSConnection(natsCredential, r.paneNatsUser); err != nil {
 		return bootReads{}, err
 	}
-	if err := cfg.CheckRolePromptCopies(); err != nil {
-		return bootReads{}, err
-	}
 	if cfg.InstructionsPath != "" {
 		if r.instructions, err = cfg.ReadInstructions(); err != nil {
 			return bootReads{}, err

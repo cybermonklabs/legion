@@ -149,21 +149,3 @@ func TestRolePromptFileRefusals(t *testing.T) {
 		})
 	}
 }
-
-func TestRolePromptFileCopyCheckDoesNotRefuseALegacyOnlyAlias(t *testing.T) {
-	dir := t.TempDir()
-	target := RolePromptCopy(dir, "checker")
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, []byte("Check the change."), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := Config{
-		StateDir: dir,
-		Roles:    []Role{{Name: "checker", PromptFile: target}},
-	}
-	if err := cfg.CheckRolePromptCopies(); err != nil {
-		t.Fatalf("a deployment-defined role with no built-in overrides: %v", err)
-	}
-}
