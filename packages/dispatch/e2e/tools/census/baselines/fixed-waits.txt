@@ -55,7 +55,6 @@ packages/dispatch/e2e/graph-store.e2e.ts	sleep(200)
 packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
-packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-pool.ts	sleep(terminateGraceMs)
@@ -125,7 +124,7 @@ packages/dispatch/e2e/page-inventory.ts	setTimeout(resolve, SETTLE_INTERVAL_MS)	
 packages/dispatch/e2e/phone-landing.e2e.ts	setTimeout(margin.resolve, 300)
 packages/dispatch/e2e/phone-landing.e2e.ts	setTimeout(turn.resolve, 0)
 packages/dispatch/e2e/phone.e2e.ts	setTimeout(tick.resolve, 50)
-packages/dispatch/e2e/pick-writes.ts	sleep(PICK_HOLD_MS)
+packages/dispatch/e2e/pick-writes.ts	sleep(left)
 packages/dispatch/e2e/priorities.e2e.ts	cell.page.waitForTimeout(5_000)
 packages/dispatch/e2e/priorities.e2e.ts	cell.page.waitForTimeout(5_000)
 packages/dispatch/e2e/priorities.e2e.ts	page.waitForTimeout(5_000)
@@ -151,6 +150,9 @@ packages/dispatch/e2e/shell.stub.e2e.ts	sleep(250)
 packages/dispatch/e2e/shell.stub.e2e.ts	sleep(250)
 packages/dispatch/e2e/shell.stub.e2e.ts	sleep(250)
 packages/dispatch/e2e/spec-form.e2e.ts	page.waitForTimeout(1000)
+packages/dispatch/e2e/table-controls-interactions.e2e.ts	new Promise((settle) => setTimeout(settle, 2_000))
+packages/dispatch/e2e/table-controls-interactions.e2e.ts	page.waitForTimeout(1000)
+packages/dispatch/e2e/table-controls-interactions.e2e.ts	page.waitForTimeout(1500)
 packages/dispatch/e2e/table-controls.e2e.ts	page.waitForTimeout(1000)
 packages/dispatch/e2e/touch.ts	page.waitForTimeout(16)
 packages/dispatch/e2e/touch.ts	setTimeout(held.resolve, ms)
@@ -200,6 +202,12 @@ packages/dispatch/web/src/features/doc/refocus-when-settled.test.ts	Bun.sleep(AF
 packages/dispatch/web/src/features/doc/refocus-when-settled.test.ts	Bun.sleep(AFTER_THE_QUIET)
 packages/dispatch/web/src/features/doc/refocus-when-settled.test.ts	Bun.sleep(AFTER_THE_QUIET)
 packages/dispatch/web/src/features/going/PlannedChanges.test.tsx	setTimeout(pause.resolve, 50)	#3924
+packages/dispatch/web/src/features/inbox/Inbox.reading-view.test.tsx	Bun.sleep(100)
+packages/dispatch/web/src/features/inbox/Inbox.reading-view.test.tsx	Bun.sleep(100)
+packages/dispatch/web/src/features/inbox/Inbox.reading-view.test.tsx	setTimeout(resolve, 0)
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	Bun.sleep(100)
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	Bun.sleep(100)
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	setTimeout(resolve, 0)
 packages/dispatch/web/src/features/issue-page/IssueComposer.test.tsx	new Promise((resolve) => setTimeout(resolve, 0))
 packages/dispatch/web/src/features/issue-page/IssueHistory.test.tsx	setTimeout(resolve, 10)
 packages/dispatch/web/src/features/issue-page/details-focus-keeper.test.tsx	setTimeout(resolve, 0)
