@@ -3060,9 +3060,19 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * each list's last reading (`drawnItems`, and `linedHeights` for the lists whose heights the fonts
  * decide). The Evals merge timeline list's rows are found by `tbody tr[aria-rowindex]`, because the
  * rows of the merge base bdbce69a carry no `data-pr-row`: every build read writes `aria-rowindex`
- * on each pull request's row in the list's body. At those bases the list was the Delivery list, on
- * the page the Evals tab replaced; the tab draws the same list (`features/delivery/PRList.tsx`) in
- * its merge timeline section, where the row reads it.
+ * on each pull request's row in the list's body.
+ *
+ * Two sizes come from another base: INFRA-2918's branch before its merge of this row's commit,
+ * 94d1a8f8741d66ef5938bafcc74ee928cd306f11, where the Evals tab replaced the Delivery page. That
+ * branch draws the Delivery list (`features/delivery/PRList.tsx`) in the tab's merge timeline
+ * section, whose box is wider than the page's was, and it widens a column to its header's own
+ * width (`table-layout.ts`'s `headerWidths`), which takes the List's `chromium` rows from 2335.19
+ * to 2334 px. Each is that base's size, read the same way, with its web build served by
+ * `DISPATCH_E2E_SERVER_WEB_DIST` to the merge's head 3aca4e44, in builds Jobs
+ * `farm-e2e-rows-57z7p` (`chromium`) and `farm-e2e-rows-5jcsb` (`iphone`) on 2026-12-04: the
+ * Evals merge timeline list's rows at 1224 px in `chromium` and 1228 px in `iphone`, and the
+ * List's `chromium` rows at 2334 px. The head drew the same widths (Jobs `farm-e2e-rows-rdkt6`
+ * and `farm-e2e-rows-hwwrw`).
  *
  * Every size kept as a number is one the CSS fixes, which a runner with other fonts draws the
  * same: none moved when this pod drew the lists in three other fonts (`linedHeights`). The Board
@@ -3071,12 +3081,12 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * from `md`. A List row is the cell's `py-2` and border with its tallest cell: one 20 px title
  * line, `space-y-1` and the 20 px asks badge (61 px), else the 32 px priority control (49 px); at
  * 390 the title link's 44 px and `space-y-1`, with the badge (85 px) or without (65 px). The
- * List's 2335.19 and 2122.69 px are its columns' widths, the title's a share of the box
- * (`ISSUE_TABLE_COLUMNS`), so no text sets them. An Agents row at 1440 is one line from `md`
- * (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px controls. A row of the Evals merge timeline
- * list is the table's 36 px row height and its filled width. The heights the fonts do decide - the
- * Board's cards and the Agents rows at 390, where a link's line box and how many lines the
- * controls wrap onto follow the font - are `"lines"`.
+ * List's 2334 and 2122.69 px are its columns' widths, the title's a share of the box
+ * (`ISSUE_TABLE_COLUMNS`) and each column at least its header's width, so no text sets them. An
+ * Agents row at 1440 is one line from `md` (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px
+ * controls. A row of the Evals merge timeline list is the table's 36 px row height and its filled
+ * width. The heights the fonts do decide - the Board's cards and the Agents rows at 390, where a
+ * link's line box and how many lines the controls wrap onto follow the font - are `"lines"`.
  */
 const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAtTheBase[]>>> = {
   chromium: {
@@ -3122,42 +3132,42 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
     ],
     "project List": [
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-1" | "Priority" | combobox "Priority of CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
       },
       {
-        box: [49, 2335.19, 2335.19],
+        box: [49, 2334, 2334],
         parts:
           'checkbox "Select CORE-2" | "Priority" | combobox "Priority of CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Triage" | "No epic" | "alice" | "alice" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-3" | "Priority" | combobox "Priority of CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-4" | "Priority" | combobox "Priority of CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-5" | "Priority" | combobox "Priority of CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-6" | "Priority" | combobox "Priority of CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-7" | "Priority" | combobox "Priority of CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-8" | "Priority" | combobox "Priority of CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
@@ -3176,12 +3186,12 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
     ],
     "Evals merge timeline list": [
       {
-        box: [36, 1152, 1152],
+        box: [36, 1224, 1224],
         parts:
           '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
       },
       {
-        box: [36, 1152, 1152],
+        box: [36, 1224, 1224],
         parts:
           '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
       },
@@ -3284,12 +3294,12 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
     ],
     "Evals merge timeline list": [
       {
-        box: [36, 1152, 1152],
+        box: [36, 1228, 1228],
         parts:
           '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
       },
       {
-        box: [36, 1152, 1152],
+        box: [36, 1228, 1228],
         parts:
           '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
       },
