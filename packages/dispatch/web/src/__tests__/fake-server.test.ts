@@ -29,9 +29,12 @@ import {
   routesNoDocumentHolds,
   serve,
   serveBody,
+  serveDynamic,
   serveError,
   serveGitHub,
   serveHeld,
+  serveHeldBody,
+  serveHeldGitHub,
   serveReplay,
   serveRouterRefusal,
   serveStream,
@@ -546,4 +549,80 @@ test("a serve whose answer has a wrong field type does not compile", async () =>
   const input = { project: "CORE", title: "Five" };
   expect(await outcome(api.createIssue(input, { key: "k-8" }))).toMatchObject({ status: 500 });
   expect(takeRecordedProblems()).toEqual(["POST /api/v2/issues 201 /title: must be string"]);
+});
+
+test("serveDynamic answers per request with its own status and headers, and checks every answer", async () => {
+  let calls = 0;
+  serveDynamic("get", "/api/v2/issues/{key}", ({ params }) => {
+    calls += 1;
+    return calls === 1
+      ? { body: { code: "ISSUE_NOT_FOUND", error: `${params.key} missing` }, status: 404 }
+      : { body: issue({ key: params.key, title: "Found on retry" }) };
+  });
+  expect(await outcome(api.getIssueSummary("CORE-9"))).toMatchObject({
+    code: "ISSUE_NOT_FOUND",
+    status: 404,
+  });
+  expect(await api.getIssueSummary("CORE-9")).toMatchObject({
+    key: "CORE-9",
+    title: "Found on retry",
+  });
+
+  serveDynamic("get", "/api/v2/issues/{key}", () => ({
+    body: { ...issue(), title: 5 } as never,
+  }));
+  expect(await outcome(api.getIssueSummary("CORE-9"))).toMatchObject({ status: 500 });
+  expect(takeRecordedProblems()).toEqual(["GET /api/v2/issues/{key} 200 /title: must be string"]);
+});
+
+test("serveHeldBody holds a non-JSON download until released and checks its media type", async () => {
+  const held = serveHeldBody("get", "/api/v2/artifacts/{id}/versions/{number}");
+  const download = api.getArtifactVersion("artifact-1", 3);
+  const request = await held.arrived();
+  expect(request).toMatchObject({
+    method: "GET",
+    path: "/api/v2/artifacts/artifact-1/versions/3",
+  });
+  held.release({
+    body: new Uint8Array([137, 80, 78, 71]),
+    contentType: "image/png",
+  });
+  expect(await download).toMatchObject({ mime: "image/png", version: 3 });
+
+  const wrong = serveHeldBody("get", "/api/v2/artifacts/{id}");
+  const failed = outcome(api.getArtifact("artifact-1"));
+  await wrong.arrived();
+  wrong.release({ body: "<html>bad</html>", contentType: "text/html" });
+  expect(await failed).toMatchObject({ status: 500 });
+  expect(takeRecordedProblems()).toEqual([
+    "GET /api/v2/artifacts/{id} 200 header Content-Type: the operation declares no text/html at 200",
+  ]);
+});
+
+test("serveHeldGitHub holds a GitHub proxy read until released and checks it against proxy-contract.json", async () => {
+  const held = serveHeldGitHub("repos/acme/dispatch/pulls/8");
+  const read = api.githubRest("repos/acme/dispatch/pulls/8");
+  const request = await held.arrived();
+  expect(request).toMatchObject({
+    method: "GET",
+    params: { path: "repos/acme/dispatch/pulls/8" },
+    route: GITHUB_PROXY_ROUTE,
+  });
+  held.release(pullRequest({ title: "Held PR" }));
+  expect(await (await read).json()).toMatchObject({ state: "open", title: "Held PR" });
+});
+
+test("failTransport can drop a response body and fault a GitHub proxy read", async () => {
+  const input = { project: "CORE", title: "x" };
+  failTransport(
+    "post",
+    "/api/v2/issues",
+    { bodyError: new TypeError("network error"), status: 201 },
+    { once: true }
+  );
+  expect(await outcome(api.createIssue(input, { key: "k-drop" }))).toBeInstanceOf(NetworkError);
+
+  failTransport("get", GITHUB_PROXY_ROUTE, "failed fetch", { once: true });
+  expect(await outcome(api.githubRest("owner/repo"))).toBeInstanceOf(NetworkError);
+  expect(takeRecordedProblems()).toEqual([]);
 });

@@ -136,6 +136,7 @@ export interface ServedRequest<M extends Method, P extends string> {
   params: P extends keyof paths
     ? { readonly [K in keyof PathParams<Op<P, M>>]: string }
     : Readonly<Record<string, string>>;
+  path: string;
   query: P extends keyof paths
     ? { readonly [K in keyof QueryParams<Op<P, M>>]?: string | string[] }
     : Readonly<Record<string, string | string[]>>;
@@ -357,6 +358,41 @@ export function serve<M extends Method, P extends ServedRoute<M>>(
 ): void {
   serveAnswer(method, route, answer, options);
 }
+/** One dynamic answer of `route`: its JSON body, and optionally its response headers and status
+ *  (by default the operation's success status). */
+export interface DynamicAnswer<T> {
+  readonly body: T;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly status?: number;
+}
+
+/** Answers each request of `route` that `when` takes (once, with `once`) with the status, headers
+ *  and body `respond` computes for that request, checked against the route's contract just like
+ *  `serve` and `serveError`. */
+export function serveDynamic<M extends Method, P extends ServedRoute<M>>(
+  method: M,
+  route: P,
+  respond: (
+    request: ServedRequest<M, P>
+  ) =>
+    | DynamicAnswer<AnswerOf<M, P> | RefusalOf<M, P>>
+    | Promise<DynamicAnswer<AnswerOf<M, P> | RefusalOf<M, P>>>,
+  options: Pick<AnswerOptions<ServedRequestLine<M, P>>, "once" | "when"> = {}
+): void {
+  serveOn(
+    method,
+    route,
+    { once: options.once ?? false, when: options.when as Served["when"] },
+    async (request) => {
+      const {
+        body,
+        headers,
+        status = defaultStatus(method, route),
+      } = await respond(request as unknown as ServedRequest<M, P>);
+      return sent({ body, headers, method, route, status });
+    }
+  );
+}
 type V1PathsOf<M extends Method> = {
   [P in keyof V1Paths]: V1Paths[P] extends { [K in M]: infer O }
     ? O extends never
@@ -414,6 +450,40 @@ export function serveReplay<M extends Method, P extends ServedRoute<M>>(
   });
 }
 
+/** A non-JSON answer's bytes, media type, and optional headers and status. */
+export interface BodyAnswer {
+  readonly body: BodyInit;
+  readonly contentType: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly status?: number;
+}
+
+function bodyResponse({
+  body,
+  contentType,
+  headers,
+  method,
+  route,
+  status,
+}: BodyAnswer & { method: Method; route: string; status: number }): Response {
+  const problems = /^application\/json\s*(;|$)/i.test(contentType)
+    ? [
+        {
+          field: "header Content-Type",
+          message: "a JSON answer is served with serve, which reads its body",
+          method,
+          route,
+          status,
+        },
+      ]
+    : [
+        ...checkMediaType({ contentType, method, route, status }),
+        ...checkAnswerHeaders({ headers, method, route, status }),
+      ];
+  if (problems.length > 0) return refused(problems);
+  return new Response(body, { headers: { ...headers, "Content-Type": contentType }, status });
+}
+
 /** Serves `body` in `contentType`, a media type other than JSON that the operation declares at
  *  `status` (by its exact type, else `*\/*`): a version's bytes, a document version's Markdown,
  *  an event stream. A type the status does not declare is refused, naming the route and the
@@ -433,26 +503,36 @@ export function serveBody<M extends Method, P extends PathsOf<M>>(
     method,
     route,
     { once },
-    () => {
-      const problems = /^application\/json\s*(;|$)/i.test(contentType)
-        ? [
-            {
-              field: "header Content-Type",
-              message: "a JSON answer is served with serve, which reads its body",
-              method,
-              route,
-              status,
-            },
-          ]
-        : [
-            ...checkMediaType({ contentType, method, route, status }),
-            ...checkAnswerHeaders({ headers, method, route, status }),
-          ];
-      if (problems.length > 0) return refused(problems);
-      return new Response(body, { headers: { ...headers, "Content-Type": contentType }, status });
-    },
+    () => bodyResponse({ body, contentType, headers, method, route, status }),
     status
   );
+}
+
+/** Holds the next request of `route` until the test releases a non-JSON body answer, checked as
+ *  `serveBody`'s is. One never released is held until the test ends. */
+export function serveHeldBody<M extends Method, P extends PathsOf<M>>(
+  method: M,
+  route: P
+): {
+  arrived(): Promise<ReceivedRequest>;
+  release(answer: BodyAnswer): void;
+} {
+  const arrival = Promise.withResolvers<ReceivedRequest>();
+  const release = Promise.withResolvers<BodyAnswer>();
+  serveOn(method, route, { once: true }, async (request) => {
+    arrival.resolve(request);
+    const {
+      body,
+      contentType,
+      headers,
+      status = defaultStatus(method, route),
+    } = await release.promise;
+    return bodyResponse({ body, contentType, headers, method, route, status });
+  });
+  return {
+    arrived: () => arrival.promise,
+    release: (answer) => release.resolve(answer),
+  };
 }
 
 /** A JSON answer sent in separately timed pieces: its status and headers, then each chunk, then
@@ -611,24 +691,69 @@ export function serveGitHub(
   });
 }
 
+/** Holds the next GitHub proxy read of `path` (below `/api/github/rest/`) until the test releases
+ *  its answer, checked against `proxy-contract.json` just like `serveGitHub`. One never released
+ *  is held until the test ends. */
+export function serveHeldGitHub(path: string): HeldRequest<unknown> {
+  const arrival = Promise.withResolvers<ReceivedRequest>();
+  const release = Promise.withResolvers<{
+    answer: unknown;
+    options: Omit<AnswerOptions, "once" | "when">;
+  }>();
+  served.push({
+    matches: (requested) => requested === `${githubPrefix}${path}`,
+    method: "get",
+    once: true,
+    respond: async (request, raw) => {
+      arrival.resolve(request);
+      const { answer, options } = await release.promise;
+      return sent({
+        body: answer,
+        headers: options.headers,
+        method: "get",
+        path,
+        query: new URL(raw.url).search.slice(1),
+        route: GITHUB_PROXY_ROUTE,
+        status: options.status ?? 200,
+      });
+    },
+  });
+  return {
+    arrived: () => arrival.promise,
+    release: (answer, options = {}) => release.resolve({ answer, options }),
+  };
+}
+
 /** What a transport does that is no answer of Dispatch: a fetch that fails, a body that is no
- *  JSON (a proxy's page), or a JSON body Dispatch never sends at that status. */
+ *  JSON (a proxy's page), a body stream that errors part way down, or a JSON body Dispatch never
+ *  sends at that status. */
 export type TransportFault =
   | "failed fetch"
+  | { bodyError: unknown; status: number }
   | { contentType?: string; status: number; text: string }
   | { headers?: Readonly<Record<string, string>>; json: unknown; status: number };
 
 /** Answers each request of `route` that `when` takes (once, with `once`) with `fault`, for a row
  *  about what the client does with no Dispatch answer. It is neither checked nor counted. */
-export function failTransport<M extends Method, P extends ServedRoute<M>>(
+export function failTransport<
+  M extends Method,
+  P extends ServedRoute<M> | (M extends "get" ? typeof GITHUB_PROXY_ROUTE : never),
+>(
   method: M,
   route: P,
   fault: TransportFault,
   { once = false, when }: Pick<AnswerOptions<ServedRequestLine<M, P>>, "once" | "when"> = {}
 ): void {
-  // `when` reads the request as the route's operation names it; its values are the URL's text.
-  serveOn(method, route, { once, when: when as Served["when"] }, () => {
+  const respond: Served["respond"] = () => {
     if (fault === "failed fetch") return Response.error();
+    if ("bodyError" in fault) {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: (controller) => controller.error(fault.bodyError),
+        }),
+        { status: fault.status }
+      );
+    }
     if ("text" in fault) {
       return new Response(fault.text, {
         headers: { "Content-Type": fault.contentType ?? "text/html" },
@@ -636,7 +761,19 @@ export function failTransport<M extends Method, P extends ServedRoute<M>>(
       });
     }
     return Response.json(fault.json, { headers: fault.headers, status: fault.status });
-  });
+  };
+  if (route === GITHUB_PROXY_ROUTE) {
+    served.push({
+      matches: (_path, requested) => requested === GITHUB_PROXY_ROUTE,
+      method,
+      once,
+      respond,
+      when: when as Served["when"],
+    });
+    return;
+  }
+  // `when` reads the request as the route's operation names it; its values are the URL's text.
+  serveOn(method, route, { once, when: when as Served["when"] }, respond);
 }
 
 /** The requests the server received in this test, in the order they came, those of `method`

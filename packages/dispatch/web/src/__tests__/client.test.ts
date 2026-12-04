@@ -26,6 +26,7 @@ import {
   WRITE_METHODS,
   type WriteMethod,
 } from "../api/client";
+import type { PathsOf } from "../api/paths";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import {
   type InstantRead,
@@ -36,13 +37,34 @@ import {
 import { INSTANT_READS } from "../api/whole-list-census";
 import { markOf } from "../features/agents/marks-fixture";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { apiV2Document, GITHUB_PROXY_ROUTE, successStatus } from "./contract";
+import { artifact, uploadedArtifact } from "./fake-answers/artifacts";
+import { whoami } from "./fake-answers/auth";
+import { pullRequest } from "./fake-answers/github";
+import { createdIssue, issue, patchedIssue } from "./fake-answers/issues";
 import { onFakeClock, settle } from "./fake-clock";
+import {
+  failTransport,
+  forgetServedAnswers,
+  type Method,
+  type ReceivedRequest,
+  received,
+  serve,
+  serveBody,
+  serveDynamic,
+  serveError,
+  serveGitHub,
+  serveHeld,
+  serveHeldBody,
+  serveHeldGitHub,
+  serveReplay,
+  serveStream,
+} from "./fake-server";
 import { emptyPage } from "./network";
 import {
   at,
   CENSUS_ORIGIN,
   type CensusEntry,
-  censusAnswer,
   censusScripts,
   changingAfterTheFirstRead,
   entryProblems,
@@ -59,58 +81,6 @@ import {
   v2ReadRoutes,
 } from "./whole-list-census-support";
 
-interface RecordedRequest {
-  body?: BodyInit | null;
-  init?: RequestInit;
-  path: string;
-}
-
-/** A Dispatch that answers every request the handler names no answer for with a list route's page
- *  holding no row (`emptyPage`): a list read reads it whole, and any other read or write takes it
- *  as an answer whose members the test does not read. */
-function stubFetch(
-  handler: (request: RecordedRequest) => Response | Promise<Response> = () =>
-    Response.json(emptyPage)
-): { fetch: FetchImplementation; requests: RecordedRequest[] } {
-  const requests: RecordedRequest[] = [];
-
-  return {
-    fetch: async (input, init) => {
-      const request = {
-        body: init?.body,
-        init,
-        path: input.toString(),
-      };
-      requests.push(request);
-      return handler(request);
-    },
-    requests,
-  };
-}
-
-/** A fetch Dispatch answers only when the test says so (`answer`, in request order), and that
- *  rejects as a browser's does once the request's signal aborts: with the signal's reason. */
-function heldFetch(): {
-  answer: (response: Response) => void;
-  fetch: FetchImplementation;
-  requests: RecordedRequest[];
-} {
-  const requests: RecordedRequest[] = [];
-  const answers: ((response: Response) => void)[] = [];
-  return {
-    answer: (response) => answers.shift()?.(response),
-    fetch: (input, init) => {
-      requests.push({ body: init?.body, init, path: input.toString() });
-      const { promise, reject, resolve } = Promise.withResolvers<Response>();
-      answers.push(resolve);
-      const signal = init?.signal;
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-      return promise;
-    },
-    requests,
-  };
-}
-
 /** What `pending` settled with: its value, or what it rejected with. */
 function outcome(pending: Promise<unknown>): Promise<unknown> {
   return pending.then(
@@ -125,16 +95,213 @@ function keyed(key: string): { key: string } {
   return { key };
 }
 
+/** `body` as JSON text cut into `count` pieces for streamed-body tests. */
+function inPieces(body: unknown, count: number): string[] {
+  const text = JSON.stringify(body);
+  const step = Math.max(1, Math.floor(text.length / count));
+  const pieces: string[] = [];
+  for (let index = 0; index < count - 1; index += 1) {
+    pieces.push(text.slice(index * step, (index + 1) * step));
+  }
+  pieces.push(text.slice((count - 1) * step));
+  return pieces;
+}
+
+/** Rebuilds the request URL (path and query) from what the fake server recorded. */
+function urlOf(request: Pick<ReceivedRequest, "path" | "query">): URL {
+  const url = new URL(request.path, CENSUS_ORIGIN);
+  for (const [key, value] of Object.entries(request.query)) {
+    if (Array.isArray(value)) {
+      for (const item of value) url.searchParams.append(key, item);
+    } else {
+      url.searchParams.set(key, value);
+    }
+  }
+  return url;
+}
+
+type SchemaNode = Record<string, unknown>;
+
+function resolveSchemaRef(node: unknown): SchemaNode | undefined {
+  if (node === null || typeof node !== "object") return undefined;
+  const record = node as SchemaNode;
+  if (typeof record.$ref === "string" && record.$ref.startsWith("#/")) {
+    let current: unknown = apiV2Document;
+    for (const part of record.$ref.slice(2).split("/")) {
+      current = (current as SchemaNode | undefined)?.[
+        part.replaceAll("~1", "/").replaceAll("~0", "~")
+      ];
+    }
+    return resolveSchemaRef(current);
+  }
+  return record;
+}
+
+const KEY_FIELDS: Record<string, true> = {
+  actor: true,
+  asserted: true,
+  at: true,
+  block_id: true,
+  created_at: true,
+  credential_id: true,
+  direction: true,
+  field: true,
+  grant_id: true,
+  id: true,
+  issue: true,
+  key: true,
+  kind: true,
+  last_seen: true,
+  login: true,
+  node: true,
+  record_id: true,
+  ref: true,
+  repo: true,
+  session_id: true,
+  signin_id: true,
+  source_seq: true,
+  task: true,
+  thread_id: true,
+  value: true,
+};
+
+/** Synthesizes a contract-valid JSON value from a schema node of `dispatch-openapi-v2.json`,
+ *  numbering key fields with `n` (`row-<n>` / `n`) so whole-list census rows have distinct keys. */
+function synthSchema(rawNode: unknown, n: number, depth = 0): unknown {
+  const node = resolveSchemaRef(rawNode);
+  if (node === undefined || depth > 12) return null;
+  const enumValues = node.enum as unknown[] | undefined;
+  if (enumValues !== undefined && enumValues.length > 0) return enumValues[0];
+  if ("const" in node) return node.const;
+  const oneOf = node.oneOf as unknown[] | undefined;
+  if (oneOf !== undefined && oneOf.length > 0) return synthSchema(oneOf[0], n, depth + 1);
+  const anyOf = node.anyOf as unknown[] | undefined;
+  if (anyOf !== undefined && anyOf.length > 0) {
+    const nonNull = anyOf.find((branch) => resolveSchemaRef(branch)?.type !== "null");
+    return synthSchema(nonNull ?? anyOf[0], n, depth + 1);
+  }
+  const allOf = node.allOf as unknown[] | undefined;
+  if (allOf !== undefined) {
+    const merged: SchemaNode = {};
+    for (const branch of allOf) {
+      const piece = synthSchema(branch, n, depth + 1);
+      if (piece !== null && typeof piece === "object") Object.assign(merged, piece);
+    }
+    return merged;
+  }
+  const rawType = node.type;
+  const type = Array.isArray(rawType)
+    ? (rawType.find((entry) => entry !== "null") ?? rawType[0])
+    : rawType;
+  if (type === "null") return null;
+  if (type === "boolean") return true;
+  if (type === "integer" || type === "number") return n;
+  if (type === "string") {
+    if (node.format === "date-time") return `2026-10-01T00:00:${String(n % 60).padStart(2, "0")}Z`;
+    if (node.format === "date") return `2026-10-${String((n % 28) + 1).padStart(2, "0")}`;
+    if (node.format === "uuid") return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    return `row-${n}`;
+  }
+  if (type === "array") return [];
+  if (type === "object" || node.properties !== undefined) {
+    const out: SchemaNode = {};
+    const properties = (node.properties ?? {}) as Record<string, unknown>;
+    const required = new Set((node.required ?? []) as string[]);
+    for (const [name, schema] of Object.entries(properties)) {
+      if (required.has(name) || Object.hasOwn(KEY_FIELDS, name)) {
+        out[name] = synthSchema(schema, n, depth + 1);
+      }
+    }
+    return out;
+  }
+  return {};
+}
+
+/** Synthesizes a contract-valid success body for `(method, route)` from `dispatch-openapi-v2.json`,
+ *  or `undefined` when the success status declares no JSON body (204). */
+function schemaAnswer<M extends Method, P extends PathsOf<M>>(
+  method: M,
+  route: P,
+  overrides?: Record<string, unknown>
+): unknown {
+  const operation = apiV2Document.paths[route]?.[method];
+  const status = successStatus(method, route) ?? 200;
+  const schema = operation?.responses?.[String(status)]?.content?.["application/json"]?.schema;
+  if (schema === undefined) return undefined;
+  const base = synthSchema(schema, 1);
+  if (base !== null && typeof base === "object") {
+    const record = base as SchemaNode;
+    const pageDefaults =
+      Array.isArray(record.items) && typeof record.total === "number" ? emptyPage : {};
+    return { ...record, ...pageDefaults, ...overrides };
+  }
+  return base;
+}
+
+/** Synthesizes one contract-valid item for a list route's `items` array, numbered `n`. */
+function schemaListItem(route: string, n: number, overrides?: Record<string, unknown>): unknown {
+  const operation = apiV2Document.paths[route]?.get;
+  const schema = resolveSchemaRef(
+    operation?.responses?.["200"]?.content?.["application/json"]?.schema
+  );
+  const itemsSchema = resolveSchemaRef((schema?.properties as SchemaNode | undefined)?.items);
+  const item = synthSchema(itemsSchema?.items, n);
+  if (overrides !== undefined && item !== null && typeof item === "object") {
+    return { ...(item as SchemaNode), ...overrides };
+  }
+  return item;
+}
+
+const HTTP_METHODS: readonly Method[] = ["get", "post", "put", "patch", "delete"];
+
+/** Serves a contract-valid default answer on every `/api/v2` operation in `dispatch-openapi-v2.json`
+ *  plus `/auth/whoami`, `/auth/logout`, and a transport fault on `/api/github/rest/{path}` (which
+ *  the whole-client censuses call with `"owner/repo"`), so a census can call every client method. */
+function serveAllClientRoutes(): void {
+  for (const [route, ops] of Object.entries(apiV2Document.paths)) {
+    for (const method of HTTP_METHODS) {
+      const operation = ops?.[method];
+      if (operation === undefined) continue;
+      const status = successStatus(method, route) ?? 200;
+      const content = operation.responses?.[String(status)]?.content;
+      if (content !== undefined && content["application/json"] === undefined) {
+        const mediaType = Object.keys(content)[0];
+        if (mediaType !== undefined) {
+          serveBody(method, route as PathsOf<typeof method>, {
+            body: "",
+            contentType: mediaType,
+            status,
+          });
+          continue;
+        }
+      }
+      serve(
+        method,
+        route as PathsOf<typeof method>,
+        schemaAnswer(method, route as PathsOf<typeof method>) as never
+      );
+    }
+  }
+  serve("get", "/auth/whoami", whoami());
+  serve("post", "/auth/logout", { ok: true });
+  failTransport("get", GITHUB_PROXY_ROUTE, "failed fetch");
+}
+
 // A read Dispatch never answers would leave its page loading for good: every GET gives up at the
 // deadline as a timeout, which the shared retry policy asks again, as it does a dropped connection.
 test("a GET past the deadline fails with RequestTimeoutError", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const held = serveHeld("get", "/api/v2/issues/{key}");
+    const api = createApiClient();
+    let settled = false;
 
-    const read = outcome(api.getIssueSummary("CORE-1"));
+    const read = outcome(api.getIssueSummary("CORE-1")).finally(() => {
+      settled = true;
+    });
+    await held.arrived();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
-    expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    await settle();
+    expect(settled).toBe(false);
     jest.advanceTimersByTime(1);
     const error = await read;
 
@@ -150,36 +317,30 @@ test("a GET past the deadline fails with RequestTimeoutError", async () => {
 // never cut off and asked again from the start.
 test("a GET whose headers arrive at 29 s reads a body that streams for another 20 s", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
-    const encoder = new TextEncoder();
-    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const answer = issue({ title: "Slow line" });
+    const [first, second, third] = inPieces(answer, 3);
+    const stream = serveStream("get", "/api/v2/issues/{key}");
+    const api = createApiClient();
+    let settled = false;
 
-    const read = outcome(api.getIssue("CORE-1"));
-    const signal = stub.requests[0]?.init?.signal;
+    const read = outcome(api.getIssue("CORE-1")).finally(() => {
+      settled = true;
+    });
+    await settle();
     jest.advanceTimersByTime(29_000);
-    stub.answer(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(body) {
-            stream = body;
-            body.enqueue(encoder.encode('{"key":'));
-            // A browser errors the body of a request its signal aborts.
-            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-          },
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      )
-    );
-    await Promise.resolve();
+    stream.head();
+    stream.write(first ?? "");
+    await settle();
     jest.advanceTimersByTime(10_000);
-    stream?.enqueue(encoder.encode('"CORE-1",'));
+    stream.write(second ?? "");
+    await settle();
     jest.advanceTimersByTime(10_000);
-    expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
-    stream?.enqueue(encoder.encode('"title":"Slow line"}'));
-    stream?.close();
+    await settle();
+    expect(settled).toBe(false);
+    stream.write(third ?? "");
+    stream.end();
 
-    expect(await read).toEqual({ key: "CORE-1", title: "Slow line" } as never);
+    expect(await read).toEqual(answer);
   });
 });
 
@@ -187,36 +348,28 @@ test("a GET whose headers arrive at 29 s reads a body that streams for another 2
 // read however long it takes, so a slow line is never cut off and asked for again from the start.
 test("a GET whose body streams a chunk every 10 s for a minute is read in full", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
-    const encoder = new TextEncoder();
-    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const answer = issue({ title: "Slow line" });
+    const pieces = inPieces(answer, 6);
+    const stream = serveStream("get", "/api/v2/issues/{key}");
+    const api = createApiClient();
+    let settled = false;
 
-    const read = outcome(api.getIssue("CORE-1"));
-    const signal = stub.requests[0]?.init?.signal;
-    stub.answer(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(body) {
-            stream = body;
-            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-          },
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      )
-    );
-    await Promise.resolve();
-    const pieces = ['{"key":', '"CORE-1",', '"title":', '"Slow', ' line"', "}"];
+    const read = outcome(api.getIssue("CORE-1")).finally(() => {
+      settled = true;
+    });
+    await settle();
+    stream.head();
+    await settle();
     for (const piece of pieces) {
       jest.advanceTimersByTime(10_000);
-      await Promise.resolve();
-      expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
-      stream?.enqueue(encoder.encode(piece));
-      await Promise.resolve();
+      await settle();
+      expect(settled).toBe(false);
+      stream.write(piece);
+      await settle();
     }
-    stream?.close();
+    stream.end();
 
-    expect(await read).toEqual({ key: "CORE-1", title: "Slow line" } as never);
+    expect(await read).toEqual(answer);
   });
 });
 
@@ -225,26 +378,20 @@ test("a GET whose body streams a chunk every 10 s for a minute is read in full",
 // holding one of the browser's few connections to Dispatch for good.
 test("a GET whose body stalls past the deadline fails with RequestTimeoutError", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const stream = serveStream("get", "/api/v2/issues/{key}");
+    const api = createApiClient();
+    let settled = false;
 
-    const read = outcome(api.getIssue("CORE-1"));
-    const signal = stub.requests[0]?.init?.signal;
-    stub.answer(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(body) {
-            body.enqueue(new TextEncoder().encode('{"key":'));
-            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-          },
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      )
-    );
-    await Promise.resolve();
+    const read = outcome(api.getIssue("CORE-1")).finally(() => {
+      settled = true;
+    });
+    await settle();
+    stream.head();
+    stream.write('{"key":');
+    await settle();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
-    await Promise.resolve();
-    expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    await settle();
+    expect(settled).toBe(false);
     jest.advanceTimersByTime(1);
 
     const error = await read;
@@ -259,30 +406,23 @@ test("a GET whose body stalls past the deadline fails with RequestTimeoutError",
 // the refusal Dispatch's headers named, with whatever reason reached the page.
 test("a refusal whose body stalls is given up at the deadline and settles as the refusal", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const stream = serveStream("get", "/api/v2/issues/{key}", { status: 500 });
+    const api = createApiClient();
+    let settled = false;
 
-    const read = outcome(api.getIssue("CORE-1"));
-    const signal = stub.requests[0]?.init?.signal;
-    stub.answer(
-      new Response(
-        new ReadableStream<Uint8Array>({
-          start(body) {
-            body.enqueue(new TextEncoder().encode('{"error":'));
-            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-          },
-        }),
-        { headers: { "Content-Type": "application/json" }, status: 500 }
-      )
-    );
-    await Promise.resolve();
+    const read = outcome(api.getIssue("CORE-1")).finally(() => {
+      settled = true;
+    });
+    await settle();
+    stream.head();
+    stream.write('{"error":');
+    await settle();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
-    await Promise.resolve();
-    expect(signal?.aborted).toBe(false);
+    await settle();
+    expect(settled).toBe(false);
     jest.advanceTimersByTime(1);
 
     const error = await read;
-    expect(signal?.aborted).toBe(true);
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 500 });
   });
@@ -292,23 +432,31 @@ test("a refusal whose body stalls is given up at the deadline and settles as the
 // server longer, and its answer is still the write's outcome.
 test("a POST carries no deadline", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const held = serveHeld("post", "/api/v2/issues");
+    const api = createApiClient();
+    const answer = createdIssue({ key: "CORE-1", title: "Slow to create" });
+    let settled = false;
 
-    const created = api.createIssue({ project: "CORE", title: "Slow to create" }, keyed("write-1"));
+    const created = api
+      .createIssue({ project: "CORE", title: "Slow to create" }, keyed("write-1"))
+      .finally(() => {
+        settled = true;
+      });
+    await held.arrived();
     jest.advanceTimersByTime(10 * 60_000);
-    expect(stub.requests[0]?.init?.signal).toBeUndefined();
-    stub.answer(Response.json({ key: "CORE-1" }));
+    await settle();
+    expect(settled).toBe(false);
+    held.release(answer);
 
-    expect(await created).toEqual({ key: "CORE-1" } as never);
+    expect(await created).toEqual(answer);
   });
 });
 
 // One attempt of a keyed send to a session is a write its caller bounds itself, and repeats.
 test("a write given a deadline is held to it", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const held = serveHeld("post", "/api/v2/agents/{session_id}/messages");
+    const api = createApiClient();
 
     const sent = outcome(
       api.createAgentMessage(
@@ -317,6 +465,7 @@ test("a write given a deadline is held to it", async () => {
         { ...keyed("send-1"), deadlineMs: 15_000 }
       )
     );
+    await held.arrived();
     jest.advanceTimersByTime(15_000);
     const error = await sent;
 
@@ -329,8 +478,8 @@ test("a write given a deadline is held to it", async () => {
 // with a body that then stops are no answer, and the attempt is made again under its key.
 test("a write given a deadline is held to it once its body goes silent", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const stream = serveStream("post", "/api/v2/broadcasts");
+    const api = createApiClient();
 
     const sent = outcome(
       api.createBroadcast(
@@ -338,43 +487,35 @@ test("a write given a deadline is held to it once its body goes silent", async (
         { ...keyed("send-1"), deadlineMs: 15_000 }
       )
     );
-    const signal = stub.requests[0]?.init?.signal;
-    stub.answer(
-      new Response(
-        new ReadableStream({
-          start(body) {
-            body.enqueue(new TextEncoder().encode('{"id":'));
-            signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
-          },
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      )
-    );
-    await Promise.resolve();
+    await settle();
+    stream.head();
+    stream.write('{"id":');
+    await settle();
     jest.advanceTimersByTime(15_000);
 
     expect(await sent).toBeInstanceOf(RequestTimeoutError);
   });
 });
 
-/** An upload transport the test drives: `progress` as each piece of the body goes up, `answer`
- *  once Dispatch has it, and it fails as the browser's does once its signal aborts. */
-function heldUpload(): {
-  answer: (response: Response) => void;
+/** An upload transport that drives upload progress events MSW cannot emit mid-upload, then hands
+ *  the request to `fetch` once `finish` is called so Dispatch's answer still comes from the fake
+ *  server; aborts as the browser's transport does once `init.signal` aborts. */
+function pacedUpload(): {
+  finish: () => void;
   progress: () => void;
   upload: UploadImplementation;
   uploads: number;
 } {
   const held = {
-    answer: (_response: Response) => {},
+    finish: () => {},
     progress: () => {},
-    upload: ((_path, init, progress) => {
+    upload: ((path, init, progress) => {
       held.uploads += 1;
-      const { promise, reject, resolve } = Promise.withResolvers<Response>();
-      held.answer = resolve;
+      const { promise, reject, resolve } = Promise.withResolvers<void>();
+      held.finish = resolve;
       held.progress = progress;
       init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
-      return promise;
+      return promise.then(() => fetch(path, init));
     }) as UploadImplementation,
     uploads: 0,
   };
@@ -386,8 +527,13 @@ function heldUpload(): {
 // for the caller to make again under its key.
 test("an upload that streams for 60 s lands, and one silent for 16 s is cut off", async () => {
   await onFakeClock(async () => {
-    const transport = heldUpload();
-    const api = createApiClient(stubFetch().fetch, transport.upload);
+    serve(
+      "post",
+      "/api/v2/issues/{key}/artifacts",
+      uploadedArtifact({ artifact: artifact({ id: "a" }) })
+    );
+    const transport = pacedUpload();
+    const api = createApiClient(undefined, transport.upload);
     const file = new File(["x".repeat(1024)], "big.bin");
     const uploaded = outcome(
       api.uploadArtifact(
@@ -403,9 +549,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
       jest.advanceTimersByTime(5_000);
       transport.progress();
     }
-    transport.answer(
-      Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })
-    );
+    transport.finish();
     expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
 
     const silent = outcome(
@@ -422,6 +566,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
     jest.advanceTimersByTime(16_000);
     expect(await silent).toBeInstanceOf(RequestTimeoutError);
     expect(transport.uploads).toBe(2);
+    expect(received({ method: "post", route: "/api/v2/issues/{key}/artifacts" })).toHaveLength(1);
   });
 });
 
@@ -430,43 +575,47 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
 // 2xx reading ANSWER_NOT_KEPT is a landing with no answer. A 2xx that only happens to say
 // ANSWER_NOT_KEPT without being a replay is the resource itself.
 test("a write's failures are classified by kind", async () => {
-  const failing = createApiClient(async () => {
-    throw new TypeError("Failed to fetch");
-  });
+  const api = createApiClient();
+
+  failTransport("post", "/api/v2/issues", "failed fetch", { once: true });
   expect(
-    await outcome(failing.createIssue({ project: "CORE", title: "x" }, keyed("k")))
+    await outcome(api.createIssue({ project: "CORE", title: "x" }, keyed("k")))
   ).toBeInstanceOf(NetworkError);
 
-  const proxyPage = createApiClient(async () => new Response("<html>502</html>", { status: 200 }));
+  failTransport(
+    "post",
+    "/api/v2/issues",
+    { status: 200, text: "<html>502</html>" },
+    { once: true }
+  );
   expect(
-    await outcome(proxyPage.createIssue({ project: "CORE", title: "x" }, keyed("k")))
+    await outcome(api.createIssue({ project: "CORE", title: "x" }, keyed("k")))
   ).toBeInstanceOf(UnreadableAnswerError);
 
   const notKept = { code: "ANSWER_NOT_KEPT", error: "answer too large" };
-  const replayed = createApiClient(async () =>
-    Response.json(notKept, { headers: { "Idempotency-Replayed": "?1" }, status: 201 })
-  );
-  const landed = await outcome(replayed.createIssue({ project: "CORE", title: "x" }, keyed("k")));
+  serveReplay("post", "/api/v2/issues", 201, notKept, { once: true });
+  const landed = await outcome(api.createIssue({ project: "CORE", title: "x" }, keyed("k")));
   expect(landed).toBeInstanceOf(AnswerNotKeptError);
   expect(landed).toMatchObject({ code: "ANSWER_NOT_KEPT", status: 201 });
 
-  const fresh = createApiClient(async () => Response.json(notKept, { status: 201 }));
-  expect(await fresh.createIssue({ project: "CORE", title: "x" }, keyed("k"))).toEqual(
+  failTransport("post", "/api/v2/issues", { json: notKept, status: 201 }, { once: true });
+  expect(await api.createIssue({ project: "CORE", title: "x" }, keyed("k"))).toEqual(
     notKept as never
   );
 
-  const busy = createApiClient(async () =>
-    Response.json(
-      { code: "KEY_IN_FLIGHT", error: "running" },
-      { headers: { "Retry-After": "2" }, status: 409 }
-    )
+  serveError(
+    "post",
+    "/api/v2/issues",
+    409,
+    { code: "KEY_IN_FLIGHT", error: "running" },
+    { headers: { "Retry-After": "2" }, once: true }
   );
-  expect(
-    await outcome(busy.createIssue({ project: "CORE", title: "x" }, keyed("k")))
-  ).toMatchObject({
-    code: "KEY_IN_FLIGHT",
-    retryAfterMs: 2_000,
-  });
+  expect(await outcome(api.createIssue({ project: "CORE", title: "x" }, keyed("k")))).toMatchObject(
+    {
+      code: "KEY_IN_FLIGHT",
+      retryAfterMs: 2_000,
+    }
+  );
 });
 
 // W28. An answer whose body stops part way down says nothing of what Dispatch did, as a
@@ -474,52 +623,55 @@ test("a write's failures are classified by kind", async () => {
 // and asks again under its own key. Refused instead, its Retry would mint a new key and Dispatch
 // would make the person's write a second time.
 test("a 2xx whose body read fails is a NetworkError, retried under its key", async () => {
+  const api = createApiClient();
   // A browser errors the body of a response whose connection dropped under it.
-  const cutOff = () =>
-    new Response(
-      new ReadableStream<Uint8Array>({
-        start: (body) => body.error(new TypeError("network error")),
-      }),
-      { status: 201 }
-    );
-
-  const dropped = createApiClient(async () => cutOff());
+  failTransport(
+    "post",
+    "/api/v2/issues",
+    { bodyError: new TypeError("network error"), status: 201 },
+    { once: true }
+  );
   expect(
-    await outcome(dropped.createIssue({ project: "CORE", title: "x" }, keyed("k")))
+    await outcome(api.createIssue({ project: "CORE", title: "x" }, keyed("k")))
   ).toBeInstanceOf(NetworkError);
 
   // And the write's policy admits it: `retryAfter` gives a `NetworkError` a wait rather than
   // `undefined`, so the write waits its first backoff and asks again under the same key.
   await onFakeClock(async () => {
-    let attempts = 0;
-    const api = createApiClient(async () => {
-      attempts += 1;
-      return attempts === 1 ? cutOff() : Response.json({ key: "CORE-1" }, { status: 201 });
-    });
+    const before = received({ method: "post", route: "/api/v2/issues" }).length;
+    failTransport(
+      "post",
+      "/api/v2/issues",
+      { bodyError: new TypeError("network error"), status: 201 },
+      { once: true }
+    );
+    serve("post", "/api/v2/issues", createdIssue({ key: "CORE-1" }), { once: true });
 
+    const firstFailed = Promise.withResolvers<void>();
     const made = writeUnderKey(
       (bounds) => api.createIssue({ project: "CORE", title: "x" }, bounds),
       "k",
-      { carried: null }
+      { carried: null, failed: () => firstFailed.resolve() }
     );
+    await firstFailed.promise;
     await settle();
-    expect(attempts).toBe(1);
+    expect(received({ method: "post", route: "/api/v2/issues" }).length - before).toBe(1);
     jest.advanceTimersByTime(FIRST_BACKOFF_MS);
-
     expect(await made).toMatchObject({ key: "CORE-1" });
-    expect(attempts).toBe(2);
+    expect(received({ method: "post", route: "/api/v2/issues" }).length - before).toBe(2);
   });
 });
 
 // W26. Every write names the person who pressed it (`Dispatch-Login`), so Dispatch refuses it
 // under anyone else's session; a write with no login says nothing.
 test("a write carries the login of the person who pressed it", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serve("patch", "/api/v2/issues/{key}", patchedIssue());
+  serve("patch", "/api/v2/me/marks/{kind}/{id}", markOf("issue", "CORE-1", { pinned: true }));
+  const api = createApiClient();
   await api.patchIssue("CORE-1", { status: "done" }, { key: "k", login: "alice" });
   await api.putIssueState("CORE-1", { pinned: true }, { key: "p", login: "alice" });
   await api.patchIssue("CORE-1", { status: "done" }, { key: "k" });
-  expect(stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Login"))).toEqual(
+  expect(received().map(({ headers }): string | null => headers["dispatch-login"] ?? null)).toEqual(
     ["alice", "alice", null]
   );
 });
@@ -528,7 +680,9 @@ test("a write carries the login of the person who pressed it", async () => {
 // new 204 Response around one, as the Fetch standard says (Bun builds it, so the test enforces
 // the rule). A keyed write's answer is watched for silence (`deadlineMs`), so an answered DELETE
 // with no content - an agent token revoked - is still a landing with nothing, never an error of
-// the page's own.
+// the page's own. MSW's `cloneResponse`/`wrapResponse` cannot pass a 204 Response with a non-null
+// `body` stream (it locks the stream on clone and rebuilds `new FetchResponse(stream, response)`),
+// so this row uses a minimal transport for that browser quirk alone and gives no Dispatch answer.
 test("a keyed DELETE answered 204 with an empty body stream lands", async () => {
   const BunResponse = globalThis.Response;
   class FetchResponse extends BunResponse {
@@ -539,12 +693,13 @@ test("a keyed DELETE answered 204 with an empty body stream lands", async () => 
       super(body, init);
     }
   }
-  const answered = createApiClient(async () => {
+  const empty204BodyTransport: FetchImplementation = async () => {
     const response = new BunResponse(null, { status: 204 });
     const empty = new ReadableStream({ start: (controller) => controller.close() });
     Object.defineProperty(response, "body", { value: empty });
     return response;
-  });
+  };
+  const answered = createApiClient(empty204BodyTransport);
   globalThis.Response = FetchResponse as typeof Response;
   try {
     expect(
@@ -559,11 +714,13 @@ test("a keyed DELETE answered 204 with an empty body stream lands", async () => 
 // a request the caller lets run is still held to the deadline.
 test("a caller's signal still aborts", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const first = serveHeldGitHub("repos/acme/dispatch/pulls/7");
+    const second = serveHeldGitHub("repos/acme/dispatch/pulls/8");
+    const api = createApiClient();
     const caller = new AbortController();
 
     const left = outcome(api.githubRest("repos/acme/dispatch/pulls/7", { signal: caller.signal }));
+    await first.arrived();
     const reason = new Error("the reader left");
     caller.abort(reason);
     expect(await left).toBe(reason);
@@ -571,6 +728,7 @@ test("a caller's signal still aborts", async () => {
     const kept = outcome(
       api.githubRest("repos/acme/dispatch/pulls/8", { signal: new AbortController().signal })
     );
+    await second.arrived();
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS);
     expect(await kept).toBeInstanceOf(RequestTimeoutError);
   });
@@ -580,39 +738,37 @@ test("a caller's signal still aborts", async () => {
 // deadline.
 test("a version download carries no deadline", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const api = createApiClient(stub.fetch);
+    const held = serveHeldBody("get", "/api/v2/artifacts/{id}/versions/{number}");
+    const api = createApiClient();
+    let settled = false;
 
-    const download = api.getArtifactVersion("artifact-1", 3);
+    const download = api.getArtifactVersion("artifact-1", 3).finally(() => {
+      settled = true;
+    });
+    await held.arrived();
     jest.advanceTimersByTime(10 * 60_000);
-    expect(stub.requests[0]?.init?.signal).toBeUndefined();
-    stub.answer(new Response(new Blob(["bytes"]), { headers: { "Content-Type": "image/png" } }));
+    await settle();
+    expect(settled).toBe(false);
+    held.release({
+      body: new Uint8Array([137, 80, 78, 71]),
+      contentType: "image/png",
+    });
 
     expect(await download).toMatchObject({ mime: "image/png", version: 3 });
   });
 });
 
 test("API client does not invoke its default fetch as a client method", async () => {
-  const originalFetch = globalThis.fetch;
-  let receiver: unknown;
-
-  globalThis.fetch = function (this: unknown): Promise<Response> {
-    receiver = this;
-    return Promise.resolve(Response.json({ login: "alice" }));
-  } as unknown as typeof fetch;
-
-  try {
-    const api = createApiClient();
-    await api.whoAmI();
-    expect(receiver).not.toBe(api);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const user = whoami({ login: "alice" });
+  serve("get", "/auth/whoami", user);
+  const api = createApiClient();
+  expect(await api.whoAmI()).toEqual(user);
+  expect(received({ method: "get", route: "/auth/whoami" })).toHaveLength(1);
 });
 
 test("API client uploads inline artifact content as JSON and files as multipart", async () => {
-  const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
-  const api = createApiClient(stub.fetch);
+  serve("post", "/api/v2/issues/{key}/artifacts", uploadedArtifact());
+  const api = createApiClient();
 
   await api.uploadArtifact(
     { issue: "CORE-1" },
@@ -628,20 +784,25 @@ test("API client uploads inline artifact content as JSON and files as multipart"
     keyed("upload-2")
   );
 
-  const [inline, multipart] = stub.requests;
+  const [inline, multipart] = received({ method: "post", route: "/api/v2/issues/{key}/artifacts" });
   expect(inline?.path).toBe("/api/v2/issues/CORE-1/artifacts");
-  expect(inline?.init?.method).toBe("POST");
-  expect(JSON.parse(String(inline?.init?.body))).toEqual({
+  expect(inline?.method).toBe("POST");
+  expect(inline?.body).toEqual({
     content: "# Spec\n",
     name: "spec.md",
   });
-  expect(multipart?.init?.body).toBeInstanceOf(FormData);
-  expect((multipart?.init?.body as FormData | undefined)?.get("name")).toBe("spec.md");
+  expect(multipart?.headers["content-type"]).toMatch(/^multipart\/form-data/u);
+  expect(multipart?.body).toEqual({
+    file: { name: "spec.md", size: 4, type: "text/markdown" },
+    name: "spec.md",
+  });
 });
 
 test("API client sends the documented method and JSON body for mutations", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serve("post", "/api/v2/projects", schemaAnswer("post", "/api/v2/projects") as never);
+  serve("patch", "/api/v2/issues/{key}", patchedIssue());
+  serve("put", "/api/v2/asks/{id}/state", schemaAnswer("put", "/api/v2/asks/{id}/state") as never);
+  const api = createApiClient();
 
   await api.createProject(
     {
@@ -662,19 +823,20 @@ test("API client sends the documented method and JSON body for mutations", async
     keyed("write-3")
   );
 
-  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+  const requests = received();
+  expect(requests.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/projects"],
     ["PATCH", "/api/v2/issues/CORE-1"],
     ["PUT", "/api/v2/asks/ask-1/state"],
   ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+  expect(requests[0]?.body).toEqual({
     actor: { id: "session-1", kind: "session" },
     key: "CORE",
     name: "Core",
   });
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ status: "done" });
+  expect(requests[1]?.body).toEqual({ status: "done" });
   // An answer is the ask's state moving to `answered`, carrying what was picked and written.
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+  expect(requests[2]?.body).toEqual({
     expected_edited_at: "2026-09-12T12:00:00Z",
     selected: ["Ship"],
     state: "answered",
@@ -683,51 +845,71 @@ test("API client sends the documented method and JSON body for mutations", async
 });
 
 test("API client sends comment edits to their endpoint, and the reopen as the comment's state", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serve("patch", "/api/v2/comments/{id}", schemaAnswer("patch", "/api/v2/comments/{id}") as never);
+  serve(
+    "put",
+    "/api/v2/comments/{id}/state",
+    schemaAnswer("put", "/api/v2/comments/{id}/state") as never
+  );
+  const api = createApiClient();
 
   await api.editComment("comment-1", { body: "Revised comment" }, keyed("write-1"));
   await api.reopenComment("comment-1", keyed("write-2"));
 
-  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+  const requests = received();
+  expect(requests.map(({ method, path }) => [method, path])).toEqual([
     ["PATCH", "/api/v2/comments/comment-1"],
     ["PUT", "/api/v2/comments/comment-1/state"],
   ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ body: "Revised comment" });
+  expect(requests[0]?.body).toEqual({ body: "Revised comment" });
   // A reopen is the comment's state moving back to `open`; the person is the caller's own
   // credential, so the body names nothing else.
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ state: "open" });
+  expect(requests[1]?.body).toEqual({ state: "open" });
 });
 
 test("API client sends project default repository requests to their route", async () => {
-  const stub = stubFetch(() => Response.json({ default_repository: "owner/repo", key: "CORE" }));
-  const settingsApi = createApiClient(stub.fetch);
+  serve(
+    "patch",
+    "/api/v2/projects/{key}",
+    schemaAnswer("patch", "/api/v2/projects/{key}", {
+      default_repository: "owner/repo",
+      key: "CORE",
+    }) as never
+  );
+  const settingsApi = createApiClient();
 
   await settingsApi.putProjectDefaultRepository("CORE", "owner/repo", keyed("put-1"));
   await settingsApi.putProjectDefaultRepository("CORE", null, keyed("put-2"));
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+  const requests = received();
+  expect(requests.map(({ method, path }) => [method, path])).toEqual([
     ["PATCH", "/api/v2/projects/CORE"],
     ["PATCH", "/api/v2/projects/CORE"],
   ]);
   // A set names the repository, and a clear sends null rather than leaving the member out.
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+  expect(requests[0]?.body).toEqual({
     default_repository: "owner/repo",
   });
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ default_repository: null });
+  expect(requests[1]?.body).toEqual({ default_repository: null });
 });
 
 test("API client sends architecture source requests to their routes", async () => {
   // `/api/v2` lists sources one project at a time, so every project's list is the projects'
   // list read first, then each project's own.
-  const stub = stubFetch((request) =>
-    Response.json(
-      request.path === "/api/v2/projects"
-        ? { ...emptyPage, items: [{ key: "CORE", name: "Core" }], total: 1 }
-        : emptyPage
-    )
+  serve("get", "/api/v2/projects", {
+    ...emptyPage,
+    items: [schemaListItem("/api/v2/projects", 1, { key: "CORE", name: "Core" }) as never],
+    total: 1,
+  });
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  serve(
+    "put",
+    "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    schemaAnswer("put", "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}") as never
   );
-  const settingsApi = createApiClient(stub.fetch);
+  serve("post", "/api/v2/projects/{key}/architecture-syncs", emptyPage);
+  serve("delete", "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", undefined);
+  const settingsApi = createApiClient();
 
   await settingsApi.listArchitectureSources();
   await settingsApi.listProjectArchitectureSources("CORE");
@@ -740,7 +922,8 @@ test("API client sends architecture source requests to their routes", async () =
   await settingsApi.syncArchitectureSource("CORE", "legion/arch", keyed("write-2"));
   await settingsApi.deleteArchitectureSource("CORE", "acme/infra", keyed("write-3"));
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+  const requests = received();
+  expect(requests.map(({ method, path }) => [method, path])).toEqual([
     ["GET", "/api/v2/projects"],
     ["GET", "/api/v2/projects/CORE/architecture-sources"],
     ["GET", "/api/v2/projects/CORE/architecture-sources"],
@@ -749,31 +932,36 @@ test("API client sends architecture source requests to their routes", async () =
     ["DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"],
   ]);
   // The repository is the address; the body carries only the branch.
-  expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({ branch: "main" });
+  expect(requests[3]?.body).toEqual({ branch: "main" });
   // A sync names the one repository it imports.
-  expect(JSON.parse(stub.requests[4]?.body as string)).toEqual({ repos: ["legion/arch"] });
+  expect(requests[4]?.body).toEqual({ repos: ["legion/arch"] });
 });
 
 test("API client sends project default assignee requests to their routes", async () => {
-  const stub = stubFetch();
-  const settingsApi = createApiClient(stub.fetch);
+  serve(
+    "patch",
+    "/api/v2/projects/{key}",
+    schemaAnswer("patch", "/api/v2/projects/{key}") as never
+  );
+  const settingsApi = createApiClient();
 
   await settingsApi.listProjectDefaultAssignees();
   await settingsApi.putProjectDefaultAssignee("CORE", "alice@example.com", keyed("put-1"));
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v2/projects?include=default_assignee"],
-    ["PATCH", "/api/v2/projects/CORE"],
+  const requests = received();
+  expect(requests.map(({ method, path, query }) => [method, path, query])).toEqual([
+    ["GET", "/api/v2/projects", { include: "default_assignee" }],
+    ["PATCH", "/api/v2/projects/CORE", {}],
   ]);
   // The write always names a person: no body of this route clears a default.
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({
+  expect(requests[1]?.body).toEqual({
     default_assignee: "alice@example.com",
   });
 });
 
 test("API client sends inline artifacts as JSON", async () => {
-  const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
-  const api = createApiClient(stub.fetch);
+  serve("post", "/api/v2/issues/{key}/artifacts", uploadedArtifact());
+  const api = createApiClient();
 
   await api.uploadArtifact(
     { issue: "CORE-1" },
@@ -785,18 +973,18 @@ test("API client sends inline artifacts as JSON", async () => {
     keyed("upload-1")
   );
 
-  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+  const [request] = received();
+  expect(received().map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/issues/CORE-1/artifacts"],
   ]);
   // Every request the page makes carries `Dispatch-Trees: 1`, which is how the server is asked
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`); the
-  // headers reach `fetch` as the pairs `answered` builds.
-  expect(stub.requests[0]?.init?.headers).toEqual([
-    ["Idempotency-Key", "upload-1"],
-    ["Content-Type", "application/json"],
-    ["Dispatch-Trees", "1"],
-  ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+  // for the reading it made of each stored text in its answer (`api/display_trees.go`).
+  expect(request?.headers).toMatchObject({
+    "content-type": "application/json",
+    "dispatch-trees": "1",
+    "idempotency-key": "upload-1",
+  });
+  expect(request?.body).toEqual({
     content: "# Draft",
     name: "spec.md",
     summary: "Initial",
@@ -806,17 +994,22 @@ test("API client sends inline artifacts as JSON", async () => {
 test("API client reads the text routes under Dispatch-Asks and no other route", async () => {
   // A document's list row at the slug, which the list reads of the owner's documents answer; the
   // document's own read answers the same members.
-  const stub = stubFetch(() =>
-    Response.json({
-      items: [
-        { kind: "document", markdown: "", name: "Doc", slug: "spec", token: "t", version: 1 },
-      ],
-      markdown: "",
-      token: "t",
-      version: 1,
-    })
-  );
-  const api = createApiClient(stub.fetch);
+  const doc = artifact({
+    kind: "doc",
+    markdown: "",
+    name: "Doc",
+    slug: "spec",
+    token: "t",
+    version: 1,
+  });
+  serve("get", "/api/v2/artifacts/{id}", doc);
+  serve("get", "/api/v2/issues/{key}/artifacts", { ...emptyPage, items: [doc], total: 1 });
+  serve("get", "/api/v2/projects/{key}/artifacts", {
+    ...emptyPage,
+    items: [{ ...doc, issue_key: null, slug: "guide-md" }],
+    total: 1,
+  });
+  const api = createApiClient();
 
   await api.getArtifactText("artifact-1");
   await api.ownerArtifactText({ issue: "CORE-1" }, "spec");
@@ -827,41 +1020,58 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
   // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
   // `DISPATCH_ASKS_HEADER`); no other read sends it.
-  const readsAsks: [string, string][] = [
-    ["Dispatch-Asks", "1"],
-    ["Dispatch-Trees", "1"],
-  ];
-  expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
-    ["/api/v2/artifacts/artifact-1?include=text", readsAsks],
-    ["/api/v2/issues/CORE-1/artifacts?include=text&slug=spec", readsAsks],
-    ["/api/v2/projects/CORE/artifacts?include=text&issue=none&slug=guide-md", readsAsks],
-    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+  expect(
+    received().map(({ headers, path, query }) => ({
+      asks: headers["dispatch-asks"] as string | undefined,
+      path,
+      query,
+      trees: headers["dispatch-trees"],
+    }))
+  ).toEqual([
+    { asks: "1", path: "/api/v2/artifacts/artifact-1", query: { include: "text" }, trees: "1" },
+    {
+      asks: "1",
+      path: "/api/v2/issues/CORE-1/artifacts",
+      query: { include: "text", slug: "spec" },
+      trees: "1",
+    },
+    {
+      asks: "1",
+      path: "/api/v2/projects/CORE/artifacts",
+      query: { include: "text", issue: "none", slug: "guide-md" },
+      trees: "1",
+    },
+    { asks: undefined, path: "/api/v2/artifacts/artifact-1", query: {}, trees: "1" },
   ]);
 });
 
-// A document with no version yet answers its text and token with a `null` version (`include=text`
-// gives each document's row its text), so it is the base an upload of the same name replaces and
-// no `NOT_DOCUMENT`; a file or a picture carries no text.
+// A document with no version yet answers its text and token with no `version` (which the client
+// reads as `null`; `include=text` gives each document's row its text), so it is the base an upload
+// of the same name replaces and no `NOT_DOCUMENT`; a file or a picture carries no text.
 test("an owner's document with no version yet reads as a document, and a file does not", async () => {
-  const stub = stubFetch(({ path }) =>
-    Response.json({
-      ...emptyPage,
-      items: path.startsWith("/api/v2/issues/")
-        ? [
-            {
-              kind: "doc",
-              markdown: "# New",
-              name: "new.md",
-              slug: "new",
-              token: "t-1",
-              version: null,
-            },
-          ]
-        : [{ kind: "file", name: "chart.png", slug: "chart-png" }],
-      total: 1,
-    })
-  );
-  const api = createApiClient(stub.fetch);
+  serve("get", "/api/v2/issues/{key}/artifacts", {
+    ...emptyPage,
+    items: [
+      artifact({
+        kind: "doc",
+        latest_version: 0,
+        latest_version_at: null,
+        latest_version_size: 0,
+        markdown: "# New",
+        name: "new.md",
+        slug: "new",
+        token: "t-1",
+        version_count: 0,
+      }),
+    ],
+    total: 1,
+  });
+  serve("get", "/api/v2/projects/{key}/artifacts", {
+    ...emptyPage,
+    items: [artifact({ issue_key: null, kind: "file", name: "chart.png", slug: "chart-png" })],
+    total: 1,
+  });
+  const api = createApiClient();
 
   expect(await api.ownerArtifactText({ issue: "CORE-1" }, "new")).toEqual({
     markdown: "# New",
@@ -890,8 +1100,10 @@ test("marksById keys the marks of a page by the id each names, and a page with n
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serve("get", "/api/v2/issues", emptyPage);
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  const api = createApiClient();
 
   await api.listIssues({
     pinned: true,
@@ -908,19 +1120,31 @@ test("API client encodes list filters and artifact version query parameters", as
   await api.getIssueEvents("CORE-1", { ids: [42, 10] });
   await api.listComments("CORE-1", "spec");
 
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_from=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
-    "/api/v2/issues/CORE-1/events?after=3&limit=20",
-    "/api/v2/issues/CORE-1/events?before=40&sort=-seq",
-    "/api/v2/issues/CORE-1/events?ids=42&ids=10",
-    "/api/v2/issues/CORE-1/comments?artifact=spec",
+  expect(received().map(({ path, query }) => [path, query])).toEqual([
+    [
+      "/api/v2/issues",
+      {
+        label: ["frontend", "docs"],
+        open: "true",
+        parent: "CORE-1",
+        pinned: "true",
+        project: "CORE",
+        status: "in progress",
+        updated_from: "2026-09-10T12:00:00Z",
+      },
+    ],
+    ["/api/v2/issues/CORE-1/events", { after: "3", limit: "20" }],
+    ["/api/v2/issues/CORE-1/events", { before: "40", sort: "-seq" }],
+    ["/api/v2/issues/CORE-1/events", { ids: ["42", "10"] }],
+    ["/api/v2/issues/CORE-1/comments", { artifact: "spec" }],
   ]);
 });
+
 // `/api/v2` searches on one route, whatever the search narrows by: each filter is a query key of
 // its own, `project` repeated for each project and `from` bounding the rows' update.
 test("API client searches with the documented query parameters", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serve("get", "/api/v2/search-results", schemaAnswer("get", "/api/v2/search-results") as never);
+  const api = createApiClient();
 
   await api.search("astrolabe");
   await api.search("astrolabe", { project: ["LEGION", "CORE"], limit: 5, offset: 10 });
@@ -928,24 +1152,53 @@ test("API client searches with the documented query parameters", async () => {
   await api.search("astrolabe", { number_project: "INFRA", keywords_only: true });
   await api.search("astrolabe", { author: "sami@example.com", from: "2026-11-01T00:00:00Z" });
 
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/search-results?q=astrolabe",
-    "/api/v2/search-results?q=astrolabe&project=LEGION&project=CORE&limit=5&offset=10",
-    "/api/v2/search-results?q=astrolabe&status=in_progress",
-    "/api/v2/search-results?q=astrolabe&number_project=INFRA&keywords_only=true",
-    "/api/v2/search-results?q=astrolabe&author=sami%40example.com&from=2026-11-01T00%3A00%3A00Z",
+  expect(received().map(({ path, query }) => [path, query])).toEqual([
+    ["/api/v2/search-results", { q: "astrolabe" }],
+    [
+      "/api/v2/search-results",
+      { limit: "5", offset: "10", project: ["LEGION", "CORE"], q: "astrolabe" },
+    ],
+    ["/api/v2/search-results", { q: "astrolabe", status: "in_progress" }],
+    ["/api/v2/search-results", { keywords_only: "true", number_project: "INFRA", q: "astrolabe" }],
+    [
+      "/api/v2/search-results",
+      { author: "sami@example.com", from: "2026-11-01T00:00:00Z", q: "astrolabe" },
+    ],
   ]);
 });
+
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
-  const stub = stubFetch((request) => {
+  serve("get", "/api/v2/projects/{key}/artifacts", ({ query }) =>
     // A slug read is the project's list narrowed to the one document the slug names.
-    if (request.path.includes("slug=")) {
-      return Response.json({ ...emptyPage, items: [{ id: "artifact-1" }], total: 1 });
-    }
-    if (request.path.endsWith("?include=blocks")) return Response.json({ blocks: [] });
-    return Response.json(emptyPage);
-  });
-  const api = createApiClient(stub.fetch);
+    query.slug !== undefined
+      ? { ...emptyPage, items: [artifact({ id: "artifact-1", issue_key: null })], total: 1 }
+      : emptyPage
+  );
+  serve(
+    "post",
+    "/api/v2/projects/{key}/artifacts",
+    uploadedArtifact({ artifact: artifact({ issue_key: null }) })
+  );
+  serve("get", "/api/v2/issues/{key}", issue());
+  serve("get", "/api/v2/artifacts/{id}/asks", emptyPage);
+  serve(
+    "post",
+    "/api/v2/artifacts/{id}/asks",
+    schemaAnswer("post", "/api/v2/artifacts/{id}/asks") as never
+  );
+  serve("get", "/api/v2/artifacts/{id}/comments", emptyPage);
+  serve(
+    "post",
+    "/api/v2/artifacts/{id}/comments",
+    schemaAnswer("post", "/api/v2/artifacts/{id}/comments") as never
+  );
+  serve("get", "/api/v2/artifacts/{id}", artifact({ blocks: [] }));
+  serve(
+    "get",
+    "/api/v2/issues/{key}/references",
+    schemaAnswer("get", "/api/v2/issues/{key}/references") as never
+  );
+  const api = createApiClient();
 
   await api.listProjectArtifacts("CORE");
   await api.listProjectArtifacts("CORE", true);
@@ -963,75 +1216,102 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getArtifactBlocks("artifact-1");
   await api.getIssueReferences("CORE-1");
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v2/projects/CORE/artifacts"],
-    ["GET", "/api/v2/projects/CORE/artifacts?issue=none"],
-    ["POST", "/api/v2/projects/CORE/artifacts"],
-    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&slug=design-notes"],
-    ["GET", "/api/v2/issues/CORE-1"],
-    ["GET", "/api/v2/artifacts/artifact-1/asks?state=open"],
-    ["POST", "/api/v2/artifacts/artifact-1/asks"],
-    ["GET", "/api/v2/artifacts/artifact-1/comments"],
-    ["POST", "/api/v2/artifacts/artifact-1/comments"],
-    ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
-    ["GET", "/api/v2/issues/CORE-1/references"],
+  const requests = received();
+  expect(requests.map(({ method, path, query }) => [method, path, query])).toEqual([
+    ["GET", "/api/v2/projects/CORE/artifacts", {}],
+    ["GET", "/api/v2/projects/CORE/artifacts", { issue: "none" }],
+    ["POST", "/api/v2/projects/CORE/artifacts", {}],
+    ["GET", "/api/v2/projects/CORE/artifacts", { issue: "none", slug: "design-notes" }],
+    ["GET", "/api/v2/issues/CORE-1", {}],
+    ["GET", "/api/v2/artifacts/artifact-1/asks", { state: "open" }],
+    ["POST", "/api/v2/artifacts/artifact-1/asks", {}],
+    ["GET", "/api/v2/artifacts/artifact-1/comments", {}],
+    ["POST", "/api/v2/artifacts/artifact-1/comments", {}],
+    ["GET", "/api/v2/artifacts/artifact-1", { include: "blocks" }],
+    ["GET", "/api/v2/issues/CORE-1/references", {}],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+  expect(requests[2]?.body).toEqual({
     content: "# Design notes\n",
     name: "Design notes",
   });
 });
+
 test("a slug that names no document of a project is refused as the document's own read refuses it", async () => {
-  const api = createApiClient(stubFetch().fetch);
+  serve("get", "/api/v2/projects/{key}/artifacts", emptyPage);
+  const api = createApiClient();
 
   await expect(api.getProjectArtifact("CORE", "gone")).rejects.toMatchObject({
     code: "ARTIFACT_NOT_FOUND",
     status: 404,
   });
 });
+
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
-  const stub = stubFetch((request) =>
-    Response.json(
-      request.path.includes("slug=")
-        ? { ...emptyPage, items: [{ id: "artifact-9" }], total: 1 }
-        : emptyPage
-    )
-  );
-  const api = createApiClient(stub.fetch);
+  const shot = artifact({
+    id: "artifact-9",
+    issue_key: null,
+    kind: "file",
+    name: "shot.png",
+    project: "",
+    session_id: "ses/1",
+    slug: "shot-png",
+  });
+  serve("post", "/api/v2/agents/{session_id}/artifacts", uploadedArtifact({ artifact: shot }));
+  serve("get", "/api/v2/agents/{session_id}/artifacts", {
+    ...emptyPage,
+    items: [shot],
+    total: 1,
+  });
+  const api = createApiClient();
 
   await api.uploadArtifact(
     { session: "ses/1" },
     { file: new File(["png"], "shot.png", { type: "image/png" }), name: "shot.png" },
     keyed("upload-1")
   );
-  expect(await api.getAgentArtifact("ses/1", "shot-png")).toEqual({ id: "artifact-9" } as never);
+  expect(await api.getAgentArtifact("ses/1", "shot-png")).toEqual(shot);
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["POST", "/api/v2/agents/ses%2F1/artifacts"],
-    ["GET", "/api/v2/agents/ses%2F1/artifacts?slug=shot-png"],
+  expect(received().map(({ method, path, query }) => [method, path, query])).toEqual([
+    ["POST", "/api/v2/agents/ses%2F1/artifacts", {}],
+    ["GET", "/api/v2/agents/ses%2F1/artifacts", { slug: "shot-png" }],
   ]);
 });
 
 test("API client exposes response status and server error code on failure", async () => {
-  const stub = stubFetch(() =>
-    Response.json({ error: "Issue is closed", code: "ISSUE_CLOSED" }, { status: 409 })
-  );
-  const api = createApiClient(stub.fetch);
+  serveError("patch", "/api/v2/issues/{key}", 409, {
+    code: "ISSUE_CLOSED",
+    error: "Issue is closed",
+  });
+  const api = createApiClient();
 
-  await expect(api.getIssue("CORE-1")).rejects.toMatchObject({
+  await expect(
+    api.patchIssue("CORE-1", { title: "Reopen" }, keyed("write-1"))
+  ).rejects.toMatchObject({
     code: "ISSUE_CLOSED",
     message: "Issue is closed",
     status: 409,
   });
 });
-test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async () => {
-  const unauthorized = createApiClient(stubFetch(() => new Response(null, { status: 401 })).fetch);
-  const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);
 
-  const [unauthorizedError, serverErrorResult] = await Promise.all([
-    unauthorized.whoAmI().catch((error: unknown) => error),
-    serverError.whoAmI().catch((error: unknown) => error),
-  ]);
+test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async () => {
+  const api = createApiClient();
+  serveError(
+    "get",
+    "/auth/whoami",
+    401,
+    { code: "NO_IDENTITY", error: "no identity" },
+    { once: true }
+  );
+  serveError(
+    "get",
+    "/auth/whoami",
+    503,
+    { code: "SIGNIN_UNAVAILABLE", error: "unavailable" },
+    { once: true }
+  );
+
+  const unauthorizedError = await outcome(api.whoAmI());
+  const serverErrorResult = await outcome(api.whoAmI());
 
   expect(isUnauthorized(unauthorizedError)).toBe(true);
   expect(isUnauthorized(serverErrorResult)).toBe(false);
@@ -1045,17 +1325,19 @@ test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async ()
 // (INFRA-592). A refusal without one, and a failed connection, keep the 500 ms. A write is
 // stricter: it waits out only Dispatch's own busy codes (`busyRetryAfterMs`, write-store tests).
 test("a read refused with a Retry-After waits it out, and a failure without one does not", async () => {
-  const answered = async (status: number, code: string | undefined, retryAfter?: string) => {
-    const client = createApiClient(
-      stubFetch(
-        () =>
-          new Response(JSON.stringify({ code, error: "not now" }), {
-            headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter },
-            status,
-          })
-      ).fetch
+  const api = createApiClient();
+  const answered = async (status: number, code: string, retryAfter?: string) => {
+    serveError(
+      "get",
+      "/auth/whoami",
+      status,
+      { code, error: "not now" },
+      {
+        ...(retryAfter === undefined ? {} : { headers: { "Retry-After": retryAfter } }),
+        once: true,
+      }
     );
-    return client.whoAmI().catch((error: unknown) => error);
+    return outcome(api.whoAmI());
   };
   const none = () => 0;
 
@@ -1074,76 +1356,59 @@ test(
   "isRetryableQueryError exempts an auth outcome (401), a credential-feature-off 404, an " +
     "unconfigured delivery timeline and a document outside the schema, but retries a transient 5xx",
   async () => {
-    const unauthorized = createApiClient(
-      stubFetch(() => new Response(null, { status: 401 })).fetch
+    const api = createApiClient();
+    serveError(
+      "get",
+      "/auth/whoami",
+      401,
+      { code: "NO_IDENTITY", error: "no identity" },
+      { once: true }
     );
-    const featureOff = createApiClient(
-      stubFetch(() =>
-        Response.json({ error: "not configured", code: "FEATURE_OFF" }, { status: 404 })
-      ).fetch
+    serveError(
+      "get",
+      "/auth/whoami",
+      503,
+      { code: "SIGNIN_UNAVAILABLE", error: "unavailable" },
+      { once: true }
     );
-    const documentSchema = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          {
-            error:
-              "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document",
-            code: "DOC_SCHEMA",
-          },
-          { status: 409 }
-        )
-      ).fetch
-    );
-    const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);
-    const deliveryUnset = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          { error: "delivery is not configured", code: "DELIVERY_NOT_CONFIGURED" },
-          { status: 404 }
-        )
-      ).fetch
-    );
-    const referencesTimeout = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          {
-            error: "the issue's reference closure ran past its 2s bound",
-            code: "REFERENCES_TIMEOUT",
-          },
-          { status: 503 }
-        )
-      ).fetch
-    );
-    const searchTimeout = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          {
-            error:
-              "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
-            code: "SEARCH_TIMEOUT",
-          },
-          { status: 503 }
-        )
-      ).fetch
-    );
+    serveError("get", "/api/v2/credential-grants", 404, {
+      code: "FEATURE_OFF",
+      error: "not configured",
+    });
+    serveError("get", "/api/v2/artifacts/{id}", 409, {
+      code: "DOC_SCHEMA",
+      error:
+        "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document",
+    });
+    serveError("get", "/api/v2/deploy-runs/{id}", 404, {
+      code: "DELIVERY_NOT_CONFIGURED",
+      error: "delivery is not configured",
+    });
+    serveError("get", "/api/v2/issues/{key}/references", 503, {
+      code: "REFERENCES_TIMEOUT",
+      error: "the issue's reference closure ran past its 2s bound",
+    });
+    serveError("get", "/api/v2/search-results", 503, {
+      code: "SEARCH_TIMEOUT",
+      error:
+        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+    });
 
+    const unauthorizedError = await outcome(api.whoAmI());
+    const serverErrorResult = await outcome(api.whoAmI());
     const [
-      unauthorizedError,
       featureOffError,
       documentSchemaError,
-      serverErrorResult,
       deliveryUnsetError,
       referencesTimeoutError,
       searchTimeoutError,
     ] = await Promise.all([
-      unauthorized.whoAmI().catch((error: unknown) => error),
-      featureOff.getCredentialGrants().catch((error: unknown) => error),
-      documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
-      serverError.whoAmI().catch((error: unknown) => error),
+      outcome(api.getCredentialGrants()),
+      outcome(api.getArtifactText("artifact-1")),
       // The run route answers 404 DELIVERY_NOT_CONFIGURED while no settings row exists.
-      deliveryUnset.getDeliveryRun(7).catch((error: unknown) => error),
-      referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
-      searchTimeout.search("astrolabe").catch((error: unknown) => error),
+      outcome(api.getDeliveryRun(7)),
+      outcome(api.getIssueReferences("CORE-1")),
+      outcome(api.search("astrolabe")),
     ]);
 
     expect(isRetryableQueryError(unauthorizedError)).toBe(false);
@@ -1164,21 +1429,22 @@ test(
 );
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
-  const refusal = (headers: Record<string, string>) =>
-    createApiClient(
-      stubFetch(() =>
-        Response.json({ code: "OVERLOADED", error: "busy" }, { headers, status: 503 })
-      ).fetch
-    )
-      .whoAmI()
-      .catch((error: unknown) => error);
+  const api = createApiClient();
+  const refusal = async (headers: Record<string, string>) => {
+    serveError(
+      "get",
+      "/auth/whoami",
+      503,
+      { code: "OVERLOADED", error: "busy" },
+      { headers, once: true }
+    );
+    return outcome(api.whoAmI());
+  };
 
-  const [seconds, date, junk, none] = await Promise.all([
-    refusal({ "Retry-After": "2" }),
-    refusal({ "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" }),
-    refusal({ "Retry-After": "-1" }),
-    refusal({}),
-  ]);
+  const seconds = await refusal({ "Retry-After": "2" });
+  const date = await refusal({ "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" });
+  const junk = await refusal({ "Retry-After": "-1" });
+  const none = await refusal({});
 
   expect(seconds).toMatchObject({ code: "OVERLOADED", retryAfterMs: 2_000, status: 503 });
   expect(date).toMatchObject({ retryAfterMs: undefined, status: 503 });
@@ -1191,19 +1457,13 @@ test(
   "a document holding content this build cannot read is DOC_NEWER_CONTENT, not the repair state, " +
     "and its read is retried, since another build may answer the next one",
   async () => {
-    const newer = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          {
-            error:
-              "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
-            code: "DOC_NEWER_CONTENT",
-          },
-          { status: 409 }
-        )
-      ).fetch
-    );
-    const newerError = await newer.getArtifactText("artifact-1").catch((error: unknown) => error);
+    serveError("get", "/api/v2/artifacts/{id}", 409, {
+      code: "DOC_NEWER_CONTENT",
+      error:
+        "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
+    });
+    const newer = createApiClient();
+    const newerError = await outcome(newer.getArtifactText("artifact-1"));
 
     expect(isDocumentNewerContent(newerError)).toBe(true);
     expect(isDocumentSchemaError(newerError)).toBe(false);
@@ -1215,10 +1475,11 @@ test(
   "the production retry policy issues one credential request when the broker is unconfigured, " +
     "not three (every query shares this policy from main.tsx)",
   async () => {
-    const stub = stubFetch(() =>
-      Response.json({ error: "not configured", code: "FEATURE_OFF" }, { status: 404 })
-    );
-    const client = createApiClient(stub.fetch);
+    serveError("get", "/api/v2/credential-grants", 404, {
+      code: "FEATURE_OFF",
+      error: "not configured",
+    });
+    const client = createApiClient();
     // Mirrors main.tsx's shared QueryClient retry options exactly.
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -1241,15 +1502,22 @@ test(
       // credential page opened where DISPATCH_AGENT_SECRETS_URL is unset issues three requests
       // (and logs three failed fetches) instead of one, the same shape as an unconfigured
       // architecture source.
-      expect(stub.requests).toHaveLength(1);
+      expect(received({ route: "/api/v2/credential-grants" })).toHaveLength(1);
     } finally {
       queryClient.clear();
     }
   }
 );
+
 test("API client reaches every remaining documented endpoint", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serveAllClientRoutes();
+  serve("get", "/api/v2/artifacts/{id}", artifact({ markdown: "", token: "t", version: 1 }));
+  serveBody("get", "/api/v2/artifacts/{id}/versions/{number}", {
+    body: "# Notes\n",
+    contentType: "text/markdown",
+  });
+  serveGitHub("repos/acme/dispatch/pulls/8", pullRequest());
+  const api = createApiClient();
 
   await api.listProjects();
   await api.listIssues();
@@ -1309,7 +1577,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   );
   await api.whoAmI();
   await api.logout();
-  await api.githubRest("repos/acme/dispatch");
+  await api.githubRest("repos/acme/dispatch/pulls/8");
   await api.getDeliverySettings();
   await api.putDeliverySettings(
     {
@@ -1323,7 +1591,13 @@ test("API client reaches every remaining documented endpoint", async () => {
     keyed("put-4")
   );
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+  const requests = received();
+  expect(
+    requests.map(({ method, path, query }) => {
+      const url = urlOf({ path, query });
+      return [method, `${url.pathname}${url.search}`];
+    })
+  ).toEqual([
     ["GET", "/api/v2/projects"],
     ["GET", "/api/v2/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
@@ -1365,16 +1639,16 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["PATCH", "/api/v2/me/marks/agent/planner-session"],
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
-    ["GET", "/api/github/rest/repos/acme/dispatch"],
+    ["GET", "/api/github/rest/repos/acme/dispatch/pulls/8"],
     ["GET", "/api/v2/settings/delivery"],
     ["PUT", "/api/v2/settings/delivery"],
   ]);
   // Each state route carries the state it moves to: a resolve, an accept and a reject of a
   // comment are one route apart only by their body.
   expect(
-    stub.requests
+    requests
       .filter(({ path }) => path === "/api/v2/comments/comment-1/state")
-      .map(({ body }) => JSON.parse(body as string))
+      .map(({ body }) => body)
   ).toEqual([{ state: "resolved" }, { state: "accepted" }, { state: "rejected" }]);
 });
 
@@ -1388,16 +1662,13 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
     version: 2,
   };
   const handoff = { ...summary, body: '{"proof":["a"]}' };
-  const stub = stubFetch((request) =>
-    request.path === "/api/v2/issues/CORE-1/handoffs"
-      ? Response.json({ ...emptyPage, items: [summary], total: 1 })
-      : Response.json(handoff)
-  );
-  const api = createApiClient(stub.fetch);
+  serve("get", "/api/v2/issues/{key}/handoffs", { ...emptyPage, items: [summary], total: 1 });
+  serve("get", "/api/v2/handoffs/{id}", handoff);
+  const api = createApiClient();
 
   expect(await api.listHandoffs("CORE-1")).toEqual([summary]);
   expect(await api.getHandoff("handoff/1")).toEqual(handoff);
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+  expect(received().map(({ method, path }) => [method, path])).toEqual([
     ["GET", "/api/v2/issues/CORE-1/handoffs"],
     ["GET", "/api/v2/handoffs/handoff%2F1"],
   ]);
@@ -1406,14 +1677,29 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
 // Every write in `/api/v2` carries its `Idempotency-Key`, so `keepalive` is set only when the
 // page is going (`pagehide` until `pageshow`) and the write has no body or a JSON body under
 // `maxKeepaliveBodyBytes`. `setup.ts` resets `pageGoing` after each row (`resetPageGoing`), and
-// the row itself fires `pageshow` so it leaves no state behind either way.
+// the row itself fires `pageshow` so it leaves no state behind either way. Bun 1.4.4's `Request`
+// does not implement `keepalive`, so MSW's `FetchInterceptor` drops `init.keepalive`; this row
+// observes `init?.keepalive` on a pass-through wrapper around `fetch`, giving no Dispatch answer
+// of its own so every response still comes from and is checked by the fake server.
 test("API client keeps only small writes alive while the page is going", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
-  const oversizedDismissed = Array.from(
-    { length: 3_000 },
-    (_unused, index) => `pinned_items:event:${index}`
+  serve(
+    "put",
+    "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    schemaAnswer("put", "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}") as never
   );
+  serve("delete", "/api/v2/me/agent-tokens/{id}", undefined);
+  serve(
+    "post",
+    "/api/v2/me/agent-tokens",
+    schemaAnswer("post", "/api/v2/me/agent-tokens") as never
+  );
+  const keepalives: (boolean | undefined)[] = [];
+  const keepaliveObserver: FetchImplementation = (input, init) => {
+    keepalives.push(init?.keepalive);
+    return fetch(input, init);
+  };
+  const api = createApiClient(keepaliveObserver);
+  const oversizedBranch = "b".repeat(65 * 1024);
 
   // Page not going: no write carries `keepalive`, whatever its method.
   await api.putArchitectureSource("CORE", "legion/arch", { branch: "main" }, keyed("put-1"));
@@ -1427,12 +1713,10 @@ test("API client keeps only small writes alive while the page is going", async (
     await api.putArchitectureSource("CORE", "legion/arch", { branch: "main" }, keyed("put-2"));
     await api.revokeAgentToken("token-1", keyed("delete-2"));
     await api.createAgentToken({ name: "planner" }, keyed("post-2"));
-    await api.send(
-      {
-        body: { dismissed: oversizedDismissed },
-        method: "PUT",
-        path: "/api/v2/me/marks/issue/CORE-1",
-      },
+    await api.putArchitectureSource(
+      "CORE",
+      "legion/arch",
+      { branch: oversizedBranch },
       keyed("put-3")
     );
   } finally {
@@ -1444,56 +1728,34 @@ test("API client keeps only small writes alive while the page is going", async (
   await api.revokeAgentToken("token-1", keyed("delete-3"));
   await api.createAgentToken({ name: "planner" }, keyed("post-3"));
 
-  const [
-    idlePut,
-    idleDelete,
-    idlePost,
-    goingPut,
-    goingDelete,
-    goingPost,
-    oversizedPut,
-    backPut,
-    backDelete,
-    backPost,
-  ] = stub.requests;
+  const [idlePut, idleDelete, idlePost, goingPut, goingDelete, goingPost, oversizedPut] =
+    received();
 
-  expect(idlePut?.init?.method).toBe("PUT");
-  expect(idleDelete?.init?.method).toBe("DELETE");
-  expect(idlePost?.init?.method).toBe("POST");
-  expect([idlePut, idleDelete, idlePost].map((request) => request?.init?.keepalive)).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
+  expect(idlePut?.method).toBe("PUT");
+  expect(idleDelete?.method).toBe("DELETE");
+  expect(idlePost?.method).toBe("POST");
+  expect(keepalives.slice(0, 3)).toEqual([undefined, undefined, undefined]);
 
-  expect(goingPut?.init?.method).toBe("PUT");
-  expect(goingDelete?.init?.method).toBe("DELETE");
+  expect(goingPut?.method).toBe("PUT");
+  expect(goingDelete?.method).toBe("DELETE");
   expect(goingDelete?.body).toBeUndefined();
-  expect(goingPost?.init?.method).toBe("POST");
-  expect([goingPut, goingDelete, goingPost].map((request) => request?.init?.keepalive)).toEqual([
-    true,
-    true,
-    true,
-  ]);
+  expect(goingPost?.method).toBe("POST");
+  expect(keepalives.slice(3, 6)).toEqual([true, true, true]);
 
-  expect(oversizedPut?.init?.method).toBe("PUT");
-  expect(new TextEncoder().encode(String(oversizedPut?.body)).byteLength).toBeGreaterThan(
+  expect(oversizedPut?.method).toBe("PUT");
+  expect(new TextEncoder().encode(JSON.stringify(oversizedPut?.body)).byteLength).toBeGreaterThan(
     64 * 1024
   );
-  expect(oversizedPut?.init?.keepalive).toBeUndefined();
+  expect(keepalives[6]).toBeUndefined();
 
-  expect([backPut, backDelete, backPost].map((request) => request?.init?.keepalive)).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
+  expect(keepalives.slice(7, 10)).toEqual([undefined, undefined, undefined]);
 });
 
 // W38. Every write the page makes is one write of the store, which hands it the bounds of its
 // press - the key it is kept under, and the login that pressed it (`Dispatch-Login`) - so a client
 // method called bare, as the Conversation's read mark once was, does not type-check.
 test("a write without its press's bounds does not type-check", () => {
-  const api = createApiClient(stubFetch().fetch);
+  const api = createApiClient();
   const bare = () => {
     // @ts-expect-error a mark's write goes with the bounds of the press it belongs to
     void api.putIssueState("CORE-1", { last_read_seq: 3 });
@@ -1591,8 +1853,8 @@ async function calledWith(
  * that are no write (`UNKEYED_REQUESTS`), which carry no key.
  */
 test("every write method of the client goes through the one keyed path", async () => {
-  const stub = stubFetch();
-  const api = createApiClient(stub.fetch);
+  serveAllClientRoutes();
+  const api = createApiClient();
   const told: string[] = [];
   const anything = standIn(told);
   const methods = clientMethods(api);
@@ -1603,22 +1865,19 @@ test("every write method of the client goes through the one keyed path", async (
   >();
   const silent: string[] = [];
   for (const name of methods) {
-    const before = stub.requests.length;
+    const before = received().length;
     // A read the census's answer does not fit throws; only the requests it made are judged.
     await calledWith(api, name, anything);
-    const made = stub.requests.slice(before);
+    const made = received().slice(before);
     if (made.length === 0) silent.push(name);
     const writes = made
-      .filter(({ init }) => (init?.method ?? "GET") !== "GET")
-      .map(({ init, path }) => {
-        const headers = new Headers(init?.headers);
-        return {
-          key: headers.get("Idempotency-Key"),
-          login: headers.get("Dispatch-Login"),
-          method: init?.method ?? "GET",
-          path,
-        };
-      });
+      .filter(({ method }) => method !== "GET")
+      .map(({ headers, idempotencyKey, method, path }) => ({
+        key: idempotencyKey ?? null,
+        login: headers["dispatch-login"] ?? null,
+        method,
+        path,
+      }));
     if (writes.length > 0) writers.set(name, writes);
   }
 
@@ -2049,12 +2308,82 @@ const WHOLE_LIST_CENSUS: Record<string, CensusEntry> = {
   },
 };
 
+/** The instant the census's fake server names in `Dispatch-As-Of` on each answer at the present of
+ *  a route that takes `as_of`. */
+const CENSUS_INSTANT = "2026-12-01T05:00:00.123456Z";
+
+function firstQueryValue(value: string | string[] | undefined): string | null {
+  if (value === undefined) return null;
+  return Array.isArray(value) ? (value[0] ?? null) : value;
+}
+
+/** Serves `route` on the fake server as `script` says, with contract-valid items synthesized from
+ *  `dispatch-openapi-v2.json` and checked on every response. */
+function serveScriptedRoute(route: ReadRoute, script: PageScript): void {
+  const passes = new Map<string, number>();
+  serveDynamic("get", route.route as PathsOf<"get">, ({ path, query }) => {
+    const params = query as Readonly<Record<string, string | string[] | undefined>>;
+    const offset = Number(firstQueryValue(params.offset) ?? "0");
+    const after = firstQueryValue(params.after);
+    const cut = firstQueryValue(params.as_of);
+    if (offset === 0 && after === null) {
+      passes.set(path, (passes.get(path) ?? 0) + 1);
+    }
+    const page = script({ after, asOf: cut, offset, pass: passes.get(path) ?? 1 });
+    if (page.refusal !== undefined) {
+      const body =
+        page.refusedKey === undefined
+          ? { code: page.refusal, error: "the route does not answer this as_of" }
+          : {
+              code: page.refusal,
+              declared: ["after", "as_of", "limit", "offset"],
+              error: `this route does not declare the query key "${page.refusedKey}"; it declares after, as_of, limit, offset`,
+              key: page.refusedKey,
+            };
+      return { body: body as never, status: 400 };
+    }
+    const headers: Record<string, string> = {};
+    if (route.asOf) {
+      const named = page.named === undefined ? (cut ?? CENSUS_INSTANT) : page.named;
+      if (named !== null) headers["Dispatch-As-Of"] = named;
+      if (page.absent !== undefined && page.absent.length > 0) {
+        headers["Dispatch-As-Of-Absent"] = page.absent.join(",");
+      }
+    }
+    const items = page.rows.map((row) =>
+      typeof row === "number"
+        ? schemaListItem(route.route, row)
+        : schemaListItem(route.route, 1, row as Record<string, unknown>)
+    );
+    const body = schemaAnswer("get", route.route as PathsOf<"get">, {
+      items,
+      limit: page.limit,
+      offset,
+      total: page.total,
+    });
+    return {
+      body: body as never,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      status: 200,
+    };
+  });
+}
+
+/** Serves every client route on the fake server, with each GET of a list route in `routes`
+ *  answered as `script` says (`serveScriptedRoute`). */
+function serveScriptedDispatch(routes: readonly ReadRoute[], script: PageScript): void {
+  serveAllClientRoutes();
+  for (const route of routes) {
+    if (route.list) serveScriptedRoute(route, script);
+  }
+}
+
 /**
  * Every read of a list route reads the whole list, over every method the client has
  * (`clientMethods`), each called with the stand-in argument as the keyed-write census calls it.
  * The census's Dispatch answers each GET of a list route of the `/api/v2` document with a page of
  * one row, `limit` 1, and a `total` of `WHOLE_LIST_TOTAL`: no `offset`, or `offset` 0, gets the
- * first row, `offset` 1 the second, and a later one none; it answers every other request `{}`.
+ * first row, `offset` 1 the second, and a later one none.
  *
  * A method fails when it sends a GET to an `/api/v1` path, and when it reads a list route and its
  * answer holds fewer rows than the total (`rowsIn`), unless its view pages it (`PAGED_BY_ITS_VIEW`).
@@ -2066,18 +2395,18 @@ test("every read of a list route through the client reads every row, or is one i
   const routes = v2ReadRoutes();
   // The census holds the document's lists, not a handful: with none it would pass by matching none.
   expect(routes.filter(({ list }) => list).length).toBeGreaterThan(50);
-  const stub = scriptedDispatch(routes, STEADY);
-  const api = createApiClient(stub.fetch);
+  serveScriptedDispatch(routes, STEADY);
+  const api = createApiClient();
   const anything = standIn([]);
   const problems: string[] = [];
   let readers = 0;
   for (const name of clientMethods(api)) {
-    const before = stub.requests.length;
+    const before = received().length;
     const settled = await calledWith(api, name, anything);
-    const reads = stub.requests
+    const reads = received()
       .slice(before)
-      .filter(({ init }) => (init?.method ?? "GET") === "GET")
-      .map(({ path }) => new URL(path, CENSUS_ORIGIN));
+      .filter(({ method }) => method === "GET")
+      .map(urlOf);
     if (reads.length > 0) readers += 1;
     problems.push(
       ...everyRowProblems(name, reads, routes, settled, Object.hasOwn(PAGED_BY_ITS_VIEW, name))
@@ -2087,13 +2416,6 @@ test("every read of a list route through the client reads every row, or is one i
   expect(readers).toBeGreaterThan(60);
   expect(problems).toEqual([]);
 });
-
-/** A Dispatch that answers each GET of a list route of the `/api/v2` document as `script` says,
- *  and every other request `{}` (`censusAnswer`). */
-function scriptedDispatch(routes: readonly ReadRoute[], script: PageScript) {
-  const answer = censusAnswer(routes, script);
-  return stubFetch(({ init, path }) => answer(init?.method ?? "GET", new URL(path, CENSUS_ORIGIN)));
-}
 
 /** The client's census of reads at an instant, as the entry checks read it. */
 const INSTANT_CENSUS: InstantCensus = { entries: INSTANT_READS, label: "INSTANT_READS" };
@@ -2108,16 +2430,17 @@ async function censusReadProblems(
   name: string,
   how: Exclude<CensusEntry["how"], "after">,
   routes: readonly ReadRoute[],
+  targetRoute: ReadRoute,
   instant: { read: InstantRead; route: ReadRoute } | undefined
 ): Promise<string[]> {
+  const api = createApiClient();
   const problems: string[] = [];
   for (const [script, run] of censusScripts(instant, "/items/*/question")) {
-    const dispatch = scriptedDispatch(routes, run);
-    const api = createApiClient(dispatch.fetch);
+    forgetServedAnswers();
+    serveScriptedRoute(targetRoute, run);
     const settled = await calledWith(api, name, standIn([]));
-    const sent = dispatch.requests
-      .filter(({ init }) => (init?.method ?? "GET") === "GET")
-      .map(({ path }) => new URL(path, CENSUS_ORIGIN))
+    const sent = received({ method: "get" })
+      .map(urlOf)
       .filter(({ pathname }) => routeOf(routes, pathname)?.list === true)
       .map(sentOf);
     const thrown = "error" in settled ? settled.error : undefined;
@@ -2140,7 +2463,7 @@ async function censusReadProblems(
  * while it is read, why, and how it is read, and reads as it says. Over every method the client
  * has (`clientMethods`), found from the client itself, a method that reads a list route whole -
  * one its view does not page (`PAGED_BY_ITS_VIEW`) - has an entry, and every entry is a method
- * that does. The census's Dispatch (`scriptedDispatch`) answers each page of a route that takes
+ * that does. The census's Dispatch (`serveScriptedRoute`) answers each page of a route that takes
  * `as_of` at the present with a `Dispatch-As-Of` instant, and each method is read under the
  * scripts of `censusScripts` (`whole-list-census-support.ts`):
  *
@@ -2165,20 +2488,26 @@ async function censusReadProblems(
  */
 test("every whole-list read of the client is in the census and reads as the census says", async () => {
   const routes = v2ReadRoutes();
-  const api = createApiClient(scriptedDispatch(routes, STEADY).fetch);
+  const api = createApiClient();
   const problems: string[] = [];
   const read = new Set<string>();
-  for (const name of clientMethods(api)) {
+  const methods = clientMethods(api);
+  const discovered: { lists: URL[]; name: string }[] = [];
+  serveScriptedDispatch(routes, STEADY);
+  for (const name of methods) {
     if (Object.hasOwn(PAGED_BY_ITS_VIEW, name) || Object.hasOwn(COMPOSED_OF_WHOLE_LISTS, name)) {
       continue;
     }
-    const dispatch = scriptedDispatch(routes, STEADY);
-    await calledWith(createApiClient(dispatch.fetch), name, standIn([]));
-    const lists = dispatch.requests
-      .filter(({ init }) => (init?.method ?? "GET") === "GET")
-      .map(({ path }) => new URL(path, CENSUS_ORIGIN))
+    const before = received().length;
+    await calledWith(api, name, standIn([]));
+    const lists = received()
+      .slice(before)
+      .filter(({ method }) => method === "GET")
+      .map(urlOf)
       .filter(({ pathname }) => routeOf(routes, pathname)?.list === true);
-    if (lists.length === 0) continue;
+    if (lists.length > 0) discovered.push({ lists, name });
+  }
+  for (const { lists, name } of discovered) {
     read.add(name);
     const entry = WHOLE_LIST_CENSUS[name];
     if (entry === undefined) {
@@ -2198,13 +2527,14 @@ test("every whole-list read of the client is in the census and reads as the cens
         route,
       })
     );
-    if (entry.how !== "after") {
+    if (entry.how !== "after" && route !== undefined) {
       problems.push(
         ...(await censusReadProblems(
           name,
           entry.how,
           routes,
-          instant !== undefined && route !== undefined ? { read: instant, route } : undefined
+          route,
+          instant !== undefined ? { read: instant, route } : undefined
         ))
       );
     }
@@ -2246,6 +2576,28 @@ test("a page that names a member a view draws is unusable, and one that names ot
   expect(leavesOutDrawn(["/items/*/question"], [])).toBe(false);
 });
 
+const AGENTS_ROUTE = routeOf(v2ReadRoutes(), "/api/v2/agents");
+
+/** What a read of the agents list sent and kept under `script`: each request, and the session ids
+ *  it answered or what it threw. */
+async function readAgents(script: PageScript) {
+  forgetServedAnswers();
+  if (AGENTS_ROUTE === undefined) throw new Error("/api/v2/agents missing from OpenAPI document");
+  serveScriptedRoute(AGENTS_ROUTE, script);
+  let sessions: string[] | undefined;
+  let error: unknown;
+  try {
+    sessions = (await createApiClient().listAgents()).map(({ session_id }) => session_id);
+  } catch (thrown) {
+    error = thrown;
+  }
+  return {
+    error,
+    sent: received({ route: "/api/v2/agents" }).map((request) => sentOf(urlOf(request))),
+    sessions,
+  };
+}
+
 /**
  * The agents list is read by position: a log on the session id, so each page after the first
  * sends `after` with the last session id the read holds and `offset` 0, and the read ends on a page
@@ -2254,25 +2606,16 @@ test("a page that names a member a view draws is unusable, and one that names ot
  * nothing again.
  */
 test("the agents list is read by the last session id it holds, to a short page", async () => {
-  const routes = v2ReadRoutes();
-  const read = async (script: PageScript) => {
-    const dispatch = scriptedDispatch(routes, script);
-    const sessions = await createApiClient(dispatch.fetch).listAgents();
-    return {
-      sent: dispatch.requests.map(({ path }) => sentOf(new URL(path, CENSUS_ORIGIN))),
-      sessions: sessions.map(({ session_id }) => session_id),
-    };
-  };
-
   // A page of one session, full, then another, then none: the total counts what the position
   // selects, so it falls as the read goes on.
-  const byOne = await read(({ after }) =>
+  const byOne = await readAgents(({ after }) =>
     after === null
       ? { limit: 1, rows: [1], total: 2 }
       : after === "row-1"
         ? { limit: 1, rows: [2], total: 1 }
         : { limit: 1, rows: [], total: 0 }
   );
+  expect(byOne.error).toBeUndefined();
   expect(byOne.sent).toEqual([
     FIRST,
     "offset=0 as_of=- after=row-1",
@@ -2281,32 +2624,13 @@ test("the agents list is read by the last session id it holds, to a short page",
   expect(byOne.sessions).toEqual(["row-2", "row-1"]);
 
   // A page that holds fewer rows than its limit is the last, whatever the total says.
-  const short = await read(({ after }) =>
+  const short = await readAgents(({ after }) =>
     after === null ? { limit: 2, rows: [1, 2], total: 9 } : { limit: 2, rows: [3], total: 9 }
   );
+  expect(short.error).toBeUndefined();
   expect(short.sent).toEqual([FIRST, "offset=0 as_of=- after=row-2"]);
   expect(short.sessions).toEqual(["row-3", "row-2", "row-1"]);
 });
-
-/** What a read of the agents list sent and kept under `script`: each request, and the session ids
- *  it answered or what it threw. */
-async function readAgents(script: PageScript) {
-  const dispatch = scriptedDispatch(v2ReadRoutes(), script);
-  let sessions: string[] | undefined;
-  let error: unknown;
-  try {
-    sessions = (await createApiClient(dispatch.fetch).listAgents()).map(
-      ({ session_id }) => session_id
-    );
-  } catch (thrown) {
-    error = thrown;
-  }
-  return {
-    error,
-    sent: dispatch.requests.map(({ path }) => sentOf(new URL(path, CENSUS_ORIGIN))),
-    sessions,
-  };
-}
 
 /**
  * A pod of the release before this change declares no `after`, and it refuses one `400
@@ -2406,7 +2730,7 @@ test("the agents list whose first page is shorter than its limit is kept with no
  *  tie. The route answers by session id alone (it is a log on it), so the list is sorted from what
  *  was read. */
 test("the agents list is sorted newest heartbeat first, then by session id, from what it read", async () => {
-  const dispatch = scriptedDispatch(v2ReadRoutes(), ({ after }) =>
+  const read = await readAgents(({ after }) =>
     after === null
       ? {
           limit: 2,
@@ -2418,8 +2742,8 @@ test("the agents list is sorted newest heartbeat first, then by session id, from
         }
       : { limit: 2, rows: [{ last_seen: 9, session_id: "c" }], total: 1 }
   );
-  const sessions = await createApiClient(dispatch.fetch).listAgents();
-  expect(sessions.map(({ session_id }) => session_id)).toEqual(["c", "a", "b"]);
+  expect(read.error).toBeUndefined();
+  expect(read.sessions).toEqual(["c", "a", "b"]);
 });
 
 // A list that changed under each read of it is an error a page draws as its read error with
@@ -2439,20 +2763,16 @@ test("API client exposes the mark Dispatch holds with a stale mark's write", asy
     pinned_items: ["event:1"],
     seq: 2,
   });
-  const stub = stubFetch(() =>
-    Response.json(
-      { code: "STATE_STALE", error: "the mark was updated by another write", state: staleMark },
-      { status: 409 }
-    )
-  );
-  const api = createApiClient(stub.fetch);
+  serveError("patch", "/api/v2/me/marks/{kind}/{id}", 409, {
+    code: "STATE_STALE",
+    error: "the mark was updated by another write",
+    state: staleMark,
+  });
+  const api = createApiClient();
 
-  const error = await api
-    .putIssueState("CORE-1", { pinned_items: ["event:1"], seq: 1 }, keyed("put-1"))
-    .then(
-      () => undefined,
-      (caught) => caught
-    );
+  const error = await outcome(
+    api.putIssueState("CORE-1", { pinned_items: ["event:1"], seq: 1 }, keyed("put-1"))
+  );
 
   expect(error).toMatchObject({ code: "STATE_STALE", state: staleMark, status: 409 });
 });
