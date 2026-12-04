@@ -9,6 +9,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -28,11 +29,13 @@ const git: string = hostGit;
 const bun = process.execPath;
 
 /** The environment of every child a row starts: a home of the row's own with no git configuration
- *  in it (`versionControlEnvironment`), and this process's `PATH` behind git's own directory. Call
- *  it from a row, so `scratch` removes the home after that row. */
+ *  in it (`versionControlEnvironment`), no Bun transpiler cache written into that home
+ *  (`bunCacheOff`), and this process's `PATH` behind git's own directory. Call it from a row, so
+ *  `scratch` removes the home after that row. */
 function rowEnvironment(): Record<string, string> {
   return {
     ...versionControlEnvironment(scratch("home")),
+    ...bunCacheOff,
     PATH: [dirname(git), process.env.PATH ?? ""].join(delimiter),
   };
 }
