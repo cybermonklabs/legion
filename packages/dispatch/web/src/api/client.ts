@@ -528,7 +528,9 @@ export function isReferencesTimeout(error: unknown): boolean {
 // A map read whose walk of the issue tree passed the server's 10,000-issue bound (`422
 // MAP_TOO_LARGE`): the walk costs the database the whole of that bound, and the tree is as large
 // on the next read, so the refusal is read once and the map says what it found (`found`) and the
-// bound (`limit`) in its place. It gets no automatic retry (`isRetryableQueryError`).
+// bound (`limit`) in its place. It gets no automatic retry (`isRetryableQueryError`), and neither
+// the tab's focus nor the network's return sends it again (`issueMapQuery`, `api/issue-map.ts`).
+// An event of the tree reads it again, since a reparent can take the tree under the bound.
 export function isMapTooLarge(error: unknown): boolean {
   return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
 }

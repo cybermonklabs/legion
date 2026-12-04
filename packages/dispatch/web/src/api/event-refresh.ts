@@ -876,9 +876,10 @@ const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 /**
  * The maps one event of issue `key` can move: the map of each issue above it, which draws the
- * issue or an issue under it as a card and counts and dates its whole subtree (spec R3), and the
- * issue's own, whose cards are its children and grandchildren. `ancestors` is the event's, parent
- * first; an event that names none takes `EVERY_ISSUE_MAP` instead.
+ * issue, or the issue above it that is its child or grandchild, as a card that counts and dates
+ * its whole subtree, and the issue's own, whose cards are its children and grandchildren.
+ * `ancestors` is the event's, parent first; an event that names none takes `EVERY_ISSUE_MAP`
+ * instead.
  */
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
@@ -908,16 +909,18 @@ function issueWriteTargets(
   // Issue details, and the maps the write shows in (`issueMapTargets`). Components, the
   // repository and the parent chain are resolved on read and inherited downward, so moving one
   // changes every descendant's detail, which gets no event of its own: every loaded detail
-  // refreshes, and with it every map, since a reparent names the chain the issue ended under and
-  // not the one it left. Otherwise every write moves the issue's `updated_at`, the newest of
-  // which each ancestor's Children tab shows as its child's activity (`active_at` of the whole
-  // subtree), and a status rolls up into every ancestor's progress and child counts: every
-  // ancestor's detail and map refreshes, and the issue's own map with them. A new issue has no
-  // descendants.
+  // refreshes. A reparent takes every map with it, since the event names the chain the issue
+  // ended under and not the one it left; a components or repository move takes the maps above the
+  // issue alone, since no card draws either field. Otherwise every write moves the issue's
+  // `updated_at`, the newest of which each ancestor's Children tab shows as its child's activity
+  // (`active_at` of the whole subtree), and a status rolls up into every ancestor's progress and
+  // child counts: every ancestor's detail and map refreshes, and the issue's own map with them. A
+  // new issue has no descendants.
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
   } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
-    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
+    targets.push({ queryKey: ["issue"] });
+    targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
@@ -1558,9 +1561,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // detail, the log, the project lists that render the claim, and the collaborators and the
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
     // A card of the map names who holds its claim, and a claim moves the issue's `updated_at`,
-    // which is the activity each card above it shows (spec R3 and R10), so a claim and a release
-    // refresh the maps above the issue and its own, from the `ancestors` they carry as every
-    // other issue event does; one from a server that writes none refreshes every map.
+    // which is the activity each card above it shows, so a claim and a release refresh the maps
+    // above the issue and its own, from the `ancestors` they carry as every other issue event
+    // does; one from a server that writes none refreshes every map.
     // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
     // line to the issue's log. They still refresh the issue's project list, as every issue event
     // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,

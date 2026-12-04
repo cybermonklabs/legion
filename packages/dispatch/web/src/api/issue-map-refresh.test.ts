@@ -92,6 +92,22 @@ test("a reparent refreshes every map, since the event names only the chain it en
   expect(refreshedMaps(reparented)).toEqual([...OPEN_MAPS]);
 });
 
+// A card draws neither the components of its issue nor its repository, and both are inherited
+// downward, so such a move changes every descendant's detail and no card of another tree.
+test("a components move and a repository move refresh the maps above the issue alone", () => {
+  const components = issueEvent("issue.updated", "CORE-4", {
+    ancestors: ABOVE_CORE_4,
+    changed: ["components"],
+  });
+  const repo = issueEvent("issue.updated", "CORE-4", {
+    ancestors: ABOVE_CORE_4,
+    changed: ["repo"],
+  });
+
+  expect(refreshedMaps(components)).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4"]);
+  expect(refreshedMaps(repo)).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4"]);
+});
+
 test("an issue write that says neither what it changed nor what it sits under refreshes every map", () => {
   const noChanged = issueEvent("issue.updated", "CORE-4", { ancestors: ABOVE_CORE_4 });
   const noAncestors = issueEvent("issue.updated", "CORE-4", { changed: ["status"] });
