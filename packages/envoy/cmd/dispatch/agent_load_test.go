@@ -540,10 +540,9 @@ const (
 	// soft limit for the test to judge the window: an agent the node's other work kept off its CPU
 	// was not working beside the server.
 	cpuAtLimitShare = 0.80
-	// cpuAtLimitWindows is the most windows at the agent's soft limit the test times, one after
-	// another, for one the guard accepts (cpuWindow.refusal): on a shared node the agent at
-	// SCHED_IDLE had 31 to 37% of its CPU in a window of about a second, and a mark the GC CPU
-	// limiter capped did not end in the window, while the windows before and after it were judged.
+	// cpuAtLimitWindows is how many windows at the agent's soft limit the test times, one after
+	// another; each is judged by cpuWindow.refusal and every judged window's reads go into the
+	// run's pooled p99.
 	cpuAtLimitWindows = 3
 )
 
@@ -950,13 +949,6 @@ func (s agentServer) databaseTimes(t *testing.T, count int) []time.Duration {
 	return times
 }
 
-// percentile is the share q of times at or under it, q from 0 to 1.
-func percentile(times []time.Duration, q float64) time.Duration {
-	sorted := slices.Clone(times)
-	slices.Sort(sorted)
-	return sorted[max(0, int(math.Ceil(q*float64(len(sorted))))-1)]
-}
-
 // spread writes the p50, the p90 and the p99 of times, for the test's log.
 func spread(times []time.Duration) string {
 	return fmt.Sprintf("p50 %v, p90 %v, p99 %v", percentile(times, 0.5), percentile(times, 0.9), percentile(times, 0.99))
@@ -1023,22 +1015,22 @@ const cpuAgentShare = 4
 // sizes so the memory its runtime counts against GOMEMLIMIT peaks at the limit). Each window times
 // the read at least 500 times and for at least three seconds (cpuWindowLeast), long enough to hold
 // a collection of the agent at its soft limit and to read its p99 from enough reads that one burst
-// of the server's own slow reads cannot set it. The idle window is one; at the soft limit the test
-// times up to 3 windows in turn (cpuAtLimitWindows) and judges the first in which the agent's
-// threads ran at least 80% of its CPUs, it used 90% to 110% of its limit at the window's start and
-// end, and its collector completed a collection; it logs every window, judged or not, with its
-// p99, the agent's CPU share and figures and why it was or was not judged, and fails with all of
-// them where none is judged. The p99 of one fixed read of the server, an issue, over all the reads
-// of the judged window stays under twice its p99 with the agent idle, and /livez, asked every
-// 100 ms, answers each time in under 1 s. Every thread of the agent runs under the SCHED_IDLE
-// policy, idle and at the load. The agent holds production's share of the runner's CPUs, a
-// quarter, 1 at the least (DISPATCH_TEST_AGENT_PROCS), where production gives it 4 of a
-// container's 16: on a runner of 4 CPUs the 4 a server gives its agent would be every one. The test
-// logs the CPUs it runs on, the agent's GOMAXPROCS, and the spread of the read and of a round trip
-// to the database, idle and at the load, which says what a slower p99 is made of; and of each
-// window of reads, its 8 slowest reads by their time within it, each beside the server's collector
-// pauses and the /livez requests it met, and what the server's, the test's, the database's and the
-// agent's threads did in it (cpuWindow.describe).
+// of the server's own slow reads cannot set it. The idle window is one; at the soft limit the
+// test times all 3 windows in turn (cpuAtLimitWindows) and judges each in which the agent's
+// threads ran at least 80% of its CPUs, it used 90% to 110% of its limit at the window's start
+// and end, and its collector completed a collection; it logs every window, judged or not, with
+// its p99, the agent's CPU share and figures and why it was or was not judged, and fails with all
+// of them where none is judged. The pooled p99 of one fixed read of the server, an issue, over
+// every read of every judged window stays under twice its p99 over the idle window's reads
+// (cpuRunP99), and /livez, asked every 100 ms, answers each time in under 1 s. Every thread of the
+// agent runs under the SCHED_IDLE policy, idle and at the load. The agent holds production's share
+// of the runner's CPUs, a quarter, 1 at the least (DISPATCH_TEST_AGENT_PROCS), where production
+// gives it 4 of a container's 16: on a runner of 4 CPUs the 4 a server gives its agent would be
+// every one. The test logs the CPUs it runs on, the agent's GOMAXPROCS, and the spread of the
+// read and of a round trip to the database, idle and at the load, which says what a slower p99 is
+// made of; and of each window of reads, its 8 slowest reads by their time within it, each beside
+// the server's collector pauses and the /livez requests it met, and what the server's, the
+// test's, the database's and the agent's threads did in it (cpuWindow.describe).
 //
 // It skips on a kernel built with lazy preemption (preemptLazy). On GitHub's arm64 runners, whose
 // 7.0 kernel is such a build, the read's p99 at the load was 2.0 to 2.6 times its idle p99 in five
@@ -1119,16 +1111,11 @@ func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {
 			livez = append(livez, cpuRead{at: started, took: took})
 		}
 	})
-	// Windows at the soft limit, one after another, until the guard accepts one (cpuWindow.refusal)
-	// or cpuAtLimitWindows are timed.
-	var busyWindows []cpuWindow
-	judged := -1
-	for len(busyWindows) < cpuAtLimitWindows && judged < 0 {
-		window := server.watchWindow(t, profiler, pid, read, cpuReads)
-		if window.refusal(procs) == "" {
-			judged = len(busyWindows)
-		}
-		busyWindows = append(busyWindows, window)
+	// All cpuAtLimitWindows windows at the soft limit, one after another; each is judged by
+	// cpuWindow.refusal below and every judged window's reads go into the run's pooled p99.
+	busyWindows := make([]cpuWindow, 0, cpuAtLimitWindows)
+	for range cpuAtLimitWindows {
+		busyWindows = append(busyWindows, server.watchWindow(t, profiler, pid, read, cpuReads))
 	}
 	busyDatabase := server.databaseTimes(t, cpuReads)
 	close(asking)
@@ -1150,6 +1137,9 @@ func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {
 	// whether a run at the server's side would spend its time budget waiting for a CPU - and what
 	// went on in it.
 	refusals := make([]string, 0, len(busyWindows))
+	judgedReads := make([][]time.Duration, 0, len(busyWindows))
+	judgedNumbers := make([]string, 0, len(busyWindows))
+	busyCount := 0
 	for index := range busyWindows {
 		window := &busyWindows[index]
 		window.livez = livez
@@ -1159,9 +1149,13 @@ func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {
 			verdict = "not judged: " + reason
 			refusals = append(refusals, fmt.Sprintf("window %d: %s (the agent's threads ran %.0f%% of its %d CPUs; %s)", index+1, reason,
 				100*window.cpuShare(procs), procs, describeAgentRuntime(window.agentBefore, window.agentAfter)))
+		} else {
+			judgedReads = append(judgedReads, reads)
+			judgedNumbers = append(judgedNumbers, strconv.Itoa(index+1))
+			busyCount += len(reads)
 		}
 		start, end := window.span()
-		t.Logf("window %d of at most %d with the agent at its soft limit, %s: the fixed read %s (the p99 %.2f times the idle one, the %d-th slowest of %d reads); the agent's threads ran %v of its %v (%.0f%% of its %d CPUs) and waited %v to run; %s",
+		t.Logf("window %d of %d with the agent at its soft limit, %s: the fixed read %s (the p99 %.2f times the idle one, the %d-th slowest of %d reads); the agent's threads ran %v of its %v (%.0f%% of its %d CPUs) and waited %v to run; %s",
 			index+1, cpuAtLimitWindows, verdict, spread(reads), float64(percentile(reads, 0.99))/float64(idle), p99Rank(len(reads)), len(reads),
 			window.agent.ran.Round(time.Millisecond), end.Sub(start).Round(time.Millisecond), 100*window.cpuShare(procs), procs,
 			window.agent.waited.Round(time.Millisecond), window.describe(2*idle))
@@ -1174,13 +1168,18 @@ func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {
 		}
 	}
 	// The read's p99 says what an agent at its soft limit leaves the server only where the agent
-	// was there and at work, so the test judges the first window the guard accepts, and stops
-	// without judging where it accepts none.
-	if judged < 0 {
+	// was there and at work, so the test pools every judged window's reads and stops without
+	// judging where the guard accepts none.
+	if len(judgedReads) == 0 {
 		t.Fatalf("none of the %d windows with the agent at its soft limit found it at work there, so none is judged: %s", cpuAtLimitWindows, strings.Join(refusals, "; "))
 	}
-	if busy := percentile(tookOf(busyWindows[judged].reads), 0.99); busy >= 2*idle {
-		t.Errorf("with the agent at its soft limit (window %d) the fixed read's p99 is %v, want under twice its %v with the agent idle", judged+1, busy, idle)
+	idleP99, busyP99, within := cpuRunP99([][]time.Duration{idleReads}, judgedReads)
+	judgedList := strings.Join(judgedNumbers, ", ")
+	t.Logf("the run's pooled p99 at the soft limit is %v over %d reads of %d judged windows (%s), and with the agent idle %v over %d reads: %.2f times the idle one",
+		busyP99, busyCount, len(judgedReads), judgedList, idleP99, len(idleReads), float64(busyP99)/float64(idleP99))
+	if !within {
+		t.Errorf("with the agent at its soft limit the run's pooled p99 is %v over %d reads of %d judged windows (%s), want under %v (twice its %v with the agent idle)",
+			busyP99, busyCount, len(judgedReads), judgedList, 2*idleP99, idleP99)
 	}
 	if len(livezFailures) > 0 || len(livez) == 0 || slowest >= cpuLivez {
 		t.Errorf("with the agent at its soft limit /livez answered %d times, the slowest in %v, and failed %d times (%v), want every answer under %v",
