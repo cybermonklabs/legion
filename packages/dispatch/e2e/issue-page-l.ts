@@ -4,14 +4,12 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createProject,
   getArtifact,
-  recordCheckResult,
 } from "./api";
 import { marginShell } from "./issue-page";
-import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
+import { focusRow, READER, rowAct } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { daemonOf } from "./issue-page-m";
 
@@ -391,74 +389,6 @@ export async function seedStatements(): Promise<StatementsSeed> {
     specArtifactId,
     specSlug: (await getArtifact(specArtifactId)).slug,
   };
-}
-
-/** How many top-level comments `seedPastFifty` writes: more than the 50 children of a node the
- *  outline draws before its control for the rest (root R40). */
-const PAST_FIFTY = 55;
-
-export interface PastFiftySeed {
-  /** The comments' ids, oldest first: the last stands past the first 50 top-level rows. */
-  readonly comments: readonly string[];
-  readonly key: string;
-}
-
-/** One issue of more top-level rows than the outline draws before its control for the rest:
- *  `PAST_FIFTY` one-line comments, all written by `WRITER`, so the issue is unread for the
- *  reader, and no question, so the newest comment is the conversation's current point. */
-export async function seedPastFifty(): Promise<PastFiftySeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue(
-    { force: true, project: PROJECT, title: "More comments than the outline draws at once" },
-    { login: WRITER }
-  );
-  const comments = await writeComments(issue.key, PAST_FIFTY, `${PAST_FIFTY}`);
-  return { comments, key: issue.key };
-}
-
-export interface ResultAfterActSeed {
-  /** The comment that is the newest act on the issue, written before the result. */
-  readonly comment: string;
-  readonly key: string;
-}
-
-/** One issue whose newest act is a comment by `WRITER`, with a result of its one check recorded
- *  after that comment: a check's result is no act of the conversation. */
-export async function seedResultAfterAct(): Promise<ResultAfterActSeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue(
-    {
-      force: true,
-      project: PROJECT,
-      spec: ":::requirement{#r-one}\nThe box stays at the foot of the screen.\n:::\n",
-      title: "A result recorded after the newest act",
-    },
-    { login: WRITER }
-  );
-  await createIssueArtifact(issue.key, {
-    content:
-      `:::check{#c1 serves="dispatch://${issue.key}/spec#b-r-one" surface="browser" ` +
-      `run="bun run e2e" when="before_merge"}\nThe box is at the foot.\n:::\n`,
-    name: "verification.md",
-  });
-  const comment = await createComment(
-    issue.key,
-    { body: "The newest act on the issue, written before the check's result." },
-    { login: WRITER }
-  );
-  await recordCheckResult(
-    issue.key,
-    {
-      check: "c1",
-      commit: "a".repeat(40),
-      negative_control: "Took the box off the foot and the run failed.",
-      observed: "The box is at the foot.",
-      role: "tester",
-      verdict: "pass",
-    },
-    { actor: recorderActor, as: "agent" }
-  );
-  return { comment: comment.id, key: issue.key };
 }
 
 /** One entry `seedHistoryTurns` writes: its id and its words. */
