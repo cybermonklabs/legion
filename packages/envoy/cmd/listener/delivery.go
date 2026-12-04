@@ -689,12 +689,12 @@ func exceptionProject(item contracts.Envelope, project string) string {
 
 // publishDeliveryException publishes item's delivery exception for reason on its exception
 // subject in the form view answers item's project in at this write (exceptionProject, answerOf),
-// on the transport that subject takes (publishOn, bus.Client.UsesCoreTransport): the stream stores
-// the lane of a team topic, and a role lane's exception keeps core NATS in either form, since no
-// stream subject captures it. Every fanout refusal took core NATS until team topics were stored,
-// which keeps nothing: the report of a team message reached only a reader subscribed at that
-// moment, where the stream's copy reaches a session's consumer whenever that session comes back.
-// No message on an agent subject raises one: the session's own consumer delivers it
+// on the transport that subject takes (publishOn, bus.Client.PublishTakesJetStream): the stream
+// stores the lane of a team topic, and a role lane's exception keeps core NATS in either form,
+// since no stream subject captures it. Every fanout refusal took core NATS until team topics were
+// stored, which keeps nothing: the report of a team message reached only a reader subscribed at
+// that moment, where the stream's copy reaches a session's consumer whenever that session comes
+// back. No message on an agent subject raises one: the session's own consumer delivers it
 // (agentSubjectDelivery).
 //
 // While the view cannot tell that project it publishes nothing and answers errProjectUnconfirmed:

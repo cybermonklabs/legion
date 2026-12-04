@@ -47,6 +47,7 @@ func lockClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // Only once the stamp is at least developerBoxSettle old does the switch ask the broker for the
 // count, with no transaction holding the project's lock. The count waits for stores that already
 // hold the broker's project lock. A store that takes that lock later checks the age of its answers
+// then. If the count is zero, the final transaction checks the owner again and completes the switch
 // only if the closing state is still the one the first transaction read. The owner's switch to
 // public ends the closing state (access.SetVisibility). A count the broker did not answer is 503
 // DEVELOPER_BOX_TOKENS_UNAVAILABLE, carrying the wait the broker's own 503 named as Retry-After

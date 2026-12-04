@@ -340,7 +340,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"priority_members": {RowSecurityFastPath, "the stored `advances` membership, computed as the owner over every issue (priority_members_recompute): " +
 		"a visible issue that takes a priority only through an issue above it the viewer does not see is no member in the walk that viewer reads, " +
 		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
-		"the priorities read reads it only on the fast path (api's readPriorities, model.Viewer.ReadsEveryRow) and walks the issues otherwise"},
+		"its two readers, the priorities read (api's readPriorities) and the issue listings (api's storedListing), read it only on the fast path, " +
+		"as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk the issues otherwise"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

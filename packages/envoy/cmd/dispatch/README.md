@@ -3005,7 +3005,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261203101735_row_security_priority_members` gives `priority_members` (class FP) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
   So while a project is private no request reads a row of it: the table is computed as the owner over every issue, and it holds a pair that the walk under a viewer leaves out, a visible issue that takes a priority only through an issue above it the viewer does not see, which a policy on the member's own issue would show.
-  The priorities read sends the statement over `priority_members` only on the fast path, and walks the issues otherwise, as at a cut (`api/priority_queries.go`, `readPriorities`).
+  The table's two readers, the priorities read (`readPriorities`) and the issue listings (`api/issue_queries.go`, `storedListing`), send a statement over `priority_members` only on the fast path, as one switch answers (`api/priority_queries.go`, `readsPriorityMembers`), and walk the issues otherwise, as at a cut.
   It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
   `priority_members_fill` holds no content of a project and stays class N; the fill and the priorities read's check of its record run as the server's own work, on the system pool.
 
@@ -3702,7 +3702,8 @@ A pass that has to wait for older transactions also logs `dispatch: the priority
 A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone stops it for good.
 
 Once the fill's record reads `done`, the full read and the summary of `GET /api/v1/priorities` and `GET /api/v2/priorities` take their member issues from `priority_members` (`priorityReadQuery`, `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`).
-Until then, and at a cut (`as_of`), they send the walking statements, and the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
+Until then, at a cut (`as_of`), and for every viewer off the fast path (`readsPriorityMembers`), they send the walking statements.
+For a reader that sees every row of `priority_members`, the two paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api`).
 A process reads the record at its first priorities read, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.

@@ -914,8 +914,9 @@ type server struct {
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
 	// priorityMembers is what this process has read of the fill of priority_members, which the
-	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
-	// a done read is kept for the process's life, a not-done one for a second.
+	// priorities read and the issue listings read the `advances` membership from once the fill is
+	// done, except at a cut and for every viewer off the fast path (readsPriorityMembers): a done
+	// read is kept for the process's life, a not-done one for a second (priorityMembersFilled).
 	priorityMembers priorityMembersRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every

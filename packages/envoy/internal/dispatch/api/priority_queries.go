@@ -94,8 +94,9 @@ const (
 
 // priorityMemberTerms are the issues that advance each live priority ($1, the live priority ids),
 // walked: the terms of a `with recursive` that both statements of the read open with until the
-// fill of priority_members has recorded itself done, and at a cut (priorityReadWalkQuery,
-// prioritySummaryWalkQuery). priorityStoredMemberTerms read the same rows from priority_members.
+// fill of priority_members has recorded itself done, at a cut, and for every viewer off the fast
+// path, as readsPriorityMembers answers (priorityReadWalkQuery, prioritySummaryWalkQuery).
+// priorityStoredMemberTerms read the same rows from priority_members.
 //
 // `members_seed` is the `advances` relation of every live priority as it stands now, one row per
 // (issue, priority): the newest tuple of each pair, kept when it asserts the relation. It is
@@ -158,11 +159,11 @@ var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildren
 
 // priorityStoredMemberTerms are priorityMemberTerms read from the stored membership rather than
 // walked: the terms of a `with recursive` that both statements of the read open with once the fill
-// of priority_members has recorded itself done (readPriorities). priority_members holds one row for
-// each (priority, issue) pair the walk reaches whose issue exists, kept by the triggers on the
-// walk's two sources in the transaction of each write (migrations 20261203101732 and
-// 20261203101733), and `own` where the issue's own newest tuple for the pair asserts it, which is
-// the walk's seed.
+// of priority_members has recorded itself done, except at a cut and for every viewer off the fast
+// path (readPriorities, readsPriorityMembers). priority_members holds one row for each (priority,
+// issue) pair the walk reaches whose issue exists, kept by the triggers on the walk's two sources
+// in the transaction of each write (migrations 20261203101732 and 20261203101733), and `own` where
+// the issue's own newest tuple for the pair asserts it, which is the walk's seed.
 //
 // `members` is each pair of a live priority ($1), read once and materialized, as the walk's
 // `members` is: every part of the full read takes its rows. `members_seed` is its rows whose issue
@@ -370,13 +371,13 @@ var priorityReadQuery = `with recursive ` + priorityStoredMemberTerms + `, ` + p
 	), ` + priorityReadParts
 
 // priorityReadWalkQuery is the same full read over the walk (priorityMemberTerms), which
-// readPriorities sends until the fill of priority_members has recorded itself done and at a cut.
-// Its `member_issue` is the issues row of each member issue alone: the join of the distinct keys
-// of `members` to issues, which the planner hashes from one read of issues, with the same
-// `collate "C"` on the keys and the distinct below the join so the generic plan sizes the join
-// from the keys it is given. Its `unplaced` reads issues in a scan of its own, of the open issues
-// in flight, each tested against `members` in an anti-join. Every other term is the stored read's
-// (priorityReadParts).
+// readPriorities sends until the fill of priority_members has recorded itself done, at a cut, and
+// for every viewer off the fast path (readsPriorityMembers). Its `member_issue` is the issues row
+// of each member issue alone: the join of the distinct keys of `members` to issues, which the
+// planner hashes from one read of issues, with the same `collate "C"` on the keys and the distinct
+// below the join so the generic plan sizes the join from the keys it is given. Its `unplaced` reads
+// issues in a scan of its own, of the open issues in flight, each tested against `members` in an
+// anti-join. Every other term is the stored read's (priorityReadParts).
 var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq

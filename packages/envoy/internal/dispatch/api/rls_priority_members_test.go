@@ -158,9 +158,8 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 // corpus was built to answers that count, so no comparison is between two empty answers and the
 // walk reads every project's issues.
 //
-// Negative control: a storedListing that reads the fill alone (priorityMembersFilled), as main's
-// does, sends alice the stored texts, and fails this test on every request, on the statement sent
-// and on the answer.
+// Negative control: a storedListing that reads the fill alone (priorityMembersFilled) sends alice
+// the stored texts, and fails this test on every request, on the statement sent and on the answer.
 func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
