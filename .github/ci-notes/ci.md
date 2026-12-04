@@ -794,10 +794,11 @@ The job installs Bun and the workspace for the generated Go contracts check, "Ch
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
+read-only engine. It takes the edited-migrations step's base output. Eleven nonzero counts fail the
 job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
-re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
-readings unlike the read-only engine's, and version readings unlike the editing engine's.
+re-read, documents newly refused by the writer, documents newly refused otherwise, engine readings
+Go's schema refuses, display readings unlike the read-only engine's, version readings unlike the
+editing engine's, and documents whose link around one whole image the head loses.
 Churn, engine-tree churn, and lost fixed points are reported without failing the job.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
 when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
