@@ -305,14 +305,15 @@ gates:
                                        # design-gate-steps=none when the list is empty.
   hold: start                          # what a new version of an approved document of a gated
                                        # step holds until a person approves that version, or
-                                       # until an exact undo. No value holds the merge: an
-                                       # issue in merging goes on, and its merger merges.
-                                       # start, the default, holds the first phase of each
-                                       # issue that has not started. Every running phase goes
-                                       # on. work also starts no phase but merging, and stops
-                                       # each phase worker of the tree but the merger when its
-                                       # turn ends or 2 minutes after the close message, and
-                                       # keeps its session. The architects go on. Any other
+                                       # until an exact undo. Under either value, each issue's
+                                       # first phase and each merger wait if they have not
+                                       # started. A merger at work goes on and merges.
+                                       # start, the default, holds nothing else.
+                                       # work also prevents any phase or step from starting,
+                                       # including retro, and stops each phase worker except a
+                                       # merger at work when its turn ends or 2 minutes after
+                                       # the close message. It keeps the worker's session.
+                                       # The architects go on. Any other
                                        # value is refused at load. A daemon release before
                                        # this key refuses it as an unknown key of gates.
                                        # legion config check prints the word,

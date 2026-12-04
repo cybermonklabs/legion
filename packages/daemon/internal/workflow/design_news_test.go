@@ -292,7 +292,7 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(closedHolderNews())
 	t.Logf("the news sent after version 6 closed the gate:\n%s", text)
-	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6) {
+	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6, false) {
 		t.Fatalf("the news opens %q, want the closed gate sentence of the spec's version 6 (artifact-spec), the one with its reviewer, first", first)
 	}
 	if strings.Contains(text, "opened") {

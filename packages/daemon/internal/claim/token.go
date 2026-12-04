@@ -164,11 +164,13 @@ func IsPhaseWorker(role Role) bool { return role != RoleArchitect && IsBuiltin(r
 
 // HeldByWorkHold reports whether role is one the work hold (`gates.hold: work`) holds: every
 // non-empty role but the architect's, the controller's and the merger's, a role a deployment
-// defines (IsDeploymentRole) among them. No value of the hold holds the merge, so the merger goes
-// on while its tree's standing gate is closed, as the architects and the controller do. It decides
-// by the role alone, not by Roles, so a role a deployment defines, whose worker starts through the
-// outbox, is held with no new code in the hold. The hold's own readers read it: internal/daemon's
-// start fence (startWaitsForTheHold) and openingMayBeInFlight, internal/workflow's treeClaims and
+// defines (IsDeploymentRole) among them. No value of the hold stops a merger at work, which goes
+// on while its tree's standing gate is closed, as the architects and the controller do; the start
+// of a merger that has not started waits at a fence of its own, under either value
+// (internal/daemon's mergerWaitsForTheDesignGate). It decides by the role alone, not by Roles, so
+// a role a deployment defines, whose worker starts through the outbox, is held with no new code
+// in the hold. The hold's own readers read it: internal/daemon's start fence
+// (startWaitsForTheHold) and openingMayBeInFlight, internal/workflow's treeClaims and
 // workHoldClose, and supervise's workHoldRefuses. Two readers on the hold's path read other rules:
 // internal/record's validateOutboxPayload, which refuses a close message's stop of a name that is
 // no role (IsRole), as internal/runtime's validateClaimShape refuses the spawn of one, so it

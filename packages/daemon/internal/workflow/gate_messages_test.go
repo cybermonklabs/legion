@@ -252,14 +252,16 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 }
 
 // Under more than one gated step, the message is of the standing of every step the deployment
-// gates, not of the one row the event names. The merger merges on it, and the merger's own start
-// is held while any required step is closed (the outbox's treeGate over
-// classify.StandingGate), so an "opened" message sent while another document is still under
-// review would merge a head whose design nobody has approved (dispatch://INFRA-714/spec R5,
-// under the steps INFRA-1272 gates). The opening is told at the spec's own approval and at no
-// earlier event: the merger and the architect each took the versions before the two new ones, so
-// each is owed their news, and each is told the opening by the task that carries it, its told row
-// recording the opening as owed once the spec's approval opens the gate, and not before.
+// gates, not of the one row the event names. A merger's own start is held while any required step
+// is closed (the outbox's readGateSnapshot over classify.StandingGate), so an "opened" message
+// sent while another document is still under review would say that a merge the closed gate held
+// is released while the gate still holds it (dispatch://INFRA-714/spec R5, under the steps
+// INFRA-1272 gates). The opening is told at the spec's own approval and at no earlier event: the
+// merger and the architect each took the versions before the two new ones, so each is owed their
+// news, and each is told the opening by the task that carries it, its told row recording the
+// opening as owed once the spec's approval opens the gate, and not before. At the close the merger
+// at work is told that its phase goes on, and the architect that a merger that has not started
+// waits.
 func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -283,7 +285,7 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
 	closed := []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosedBody(record.DesignStepSpec, "artifact-208", 4)},
 		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
 	}
 	assertRoleMessages(t, pool, gatedRoot, closed)
@@ -295,11 +297,11 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 }
 
-// The message and the work hold ask one question, so they read one predicate
-// (classify.StandingGate, the outbox's treeGate). A step the deployment gates that
-// nothing has registered names no document, so the hold passes it over; a message decided over a
-// predicate that let such a step hold the work would say nothing at all while the hold moved,
-// which is what a step list that grew left behind (dispatch://INFRA-714/spec R5).
+// The message and the hold of a start ask one question, so they read one predicate
+// (classify.StandingGate, the outbox's treeGate and readGateSnapshot). A step the deployment gates
+// that nothing has registered names no document, so the hold passes it over; a message decided
+// over a predicate that let such a step hold the work would say nothing at all while the hold
+// moved, which is what a step list that grew left behind (dispatch://INFRA-714/spec R5).
 func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -314,18 +316,17 @@ func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 
-	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
 	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosedBody(record.DesignStepSpec, "artifact-208", 4)},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
 	})
 }
 
 // A registration writes a gate row as much as an artifact event does, and under more than one
 // gated step it can close the standing gate by itself: the architect registers its spec anew at a
-// version nobody has approved. Every phase holder is told of the close, the merger among them,
-// whose merge goes on: a registration that told nobody would leave it merging under a document
-// that is with its reviewer without its knowing.
+// version nobody has approved. Every phase holder is told of the close, the merger among them: a
+// merger at work goes on, and a registration that told nobody would leave it merging under a
+// document that is with its reviewer without its knowing.
 func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -340,10 +341,9 @@ func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	applyMirrored(t, pool, engine, "register-spec-4", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepSpec,
 		ArtifactID: "artifact-208", Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: 11}})
 
-	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
 	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: mergerClosedBody(record.DesignStepSpec, "artifact-208", 4)},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
 	})
 }
 
@@ -380,31 +380,50 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: the
-// phase whose worker merges a head while a new version of the design is with its reviewer, since no
-// value of the hold holds the merge.
+// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: a
+// merger at work, which merges a head while a new version of the design is with its reviewer, since
+// no value of the hold stops a merger at work.
 func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"})
 }
 
-// gateMovedBody is the whole message a role is sent for one move of LEGION-208's design gate
-// (workflow's tellGateMoved).
+// gateMovedBody is the whole message a role but a merger is sent for one move of LEGION-208's
+// design gate (workflow's tellGateMoved).
 func gateMovedBody(step record.DesignStep, document string, version int, open bool) string {
 	return gateMovedBodyOf("LEGION-208", step, document, version, open)
 }
 
-// gateMovedBodyOf is gateMovedBody for the design gate of tree: today's open message, which says
-// nothing of a merge, and the close message under `start`, which says the phase goes on.
+// mergerClosedBody is the whole message a merger at work is sent for a close of LEGION-208's
+// design gate, under either value of the hold: its phase goes on.
+func mergerClosedBody(step record.DesignStep, document string, version int) string {
+	return gateClosedBodyOf("LEGION-208", step, document, version, true)
+}
+
+// gateMovedBodyOf is gateMovedBody for the design gate of tree: today's open message, which ends
+// with the release of a merge the closed gate held, and the close message under `start` to every
+// phase holder but a merger and to the root's architect (gateClosedBodyOf).
 func gateMovedBodyOf(tree string, step record.DesignStep, document string, version int, open bool) string {
 	if open {
 		return fmt.Sprintf("The design gate of %s opened: a person approved version %d of its %s document (%s), "+
-			"and every step the deployment gates now stands open, so the design you are working to is the approved one.",
-			tree, version, step, document)
+			"and every step the deployment gates now stands open, so the design you are working to is the approved one. "+
+			"A merge the closed gate held is released.", tree, version, step, document)
+	}
+	return gateClosedBodyOf(tree, step, document, version, false)
+}
+
+// gateClosedBodyOf is the close message under `start` for the design gate of tree, written out
+// here and never read from the code under test: to a merger at work (merger) it ends "Your phase
+// goes on.", and to every other phase holder and to the root's architect it says that a merger
+// that has not started waits.
+func gateClosedBodyOf(tree string, step record.DesignStep, document string, version int, merger bool) string {
+	end := "Your phase goes on; a merger that has not started waits until every gated step stands open again."
+	if merger {
+		end = "Your phase goes on."
 	}
 	return fmt.Sprintf("The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, "+
-		"so the design you are working to may change. Your phase goes on.", tree, version, step, document)
+		"so the design you are working to may change. %s", tree, version, step, document, end)
 }
 
 // treeRoleToken is the Envoy role token of one issue's role, the address a role message carries.

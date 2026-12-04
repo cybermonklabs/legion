@@ -64,12 +64,13 @@ func (gate DesignGate) Steps() []record.DesignStep {
 type Hold string
 
 const (
-	// HoldStart is the default: the first phase of each issue that has not started waits, and
-	// every running phase goes on, the merge among them. No value of the hold holds the merge.
+	// HoldStart is the default: the first phase of each issue that has not started and each merger
+	// that has not started wait, and every running phase goes on, a merger at work among them,
+	// which merges. No value of the hold stops a merger at work.
 	HoldStart Hold = "start"
-	// HoldWork also holds the tree's running work: no phase but the merge starts, and the daemon
-	// stops each phase worker of the tree but the merger with its session kept, while the
-	// architects go on.
+	// HoldWork also holds the tree's other running work: no phase or step starts, the retro
+	// included, and the daemon stops each phase worker of the tree but a merger at work with its
+	// session kept, while the architects go on.
 	HoldWork Hold = "work"
 )
 

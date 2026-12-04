@@ -242,25 +242,21 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
 }
 
-// Before each start of a member's first phase, the root's or a child's, the daemon reads Dispatch
-// for each document the tree is gated on (R4 of dispatch://INFRA-6065). The record is read first: a
-// gate it holds closed holds the start with no read, and a read never opens it. Where the record
-// shows the gate open, the start acts only once Dispatch shows each approval standing
-// (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step, which a
-// second try does not queue again. A read that fails holds the start on its backoff, logged with
-// the reason. A step on an ancestor's basis and a carried copy are not read, and a copy an older
-// daemon carried unmarked is passed over on Dispatch naming its document on another issue. No value
-// of the hold holds the merge (decision 28 of dispatch://INFRA-4528's plan), so a merger's start, its
-// news-only start and a held message that would wake a released merger read no gate, on the record
-// or in Dispatch; and no other start reads Dispatch: a later phase, a held retry, a re-admitted
-// mid-phase member, a return from awaiting_children, a held wake of another role. A tree with no
-// gate row, and a deployment that gates no step, read nothing. Each case counts the fake's reads.
-// The merger's cases have main's merger gate read as their negative control: put back
-// (mergerWaitsForTheDesignGate at fe44f1d8b, which the merger's case of designGateHoldsStart and
-// deliverHeld's wake of a released merger read, and mergerHeldOnTheRecord, which a news-only start
-// read), a merger's start and a held message to a released merger wait where Dispatch shows no
-// approval standing and where the record holds the gate closed, and a news-only start waits on a
-// closed record.
+// Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
+// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and the
+// start of a merger that has not started (decision 29 of dispatch://INFRA-4528's plan). The record
+// is read first: a gate it holds closed holds the start with no read, and a read never opens it.
+// Where the record shows the gate open, the start acts only once Dispatch shows each approval
+// standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,
+// which a second try does not queue again. A read that fails holds the start on its backoff,
+// logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
+// copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
+// issue. A merger already at work, whose start carries news alone, reads the record alone, and
+// no other start reads Dispatch: a later phase, a held retry, a re-admitted mid-phase member, a
+// return from awaiting_children, a held wake of another role, and a held message to a released
+// merger, which is at work and goes on (it reads no gate, on the record or in Dispatch). A tree
+// with no gate row, and a deployment that gates no step, read nothing. Each case counts the
+// fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
@@ -268,29 +264,23 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		name string
 		// run makes the start of the kind ready on r and runs it once.
 		run func(r *startsRig) error
+		// acted says whether the start acted once it was let through.
+		acted func(r *startsRig) bool
 	}
+	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
 	kinds := []kind{
-		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }},
-		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }},
+		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
+		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
+		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
 	}
-	// No value of the hold holds the merge: a merger's start, its news-only start and a held
-	// message to a released merger act on a gate Dispatch does not show standing, and on a closed
-	// record, with no read.
+	// A held message to a released merger is a merger at work's: the gate holds nothing of it, so
+	// the message wakes the merger on a gate Dispatch does not show standing and on a closed record,
+	// with no read of Dispatch (decision 29). Its negative control is main's deliverHeld, which
+	// reads mergerWaitsForTheDesignGate before it wakes a released merger.
 	for _, gate := range []struct {
 		name string
 		gate *record.DesignGate
 	}{{name: "Dispatch shows no approval standing", gate: startsGate()}, {name: "the record holds the gate closed", gate: closedGate()}} {
-		t.Run("a merger's start reads no gate where "+gate.name, func(t *testing.T) {
-			t.Parallel()
-			r := newStartsRig(t, steps, gate.gate)
-			r.client.answers(startsNotStanding())
-			if err := r.execute(startsRoot, r.merger()); err != nil {
-				t.Fatalf("the merger's start = %v, want it run", err)
-			}
-			if r.spawns() != 1 || r.client.reads() != 0 || len(r.seeds()) != 0 {
-				t.Fatalf("spawns = %d, reads = %d, seeds = %v; want the merger started with no read", r.spawns(), r.client.reads(), r.seeds())
-			}
-		})
 		t.Run("a held message to a released merger reads no gate where "+gate.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, gate.gate)
@@ -300,25 +290,13 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err := r.heldWake(claim.RoleMerger); err != nil && !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the held message = %v, want the merger woken", err)
 			}
-			if machine.Claim().Released() || r.client.reads() != 0 {
-				t.Fatalf("released = %t, reads = %d; want the merger woken with no read", machine.Claim().Released(), r.client.reads())
-			}
-		})
-		t.Run("a merger's news-only start reads no gate where "+gate.name, func(t *testing.T) {
-			t.Parallel()
-			r := newStartsRig(t, steps, gate.gate)
-			r.client.answers(startsNotStanding())
-			start := r.merger()
-			start.Task, start.News = "", true
-			r.released(claim.RoleMerger)
-			if err := r.execute(startsRoot, start); err != nil {
-				t.Fatalf("the news-only start = %v, want it not held: no value of the hold holds the merge", err)
-			}
-			if r.client.reads() != 0 || len(r.seeds()) != 0 {
-				t.Fatalf("reads = %d, seeds = %v; want no read of Dispatch", r.client.reads(), r.seeds())
+			if machine.Claim().Released() || r.client.reads() != 0 || len(r.seeds()) != 0 {
+				t.Fatalf("released = %t, reads = %d, seeds = %v; want the merger woken with no read",
+					machine.Claim().Released(), r.client.reads(), r.seeds())
 			}
 		})
 	}
+	// A merger's start is held or let through as the first phases are, which spawns tells.
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
@@ -327,8 +305,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err != nil && !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it let through", err)
 			}
-			if r.spawns() != 1 || r.client.reads() != 1 || len(r.seeds()) != 0 {
-				t.Fatalf("spawns = %d, reads = %d, seeds = %v (%v); want it started on one read and no seed", r.spawns(), r.client.reads(), r.seeds(), err)
+			if !k.acted(r) || r.client.reads() != 1 || len(r.seeds()) != 0 {
+				t.Fatalf("acted = %t, reads = %d, seeds = %v (%v); want it acted on one read and no seed", k.acted(r), r.client.reads(), r.seeds(), err)
 			}
 		})
 		t.Run(k.name+" waits while the approval does not stand, and seeds the step once", func(t *testing.T) {
@@ -341,8 +319,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				if err := k.run(r); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), startsDoc) {
 					t.Fatalf("try %d: the start = %v, want it held (wait.ErrWaiting) naming the document", try, err)
 				}
-				if r.spawns() != 0 || r.client.reads() != try {
-					t.Fatalf("try %d: spawns = %d, reads = %d; want it held after %d reads", try, r.spawns(), r.client.reads(), try)
+				if k.acted(r) || r.client.reads() != try {
+					t.Fatalf("try %d: acted = %t, reads = %d; want it held after %d reads", try, k.acted(r), r.client.reads(), try)
 				}
 				if got := r.seeds(); len(got) != 1 || got[0] != want[0] {
 					t.Fatalf("try %d: gate seeds = %+v, want the one seed of the step %+v", try, got, want)
@@ -358,12 +336,19 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err := k.run(r); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it held (wait.ErrWaiting)", err)
 			}
-			if r.spawns() != 0 || r.client.reads() != 0 || len(r.seeds()) != 0 {
-				t.Fatalf("spawns = %d, reads = %d, seeds = %v; want it held with no read, though Dispatch shows the approval standing", r.spawns(), r.client.reads(), r.seeds())
+			if k.acted(r) || r.client.reads() != 0 || len(r.seeds()) != 0 {
+				t.Fatalf("acted = %t, reads = %d, seeds = %v; want it held with no read, though Dispatch shows the approval standing", k.acted(r), r.client.reads(), r.seeds())
 			}
 		})
 	}
 
+	rootStarts := []struct {
+		name  string
+		start func(*startsRig) record.SuperviseRequest
+	}{
+		{"a first phase", func(r *startsRig) record.SuperviseRequest { return r.firstPhase(startsRoot) }},
+		{"a merger", (*startsRig).merger},
+	}
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -387,52 +372,54 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			fmt.Fprint(w, "<html>a sign-in page</html>")
 		}, reason: "decode"},
 	} {
-		t.Run(tc.name+" holds a first phase's start on its backoff", func(t *testing.T) {
-			t.Parallel()
-			r := newStartsRig(t, steps, startsGate())
-			handler := tc.handler
-			if handler == nil {
-				handler = func(http.ResponseWriter, *http.Request) {}
-			}
-			server := httptest.NewServer(handler)
-			if tc.closed {
-				server.Close()
-			} else {
-				t.Cleanup(server.Close)
-			}
-			client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
-			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
-				if tc.bound > 0 {
-					bounded, cancel := context.WithTimeout(ctx, tc.bound)
-					defer cancel()
-					ctx = bounded
+		for _, start := range rootStarts {
+			t.Run(tc.name+" holds "+start.name+"'s start on its backoff", func(t *testing.T) {
+				t.Parallel()
+				r := newStartsRig(t, steps, startsGate())
+				handler := tc.handler
+				if handler == nil {
+					handler = func(http.ResponseWriter, *http.Request) {}
 				}
-				return client.Approval(ctx, artifactID)
-			}
-			row := mustOutboxRow(t, startsRoot, r.firstPhase(startsRoot), r.clock.Add(-time.Minute))
-			enqueueOutbox(t, r.pool, r.records, row)
-			if err := r.runner.RunOnce(r.ctx); err != nil {
-				t.Fatalf("drain the first phase's start: %v", err)
-			}
-			var attempts int
-			var next time.Time
-			var last string
-			if err := r.pool.QueryRow(r.ctx, `select attempts, next_at, last_error from outbox where kind = $1 and issue = $2`,
-				string(record.OutboxKindSupervise), startsRoot).Scan(&attempts, &next, &last); err != nil {
-				t.Fatalf("read the first phase's start after the drain: %v", err)
-			}
-			if attempts != 1 || !next.After(r.clock) || !strings.Contains(last, tc.reason) {
-				t.Fatalf("the start after the drain = %d attempts, next at %s (now %s), last error %q; want it retried on its backoff naming %q",
-					attempts, next, r.clock, last, tc.reason)
-			}
-			failed := loggedLines(t, r.logs.String(), "outbox row failed")
-			if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), tc.reason) || !strings.Contains(fmt.Sprint(failed[0]["error"]), startsDoc) {
-				t.Fatalf("the failure's log lines = %v, want one naming the document and %q", failed, tc.reason)
-			}
-			if r.spawns() != 0 || r.client.reads() != 1 || len(r.seeds()) != 0 {
-				t.Fatalf("spawns = %d, reads = %d, seeds = %v; want nothing spawned or seeded on one read", r.spawns(), r.client.reads(), r.seeds())
-			}
-		})
+				server := httptest.NewServer(handler)
+				if tc.closed {
+					server.Close()
+				} else {
+					t.Cleanup(server.Close)
+				}
+				client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
+				r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
+					if tc.bound > 0 {
+						bounded, cancel := context.WithTimeout(ctx, tc.bound)
+						defer cancel()
+						ctx = bounded
+					}
+					return client.Approval(ctx, artifactID)
+				}
+				row := mustOutboxRow(t, startsRoot, start.start(r), r.clock.Add(-time.Minute))
+				enqueueOutbox(t, r.pool, r.records, row)
+				if err := r.runner.RunOnce(r.ctx); err != nil {
+					t.Fatalf("drain %s's start: %v", start.name, err)
+				}
+				var attempts int
+				var next time.Time
+				var last string
+				if err := r.pool.QueryRow(r.ctx, `select attempts, next_at, last_error from outbox where kind = $1 and issue = $2`,
+					string(record.OutboxKindSupervise), startsRoot).Scan(&attempts, &next, &last); err != nil {
+					t.Fatalf("read %s's start after the drain: %v", start.name, err)
+				}
+				if attempts != 1 || !next.After(r.clock) || !strings.Contains(last, tc.reason) {
+					t.Fatalf("the start after the drain = %d attempts, next at %s (now %s), last error %q; want it retried on its backoff naming %q",
+						attempts, next, r.clock, last, tc.reason)
+				}
+				failed := loggedLines(t, r.logs.String(), "outbox row failed")
+				if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), tc.reason) || !strings.Contains(fmt.Sprint(failed[0]["error"]), startsDoc) {
+					t.Fatalf("the failure's log lines = %v, want one naming the document and %q", failed, tc.reason)
+				}
+				if r.spawns() != 0 || r.client.reads() != 1 || len(r.seeds()) != 0 {
+					t.Fatalf("spawns = %d, reads = %d, seeds = %v; want nothing spawned or seeded on one read", r.spawns(), r.client.reads(), r.seeds())
+				}
+			})
+		}
 	}
 
 	for _, tc := range []struct {
@@ -454,21 +441,23 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			return copied
 		}},
 	} {
-		t.Run(tc.name+" is not read", func(t *testing.T) {
-			t.Parallel()
-			gate := tc.gate()
-			if !record.GateOpen(*gate) {
-				t.Fatalf("the case's gate %+v reads closed, want it open on the record", gate)
-			}
-			r := newStartsRig(t, steps, gate)
-			r.client.answers(startsNotStanding())
-			if err := r.execute(startsRoot, r.firstPhase(startsRoot)); err != nil {
-				t.Fatalf("the first phase's start = %v, want it run", err)
-			}
-			if r.spawns() != 1 || r.client.reads() != 0 {
-				t.Fatalf("spawns = %d, reads = %d; want the first phase started with no read", r.spawns(), r.client.reads())
-			}
-		})
+		for _, start := range rootStarts {
+			t.Run(tc.name+" is not read before "+start.name+"'s start", func(t *testing.T) {
+				t.Parallel()
+				gate := tc.gate()
+				if !record.GateOpen(*gate) {
+					t.Fatalf("the case's gate %+v reads closed, want it open on the record", gate)
+				}
+				r := newStartsRig(t, steps, gate)
+				r.client.answers(startsNotStanding())
+				if err := r.execute(startsRoot, start.start(r)); err != nil {
+					t.Fatalf("%s's start = %v, want it run", start.name, err)
+				}
+				if r.spawns() != 1 || r.client.reads() != 0 {
+					t.Fatalf("spawns = %d, reads = %d; want %s started with no read", r.spawns(), r.client.reads(), start.name)
+				}
+			})
+		}
 	}
 
 	// A copy a daemon from before the carried column carried (Departure D3): Dispatch names its
@@ -489,6 +478,31 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			t.Fatalf("the pass-over's log lines = %v, want one naming LEGION-100", lines)
 		}
 	})
+
+	for _, tc := range []struct {
+		name string
+		gate *record.DesignGate
+		held bool
+	}{
+		{name: "open", gate: startsGate()},
+		{name: "closed", gate: closedGate(), held: true},
+	} {
+		t.Run("a merger's news-only start on a record "+tc.name+" reads the record alone", func(t *testing.T) {
+			t.Parallel()
+			r := newStartsRig(t, steps, tc.gate)
+			r.client.answers(startsNotStanding())
+			start := r.merger()
+			start.Task, start.News = "", true
+			r.released(claim.RoleMerger)
+			err := r.execute(startsRoot, start)
+			if held := errors.Is(err, wait.ErrWaiting); held != tc.held || (err != nil && !held) {
+				t.Fatalf("the news-only start = %v, want held %t", err, tc.held)
+			}
+			if r.client.reads() != 0 || len(r.seeds()) != 0 {
+				t.Fatalf("reads = %d, seeds = %v; want no read of Dispatch", r.client.reads(), r.seeds())
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		name  string

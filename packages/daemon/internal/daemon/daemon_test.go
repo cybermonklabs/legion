@@ -2520,9 +2520,8 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // document is read too before each member's first phase and by the boot's gate seed of each
 // closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
 // asked to approve holds the start, and a version below the gate's resets it: a board whose test
-// seeds a gate row shows that document's approval ahead of this helper (shownApprovals), whatever
-// role it runs, a merger among them, whose start reads no gate but whose tree's closed step the
-// gate seed reads.
+// seeds a gate row shows that document's approval ahead of this helper (shownApprovals): the
+// boot may seed the gate, and the start of a merger that has not started reads its approval.
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {

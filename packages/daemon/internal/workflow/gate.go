@@ -1712,24 +1712,29 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // (dispatch://INFRA-3320, R2), so the opening then says which approval each such step stands on,
 // and never that a person approved it: gateOpenedMessage writes the opening either way.
 //
-// No phase is moved and no turn is interrupted: no value of the hold holds the merge, so the
-// merger goes on as every other phase does, and every worker decides for itself what the version
-// means for the work in hand. A phase no worker holds names nobody. The gate is the root's, so the
-// root's architect is told, once. A member in accepting is passed over, since that phase is an
-// architect's own: the root's is the root's architect, told once as such, and a child's own
-// architect is sent no message of the root's gate (the opening reaches it only by the news it is
-// owed, settleChildArchitectOpenings).
+// No phase is moved and no turn is interrupted: the gate holds the start of a merger that has not
+// started while it is closed (the daemon's supervise row, mergerWaitsForTheDesignGate) and
+// releases it at the opening, a merger at work goes on as every other phase does, and every
+// worker decides for itself what the version means for the work in hand. A phase no worker holds
+// names nobody. The gate is the root's, so the root's architect is told, once. A member in
+// accepting is passed over, since that phase is an architect's own: the root's is the root's
+// architect, told once as such, and a child's own architect is sent no message of the root's gate
+// (the opening reaches it only by the news it is owed, settleChildArchitectOpenings); that gate's
+// hold of a merger's start reaches the child's merger once its start into merging is queued.
 //
 // Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
-// The closed message is sent to each of them alike. The opening is decided for each of them by
-// openingDelivery, over what the tree owes of its approved design as this transaction leaves the
-// record (record.OwedNews): a holder owed news is sent no message, and its told row records the
-// opening as owed, so the task that carries its news leads with the opening; every other holder is
-// sent the opened message, which says as well that nothing its issue holds changed since the
-// version its phase took. So each holder is told the opening once. A member in accepting that a
-// child's architect holds is told the opening by its news alone (settleChildArchitectOpenings).
+// The closed message is sent to each of them, with the ending of its recipient
+// (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
+// and the root's architect that a merger that has not started waits. The opening is decided for
+// each of them by openingDelivery, over what the tree owes of its approved design as this
+// transaction leaves the record (record.OwedNews): a holder owed news is sent no message, and its
+// told row records the opening as owed, so the task that carries its news leads with the opening;
+// every other holder is sent the opened message, which says as well that nothing its issue holds
+// changed since the version its phase took. So each holder is told the opening once. A member in
+// accepting that a child's architect holds is told the opening by its news alone
+// (settleChildArchitectOpenings).
 //
 // Each of those deliveries settles the told row's owed opening here, in the transaction that moves
 // the gate, through the one rule every writer of the owed opening calls (the SQL function
@@ -1743,15 +1748,16 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 //
 // What the move does beyond telling is the deployment's hold (Config.Hold, `gates.hold`). Under
 // `start`, the default, it is what this comment says: the first phase of each issue that has not
-// started waits (record.Waiting), every running phase goes on, the merge among them, and the close
-// message says "Your phase goes on." (gateClosedSentence). Its message to a role whose claim the
-// idle release suspended wakes nothing, as no role message does (record.RoleMessage): a released
-// merger is not woken for it. Each message of the close is marked as a close message
-// (record.RoleMessage.Close), and the outbox publishes none of them once the gate opened again, so
-// no role reads "closed" after the open message. Under `work` the move is the work hold's close or
-// its opening, with recipients and texts of their own (workHoldClose, workHoldOpen); that close
-// stops no merger either. The work hold's opening decides the opening of each holder by
-// openingDelivery too, so each holder is told the opening once under either hold.
+// started waits (record.Waiting), and so does the start of each merger that has not started;
+// every running phase goes on, a merger at work among them, and the close message says so
+// (gateClosedSentence). Its message to a role whose claim the idle release suspended wakes
+// nothing, as no role message does (record.RoleMessage): a released merger is not woken for it.
+// Each message of the close is marked as a close message (record.RoleMessage.Close), and the
+// outbox publishes none of them once the gate opened again, so no role reads "closed" after the
+// open message. Under `work` the move is the work hold's close or its opening, with recipients
+// and texts of their own (workHoldClose, workHoldOpen); that close stops no merger at work
+// either. The work hold's opening decides the opening of each holder by openingDelivery too, so
+// each holder is told the opening once under either hold.
 //
 // A holder whose message token cannot be built is logged and skipped, and the rest are told. The
 // gate's state is the record this transaction writes; a message is what the record is worth
@@ -1803,8 +1809,8 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// version this event carries is that step's document's, and a message naming the spec would
 	// send a reader to the wrong one (INFRA-1272).
 	if !open {
-		body := gateClosedSentence(root.Tree, step, document, version)
 		for _, to := range addressed {
+			body := gateClosedSentence(root.Tree, step, document, version, to.role == claim.RoleMerger)
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body, Close: true}); err != nil {
 				return err
 			}
@@ -1872,8 +1878,10 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 // its <step> document (<id>)`). Where the step whose move opened the gate stands on a person's
 // approval, that approval is named first, as the person's clause. Where onBasis is empty, that
 // clause is the whole cause of the opening, and the message says the design worked to is the
-// approved one. Otherwise each step on a basis is named after it with the ancestor's approval it
-// stands on, and with the root's version that no person approved.
+// approved one. Every opening then says `A merge the closed gate held is released.`, which is true
+// of each merger whose start the gate held, under either value of the hold (decision 29 of
+// dispatch://INFRA-4528's plan). Then each step on a basis is named with the ancestor's approval
+// it stands on, and with the root's version that no person approved.
 func gateOpenedMessage(tree string, step record.DesignStep, document string, approved, current int, onBasis []record.DesignGate) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "The design gate of %s opened: ", tree)
@@ -1888,7 +1896,7 @@ func gateOpenedMessage(tree string, step record.DesignStep, document string, app
 	if len(onBasis) == 0 {
 		body.WriteString(", so the design you are working to is the approved one")
 	}
-	body.WriteString(".")
+	body.WriteString(". A merge the closed gate held is released.")
 	for _, gate := range onBasis {
 		body.WriteString(" " + basisSentence(gate))
 	}
@@ -2068,10 +2076,17 @@ func nothingChangedSince(took int) string {
 // role message at the close, and a news task composed while the gate stood open and sent after a
 // later version closed it (RenderNews), which says closed rather than an opening that no longer
 // stands. It is the close's first sentence (gateClosedHead), which the work hold's texts begin
-// with too, and "Your phase goes on.": the close message under `start`, and under `work` the one
-// to a merger, which no value of the hold holds (workHoldClose).
-func gateClosedSentence(tree string, step record.DesignStep, document string, version int) string {
-	return gateClosedHead(tree, step, document, version) + " " + phaseGoesOn
+// with too, and the ending of its recipient. merger is whether the recipient is a merger: a
+// merger that reads the message is at work, which no value of the hold stops, so it is told "Your
+// phase goes on." (phaseGoesOn), under `start` and under `work` (workHoldClose). Every other
+// phase holder and the root's architect are told under `start` that their phase goes on and that
+// a merger that has not started waits until every gated step stands open again (mergerWaits).
+func gateClosedSentence(tree string, step record.DesignStep, document string, version int, merger bool) string {
+	end := mergerWaits
+	if merger {
+		end = phaseGoesOn
+	}
+	return gateClosedHead(tree, step, document, version) + " " + end
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells
@@ -2098,15 +2113,15 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // holds (approvedNamed), which in hash mode can be of a version below version.
 //
 // What it compares, and tells, is the standing the tree last told (standingGateTold, over
-// record.ToldStanding), not the standing that holds work (classify.StandingGate, which the work
-// hold's start fence and a member's first phase read): the two differ only while a version of some
-// row owes Dispatch's digest (dispatch://INFRA-6065 R3), when the row reads closed to every reader
-// that holds work on it and the tree is told nothing. The row is written with the standing told
-// that the one write rule of it gives (record.ToldOpenAfter, from the standing the row carries),
-// so a move made beside classify.ApplyGateFact, a basis opened, pended or closed, is told as any
-// other: GateOpen once no digest is owed, and at once for a step a basis opened at its latest
-// version. A gate told closed at a verdict and opened at a later one tells each of the two once,
-// and a fill window in between tells nothing.
+// record.ToldStanding), not the standing that holds work (classify.StandingGate, which the
+// merger's start hold, the work hold's start fence and a member's first phase read): the two
+// differ only while a version of some row owes Dispatch's digest (dispatch://INFRA-6065 R3), when
+// the row reads closed to every reader that holds work on it and the tree is told nothing. The row
+// is written with the standing told that the one write rule of it gives (record.ToldOpenAfter,
+// from the standing the row carries), so a move made beside classify.ApplyGateFact, a basis
+// opened, pended or closed, is told as any other: GateOpen once no digest is owed, and at once for
+// a step a basis opened at its latest version. A gate told closed at a verdict and opened at a
+// later one tells each of the two once, and a fill window in between tells nothing.
 //
 // The write that first tells the tree's gate open — every step the tree is gated on reading open
 // as told (record.TreeGate.ToldOpen), where no step had held the tree's first release before it
@@ -2264,10 +2279,11 @@ func raisesApproval(before record.DesignGate, held bool, after record.DesignGate
 // workHoldOpen), so the hold stops no worker in a fill window. The hold's fences read
 // classify.StandingGate over the same rows (the outbox's treeGate), which is the same answer
 // except while a row owes Dispatch's digest (dispatch://INFRA-6065 R3): under `work` they then
-// hold a start of a held role, and the message says nothing until the digest settles the row. A
-// first phase's start reads the record and Dispatch (the outbox's designGateHoldsStart). A step
-// the deployment gates that nothing has registered holds the tree's work (FirstClosedStep) but
-// names no document, so nobody can be asked about it and nothing can be said of it: it is why the
+// hold a start of a held role, and the message says nothing until the digest settles the row. The
+// start of a merger that has not started and a first phase's start read the record, which then
+// holds them under either value, and Dispatch (the outbox's designGateHoldsStart). A step the
+// deployment gates that nothing has registered holds the tree's work (FirstClosedStep) but names
+// no document, so nobody can be asked about it and nothing can be said of it: it is why the
 // message reads StandingGate's rule rather than DesignGatesOpen, and the one difference between
 // them.
 func (e *Engine) standingGateTold(gates map[record.DesignStep]record.DesignGate) bool {

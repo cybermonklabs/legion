@@ -105,24 +105,19 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 }
 
 // Dispatch does not answer while step records are due, and nothing of the walk waits for it but the
-// architect's sign-off. The handoff records of planning, implementing and testing are Dispatch's
-// own, which the daemon reads at each of those completions, so Dispatch stops once the issue is in
-// reviewing, with the record of every step from there on still to be written; the review walks the
-// issue to accepting. The architect's sign-off is the one act of the walk that writes Dispatch
-// before it records (retro, the acceptance every other project's daemon reads there), so while
-// Dispatch is stopped it is refused with a coded 502 and records nothing, and it is taken once
-// Dispatch is back; Dispatch then stops again, and the retro and the merge walk the issue to done
-// while Dispatch is stopped. No value of the hold holds the merge (decision 28 of
-// dispatch://INFRA-4528's plan), so the merger's start reads no approval in Dispatch, whatever that
-// read would answer (the outbox's designGateHoldsStart): it launches with Dispatch down. The step
-// records wait for Dispatch: once it is back on the same database, the issue's seven records reach
-// it, each ended. The control holds the second outage real: after the merge, while Dispatch is
-// still stopped, the outbox holds the issue's step records unfinished and the read finds no
-// server. Its negative control is main's merger read of Dispatch put back (the merger's case of
-// designGateHoldsStart, mergerWaitsForTheDesignGate at fe44f1d8b): the merger's start then waits
-// for Dispatch's approval, and the walk fails at the merge, whose launch never comes while
-// Dispatch is stopped.
-func TestOnlyTheSignOffWaitsForDispatchNotTheMerge(t *testing.T) {
+// architect's sign-off and the merge. The handoff records of planning, implementing and testing
+// are Dispatch's own, which the daemon reads at each of those completions, so Dispatch stops once
+// the issue is in reviewing, with the record of every step from there on still to be written; the
+// review walks the issue to accepting. The architect's sign-off is the one act of the walk that
+// writes Dispatch before it records (retro, the acceptance every other project's daemon reads
+// there), so while Dispatch is stopped it is refused with a coded 502 and records nothing, and it
+// is taken once Dispatch is back; Dispatch then stops again, and the retro walks the issue to
+// merging. The merger's start reads Dispatch's approval of the tree's spec before it acts (the
+// outbox's designGateStandsInDispatch), so it waits for Dispatch, and once Dispatch is back on the
+// same database the merge walks the issue to done and its seven records reach it, each ended. The
+// control holds the second outage real: while Dispatch is stopped, the outbox holds the issue's
+// step records unfinished and the read finds no server.
+func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
@@ -143,7 +138,6 @@ func TestOnlyTheSignOffWaitsForDispatchNotTheMerge(t *testing.T) {
 	r.accept()
 	r.dispatch.stop()
 	r.retro()
-	r.merge()
 
 	t.Run("control", func(t *testing.T) {
 		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
@@ -155,6 +149,7 @@ func TestOnlyTheSignOffWaitsForDispatchNotTheMerge(t *testing.T) {
 	})
 
 	r.dispatch.start()
+	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within

@@ -538,7 +538,7 @@ var nestedKeys = []memberGroup{
 		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
 			Description: "The design gate's steps, in the order a person approves them: `decisions` (the root issue's decisions document), `criteria` (its Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused."},
 		{Name: "hold", Default: "`start`", RequiredBy: "no",
-			Description: "What a new version of an approved document of a gated step holds until a person approves that version: `start` holds the first phase of each issue that has not started, and every running phase goes on; `work` also holds the tree's running work: no phase but the merge starts, and the daemon stops each phase worker of the tree but the merger with its session kept, while the architects go on. No value holds the merge. Any other value is refused."},
+			Description: "What a new version of an approved document of a gated step holds until a person approves that version: under both values the first phase of each issue that has not started and each merger that has not started wait, and a merger at work goes on and merges; `start` holds nothing else, so every running phase goes on; `work` also stops the tree's other running work: no phase or step starts, the retro included, and the daemon stops each phase worker of the tree but a merger at work with its session kept, while the architects go on. Any other value is refused."},
 	}},
 	{Path: repositoryRenamesKey + "[]", Members: []member{
 		{Name: "from", Default: "none: a pair that names no `from` is refused", RequiredBy: "yes",

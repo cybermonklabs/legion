@@ -18,13 +18,13 @@ import (
 )
 
 // The work hold (`gates.hold: work`) as the workflow writes it. Under that hold a tree's closed
-// standing design gate holds its running work as well as the first phase of each issue that has
-// not started: at the close every phase worker of the tree but the merger is told to end its turn
-// and is stopped with its session kept, and at the opening each claim the hold stopped is started
-// again with one task. No value of the hold holds the merge: the merger is told "Your phase goes
-// on.", as under `start`, and goes on. The workflow writes the rows; the outbox runs them
-// (internal/daemon's outbox, its suspend and start ops and its role message), and supervise holds
-// the claim (supervise.SuspendedByHold, Machine.EndHold).
+// standing design gate holds its running work as well as the first phase of each issue and the
+// merger that have not started: at the close every phase worker of the tree but a merger at work
+// is told to end its turn and is stopped with its session kept, and at the opening each claim the
+// hold stopped is started again with one task. No value of the hold stops a merger at work: it is
+// told "Your phase goes on.", as under `start`, and goes on. The workflow writes the rows; the
+// outbox runs them (internal/daemon's outbox, its suspend and start ops and its role message), and
+// supervise holds the claim (supervise.SuspendedByHold, Machine.EndHold).
 //
 // The hold is the deployment's word (Config.Hold) over the one predicate the close message reads
 // under `start` too (record.TreeGate.Standing, the standing gate), which the hold asks under
@@ -48,9 +48,11 @@ const HoldStopGrace = 2 * time.Minute
 // gateOpenedMessage). Every one is a reader's words and part of the contract.
 var (
 	// workHoldSentence follows today's first sentence of the close under `work`, and every opening
-	// task repeats it. The time it names is HoldStopGrace.
+	// task repeats it. The time it names is HoldStopGrace. No phase starts, merging included: the
+	// start of a merger that has not started waits, under either value (internal/daemon's
+	// mergerWaitsForTheDesignGate), and only a merger at work is not stopped.
 	workHoldSentence = fmt.Sprintf("The deployment holds the tree's work until every gated step stands open again: no phase "+
-		"but the merge starts, and the daemon stops each phase worker but the merger, with its session kept, when its turn ends "+
+		"starts, and the daemon stops each phase worker but a merger at work, with its session kept, when its turn ends "+
 		"or %d minutes after this message.", int(HoldStopGrace/time.Minute))
 )
 
@@ -58,11 +60,14 @@ const (
 	// workerCloseEnd ends the close message to a phase worker, and architectCloseEnd the one to an
 	// architect, whom the hold does not stop: its own work goes on, and what it reports (a
 	// sign-off, a move back) is recorded while the start that report makes waits for the opening.
-	// phaseGoesOn ends the close message under `start`, and under `work` the one to a merger,
-	// whom no value of the hold holds (gateClosedSentence).
+	// phaseGoesOn ends the close message to a merger at work, under `start` and under `work`: no
+	// value of the hold stops it. mergerWaits ends the close message under `start` to every other
+	// phase worker and to the root's architect: the start of a merger that has not started waits
+	// for the opening, under either value (gateClosedSentence).
 	workerCloseEnd    = "End your turn now."
 	architectCloseEnd = "Your own work goes on, and a step that you report starts nothing until every gated step stands open again."
 	phaseGoesOn       = "Your phase goes on."
+	mergerWaits       = "Your phase goes on; a merger that has not started waits until every gated step stands open again."
 	// holdStoppedSentence and checkTurnSentence frame today's open message in the opening task.
 	holdStoppedSentence = "The work hold stopped your turn."
 	checkTurnSentence   = "Check what your turn already did: a tool call may not have finished."
@@ -72,7 +77,7 @@ const (
 // the version, the step and the document that closed it. The step and its own document, never
 // "spec version": under more than one gated step the version is that step's document's, and a
 // message naming the spec would send a reader to the wrong one. The close message under `start`
-// is this sentence and "Your phase goes on." (gateClosedSentence).
+// is this sentence and the ending of its recipient (gateClosedSentence).
 func gateClosedHead(tree string, step record.DesignStep, document string, version int) string {
 	return fmt.Sprintf("The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, "+
 		"so the design you are working to may change.", tree, version, step, document)
@@ -313,11 +318,12 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 //   - every live architect, the root's and each member's own, the close and "Your own work goes
 //     on, and a step that you report starts nothing until every gated step stands open again.":
 //     the hold stops no architect;
-//   - every live merger the close message of `start`, today's first sentence and "Your phase goes
-//     on." (gateClosedSentence), with no stop: no value of the hold holds the merge, so the hold
-//     stops no merger, and a merger in a turn goes on with it. A merger whose claim the idle
-//     release suspended, or that runs nothing, is told nothing and woken for nothing, as a
-//     released role is told no other message (record.RoleMessage);
+//   - every live merger the close message a merger is told under `start`, today's first sentence
+//     and "Your phase goes on." (gateClosedSentence), with no stop: a live merger is at work, which
+//     no value of the hold stops, so a merger in a turn goes on with it. A merger whose claim the
+//     idle release suspended, or that runs nothing, is told nothing and woken for nothing, as a
+//     released role is told no other message (record.RoleMessage). The start of a merger that has
+//     not started waits at the outbox's own fence (internal/daemon's mergerWaitsForTheDesignGate);
 //   - every live phase worker that is not a merger, a claim of every role the hold holds
 //     (claim.HeldByWorkHold, treeClaims), idle claims of a finished phase among them, the close
 //     and "End your turn now.", carrying its stop (record.RoleMessage.Stop), which the outbox
@@ -362,7 +368,7 @@ func (e *Engine) workHoldClose(ctx context.Context, tx pgx.Tx, root record.Issue
 		return err
 	}
 	reason, workerClose, architectClose := holdReason(hold), workCloseMessage(hold, false), workCloseMessage(hold, true)
-	mergerClose := gateClosedSentence(hold.Tree, hold.Step, hold.ArtifactID, hold.Version)
+	mergerClose := gateClosedSentence(hold.Tree, hold.Step, hold.ArtifactID, hold.Version, true)
 	stopOf := func(c treeClaim) record.HoldStop {
 		return record.HoldStop{Tree: c.issue.Tree, Role: c.role, Generation: c.issue.Generation, Step: hold.Step, Reason: reason, HoldVersion: hold.Version}
 	}

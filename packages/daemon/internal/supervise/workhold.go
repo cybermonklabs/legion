@@ -49,7 +49,9 @@ import (
 // tree's hold, not by the claim's source alone (workHoldRefuses): a claim the controller suspended,
 // before the close or after the hold's stop, is no claim the hold stopped, and the controller
 // starts no phase worker but the merger of a tree whose work hold stands (decision 16 of
-// dispatch://INFRA-4528's plan; decision 28: no value of the hold holds the merge).
+// dispatch://INFRA-4528's plan). The hold holds no merger: a merger at work goes on, and the start
+// of a merger that has not started waits at the outbox's own fence of the gate, under either
+// value (internal/daemon's mergerWaitsForTheDesignGate, decision 29).
 //
 // A claim the hold's stop is only held over — in a turn, a compaction, idle waiting for the turn
 // its message starts, or a launch held until its ready — is not answered here: its stop is held

@@ -890,10 +890,11 @@ What each part is for:
 - **`gates.hold`**: what a new version of an approved document of a gated step holds until a person
   approves that version, until Dispatch carries the approval after an exact undo, or until the step
   opens on an ancestor's approval.
-  No value holds the merge: an issue in `merging` goes on, and its merger merges.
-  `start`, the default, holds the first phase of each issue that has not started, and every running phase goes on.
-  `work` also holds the tree's running work: no phase but `merging` starts.
-  The daemon stops each phase worker of the tree but the merger when its turn ends or 2 minutes after the close message reached it.
+  Under both values the first phase of each issue that has not started and each merger that has not started wait.
+  A merger at work goes on and merges.
+  `start`, the default, holds nothing else; every running phase goes on.
+  Under `work`, no phase or step starts, including the retro.
+  The daemon stops each phase worker except a merger at work when its turn ends or 2 minutes after the close message reached it.
   A stopped worker keeps its session, its phase and its task, the daemon keeps its pod,
   and `legion claims list` shows it as `suspended:hold`. The architects go on. When the gate opens,
   the daemon starts each worker it stopped.

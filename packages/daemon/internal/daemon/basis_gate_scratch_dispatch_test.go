@@ -737,10 +737,10 @@ func insertAtEnd(markdown string) map[string]string {
 // production check's task, the merger's start — the daemon, workflow and record tests do:
 // TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements and
 // TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements (internal/workflow),
-// TestTheMergersStartGoesOnWhileItsTreesDesignGateIsClosed (internal/daemon: the merger's start
-// reads no gate, a step closed before a basis among them), and
+// TestTheMergersStartRunsOnceItsStepOpensOnABasis (internal/daemon: the merger's start waits
+// until the step opens on an ancestor's approval), and
 // TestABasisOpeningTakesTheRegistrationsMomentInTheLine (internal/record: GateOpen, the tree's gate
-// and its first opening, which the work hold's start fence and a member's first phase read, and
+// and its first opening, which the start of a merger that has not started reads, and
 // TreeGate.OpenedAt). A caller below
 // entry 20261125161152 (gate-basis) is TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis
 // (internal/api): the rig runs no pod and no caller of it states a contract below this daemon's

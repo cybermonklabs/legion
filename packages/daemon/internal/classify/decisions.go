@@ -1941,12 +1941,12 @@ func StandingGate(configured []record.DesignStep, gates map[record.DesignStep]re
 // StandingGateTold is StandingGate over the standing each row last told (record.ToldStanding)
 // rather than over DesignGateOpen: the two differ only while a row owes Dispatch's digest
 // (dispatch://INFRA-6065 R3), when the row reads closed to every reader that holds work on it,
-// the work hold's start fence and a member's first phase among them (the outbox's treeGate and
-// readGateSnapshot), and its told standing stays as it was. Every reader that tells the tree's
-// standing reads it (workflow's putGateTold), so a fill window tells nobody, and the work hold,
-// whose close and opening are told from it, neither closes nor opens in that window. It is
-// record.TreeGate.StandingTold over the same steps and rows, where the rule lives beside
-// Standing's.
+// the merger's start hold, the work hold's start fence and a member's first phase among them (the
+// outbox's treeGate and readGateSnapshot), and its told standing stays as it was. Every reader
+// that tells the tree's standing reads it (workflow's putGateTold), so a fill window tells nobody,
+// and the work hold, whose close and opening are told from it, neither closes nor opens in that
+// window. It is record.TreeGate.StandingTold over the same steps and rows, where the rule lives
+// beside Standing's.
 func StandingGateTold(configured []record.DesignStep, gates map[record.DesignStep]record.DesignGate) (record.DesignGate, bool) {
 	return record.TreeGate{Steps: configured, Rows: gates}.StandingTold()
 }

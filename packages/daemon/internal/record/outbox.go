@@ -2911,12 +2911,13 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // a merger whose pod was released would otherwise never learn that its pull request is out of the
 // queue. While the merger is owed news of the approved design whose change set is not recorded
 // yet, it neither wakes nor tells a released merger, which could enqueue the pull request again
-// before it reads what changed, and it waits as the merger's start waits; a merger whose session
-// holds its role is told at once. No value of the design gate's hold holds the merge, so a closed
-// gate holds nothing of the row. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// before it reads what changed, and it waits for that news (the daemon's mergerWaitsForItsNews); a
+// merger whose session holds its role is told at once. A merger with a pull request in the queue
+// is at work, which no value of the design gate's hold holds, so a closed gate holds nothing of
+// the row. The row ends undelivered when the issue has left merging at Head (its phase is not
+// merging, it is out of the workflow, its tree lingers, or its pull request is not open at Head),
+// and when the merger's claim is failed or retired. A merger with no claim yet is no end: the row
+// waits for it.
 type MergeQueueRemoval struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`

@@ -134,8 +134,8 @@ const cutoverIdleTick = 250 * time.Millisecond
 //   - G: an open pull request, and a merger the idle release suspended with no backstop row, its
 //     implementer, tester and reviewer released too. Only the repair starts it.
 //   - E: like G, with the root's design gate closed by a newer version of the spec than the one
-//     approved. The repair owes its start, and no value of the hold holds a merger's start
-//     (decision 28 of dispatch://INFRA-4528's plan), so the start runs while the gate is closed.
+//     approved. Its merger already took the merging task, so the repair resumes it even while
+//     the gate is closed. A cutover repair that sends an untaken entry waits (H2 (a)).
 //   - D: a merged pull request, and a merger released as G's is, but D is a root with one open
 //     child in `implementing`, which holds the slot that release kept for an issue at work and has
 //     no claim and no queued start, so the merge does not close D: a merger with nothing left to
@@ -197,12 +197,9 @@ const cutoverIdleTick = 250 * time.Millisecond
 //     takes the mark the slot rule gives `merging` and no mark of the repair's own (decision D9
 //     of dispatch://INFRA-3274's plan), which is no mark, since `merging` holds no slot
 //     (record.KeepsSlot), so it is claimable at once, as any start of `merging` is.
-//   - E's merger is started while its gate is closed and gets exactly one merging task: its phase
-//     took the approved version 1 (20261119203047_design_news), so it is owed no news
-//     (mergerWaitsForItsNews). Its negative control is main's merger gate read put back (the
-//     merger's case of the outbox's designGateHoldsStart, mergerWaitsForTheDesignGate at
-//     fe44f1d8b): E's merger's start then waits for the closed gate, and the test fails waiting for
-//     E's merger's launch.
+//   - E's merger is started while its gate is closed and gets exactly one merging task: it
+//     had already finished its work under the old build. It took the approved version 1
+//     (20261119203047_design_news), so it is owed no news (mergerWaitsForItsNews).
 //   - A's merger is relaunched and gets exactly one task, the merging task; G's merger claim is
 //     resumed and gets exactly one task, the same merging task. That is the architect's case,
 //     decision D8 of the plan: no start the boot makes gives either a second merging task. The
@@ -304,8 +301,7 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 		}
 	}
 
-	// E: no value of the hold holds the merge, so the start the repair owed runs while E's tree's
-	// design gate stays closed, and E's merger gets its one merging task.
+	// E already took its merging task, so the repair resumes it while its gate stays closed.
 	rig.connect(t, rig.e)
 	rig.settled(t, rig.e)
 	rig.toldOnce(t, rig.e)
@@ -488,8 +484,8 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
 	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
-	// latest: the boot's gate seed of that closed step reads it and changes nothing. E's merger's
-	// start reads no gate (decision 28).
+	// latest: the boot's gate seed of that closed step reads it and changes nothing. E's merger
+	// already took its merging task, so the repair's start does not read the gate.
 	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {

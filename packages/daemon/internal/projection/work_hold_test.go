@@ -16,7 +16,7 @@ import (
 // keeps (record.WorkHold) and whose work is a phase worker's but the merger's, or a role's the
 // deployment defines, which runs as step: the hold stops such a role too (claim.HeldByWorkHold),
 // though phase.RoleFor names no role for step. The root, whose architect works on, a member in
-// merging, whose merger goes on (decision 28: no value of the hold holds the merge), a member
+// merging, whose merger is not stopped by the work hold, a member
 // that has not started, a closed member, a tree the record holds no hold of, a hold of an older
 // generation of its tree and a tree that lingers carry no such answer. Its negative control is
 // workHeld reading the role of the phase alone (phase.RoleFor): LEGION-805, at step, then reads

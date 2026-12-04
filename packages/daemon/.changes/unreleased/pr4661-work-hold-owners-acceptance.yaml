@@ -16,8 +16,8 @@ body: |-
   delivers each waiting `owner-step`, and queues one `owner-step` for each open acceptance run
   that has none waiting; a delivery wakes the architect if it is still released. The daemon
   records an architect's sign-off or move back while the gate is closed, and the start that it
-  makes waits for the opening, as every phase start of the tree but the merger's does. Under
-  `work`, the architect's close message ends `Your own work goes on, and a step that you report
+  makes waits for the opening. Under `work`, the architect's close message ends
+  `Your own work goes on, and a step that you report
   starts nothing until every gated step stands open again.` Under `start`, nothing of this
   changes. Under `work`, the daemon answers that a worker the hold holds owes nothing, so it gets
   no end-of-turn reminder.

@@ -27,10 +27,11 @@ const basisOpening = " The spec step stands open on an ancestor's approval: a pe
 // document and the version the approval stands for, and says that no person approved the root's
 // version. It begins `The design gate of <tree> opened: every step the deployment gates now stands
 // open`, or, where a person's approval of another step opens the gate while the spec step stands on
-// a basis, with that person's approval first; the step on the basis is named after it. Each holder
-// took every approved version before the opening (seedTold), so none is owed news of the approved
-// design and each is sent the opened message, with the clause that nothing changed since the
-// version of the opening step it took (openingDelivery), as the gate messages tests seed it.
+// a basis, with that person's approval first; it says that a merge the closed gate held is
+// released, and the step on the basis is named after that. Each holder took every approved version
+// before the opening (seedTold), so none is owed news of the approved design and each is sent the
+// opened message, with the clause that nothing changed since the version of the opening step it
+// took (openingDelivery), as the gate messages tests seed it.
 func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -43,7 +44,7 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 		{
 			name:   "a registration on an approved basis opens the gate",
 			steps:  config.DesignGateRootIssues.Steps(),
-			want:   "The design gate of LEGION-208 opened: every step the deployment gates now stands open." + basisOpening,
+			want:   "The design gate of LEGION-208 opened: every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
 			took:   map[record.DesignStep]int{record.DesignStepSpec: 4},
 			opened: 4,
 		},
@@ -51,7 +52,7 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 			name:  "a person's approval of another step opens the gate beside a step on a basis",
 			steps: twoSteps(),
 			want: "The design gate of LEGION-208 opened: a person approved version 2 of its criteria document (artifact-criteria), " +
-				"and every step the deployment gates now stands open." + basisOpening,
+				"and every step the deployment gates now stands open. A merge the closed gate held is released." + basisOpening,
 			took:   map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2},
 			opened: 2,
 		},

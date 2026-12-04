@@ -113,9 +113,11 @@ deliver that spec and no other, and to bring you a change to what the spec deliv
 before any work on it.
 On a model that takes no `system` message inside the conversation, the message goes at the end of the request's top-level system prompt.
 If the spec changes after the work started, the deployment's `gates.hold` says what waits until you approve the new version.
-`start`, the default, holds the first phase of each issue that has not started.
-`work` also starts no phase but `merging`, and stops every phase worker of the tree but the merger, with its session kept, when its turn ends or 2 minutes after the close message reached it.
-No value holds the merge.
+Under both values, the first phase of each issue that has not started and each merger that has not started wait.
+A merger at work goes on and merges.
+`start`, the default, holds nothing else.
+Under `work`, no phase or step starts, including the retro.
+The daemon stops every other phase worker when its turn ends or 2 minutes after the close message reached it, and keeps its session.
 See [The design gate](/legion/legion/concepts/#the-design-gate).
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the

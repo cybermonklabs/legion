@@ -522,8 +522,10 @@ spec at its current version; `designGate.approvedVersion` is `null`, or lower th
 until someone approves the latest version from the document's header or the Inbox. An approval of an
 earlier version does not count: the spec changed since.
 Before the tree starts, the gate holds its start.
-After the start, a new version of an approved document closes the gate again: it then holds the first phase of each issue that has not started, and under `gates.hold: work` every phase worker of the tree but the merger as well ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
-No value of `gates.hold` holds the merge.
+After the start, a new version of an approved document closes the gate again.
+The first phase of each issue that has not started and each merger that has not started wait under either value of `gates.hold`.
+A merger at work goes on and merges.
+Under `work`, no phase or step starts, including the retro, and the daemon stops the tree's other phase workers ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
 `gatedSteps` carries one entry for each step that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and `status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or `pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list names `spec` and not `criteria` and the root registered its Verification document.
 The tree waits until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec` step's record alone.
 
@@ -539,16 +541,15 @@ re-admission, whatever its architect's claim reads.
 
 ## A tree's work stopped after its spec changed
 
-Under `gates.hold: work`, a new version of an approved document of a gated step stops the tree's
-phase workers but the merger until a person approves that version. Each live phase worker but the
-merger got the close message, which ends `End your turn now.`, and the daemon stopped it when its
-turn ended, or 2 minutes after the message reached it.
+Under `gates.hold: work`, a new version of an approved document of a gated step prevents every phase or step from starting, including the retro.
+The close message to every phase worker except a merger at work ends `End your turn now.`
+The daemon stops those other workers when their turns end or 2 minutes after the message reached them.
 The 2 minutes count from the delivery of the message that the daemon confirmed.
 A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
 A project pause can release a worker before its close message runs.
 The pause's resume then relaunches the worker, the worker gets the close message, and the daemon stops it 2 minutes later at most.
 A released worker that is not a merger got no message: the hold took it over at once.
-No value of `gates.hold` holds the merge: a live merger got the close message that ends `Your phase goes on.`, and the daemon does not stop it.
+A merger at work goes on and merges; a live merger gets the close message that ends `Your phase goes on.`
 The architects go on, and their close message ends
 `Your own work goes on, and a step that you report starts nothing until every gated step stands open again.`
 

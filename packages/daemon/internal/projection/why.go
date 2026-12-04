@@ -271,8 +271,10 @@ func heldTrees(own []record.Issue, holds []record.WorkHold) map[string]record.Wo
 // (claim.HeldByWorkHold), or step, the phase a role the deployment defines runs as
 // (plan.RunsAs), which phase.RoleFor names no role for and whose every role the hold stops. An
 // issue whose phase is its architect's — a root writing its design, a member in accepting — or its
-// merger's, whom no value of the hold holds, or that has not started is no issue the hold stops,
-// and is answered as it would be without the hold.
+// merger's, whom the work hold does not stop (under either value the start of a merger that has
+// not started waits at its own fence of the gate, the outbox's mergerWaitsForTheDesignGate, and a
+// merger at work goes on), or that has not started is no issue the hold stops, and is answered as
+// it would be without the hold.
 func workHeld(issue record.Issue, running map[string]struct{}, holds map[string]record.WorkHold) bool {
 	if _, held := holds[issue.Tree]; !held {
 		return false

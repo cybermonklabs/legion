@@ -152,9 +152,9 @@ func TestWorkHoldLetsTheControllerStartItsClaimOnceTheTreeOpens(t *testing.T) {
 	}
 }
 
-// Decision 28: no value of the hold holds the merge, so the hold refuses the controller nothing
-// of a merger (workHoldRefuses, claim.HeldByWorkHold). A merger the controller suspended while its
-// tree's work hold stands is resumed by the controller's resume, as when no hold stands.
+// A merger at work goes on, so the work hold refuses no controller action on its claim
+// (workHoldRefuses, claim.HeldByWorkHold). The controller can resume a merger it suspended
+// even while the gate stays closed. The outbox fences an unstarted merger's own start separately.
 func TestWorkHoldLetsTheControllerResumeAMergerWhileTheTreeIsHeld(t *testing.T) {
 	c := queuedClaim()
 	c.Token, c.Role = mergerToken, claim.RoleMerger

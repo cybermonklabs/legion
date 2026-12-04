@@ -119,11 +119,13 @@ type outbox struct {
 	// step: the single step spec, which no person approves (record.RequiredSteps).
 	gatedSteps []record.DesignStep
 	// gateHold is what a closed standing design gate holds of its tree (`gates.hold`,
-	// config.Gates.Holds), set by attach after newOutbox: config.HoldStart, under which no start
-	// row waits on the gate (the first phase of an issue that has not started waits at admission),
-	// or config.HoldWork, every worker of the tree but the architects and the merger, a role the
-	// deployment defines among them (claim.HeldByWorkHold, startWaitsForTheHold, the work hold). No
-	// value holds the merger. The zero value, a runner a test builds by hand, is HoldStart.
+	// config.Gates.Holds), set by attach after newOutbox: config.HoldStart, under which the gate
+	// holds the first phase of each issue that has not started (at admission, and at its start,
+	// designGateHoldsStart) and the start of each merger that has not started
+	// (mergerWaitsForTheDesignGate) alone, or config.HoldWork, every worker of the tree but the
+	// architects and the merger as well, a role the deployment defines among them
+	// (claim.HeldByWorkHold, startWaitsForTheHold, the work hold). Under either value a merger at
+	// work goes on. The zero value, a runner a test builds by hand, is HoldStart.
 	gateHold config.Hold
 	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
 	// catch-up through it and tells the owner its owed acceptance after it (workflow's
@@ -2593,10 +2595,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // the claim, or met no session that holds the role, a holder the listener calls unresponsive, a
 // holder that refuses the delivery mode or a denied forward: the stop does not wait for that
 // session. A claim released since the close, which the message is not worth a wake to, is stopped
-// at once, as the close stops a released worker. No close message wakes its role: a merger, which
-// no value of the hold holds, is told "Your phase goes on." and carries no stop, and a released
-// merger is told nothing, as a released role is told no other message (workflow's tellGateMoved
-// and workHoldClose).
+// at once, as the close stops a released worker. No close message wakes its role: a merger at
+// work, which no value of the hold stops, is told "Your phase goes on." and carries no stop, and a
+// released merger is told nothing, as a released role is told no other message (workflow's
+// tellGateMoved and workHoldClose).
 //
 // A close message (record.RoleMessage.Close: every message of the gate's close, the architect's
 // among them) reads its tree's standing design gate at the head of each attempt, just before it
@@ -5902,14 +5904,14 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 
 // holdIsWork is whether the deployment's hold is `work` (config.HoldWork): a closed standing gate
 // holds every worker of its tree but the architects and the merger (claim.HeldByWorkHold), not
-// only the first phase of each issue that has not started.
+// only the first phase of each issue that has not started and the start of each merger.
 func (r *outbox) holdIsWork() bool { return r.gateHold == config.HoldWork }
 
 // gateSnapshot is the design gate of an issue's tree as one read of the record holds it
 // (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
-// (closed), and, where the rows hold the gate open, the tree's root (root), nil where the record
-// holds no issue of the tree. The read of Dispatch that follows an open gate reads its steps and
-// the root's generation from it (designGateStandsInDispatch).
+// (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
+// (root), nil where the record holds no issue of the tree. The read of Dispatch that follows an
+// open gate reads its steps and the root's generation from it (designGateStandsInDispatch).
 type gateSnapshot struct {
 	gates  map[record.DesignStep]record.DesignGate
 	closed bool
@@ -5917,11 +5919,13 @@ type gateSnapshot struct {
 }
 
 // readGateSnapshot reads the design gate of the issue's tree in one read-only transaction, for the
-// fence of a member's first phase (designGateHoldsStart): the gate treeGateTx reads, closed where
-// it stands (record.TreeGate.Standing, treeGate's rule), and, where it stands open, the tree's
-// root, read in the same transaction for the read of Dispatch that follows. It is read just
-// before the row acts, as every other fence of a row is.
-func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue) (gateSnapshot, error) {
+// fences of a start the gate holds (designGateHoldsStart: a merger's start and a member's first
+// phase): the gate treeGateTx reads, closed where it stands (record.TreeGate.Standing, treeGate's
+// rule), so a new version of a registered Verification document holds the merger and the first
+// phase as a new spec version does. It is read just before the row acts, as every other fence of a
+// row is. withRoot reads the tree's root in the same transaction where the rows hold the gate open,
+// for a caller that reads Dispatch next.
+func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
 	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		gate, err := r.treeGateTx(ctx, tx, issue.Tree)
@@ -5929,7 +5933,7 @@ func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue) (gate
 			return err
 		}
 		snapshot.gates = gate.Rows
-		if _, snapshot.closed = gate.Standing(); snapshot.closed {
+		if _, snapshot.closed = gate.Standing(); snapshot.closed || !withRoot {
 			return nil
 		}
 		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
@@ -5993,10 +5997,12 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //     while the gate is closed, and a merger's, under either hold and whatever the gate, while its
 //     news is not recorded (mergerWaitsForItsNews). A production check's look and the retro after
 //     a close (record.SuperviseRequest.CheckLook and RetroRun) are work of an issue that has left
-//     the workflow, which the hold does not hold, so neither waits for the gate. A member's first
-//     phase then waits, under either hold, while the gate reads closed, on the record or in a read
-//     of Dispatch (designGateHoldsStart). The fences come after the refusal, so a news-only start
-//     that reaches no claim finishes rather than waits.
+//     the workflow, which the hold does not hold, so neither waits for the gate. Then, under
+//     either hold, a start the gate itself holds waits while the gate reads closed, on the record
+//     or in a read of Dispatch (designGateHoldsStart): the start of a merger that has not started
+//     (mergerWaitsForTheDesignGate) and a member's first phase. A start queued for news alone to
+//     a merger at work waits on the record alone. The fences come after the refusal, so a
+//     news-only start that reaches no claim finishes rather than waits.
 //  3. Every phase start (an entry's work, the held phase's retry among them), every start of the
 //     work hold's opening (record.SuperviseRequest.Opening) and every news-only start carries the
 //     news its role is owed, read from the record as it stands now (newsForStart), with no
@@ -6048,7 +6054,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.startWaitsForTheHold(ctx, issue, payload.Role, leftWorkflowStart(payload)); err != nil {
 		return startNews{}, false, err
 	}
-	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
+	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow, machine, found); err != nil {
 		return startNews{}, false, err
 	}
 	if found {
@@ -6109,19 +6115,36 @@ func (r *outbox) settleHeldOpening(ctx context.Context, issue record.Issue, role
 	return nil
 }
 
-// designGateHoldsStart is the fence of a member's first phase the design gate holds (R4 of
+// designGateHoldsStart is the fence of a start the design gate holds (R4 of
 // dispatch://INFRA-6065), under either hold: nil for every other start, and for one the gate lets
-// act. A first phase (firstPhaseStart, over roleRow, the role's phases row the executor read) is
-// one the waiting line gives only while the gate is open (record.Waiting), and it waits here while
-// the record reads the gate closed (readGateSnapshot) and then on Dispatch's approval
-// (designGateStandsInDispatch). No value of the hold holds the merge, so a merger's start reads no
-// gate here: it waits for its news alone (mergerWaitsForItsNews, at startWaitsForTheHold). Every
-// other start the gate holds is the work hold's (startWaitsForTheHold), which reads the record.
-func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow) error {
+// act. Those starts are the start of a merger that has not started (mergerHasNotStarted, over the
+// claim the executor found), which waits while its tree's gate is closed and then on Dispatch's
+// approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
+// roleRow, the role's phases row the executor read), which the waiting line gives only while the
+// gate is open (record.Waiting), and which waits here while the record reads the gate closed
+// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
+// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
+// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Every other
+// start of a merger is of a merger at work and goes on: a wake row
+// (record.SuperviseRequest.WakeKind: a CI settlement's task, the release backstop, a hook prompt)
+// and a start of a merger whose claim took its entry's task. Every other start the gate holds is
+// the work hold's (startWaitsForTheHold), which reads the record.
+func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow,
+	machine *supervise.Machine, found bool) error {
+	if payload.Role == claim.RoleMerger {
+		switch {
+		case payload.News:
+			_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
+			return err
+		case mergerHasNotStarted(payload, machine, found):
+			return r.mergerWaitsForTheDesignGate(ctx, issue)
+		}
+		return nil
+	}
 	if !firstPhaseStart(payload, roleRow) {
 		return nil
 	}
-	snapshot, err := r.readGateSnapshot(ctx, issue)
+	snapshot, err := r.readGateSnapshot(ctx, issue, true)
 	if err != nil {
 		return err
 	}
@@ -6129,6 +6152,37 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
 	}
 	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
+}
+
+// mergerHasNotStarted says whether payload, a start of a merger that carries no news alone, is the
+// start of a merger that has not started, which a closed design gate holds under either hold
+// (mergerWaitsForTheDesignGate, dispatch://INFRA-904/ask/0e7db4f0-4452-4ccb-8ce8-fac92df18d7a): a
+// start that carries no wake (record.SuperviseRequest.WakeKind) and whose entry's task no turn of
+// the merger's claim has taken. machine is the merger's claim where the executor found one
+// (found). Those starts are a transition into merging, the held phase's retry of that entry, and
+// the boot's, admission's and the cutover repair's start of a merger behind its entry
+// (workflow's sendOwedEntry), each of which carries the entry.
+//
+// A claim took an entry's task once it retired a confirmed task of that entry or a later one
+// (supervise.Claim.ServedEntry), or holds one a turn confirmed, which its turn's end retires. A
+// start of no entry hands a claim the work it is already on (the phase's resume task of a claim
+// level with its entry), so only a start that finds no claim is of a merger that has not started.
+// Every other start is of a merger at work, whose rows go on while the gate is closed.
+func mergerHasNotStarted(payload record.SuperviseRequest, machine *supervise.Machine, found bool) bool {
+	if payload.WakeKind != "" {
+		return false
+	}
+	if !found {
+		return true
+	}
+	if payload.Entry == 0 {
+		return false
+	}
+	held := machine.Claim()
+	if held.ServedEntry >= payload.Entry {
+		return false
+	}
+	return held.Pending == nil || held.Pending.ConfirmedAt.IsZero() || held.Pending.Entry < payload.Entry
 }
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
@@ -6148,10 +6202,52 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 	return row.Entry == payload.Entry && row.EntryFrom == phase.Admitted
 }
 
-// mergerWaitsForItsNews is the merger's one wait at the fence of its start
-// (startWaitsForTheHold), under either hold, and nil for every other role. No value of the hold
-// holds the merge (dispatch://INFRA-904/spec#b-d1672de0-a9f8-40f8-9ad3-b2fa2f432219), so a merger
-// starts, is woken and merges while its tree's standing gate is closed, as when no version waits.
+// mergerWaitsForTheDesignGate is the fence of the start of a merger that has not started
+// (mergerHasNotStarted), under either hold: such a merger merges nothing while its tree's design
+// gate is closed, because a new version of the spec is with its reviewer and what may merge is
+// what that review decides (dispatch://INFRA-714/spec R5). It answers a wait error for a start the
+// gate holds, which leaves the start on the row's backoff as a check start waits on its look
+// (checkLookHolds), and nil for an open gate. The gate opening releases the row's next try, within
+// the outbox's backoff (64 seconds at most), and tells every phase worker of the tree and the
+// root's architect as well (workflow's tellGateMoved). The record is read first
+// (mergerHeldOnTheRecord), and only a gate the record shows open is read in Dispatch too
+// (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
+// the daemon can hold it while Dispatch does not show the approval standing.
+//
+// A merger whose start has run is at work, and the gate holds nothing of it: its wake rows, a held
+// message to it once released (deliverHeld: a merge-queue removal, and a merge forward's hold and
+// landed) and a delivery's wake of it (deliveryWake) wait for its news alone
+// (mergerWaitsForItsNews), so it merges as when no version waits.
+func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue) error {
+	snapshot, err := r.mergerHeldOnTheRecord(ctx, issue, true)
+	if err != nil {
+		return err
+	}
+	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the merger of "+issue.Key)
+}
+
+// mergerHeldOnTheRecord is the merger's fence of the design gate as the record reads it: a wait
+// while its tree's design gate is closed (readGateSnapshot). The record's other hold of a merger's
+// start, the news of the approved design it is owed and no start can carry yet, is read just
+// before it, at the first fence of every start (startWaitsForTheHold, mergerWaitsForItsNews), so
+// this reads the gate alone. It returns the gate it read, with the tree's root where withRoot asks
+// for it, for the read of Dispatch that follows.
+func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
+	snapshot, err := r.readGateSnapshot(ctx, issue, withRoot)
+	if err != nil {
+		return gateSnapshot{}, err
+	}
+	if snapshot.closed {
+		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+	}
+	return snapshot, nil
+}
+
+// mergerWaitsForItsNews is the merger's wait for its news at the fence of its start
+// (startWaitsForTheHold), under either hold and whatever the gate, and nil for every other role.
+// It reads no gate: a merger that has not started waits for the gate at its own fence
+// (mergerWaitsForTheDesignGate), and a merger at work is woken and merges while its tree's
+// standing gate is closed, as when no version waits.
 //
 // It waits while the merger's member is owed news of the approved design that no start can carry
 // yet, its change set not recorded, read or unavailable, or its earlier version neither read nor
@@ -6163,7 +6259,7 @@ func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool 
 //
 // A merger's start reads this rule (startWaitsForTheHold), and so does every held message to a
 // released merger (deliverHeld: a merge-queue removal, and a merge forward's hold and landed)
-// before it wakes it, so no such message brings back a merger that its own start would hold.
+// before it wakes it, so no such message brings back a merger before its news is recorded.
 func (r *outbox) mergerWaitsForItsNews(ctx context.Context, issue record.Issue, role claim.Role) error {
 	if role != claim.RoleMerger {
 		return nil
@@ -6457,9 +6553,9 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // (claim.HeldByWorkHold), from the close, a role the deployment defines among them. It decides by
 // the role alone, not by the list of roles (claim.Roles), so a kind of step that a later change
 // adds, and that starts a worker through the outbox, is held with no new code here. No phase of
-// the tree but the merge starts while the gate is closed, so its member's first phase, the next
-// phase of a transition, a retry, an owed entry, a wake and every other start of such a role wait.
-// A production check's look and the retro Legion runs after a close (leftWorkflow: the start
+// the tree starts while the gate is closed, so its member's first phase, the next phase of a
+// transition, a retry, an owed entry, a wake and every other start of such a role wait. A
+// production check's look and the retro Legion runs after a close (leftWorkflow: the start
 // carries record.SuperviseRequest.CheckLook or RetroRun, leftWorkflowStart, which no delivery's
 // wake carries) are not held: the issue of each has left the workflow, and such a start ends the
 // hold of a claim the hold stopped (startOfAHeldClaim). That wait is routine (routineWaiting): the
@@ -6468,12 +6564,14 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // (record.Waiting) and at the start's own fence of a first phase (designGateHoldsStart), which
 // reads the gate under either hold.
 //
-// No value of the hold holds the merger: its start, and its wake for a CI settlement, a hook
-// prompt or a merge-queue message, go on while the gate is closed. Under either hold the merger
-// waits for its news alone (mergerWaitsForItsNews). An architect is never held, nor is the
-// controller. The gate's opening releases the row's next try, within the outbox's backoff (64
-// seconds at most), and tells every phase worker of the tree and the root's architect as well
-// (workflow's tellGateMoved).
+// This fence holds no merger for the gate. Under either hold the start of a merger that has not
+// started waits for the gate at a fence of its own (mergerWaitsForTheDesignGate, which
+// designGateHoldsStart reads next), so one fence holds a merger's start, and a merger at work goes
+// on: its wake for a CI settlement, a hook prompt or a merge-queue message runs while the gate is
+// closed. Here a merger waits for its news alone (mergerWaitsForItsNews). An architect is never
+// held, nor is the controller. The gate's opening releases the row's next try, within the
+// outbox's backoff (64 seconds at most), and tells every phase worker of the tree and the root's
+// architect as well (workflow's tellGateMoved).
 func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, role claim.Role, leftWorkflow bool) error {
 	if !r.holdIsWork() || leftWorkflow || !claim.HeldByWorkHold(role) {
 		return r.mergerWaitsForItsNews(ctx, issue, role)

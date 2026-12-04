@@ -4,32 +4,32 @@ custom:
 body: |-
   `gates.hold` in `legion.yaml` says what a new version of an approved document of a gated step
   holds until every gated step stands open again: a person approves that version, or the step
-  opens on an ancestor's approval. `gates.hold` is `start`, the default, or `work`, and no value
-  holds the merge: a merger starts, is woken and merges while the gate is closed, where before the
-  gate held the merger's start and a live merger merged nothing and took its pull request out of
-  the merge queue until the gate opened. The daemon wakes no merger for the close message, and a
-  hook prompt to a released merger now waits until the daemon records what changed in an approved
-  version, as the merger's own start does. The open message under either value no longer says
-  that a merge the closed gate held is released. No message of the gate's close is sent when the
-  gate opened again before the daemon could send it, the architect's message included, so no role
-  reads "closed" after the gate opened. `start` holds the first phase of each issue that has not
-  started, and every running phase goes on: a merge-forward message to a released worker that is
-  not a merger wakes the worker while the gate is closed, where before the closed gate held that
-  message. Its close message ends `Your phase goes on.`, without the sentence that the merge waits.
-  `work` also holds the tree's running work. No phase of the tree but `merging` starts, a
-  merge-forward message to a released worker that is not a merger waits until the gate opens, and
-  each phase worker of the tree but the merger is told to end its turn and is stopped, with its
-  session kept, when its turn ends or 2 minutes after the message reached it. The 2 minutes count
-  from the delivery of the message that the daemon confirmed. A
-  daemon restart or a late confirmation can make the stop later, by the length of the restart or
-  of a retry's backoff, but never earlier. A project pause can release a worker before its close
+  opens on an ancestor's approval. Under both `start` (the default) and `work`, the first phase
+  of each issue that has not started and each merger that has not started wait. A merger at
+  work goes on and merges. The daemon does not stop it, wake it for the close message, or tell
+  it to take its pull request out of the merge queue. A hook prompt to a released merger still
+  waits until the daemon records the approved design news the merger is owed. The open message
+  under either value says `A merge the closed gate held is released.` No message of the gate's
+  close is sent when the gate opened again before the daemon could send it, including the
+  architect's message, so no role reads "closed" after the gate opened.
+  Under `start`, every running phase goes on. A merge-forward message to a released worker
+  wakes it while the gate is closed. The close tells a merger at work `Your phase goes on.`
+  and tells the other phase workers and the root's architect that their phase goes on and
+  a merger that has not started waits until every gated step stands open again.
+  Under `work`, no phase or step starts, including the retro. A merge-forward message to a
+  released worker that is not a merger waits until the gate opens. The daemon tells each
+  other phase worker to end its turn, stops it when the turn ends or 2 minutes after the
+  close message reached it, and keeps its session. The 2 minutes count from the delivery of
+  the message that the daemon confirmed. A daemon restart or a late confirmation can make the
+  stop later, by the length of the restart or of a retry's backoff, but never earlier. A project
+  pause can release a worker before its close
   message runs. The pause's resume then relaunches the worker, the worker gets the close message,
   and the daemon stops it 2 minutes later at most. A start of a worker that is not a merger,
   which read the gate open just before the close, is stopped at its agent's ready, before the
   agent takes a task, or 2 minutes after the close at the latest. Where a daemon restart leaves
   a worker's launch uncertain, the daemon launches the worker again and stops it at the latest
-  64 seconds after its agent's ready, where that is later than those 2 minutes. A merger is told
-  `Your phase goes on.` and is not stopped. The architects go on.
+  64 seconds after its agent's ready, where that is later than those 2 minutes. A merger at
+  work is told `Your phase goes on.` and is not stopped. The architects go on.
   `work` does not hold the retro that Legion runs after an issue closes, or the look of a
   production check, because that issue has left the workflow. Where the hold stopped the worker
   of that retro, or the checking worker of a child whose pull request merged, before the issue

@@ -133,11 +133,11 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // that failed or retired, the news the merger is owed, the wake and the
 // publish - is deliverHeld's.
 //
-// No value of the hold holds the merge, so the design gate holds nothing of this row: a released
-// merger is woken for it while the gate is closed, and the merger merges. A merger woken before
-// what changed in the approved design is recorded could enqueue the pull request again before it
-// reads that change, so the row waits as the merger's start waits (mergerWaitsForItsNews, which
-// startWaitsForTheHold reads).
+// A merger whose pull request left the queue is at work, which no value of the hold holds, so the
+// design gate holds nothing of this row: a released merger is woken for it while the gate is
+// closed, and the merger merges. A merger woken before what changed in the approved design is
+// recorded could enqueue the pull request again before it reads that change, so the row waits for
+// the merger's news (mergerWaitsForItsNews, which startWaitsForTheHold reads).
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -215,15 +215,17 @@ type heldMessage struct {
 // role again. A reviewer whose issue pod is below the contract floor receives nothing there
 // (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement. A
 // released reviewer goes through the hold's fence and wake before the row waits for replacement.
-// A released role is held by the one fence that holds its start (startWaitsForTheHold), so no
-// such message brings back a role that its own start would hold. Under `start` that fence holds
-// no role for the gate, since every running phase goes on, a merge forward asked of a released
+// A released role is held by the work hold's fence of its start (startWaitsForTheHold), so no
+// such message brings back a role that the hold would hold. Under `start` that fence holds no
+// role for the gate, since every running phase goes on, a merge forward asked of a released
 // implementer before merging among them. Under `work`, while the root's standing design gate is
 // closed, it holds every role the work hold holds (claim.HeldByWorkHold: every role but the
-// architect's, the controller's and the merger's). Under either value it holds a merger while the
-// news of the approved design that the merger is owed is not recorded (mergerWaitsForItsNews). A
-// role the fence holds is neither woken nor told, and the row waits. The fence is read before the
-// wake (wakeReleasedFor), which skips it for a role read here. Nor is a role the work hold holds
+// architect's, the controller's and the merger's). A released merger is at work, so the gate
+// holds nothing of it under either value (the gate holds a merger's start alone, at
+// mergerWaitsForTheDesignGate): the fence holds it only while the news of the approved design
+// that the merger is owed is not recorded (mergerWaitsForItsNews). A role the fence holds is
+// neither woken nor told, and the row waits. The fence is read before the wake (wakeReleasedFor),
+// which skips it for a role read here. Nor is a role the work hold holds
 // (supervise.Claim.WorkHeld) woken: the row waits for the hold's opening, which starts the role
 // (wakeReleasedFor). A role whose session holds it, and that the work hold does not hold, is told
 // at once, gate or none, and m.delivered is logged. A reviewer is told nothing by a process
