@@ -119,6 +119,30 @@ func TestCompare(t *testing.T) {
 		}
 	})
 
+	t.Run("empty lists exit 1 with UNKNOWN", func(t *testing.T) {
+		scanPath := writeFile("none-scanner.jsonl", "")
+		noneTS := writeFile("none-typescript.jsonl", "")
+		code, stdout, stderr := runCLI("", "compare", scanPath, noneTS)
+		if code != 1 {
+			t.Fatalf("code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "files (a): 0\nfiles (b): 0\nspecifiers: 0\nUNKNOWN: ") {
+			t.Errorf("stdout has no UNKNOWN line after the zero counts:\n%s", stdout)
+		}
+	})
+
+	t.Run("files with no specifier exit 1 with UNKNOWN", func(t *testing.T) {
+		scanPath := writeFile("nospec-scanner.jsonl", `{"set":"a","commit":"`+commit+`","path":"src/bad.ts","refused":"unterminated string literal starting at line 3"}`+"\n")
+		noSpecTS := writeFile("nospec-typescript.jsonl", `{"set":"a","commit":"`+commit+`","path":"src/bad.ts","diagnostic":"Unterminated string literal."}`+"\n")
+		code, stdout, stderr := runCLI("", "compare", scanPath, noSpecTS)
+		if code != 1 {
+			t.Fatalf("code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "files (a): 1\nfiles (b): 0\nspecifiers: 0\nUNKNOWN: ") {
+			t.Errorf("stdout has no UNKNOWN line after the counts of one file and no specifier:\n%s", stdout)
+		}
+	})
+
 	t.Run("usage error exits 2", func(t *testing.T) {
 		code, _, _ := runCLI("", "compare", tsPath)
 		if code != 2 {

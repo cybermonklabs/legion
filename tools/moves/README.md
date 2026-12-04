@@ -231,5 +231,6 @@ go -C tools run ./moves/cmd/specifier-corpus -C "$PWD" --typescript "$run/ts/nod
 
 `list` exits 1, naming the pull request, where a head or a base commit is missing or the two have no single merge base, and writes no list.
 The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, then a `differs:` line, with both lists, for each file whose lists differ, that the scanner refuses, or that TypeScript reads with a parse error.
-It exits 0 only when no file differs; `specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists it wrote again.
+A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
+It exits 0 only when it counts both and no file differs; `specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists it wrote again.
 A file that differs is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.

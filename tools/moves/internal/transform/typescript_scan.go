@@ -1,6 +1,7 @@
 package transform
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf16"
@@ -245,7 +246,7 @@ func (s *tsScanner) scan() error {
 	return nil
 }
 
-var errJSXAbort = fmt.Errorf("jsx trial abort")
+var errJSXAbort = errors.New("jsx trial abort")
 
 func (s *tsScanner) scanCode(stopOnJSXClose bool) error {
 	targetDepth := len(s.stack) - 1

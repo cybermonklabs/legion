@@ -652,6 +652,15 @@ func compareFiles(scannerPath, tsPath string, knownSetCounts map[string]int, std
 		_, _ = fmt.Fprintf(stdout, "files (%s): %d\n", s, setCounts[s])
 	}
 	_, _ = fmt.Fprintf(stdout, "specifiers: %d\n", tsSpecCount)
+	// A comparison of nothing proves nothing: with no file or no specifier read, it fails.
+	files := 0
+	for _, n := range setCounts {
+		files += n
+	}
+	unknown := files == 0 || tsSpecCount == 0
+	if unknown {
+		_, _ = fmt.Fprintf(stdout, "UNKNOWN: the comparison counted %d files and %d specifiers, and it must count at least one of each\n", files, tsSpecCount)
+	}
 
 	diffCount := 0
 	for _, k := range allKeys {
@@ -691,7 +700,7 @@ func compareFiles(scannerPath, tsPath string, knownSetCounts map[string]int, std
 		}
 	}
 
-	if diffCount > 0 {
+	if unknown || diffCount > 0 {
 		return 1
 	}
 	return 0
