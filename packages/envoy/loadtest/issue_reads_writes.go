@@ -183,7 +183,32 @@ type issueReadsWriter struct {
 	artifacts map[artifactRef]*seedArtifact
 	ids       map[artifactRef]string
 	counts    map[string]int
+	// uploaded is each version of the shapes an upload made, whose authors writeAuthors sets, and
+	// asked each uploaded document holding ask blocks, whose asks writeAskStates sets, which waits
+	// askWait in all for the settlement to make them.
+	uploaded []uploadedVersion
+	asked    []askedDocument
+	askWait  time.Duration
 }
+
+// uploadedVersion is one version of the shapes an upload made: its artifact and its number.
+type uploadedVersion struct {
+	ref    artifactRef
+	number int
+}
+
+// askedDocument is one uploaded document holding ask blocks: its stack id, the ids of its ask
+// blocks in document order, and the asks the capture read of the ask blocks at those places.
+type askedDocument struct {
+	ref    artifactRef
+	id     string
+	blocks []string
+	asks   []writesAsk
+}
+
+// askBlocksWait is how long, in all, the writes wait for the settlement to make the asks of the
+// uploaded documents' ask blocks.
+const askBlocksWait = 10 * time.Minute
 
 // artifactRef names one artifact by its owner's kind, its owner and its slug.
 type artifactRef struct{ ownerKind, owner, name string }
@@ -231,10 +256,14 @@ func shapeArtifacts(shapes []seedShape) map[artifactRef]*seedArtifact {
 // filler is of the size and of no structure); each text target's newest version is uploaded
 // through the stack's upload route, text of its structure that renders to its size, which stores
 // the document's live state as an upload does; each coverage target's spec is uploaded the same
-// way holding its requirement blocks, with documents whose check and plan_task blocks serve them
-// in production's counts on its first seeded child (on the issue itself where it has none), and
-// a plan document where production's has one and the shape none; and each steps target's plan
-// and step rows through the daemon's routes.
+// way holding its requirement blocks, each its text of the size production's coverage answers it
+// at, with documents whose check and plan_task blocks serve them in production's counts on its
+// first seeded child (on the issue itself where it has none), and a plan document where
+// production's has one and the shape none; then what no upload can set, in the stack's database
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6): each version of the shapes an upload made
+// takes the authors its shape plans for it (writeAuthors), and each ask the settlement makes of an
+// uploaded ask block the state the capture read of the ask block at its place (writeAskStates);
+// and each steps target's plan and step rows through the daemon's routes.
 //
 // No HTTP route leaves a document's live text other than its newest version, since every upload
 // or edit writes a version in the same transaction. So a text target whose live text production
@@ -287,7 +316,7 @@ func runIssueReadsWrites(args []string) error {
 	}
 	defer pool.Close()
 	w := &issueReadsWriter{api: newAPI(e.dispatch, e.token, 16), pool: pool, shapes: shapes, writes: writes,
-		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}}
+		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}, askWait: askBlocksWait}
 	if err := w.resolveIDs(ctx); err != nil {
 		return err
 	}
@@ -298,6 +327,8 @@ func runIssueReadsWrites(args []string) error {
 		{"the served versions' text", w.writeVersions},
 		{"the text targets' newest versions", w.writeNewest},
 		{"the coverage targets' specs and serving blocks", w.writeCoverage},
+		{"the uploaded versions' authors", w.writeAuthors},
+		{"the uploaded ask blocks' states", w.writeAskStates},
 		{"the steps targets' plans and step rows", w.writeSteps},
 		{"the live states no route leaves", w.writeLive},
 	} {
@@ -384,9 +415,10 @@ func (w *issueReadsWriter) writeVersions(ctx context.Context) error {
 }
 
 // upload uploads text as the next version of the document ref, refusing an answer other than
-// success, and where want is a version reads back the version it wrote, refusing any other. An
-// upload with no version to hold (want 0) reads nothing back: the server stores a name it slugs
-// (plan.md as plan-md) at an address ref.refKey() does not give.
+// success, and where want is a version reads back the version it wrote, refusing any other, and
+// records it (uploaded), a version of the shapes, whose authors writeAuthors sets. An upload with
+// no version to hold (want 0) reads nothing back: the server stores a name it slugs (plan.md as
+// plan-md) at an address ref.refKey() does not give, and no shape holds it.
 func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text string, want int) error {
 	body := map[string]any{"name": ref.name, "content": text, "actor": sessionActor(writesActor)}
 	res := w.api.callRetry(ctx, "POST", ref.ownerPath()+"/artifacts", who{}, body)
@@ -404,10 +436,13 @@ func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text str
 	if number != want {
 		return fmt.Errorf("the upload of %s wrote version %d, and writes.json gives its newest as %d", ref.refKey(), number, want)
 	}
+	w.uploaded = append(w.uploaded, uploadedVersion{ref, number})
 	return nil
 }
 
-// writeNewest uploads each text target's newest version: text of its structure at its size.
+// writeNewest uploads each text target's newest version: text of its structure at its size, a
+// coverage target's spec with each requirement's text of the size production's coverage answers
+// it at. Each one holding ask blocks is recorded (asked) with the asks the capture read of them.
 func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 	coverage := map[string]writesCoverage{}
 	for _, c := range w.writes.Coverage {
@@ -424,8 +459,8 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 			return fmt.Errorf("%s is no text target of the shapes: give issue-reads-shapes writes.json (-text-targets)", ref.refKey())
 		}
 		attrs := typedIDs("t")
-		if _, ok := coverage[d.Owner]; ok && d.OwnerKind == "issue" && artifact.Primary {
-			attrs = requirementIDs(typedIDs("t"))
+		if c, ok := coverage[d.Owner]; ok && d.OwnerKind == "issue" && artifact.Primary {
+			attrs = requirementIDs(typedIDs("t"), c.Requirements)
 		}
 		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, d.Newest.Blocks, attrs)
 		if err != nil {
@@ -435,27 +470,53 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 			return err
 		}
 		w.counts["text targets' newest versions uploaded"]++
+		// The ids of its ask blocks, in document order: the blocks the upload makes an ask of
+		// (docs' createAskBlock), each a directive of its own line as structuredMarkdown writes it.
+		if blocks := askBlockIDs(text); len(blocks) > 0 {
+			w.asked = append(w.asked, askedDocument{ref: ref, id: w.ids[ref], blocks: blocks, asks: d.Asks})
+		}
 	}
 	return nil
 }
 
-// requirementIDs names the spec's requirement blocks r1, r2, ..., and every other typed block as
-// fallback does.
-func requirementIDs(fallback textAttrs) textAttrs {
+// requirementIDs names the spec's requirement blocks r1, r2, ..., each the i'th of requirements,
+// production's in spec order, whose words are of its text_bytes (0, an old writes.json's, sizes
+// them with the rest), and every other typed block as fallback does.
+func requirementIDs(fallback textAttrs, requirements []writesRequirement) textAttrs {
 	seen := 0
-	return func(index int, block writesBlock) string {
-		if block.Type == "requirement" {
-			seen++
-			return "#r" + strconv.Itoa(seen)
+	return func(index int, block writesBlock) (string, int) {
+		if block.Type != "requirement" {
+			return fallback(index, block)
 		}
-		return fallback(index, block)
+		seen++
+		words := 0
+		if seen <= len(requirements) {
+			words = requirements[seen-1].TextBytes
+		}
+		return "#r" + strconv.Itoa(seen), words
 	}
+}
+
+// madeSpecText is the text writeCoverage uploads as the newest version of a coverage target's
+// spec that is no text target: a requirement block of each of requirements, its words of its
+// text_bytes (64 bytes of block where an old writes.json gives none), then a paragraph of the rest
+// of size, the spec's mean version size, which is raised to what the requirements take.
+func madeSpecText(seed string, size int, requirements []writesRequirement) (string, error) {
+	blocks := make([]writesBlock, 0, len(requirements)+1)
+	held, taken := 16, 0
+	for _, r := range requirements {
+		blocks = append(blocks, writesBlock{Type: "requirement", Bytes: 64 + r.TextBytes})
+		held, taken = held+80+r.TextBytes, taken+64+r.TextBytes
+	}
+	blocks = append(blocks, writesBlock{Type: "paragraph", Bytes: max(size-taken, 16)})
+	return structuredMarkdown(seed, max(size, held), blocks, requirementIDs(typedIDs("t"), requirements))
 }
 
 // writeCoverage writes each coverage target's requirements and what serves them. The spec is the
 // issue's primary document; where writes.json names it a text target its newest was written with
 // its requirement blocks (writeNewest), and otherwise its newest is written here, that many
-// requirement blocks at the spec's mean version size. The check and plan_task blocks serving the
+// requirement blocks at the spec's mean version size (madeSpecText), each block's text of the size
+// production's coverage answers it at either way. The check and plan_task blocks serving the
 // requirements go into two documents of the issue's first seeded child, which no count of the
 // shapes holds, or of the issue itself where it has no child. A plan document is written on the
 // issue where production's coverage has one and no document of the shape plays the plan role.
@@ -484,13 +545,7 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 			continue
 		}
 		if !documents[specRef] {
-			blocks := make([]writesBlock, 0, len(c.Requirements)+1)
-			size := int(spec.Bytes / int64(max(spec.Versions, 1)))
-			for range c.Requirements {
-				blocks = append(blocks, writesBlock{Type: "requirement", Bytes: 64})
-			}
-			blocks = append(blocks, writesBlock{Type: "paragraph", Bytes: max(size-64*len(c.Requirements), 16)})
-			text, err := structuredMarkdown(specRef.refKey(), max(size, 80*len(c.Requirements)+16), blocks, requirementIDs(typedIDs("t")))
+			text, err := madeSpecText(specRef.refKey(), int(spec.Bytes/int64(max(spec.Versions, 1))), c.Requirements)
 			if err != nil {
 				return fmt.Errorf("the spec of %s: %w", c.Issue, err)
 			}
@@ -544,6 +599,215 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 		w.counts["coverage targets written"]++
 	}
 	return nil
+}
+
+// plannedAuthors is the authors a's shape plans for its version number, by the dealing rule of
+// dispatch://INFRA-7290/artifact/facts-contract-md §5 (Versions), which seed-issue-shape follows for
+// each version it writes and the writes repeat for each version they upload (§6), so the seed's
+// rule can be checked against this one: a version a read names with its own facts (a read giving
+// summary and named, which the census gives with its authors) takes that read's authors, null where
+// they are; every other version from a's first to its newest, in ascending number, takes a's
+// facts' authors groups in their order, the first group's n versions first, then the next group's
+// (the groups are netted of the reads with their own facts, netReads, so they describe exactly
+// those versions). planned is false where a has no facts, the number is outside a's versions, or
+// the groups run out before it: the seed then writes what it wrote before the facts.
+func plannedAuthors(a seedArtifact, number int) (authors []actor, planned bool) {
+	own := map[int]bool{}
+	for _, r := range a.Reads {
+		if r.Authors == nil && r.Summary == nil && r.Named == nil {
+			continue
+		}
+		if r.Number == number {
+			if r.Authors == nil {
+				return nil, true
+			}
+			return *r.Authors, true
+		}
+		own[r.Number] = true
+	}
+	newest := a.newest()
+	first := newest - a.Versions + 1
+	if a.Facts == nil || number < first || number > newest {
+		return nil, false
+	}
+	place := 0
+	for version := first; version < number; version++ {
+		if !own[version] {
+			place++
+		}
+	}
+	for _, g := range a.Facts.Authors {
+		if place < g.N {
+			return g.Authors, true
+		}
+		place -= g.N
+	}
+	return nil, false
+}
+
+// writeAuthors gives each version of the shapes an upload made (uploaded) the authors its shape
+// plans for its number (plannedAuthors), in its row: an upload's authors are its writer's
+// credential's (api's bearerSessionActor), which no request body can set
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6). A version its shape plans none for keeps
+// the upload's.
+func (w *issueReadsWriter) writeAuthors(ctx context.Context) error {
+	for _, v := range w.uploaded {
+		artifact := w.artifacts[v.ref]
+		if artifact == nil {
+			return fmt.Errorf("version %d of %s: no artifact of the shapes", v.number, v.ref.refKey())
+		}
+		authors, planned := plannedAuthors(*artifact, v.number)
+		if !planned {
+			w.counts["uploaded versions whose shape plans no authors (the upload's kept)"]++
+			continue
+		}
+		raw, err := json.Marshal(authors)
+		if err != nil {
+			return fmt.Errorf("version %d of %s: %w", v.number, v.ref.refKey(), err)
+		}
+		tag, err := w.pool.Exec(ctx, `update public.artifact_versions set authors = $3::jsonb where artifact_id = $1 and number = $2`,
+			w.ids[v.ref], v.number, string(raw))
+		if err != nil {
+			return fmt.Errorf("version %d of %s: %w", v.number, v.ref.refKey(), err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("version %d of %s: no such version on the stack", v.number, v.ref.refKey())
+		}
+		w.counts["uploaded versions given the authors their shape plans"]++
+	}
+	return nil
+}
+
+// writeAskStates gives each ask of an uploaded document's ask block (asked) the state the capture
+// read of the ask block at its place, in the stack's database
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6). The settlement makes those asks after the
+// upload commits (docs' createAskBlock), so it reads the database each second, askWait in all,
+// until a document holds an ask of each of its ask blocks (block_artifact_id the document,
+// block_id the block's), and then sets its asks (setAskStates). A document whose asks are not all
+// made in time fails the step, naming it.
+func (w *issueReadsWriter) writeAskStates(ctx context.Context) error {
+	pending := w.asked
+	deadline := time.Now().Add(w.askWait)
+	for len(pending) > 0 {
+		made, err := w.blockAsksMade(ctx, pending)
+		if err != nil {
+			return err
+		}
+		var waiting []askedDocument
+		for _, d := range pending {
+			if slices.ContainsFunc(d.blocks, func(block string) bool { return !made[d.id][block] }) {
+				waiting = append(waiting, d)
+				continue
+			}
+			if err := w.setAskStates(ctx, d); err != nil {
+				return fmt.Errorf("%s: %w", d.ref.refKey(), err)
+			}
+		}
+		if pending = waiting; len(pending) == 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			names := make([]string, len(pending))
+			for index, d := range pending {
+				names[index] = d.ref.refKey()
+			}
+			return fmt.Errorf("after %s the settlement has made no ask of some ask block of %s", w.askWait, strings.Join(names, ", "))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return nil
+}
+
+// blockAsksMade is, by document id, the ids of the blocks of documents an ask names.
+func (w *issueReadsWriter) blockAsksMade(ctx context.Context, documents []askedDocument) (map[string]map[string]bool, error) {
+	ids := make([]string, len(documents))
+	for index, d := range documents {
+		ids[index] = d.id
+	}
+	rows, err := w.pool.Query(ctx, `select block_artifact_id::text, block_id from public.asks
+		where block_artifact_id = any($1::text[]::uuid[]) and block_id is not null`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	made := map[string]map[string]bool{}
+	for rows.Next() {
+		var document, block string
+		if err := rows.Scan(&document, &block); err != nil {
+			return nil, err
+		}
+		if made[document] == nil {
+			made[document] = map[string]bool{}
+		}
+		made[document][block] = true
+	}
+	return made, rows.Err()
+}
+
+// answerAskStatement answers the ask of block $2 of document $1 as $3, selecting its first $4
+// options, with the words $5 (null for none), at $6, clearing its node so the row decides.
+const answerAskStatement = `
+	update public.asks a set state = 'answered', resolution = null, node_kind = null, node_address = null,
+		answer = jsonb_build_object('user', $3::text, 'text', $5::text, 'at', $6::text, 'selected', (
+			select coalesce(jsonb_agg(o.option->'label' order by o.place), '[]'::jsonb)
+			from jsonb_array_elements(case jsonb_typeof(a.options) when 'array' then a.options else '[]'::jsonb end)
+				with ordinality o(option, place)
+			where o.place <= $4))
+	where a.block_artifact_id = $1::uuid and a.block_id = $2`
+
+// resolveAskStatement resolves the ask of block $2 of document $1 for the reason $3, by the actor
+// $4, at $5, clearing its node so the row decides.
+const resolveAskStatement = `
+	update public.asks set state = 'resolved', answer = null, node_kind = null, node_address = null,
+		resolution = jsonb_build_object('kind', 'resolved', 'reason', $3::text, 'actor', $4::jsonb, 'at', $5::text)
+	where block_artifact_id = $1::uuid and block_id = $2`
+
+// setAskStates sets, in one transaction, the ask of each of d's ask blocks to the state the
+// capture read of the ask block at its place: answered, its answer by person-<n>@example.com
+// selecting the first of the ask's options, as many as production's answer selected, with words
+// where it had words; or resolved, its resolution of kind resolved by the writes' session. Each
+// one set has its node_kind and node_address cleared, so its row decides what every read answers
+// of it (api's askNodeStateOf, docs' loadAskBlocks). An open one, one of no state (a block no ask
+// indexed in production) and one the capture read none of stay open. Each state set is counted.
+func (w *issueReadsWriter) setAskStates(ctx context.Context, d askedDocument) error {
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	resolver, err := json.Marshal(sessionActor(writesActor))
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+		for place, block := range d.blocks[:min(len(d.blocks), len(d.asks))] {
+			ask := d.asks[place]
+			counted := "uploaded ask blocks' asks set " + ask.State
+			var statement string
+			var args []any
+			switch ask.State {
+			case "answered":
+				var words *string
+				if ask.Answer {
+					words = new("The answer of the load run's writes.")
+				}
+				statement, args = answerAskStatement, []any{d.id, block, fmt.Sprintf("person-%d@example.com", w.counts[counted]+1), ask.Selected, words, at}
+			case "resolved":
+				statement, args = resolveAskStatement, []any{d.id, block, "Resolved by the load run's writes.", string(resolver), at}
+			default:
+				continue
+			}
+			tag, err := tx.Exec(ctx, statement, args...)
+			if err != nil {
+				return fmt.Errorf("the ask of block %s: %w", block, err)
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("%d asks of block %s, want 1", tag.RowsAffected(), block)
+			}
+			w.counts[counted]++
+		}
+		return nil
+	})
 }
 
 // writeSteps writes each steps target's plan and step rows through the daemon's routes, as the

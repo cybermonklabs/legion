@@ -22,15 +22,16 @@ import (
 // replay-fetch reads them) and at most -rate reads a second, and records of them only sizes,
 // structures, counts and placeholders (writes.json, the contract of the run's tools): for each
 // document an artifact line of the census targets, its text read (production's live text: its
-// size and block structure, and which version it is, newest, an older one by its distance from
-// the newest, or none, from the answer's unsettled and version) and its newest version's own
-// text; each other Markdown version a line targets, its structure; each JSON file version a line
-// targets, the gzip size of its bytes; each coverage target's GET /api/v1/issues/{key}/coverage
-// and each steps target's GET /api/v1/issues/{key}/steps. The coverage and steps targets are the
-// issues the workload's coverage and steps variants weigh (-workload), or every issue of the
-// census where no workload is given. No production text, slug, name, session id or caller enters
-// the file; the map from each production name to its placeholder (-map, the one
-// issue-reads-shapes writes) gives every placeholder.
+// size and block structure, which version it is, newest, an older one by its distance from the
+// newest, or none, from the answer's unsettled and version, and the state of each ask block's ask)
+// and its newest version's own text; each other Markdown version a line targets, its structure;
+// each JSON file version a line targets, the gzip size of its bytes; each coverage target's GET
+// /api/v1/issues/{key}/coverage, each requirement's text by its size, and each steps target's GET
+// /api/v1/issues/{key}/steps. The coverage and steps targets are the issues the workload's
+// coverage and steps variants weigh (-workload), or every issue of the census where no workload
+// is given. No production text, slug, name, session id or caller enters the file; the map from
+// each production name to its placeholder (-map, the one issue-reads-shapes writes) gives every
+// placeholder.
 
 // captureRun is one capture: production's client, the pace, the placeholders and what it found.
 type captureRun struct {
@@ -278,7 +279,10 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 }
 
 // captureDocument reads one text target: its newest version's text, of the number the census
-// gives, and its text read, whose unsettled and version say which version the live text is.
+// gives, and its text read, whose unsettled and version say which version the live text is, and
+// whose asks member, one entry for each ask block in document order, gives each ask block's state,
+// how many options its answer selected, and whether it has an answer's words and an answerer, and
+// never the words or the answerer (dispatch://INFRA-7290/artifact/facts-contract-md §6).
 func (c *captureRun) captureDocument(ctx context.Context, id, name, ownerKind, owner string, newest int) (writesDocument, error) {
 	document := writesDocument{Artifact: name, OwnerKind: ownerKind, Owner: owner}
 	var version struct {
@@ -296,9 +300,20 @@ func (c *captureRun) captureDocument(ctx context.Context, id, name, ownerKind, o
 		Markdown  string `json:"markdown"`
 		Unsettled bool   `json:"unsettled"`
 		Version   *int   `json:"version"`
+		Asks      []struct {
+			State      string   `json:"state"`
+			AnsweredBy *string  `json:"answered_by"`
+			Selected   []string `json:"selected"`
+			Answer     *string  `json:"answer"`
+		} `json:"asks"`
 	}
 	if err := c.getJSON(ctx, "/api/v1/artifacts/"+url.PathEscape(id)+"/text", name, &text); err != nil {
 		return document, err
+	}
+	document.Asks = make([]writesAsk, 0, len(text.Asks))
+	for _, ask := range text.Asks {
+		document.Asks = append(document.Asks, writesAsk{State: ask.State, Selected: len(ask.Selected),
+			Answer: ask.Answer != nil, AnsweredBy: ask.AnsweredBy != nil})
 	}
 	switch {
 	case text.Unsettled || text.Version == nil:
@@ -328,7 +343,8 @@ func jsonMediaType(mime string) bool {
 }
 
 // captureCoverage reads each coverage target's coverage: whether it has a plan, and each
-// requirement's counts of what serves it.
+// requirement's counts of what serves it and the byte length of its text, never the text
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6).
 func (c *captureRun) captureCoverage(ctx context.Context, keys []string, writes *writesFile) error {
 	for _, key := range keys {
 		placeholder, ok := c.ph.Issues[key]
@@ -338,8 +354,9 @@ func (c *captureRun) captureCoverage(ctx context.Context, keys []string, writes 
 		var coverage struct {
 			HasPlan      bool `json:"has_plan"`
 			Requirements []struct {
-				Checks    int `json:"checks"`
-				PlanTasks int `json:"plan_tasks"`
+				Text      string `json:"text"`
+				Checks    int    `json:"checks"`
+				PlanTasks int    `json:"plan_tasks"`
 			} `json:"requirements"`
 		}
 		if err := c.getJSON(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/coverage", placeholder, &coverage); err != nil {
@@ -347,7 +364,7 @@ func (c *captureRun) captureCoverage(ctx context.Context, keys []string, writes 
 		}
 		entry := writesCoverage{Issue: placeholder, HasPlan: coverage.HasPlan, Requirements: []writesRequirement{}}
 		for _, r := range coverage.Requirements {
-			entry.Requirements = append(entry.Requirements, writesRequirement{Checks: r.Checks, PlanTasks: r.PlanTasks})
+			entry.Requirements = append(entry.Requirements, writesRequirement{Checks: r.Checks, PlanTasks: r.PlanTasks, TextBytes: len(r.Text)})
 		}
 		writes.Coverage = append(writes.Coverage, entry)
 	}

@@ -180,18 +180,24 @@ func (w *fillerWords) text(n int) string {
 	return out.String()
 }
 
-// textAttrs is what structuredMarkdown gives each typed block beside its type: its id and, for a
-// block a coverage write makes serve a requirement, what it serves.
-type textAttrs func(index int, block writesBlock) string
+// textAttrs is what structuredMarkdown gives each typed block beside its type: its attributes (its
+// id and, for a block a coverage write makes serve a requirement, what it serves), and the byte
+// length of its words where they have a length of their own (a requirement's, the size of its text
+// in production's coverage answer), else 0, its words then sized with the rest.
+type textAttrs func(index int, block writesBlock) (attrs string, words int)
 
 // structuredMarkdown is markdown of blocks, in their order and of their types and rows, whose
 // rendering as a replacement stores it (docs.ReplacementRendering, which an upload of a document
 // stores) is bytes long exactly: each block's filler starts at its recorded size less its
-// syntax's and what the rendering adds to it (renderingAdds), and the difference the rendering
-// leaves is taken from or given to the largest block, until the rendering's size is bytes. It
-// answers that rendering, which is the text the version then holds. seed makes the words, so two
-// calls of one seed answer one text; attrs names each typed block's attributes. An empty
-// structure is one paragraph of the size, and an empty document of no bytes the empty text.
+// syntax's and what the rendering adds to it (renderingAdds), or is the length attrs gives its
+// words, and the difference the rendering leaves is taken from or given to the largest block whose
+// words have no length of their own (the largest of all where every block's have), until the
+// rendering's size is bytes. A block's filler is its text as a coverage answer reads it (api's
+// blockWords: plain words, single spaces, no URL), so a requirement given a length has a text of
+// that many bytes. It answers that rendering, which is the text the version then holds. seed
+// makes the words, so two calls of one seed answer one text; attrs names each typed block's
+// attributes. An empty structure is one paragraph of the size, and an empty document of no bytes
+// the empty text.
 func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs textAttrs) (string, error) {
 	if len(blocks) == 0 {
 		if bytes == 0 {
@@ -200,20 +206,29 @@ func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs text
 		blocks = []writesBlock{{Type: "paragraph", Bytes: bytes}}
 	}
 	sized := make(textBlocks, len(blocks))
-	largest := 0
+	largest, free := 0, -1
 	for index, block := range blocks {
 		sized[index] = textBlock{writesBlock: block}
+		words := 0
 		if typedBlockTypes[block.Type] {
-			sized[index].attrs = attrs(index, block)
+			sized[index].attrs, words = attrs(index, block)
 		}
 		added, err := renderingAdds(sized[index])
 		if err != nil {
 			return "", err
 		}
 		sized[index].filler = max(block.Bytes-2-blockOverhead(sized[index])-added, 1)
+		if words > 0 {
+			sized[index].filler = words
+		} else if free < 0 || block.Bytes > blocks[free].Bytes {
+			free = index
+		}
 		if block.Bytes > blocks[largest].Bytes {
 			largest = index
 		}
+	}
+	if free >= 0 {
+		largest = free
 	}
 	for range 12 {
 		rendered, err := docs.ReplacementRendering(sized.render(newFillerWords(seed)))
@@ -250,7 +265,7 @@ func renderingAdds(b textBlock) (int, error) {
 
 // typedIDs gives each typed block the id t<index>, the attributes every typed block needs.
 func typedIDs(prefix string) textAttrs {
-	return func(index int, _ writesBlock) string { return "#" + prefix + strconv.Itoa(index+1) }
+	return func(index int, _ writesBlock) (string, int) { return "#" + prefix + strconv.Itoa(index+1), 0 }
 }
 
 // gzipLength is body's length gzipped at gzip.BestSpeed, the level the server's compression of a
