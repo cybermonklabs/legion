@@ -5,7 +5,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { isShellCommandReport } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -131,7 +131,12 @@ export function AgentRuntimeThread({
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
-  const messages = useMemo(() => {
+  // Only the last commit can lend a key: null is a stored user row, a string is the raw stream
+  // id already using that stored row's key. A stream shown first keeps its raw id by default.
+  const committedDispatchKeys = useRef<ReadonlyMap<string, string | null> | null>(null);
+  const { dispatchKeys, messages } = useMemo(() => {
+    const previousKeys = committedDispatchKeys.current;
+    const nextKeys = new Map<string, string | null>();
     const messagesOfReads = storedMessages(stored);
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
@@ -150,13 +155,17 @@ export function AgentRuntimeThread({
         .map((message) => [message.id, message])
     );
     const turns = dispatchTurns(conversation);
+    const streamIds = new Set<string>();
+    if (previousKeys !== null && previousKeys.size > 0 && turns.size > 0) {
+      for (const message of conversation.messages) streamIds.add(message.id);
+    }
     const taken = new Set<string>();
     // The `!` messages whose report the stream took over. The plugin posts that report twice -
     // this frame, and the reply on Dispatch every message to a session gets - so the stored
     // reply to one of these is the same text again, and the view draws it nowhere.
     const reported = new Set<string>();
     const streamed = toThreadMessages(conversation).map((message) => {
-      const turn = turns.get(message.id ?? "");
+      const turn = turns.get(message.id);
       const source = byID.get(turn?.dispatchMessageId ?? "");
       if (turn === undefined || source === undefined) return message;
       // One read of the rule for this turn: it says both that the streamed turn replaces the
@@ -166,14 +175,20 @@ export function AgentRuntimeThread({
       if (takeover === "no") return message;
       taken.add(source.id);
       if (takeover === "report") reported.add(source.id);
-      // The streamed turn keeps the key the stored copy would have had, so it is one turn under
-      // one key for `useLiveFollow` whether the reader sees this frame or, after a rebuild that
-      // dropped it, the stored copy below under that same `dispatch:<id>` id.
+      const key = dispatchId(source.id);
+      const previous = previousKeys?.get(key);
+      // assistant-ui keys the row by id. Only the stored row or this same stream row can lend
+      // its key, and no other stream row may already use or take it in this render.
+      const keepKey =
+        (previous === null || previous === message.id) && !streamIds.has(key) && !nextKeys.has(key);
+      if (keepKey) nextKeys.set(key, message.id);
+      const id = keepKey ? key : message.id;
       return {
         ...message,
+        id,
         metadata: dispatchMetadata({
           author: otherAuthor(source, viewer),
-          turn: dispatchId(source.id),
+          turn: id === key ? undefined : key,
         }),
       };
     });
@@ -197,6 +212,7 @@ export function AgentRuntimeThread({
         const content = [{ text: message.body, type: "text" as const }];
         const createdAt = new Date(message.created_at);
         const id = dispatchId(message.id);
+        if (message.author.kind === "user") nextKeys.set(id, null);
         // A deleted message's body is cleared, and an edited one carries the time of the edit:
         // the turn reads both from the marks and draws the deleted line where the text was.
         const deleted = postDeletion(message);
@@ -222,10 +238,16 @@ export function AgentRuntimeThread({
           role: "user" as const,
         };
       });
-    return [...streamed, ...dispatch].sort(
-      (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
-    );
+    return {
+      dispatchKeys: nextKeys,
+      messages: [...streamed, ...dispatch].sort(
+        (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
+      ),
+    };
   }, [conversation, sessionId, stored, viewer]);
+  useLayoutEffect(() => {
+    committedDispatchKeys.current = dispatchKeys;
+  }, [dispatchKeys]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is

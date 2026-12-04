@@ -594,6 +594,57 @@ test("a person's message the session took as its own turn shows once, still nami
   ).toEqual(["aliceAlice here: status?"]);
 });
 
+test("the first replay keeps the same user turn that Dispatch already drew", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [userFrame(1, at, body, "m1"), userFrame(2, at + 1_000, "Typed at the terminal")]);
+  await thread.findByText("Typed at the terminal");
+  const rows = thread.getAllByTestId("agent-message-user");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+});
+
+test("a stored message read keeps the same user turn that the replay already drew", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const streamed = userFrame(1, at, body, "m1");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [streamed],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const text = await thread.findByText(body);
+  const row = thread.getByTestId("agent-message-user");
+  expect(row).toHaveAttribute("data-message-id", streamed.message.id);
+
+  await view.storeThread([{ message: message("m1", body), replies: [] }]);
+  await waitFor(() =>
+    expect(thread.getByTestId("agent-message-user")).toHaveAttribute(
+      "data-message-id",
+      "dispatch:m1"
+    )
+  );
+  expect(thread.getByTestId("agent-message-user")).toBe(row);
+  expect(thread.getByText(body)).toBe(text);
+});
+
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which
 // stored message a streamed one is. The stored copy gives way only to a streamed message that says
 // exactly what the person sent; one tagged with its id that says anything else hides nothing.
