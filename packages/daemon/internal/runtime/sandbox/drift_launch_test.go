@@ -451,14 +451,14 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 	// hour, which no -timeout the binary runs under changes.
 	for name, options := range map[string][]rigOption{
 		"under the rig's boot timeout":       nil,
-		"under a boot timeout above an hour": {withFixedBootTimeout(2 * time.Hour)},
+		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := workerSpec(t)
 			// resumed is a resume of the tester at generation 2 into its issue pod, built under no
 			// sandbox block, by a daemon restarted with move: what PodDrift read of the pod first,
-			// the start command the resume sent, the longest start bound of that daemon's launches
-			// (startBoundFor a kept volume), the writes it made, and the Sandbox it left.
+			// the start command the resume sent, the start bound its launch gave the role launcher
+			// (startBound of that Sandbox), the writes it made, and the Sandbox it left.
 			resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, bound time.Duration, writes []action, s *sandbox) {
 				t.Helper()
 				g := newRig(t, nil, options...)
@@ -475,7 +475,8 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 				if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
 					t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
 				}
-				return drifted, startSent(t, g, 2), r2.startBoundFor(true), g.writes(), g.sandbox(loc.Sandbox.Name)
+				s = g.sandbox(loc.Sandbox.Name)
+				return drifted, startSent(t, g, 2), r2.startBound(s), g.writes(), s
 			}
 			_, built, builtBound, _, unmoved := resumed(func(*Options) {})
 			drifted, start, movedBound, writes, s := resumed(sandboxBlock(SandboxGVisor, testTree))
@@ -484,12 +485,13 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 			}
 			// The time left when the daemon builds each start varies. Compare the two credentials
 			// without that number, after checking each launch supplied a positive wait within its
-			// start bound. The wait is the time left to the launch's deadline (writeLaunchCredential),
-			// which the wait for the role launcher puts no later than the start bound after its own
-			// start, and no later than the boot timeout after it last saw the pod provisioning
-			// (awaitRoleLauncher): so no later than the boot timeout or the kept-volume bound,
-			// whichever is longer (startBoundFor). A fixed span such as an hour bounds nothing of
-			// the launch's: the rig's boot timeout is what is left of the binary's deadline
+			// start bound. The wait is the time left to the deadline the wait for the role launcher
+			// stopped at (awaitRoleLauncher, passed to writeLaunchCredential): the start bound after
+			// that wait began until it first saw the pod provisioning, then no later than the boot
+			// timeout after it last saw it (launcherDeadline). Both moments come before the start is
+			// built, and the start bound is never below the boot timeout (startBound), so the wait is
+			// at most the start bound. A fixed span such as an hour bounds nothing of the launch's:
+			// the rig's boot timeout is what is left of the binary's deadline
 			// (withWaitsToTheDeadline), above an hour under a longer -timeout and a day under
 			// -timeout 0, and the row with a fixed boot timeout puts it at two hours at every run.
 			for _, sent := range []struct {

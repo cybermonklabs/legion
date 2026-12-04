@@ -685,17 +685,6 @@ func withWaitsToTheDeadline() rigOption {
 	return func(g *rig, o *Options) { o.BootTimeout = min(testwait.Remaining(g.t), 24*time.Hour) }
 }
 
-// withFixedBootTimeout sets the runtime's boot timeout to bound, whatever is left of the test
-// binary's deadline, and keeps deadlineWaits, so the rig's context still ends at that deadline
-// (testwait.Context) and no wait of a launch outlasts the binary however long bound is. It is for a
-// test whose launches must not give up, as withWaitsToTheDeadline's, but whose assertion reads
-// something the boot timeout sets, such as a start's credential wait, at a value that does not
-// follow the -timeout the binary was run under. A test that means a launch to give up at its boot
-// timeout takes withTestBootTimeout or withMeasuredBootTimeout instead.
-func withFixedBootTimeout(bound time.Duration) rigOption {
-	return func(_ *rig, o *Options) { o.BootTimeout = bound }
-}
-
 // withoutController runs no controller stand-in: the objects stay as the test wrote them.
 func withoutController() rigOption { return func(g *rig, _ *Options) { g.noController = true } }
 
@@ -998,8 +987,8 @@ func (h *heldEvents) Stop() {
 // deadline (withWaitsToTheDeadline). Its context parent is testwait.Context (30 s before that
 // deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
 // case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
-// bound even under a short -timeout. A finite BootTimeout set through withFixedBootTimeout or
-// withOptions keeps testwait.Context.
+// bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
