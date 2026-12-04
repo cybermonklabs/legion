@@ -27,11 +27,16 @@ func everyRouteDeps() Deps { return Deps{TestHooks: TestHooks{Enabled: true}} }
 func hookV2Pattern(pattern string) string { return testHookV2Pattern(pattern) }
 
 // applyTestServerHooks is the testhooks build's part of the server an API test drives
-// (newRegisteredTestServer): the test hooks' switch as the options set it, and a recorder of the
-// server's own where the options name no publisher, as a deployment with NATS queues every
+// (newRegisteredTestServer): the test hooks' switch as the options set it, with an empty registry
+// of the components the reset hook resets where it is on, as dispatchd-test's main makes one, in
+// which a test registers the components it builds (deps.TestHooks.Resetters); and a recorder of
+// the server's own where the options name no publisher, as a deployment with NATS queues every
 // message for a session no store holds. The production build's twin does nothing.
 func applyTestServerHooks(input *DepsInput, options testServerOptions) {
 	input.TestHooks = TestHooks{Enabled: options.testHooks}
+	if options.testHooks {
+		input.TestHooks.Resetters = &TestResetters{}
+	}
 	if input.AgentPublisher == nil && !options.noAgentPublisher {
 		input.AgentPublisher = NewAgentPublishRecorder()
 	}

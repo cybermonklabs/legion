@@ -6,30 +6,50 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -421,7 +441,8 @@ var keptTables = []string{
 // The reset puts the database back to what the migrations, the server's boot and the harness's
 // people leave, whatever the rows a browser row wrote, and leaves the boot's rows as they stand.
 func TestResetHookRestoresMigratedStateAndResetsEventReaders(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 
 	// A server booted with a commit stamp writes its build announcement at boot: the row and the
 	// seq its identity handed out survive a reset, as do every other boot row, a live holder's
@@ -653,12 +674,104 @@ func TestResetHookRestoresMigratedStateAndResetsEventReaders(t *testing.T) {
 			t.Errorf("after a refused reset: people %q, sessions %q, want them as the last reset left them", people, held)
 		}
 	})
+
+	// What a process keeps in memory that a route answers from, and that the emptied database
+	// leaves wrong, is forgotten by the reset.
+	t.Run("process_caches_cleared", func(t *testing.T) {
+		t.Parallel()
+
+		// The listener's roster a route status was built from: the reset empties route_roster, so
+		// the stored answer reads as never sent, and a roster the process still held from before
+		// would serve every read after it (readRouteRoster). The server keeps a stored answer past
+		// the run, as DISPATCH_TEST_ROSTER_UNCACHED does not, and the read after the reset sees a
+		// session the listener has since ended. The negative control keeps the roster, which
+		// serves the session as live.
+		t.Run("roster", func(t *testing.T) {
+			t.Parallel()
+			roster := &fakeRoster{}
+			roster.set("ses-sre", "sre")
+			rig := newResetRig(t, testServerOptions{envoyURL: fakeRosterListener(t, roster), clock: clocktest.Held()})
+			rig.served.rosters.ttl = pastTheRun
+			if got := sreReach(readRoster(t, rig.served, t.Context())); got != "live ses-sre" {
+				t.Fatalf("role:sre before the reset: %s, want live ses-sre", got)
+			}
+
+			rig.reset(t, nil)
+
+			roster.end("ses-sre")
+			if got := sreReach(readRoster(t, rig.served, t.Context())); got != "no_holder null" {
+				t.Fatalf("role:sre after the reset and the session's end: %s, want no_holder null: the roster read before the reset still serves", got)
+			}
+		})
+
+		// The process's copy of github_read_attempts, which GET /healthz answers from
+		// (githubreads.Copy), reloads only on githubreads.Channel, which a delete does not send: the
+		// reset's transaction sends it, so the copy reloads the emptied table and its entries read
+		// as no attempt. A probe on a channel of the copy's own connection, sent after the reset
+		// answered, arrives after every notice the reset sent, so the copy's wake has been
+		// signalled by then or never will be. The negative control sends no notice: the copy keeps
+		// the attempt, which the probe finds unannounced.
+		t.Run("github_reads", func(t *testing.T) {
+			t.Parallel()
+			rig := newResetRig(t, testServerOptions{})
+			const probe = "dispatch_test_reset_probe"
+			listeners := &pglisten.Hub{Dial: rig.database.Pool.Listener}
+			var mu sync.Mutex
+			var notices []string
+			listeners.Handle(githubreads.Channel, func(payload string) {
+				mu.Lock()
+				notices = append(notices, payload)
+				mu.Unlock()
+			})
+			wake := listeners.Wake(githubreads.Channel)
+			probed := make(chan struct{}, 1)
+			listeners.Handle(probe, func(string) { signal(probed) })
+			copied := &githubreads.Copy{}
+			attempts := store.NewGitHubReadAttempts(rig.database.Pool)
+			ctx, stop := context.WithCancel(context.Background())
+			var running sync.WaitGroup
+			running.Go(func() { listeners.Run(ctx) })
+			running.Go(func() { copied.Run(ctx, attempts.All, wake, nil) })
+			t.Cleanup(func() {
+				stop()
+				testwait.Returns(t, "the copy of the GitHub reads and its listener to stop", running.Wait)
+			})
+			if err := attempts.Record(t.Context(), githubreads.CIReconcile, false, "the read failed before the reset"); err != nil {
+				t.Fatalf("record an attempt: %v", err)
+			}
+			testwait.Until(t, "the copy to hold the recorded attempt", func() (int, bool) {
+				rows, _ := copied.Rows()
+				_, held := rows[githubreads.CIReconcile]
+				return len(rows), held
+			})
+			mu.Lock()
+			heard := len(notices)
+			mu.Unlock()
+
+			rig.reset(t, nil)
+
+			execEach(t, rig.database, `select pg_notify('`+probe+`', 'after the reset')`)
+			testwait.Receive(t, "the probe sent after the reset", probed)
+			mu.Lock()
+			after := slices.Clone(notices[heard:])
+			mu.Unlock()
+			if !slices.Contains(after, "reset") {
+				rows, _ := copied.Rows()
+				t.Fatalf("the reset sent no notice on %s (heard after it: %q), so the copy keeps %v", githubreads.Channel, after, rows)
+			}
+			testwait.Until(t, "the copy to hold no attempt after the reset", func() (int, bool) {
+				rows, _ := copied.Rows()
+				return len(rows), len(rows) == 0
+			})
+		})
+	})
 }
 
 // A table, a column or a sequence a later migration adds is reset with no change to the reset or
 // to the harness: the hook reads them from the catalog.
 func TestResetHookCoversAddedAndChangedMigrationTablesWithoutE2EChange(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 
 	// A table no foreign key reaches, with a serial key, is emptied, and its sequence restarts, so
 	// the next row takes key 1.
@@ -756,8 +869,16 @@ var triggerAdvancedSequences = []string{
 // rewinds it with setval instead, which no rollback undoes: graph_tuples' seq then stands below the
 // rows the rollback brought back, and the next tuple's key is one of theirs, which the store's
 // append (on conflict do nothing) drops.
+//
+// It runs on two processes of this build, and the reset resets no reader of either: an events
+// subscription open on a GET /ws/live socket of each before the request is still open after it,
+// with no ended frame, and is sent the next event written; each process's horizons stand on the
+// generations they stood on before the request; and a block-index tick of each commits its cursor
+// again, its fence released. The negative control is a clean-up that resets the readers after a
+// rollback, which ends both subscriptions.
 func TestResetHookAbortedAfterTheSequenceRewindKeepsEveryKeyFree(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	rig := newResetRig(t, testServerOptions{})
 	ctx := context.Background()
 	fixture := seedResetFixture(t, rig)
@@ -766,6 +887,14 @@ func TestResetHookAbortedAfterTheSequenceRewindKeepsEveryKeyFree(t *testing.T) {
 		`select count(*) from graph_tuples where from_kind not in ('supertag', 'attribute')`).Scan(&above); err != nil || above == 0 {
 		t.Fatalf("graph_tuples holds %d rows beside the block schema's (%v), want some, so the rewind has rows to bring back", above, err)
 	}
+	peer := secondResetProcess(t, rig.database)
+	served := httptest.NewServer(rig.handler)
+	t.Cleanup(served.Close)
+	here := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(served.URL, "http")+"/ws/live", withBearer("agent-token")).servedBy(rig.database).read()
+	there := peer.dial(t)
+	subscribeEvents(t, here, "events", nil)
+	subscribeEvents(t, there, "events", nil)
+	marks := map[string][]horizonMark{"this process": rig.served.horizonMarks(), "the peer": peer.served.horizonMarks()}
 	quiesceDocumentRooms(t, rig.handler)
 	rows, sequences := tableRows(t, rig.database, false), sequenceStates(t, rig.database)
 
@@ -775,7 +904,9 @@ func TestResetHookAbortedAfterTheSequenceRewindKeepsEveryKeyFree(t *testing.T) {
 		t.Fatalf("a reset failed after its sequence statements answered %d %s, want 500 TEST_HOOK_FAILED", failed.Code, failed.Body.String())
 	}
 
-	for _, difference := range tableDifferences(tableRows(t, rig.database, false), rows) {
+	// The horizons of the open subscriptions write the safe horizon they prove into event_horizon
+	// whenever they prove one, which neither the test nor the reset does.
+	for _, difference := range tableDifferences(tableRows(t, rig.database, false), rows, "event_horizon") {
 		t.Errorf("after the failed reset, %s", difference)
 	}
 	after := sequenceStates(t, rig.database)
@@ -791,6 +922,29 @@ func TestResetHookAbortedAfterTheSequenceRewindKeepsEveryKeyFree(t *testing.T) {
 	}
 	if was, is := sequences["delivery_changes_seq_seq"], after["delivery_changes_seq_seq"]; is.next() <= was.next() {
 		t.Errorf("delivery_changes' seq reads %s after the failed reset, want above %s: the reset's delete of the settings fires its trigger", is, was)
+	}
+
+	for process, held := range marks {
+		for _, mark := range held {
+			if got := mark.horizon.Generation(); got != mark.generation {
+				t.Errorf("%s's horizon made at %s stands at generation %d after the failed reset, want %d as before it", process, mark.site, got, mark.generation)
+			}
+		}
+	}
+	renameIssue(t, rig.handler, fixture.issue, "Renamed after the failed reset")
+	next := eventHead(t, rig.database)
+	expectEventsInOrder(t, here, "events", next)
+	expectEventsInOrder(t, there, "events", next)
+	for process, documents := range map[string]*docs.Service{"this process": rig.deps.Docs.(*docs.Service), "the peer": peer.documents} {
+		renameIssue(t, rig.handler, fixture.issue, "Renamed before "+process+"'s block-index tick")
+		head := eventHead(t, rig.database)
+		testwait.Until(t, fmt.Sprintf("a block-index tick of %s to commit its cursor at event %d", process, head), func() (int64, bool) {
+			if _, err := documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
+				t.Fatalf("a block-index tick of %s: %v", process, err)
+			}
+			cursor := blockIndexCursor(t, rig.database)
+			return cursor, cursor >= head
+		})
 	}
 
 	aliases := func() int {
@@ -864,7 +1018,8 @@ func resetLockWaits(ctx context.Context, database *store.Store) (string, error) 
 // while it waits for delivery_settings, the writer's trigger waits for it, and one of the two ends
 // with 40P01.
 func TestResetHookAndADeliverySettingsWriteBothFinish(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	rig := newResetRig(t, testServerOptions{})
 	ctx := context.Background()
 	capture := &statementCapture{marker: "insert into delivery_settings"}
@@ -948,7 +1103,8 @@ var triggerSourceTables = []string{
 // comment_watermarks rows; and a single delete pass, which leaves the rows the delivery tables'
 // triggers log into delivery_changes.
 func TestResetHookLeavesNoTriggerWrittenRow(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	rig := newResetRig(t, testServerOptions{})
 	baseline := resetBaseline(t)
 	ctx := context.Background()
@@ -1017,7 +1173,8 @@ func TestResetHookLeavesNoTriggerWrittenRow(t *testing.T) {
 // fills the counts again before it answers. The negative control is a reset with no fill, after
 // which the route answers 503 SEARCH_COVERAGE_NOT_FILLED.
 func TestResetHookLeavesSearchCoverageFilled(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	rig := newResetRig(t, testServerOptions{})
 	fillCoverageCounts(t, rig.database)
 	seedSearchCorpus(t, rig.handler)
@@ -1043,7 +1200,8 @@ func TestResetHookLeavesSearchCoverageFilled(t *testing.T) {
 // sign-in mode resets with no person signed in. A request with no credential is refused, as is a
 // person named by the tests' header, which such a server does not read.
 func TestResetHookAcceptsAgentBearerWithoutDevSignIn(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	database := storetest.Open(t)
 	rig := newResetRig(t, testServerOptions{store: database, identity: identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(database.Pool),
@@ -1075,7 +1233,8 @@ var resetEndLine = regexp.MustCompile(`^reset: people and sessions [0-9]+ ms; th
 // (client_min_messages), as the server writes them to its log, and the statement the hook sends
 // holds the RAISE that writes it.
 func TestResetHookWritesTheLineTheShardRecordReads(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
 	var mu sync.Mutex
 	var logged []string
 	statements := &storetest.StatementRecorder{}
@@ -1116,4 +1275,1096 @@ func TestResetHookWritesTheLineTheShardRecordReads(t *testing.T) {
 	if !sent {
 		t.Errorf("no statement the hook sent holds %s", raise)
 	}
+}
+
+// holdTableLock begins a transaction on database holding table in ACCESS SHARE mode, which the
+// reset's transaction, taking ACCESS EXCLUSIVE on every table it writes, waits for; the test lets
+// go with Rollback, and its end rolls back a transaction it did not end.
+func holdTableLock(t *testing.T, database *store.Store, table string) pgx.Tx {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the holder of %s: %v", table, err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(t.Context(), `lock table `+pgx.Identifier{table}.Sanitize()+` in access share mode`); err != nil {
+		t.Fatalf("hold %s: %v", table, err)
+	}
+	return tx
+}
+
+// awaitResetWaitingFor waits until the reset whose answer comes on answered waits in its
+// transaction for table and for nothing else (resetLockWaits), which it reaches only once its
+// Phase 1 has held every process; it fails at once should the reset answer first.
+func awaitResetWaitingFor(t *testing.T, database *store.Store, answered <-chan *httptest.ResponseRecorder, table string) {
+	t.Helper()
+	testwait.Until(t, "the reset's transaction to wait for "+table+" and for nothing else", func() (string, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the reset answered %d %s while the test held %s", response.Code, response.Body.String(), table)
+		default:
+		}
+		waits, err := resetLockWaits(t.Context(), database)
+		return waits, err == nil && waits == table
+	})
+}
+
+// sendResetOn is sendReset with ctx as the request's context, the client's: a client that gives
+// up cancels it.
+func sendResetOn(ctx context.Context, handler http.Handler) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/_test/reset", strings.NewReader("{}"))
+	request.Header.Set("Authorization", "Bearer agent-token")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// requireResetFailed fails t unless response is 500 TEST_HOOK_FAILED whose message holds each of
+// naming.
+func requireResetFailed(t *testing.T, response *httptest.ResponseRecorder, naming ...string) {
+	t.Helper()
+	body := response.Body.String()
+	if response.Code != http.StatusInternalServerError || !strings.Contains(body, `"code":"TEST_HOOK_FAILED"`) {
+		t.Fatalf("POST /api/v1/_test/reset: status=%d body=%s, want 500 TEST_HOOK_FAILED", response.Code, body)
+	}
+	for _, name := range naming {
+		if !strings.Contains(body, name) {
+			t.Fatalf("POST /api/v1/_test/reset answered %s, want it to name %s", body, name)
+		}
+	}
+}
+
+// newResetSocketRig is a liveSocketRig whose server has the test hooks on and is stamped with
+// resetHookCommit, so a test both opens GET /ws/live sockets and resets the database under them.
+func newResetSocketRig(t *testing.T, options testServerOptions) *liveSocketRig {
+	t.Helper()
+	options.testHooks = true
+	options.buildCommit = resetHookCommit
+	if options.liveSocketClock == nil {
+		options.liveSocketClock = clocktest.Held()
+	}
+	return newLiveSocketRig(t, options, nil)
+}
+
+// runningRelayGeneration is the relay's running generation, nil when none runs.
+func runningRelayGeneration(relay *eventStreamRelay) *relayGeneration {
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	return relay.generation
+}
+
+// requireGenerationEndedByTheReset is the relay rows' discriminator, read once the reset's POST
+// has returned and while the test still holds every read of the relay (relayReads.hold), so the
+// relay's own check of a replaced log (resetCursor) cannot have run: the generation that ran
+// before the reset has ended, and none runs.
+func requireGenerationEndedByTheReset(t *testing.T, relay *eventStreamRelay, before *relayGeneration) {
+	t.Helper()
+	if before == nil {
+		t.Fatal("no relay generation ran before the reset, so its end proves nothing")
+	}
+	select {
+	case <-before.ended:
+	default:
+		t.Fatal("the relay's generation was still running when the reset answered")
+	}
+	if now := runningRelayGeneration(relay); now != nil {
+		t.Fatalf("a relay generation runs when the reset answered (cursor %d), want none", now.cursor)
+	}
+}
+
+// requireEndedBehind fails t unless client's next frame but a heartbeat ends sub as behind.
+func requireEndedBehind(t *testing.T, client *socketClient, sub string) {
+	t.Helper()
+	frame := client.next(t, "the end of "+sub)
+	ended, ok := frame.(LiveEnded)
+	if !ok || ended.Sub != sub || ended.Reason != liveEndedBehind {
+		t.Fatalf("the next frame of %s = %+v, want it ended, behind", sub, frame)
+	}
+}
+
+// blockIndexLoop is a document service's block-index loop (RunBlockIndexReconciliation) under its
+// lease, as a server runs it, on a fake clock the test moves a tick at a time (tick).
+type blockIndexLoop struct {
+	fake *clocktest.Fake
+	// next is the moment the loop's next tick is armed for.
+	next time.Time
+}
+
+// startBlockIndexLoop runs service's block-index loop on database's leases, on a fake clock of
+// its own (docs.Service.BlockIndexClockForTest), until the test ends; it answers once the loop's
+// first tick, at its start, has run and armed the next.
+func startBlockIndexLoop(t *testing.T, service *docs.Service, database *store.Store) *blockIndexLoop {
+	t.Helper()
+	start := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	loop := &blockIndexLoop{fake: clocktest.New(start), next: start.Add(docs.BlockIndexReconcileInterval)}
+	service.BlockIndexClockForTest(loop.fake)
+	leases := storetest.Leases(t, database.Pool)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.RunBlockIndexReconciliation(ctx, leases)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the block-index loop to return", done)
+	})
+	loop.fake.AwaitArmedAt(t, "the block-index loop's second tick", loop.next)
+	return loop
+}
+
+// due moves the loop's clock to its next tick, which then runs, and answers the moment the tick
+// after it will be armed for once it has run.
+func (l *blockIndexLoop) due() time.Time {
+	l.fake.Set(l.next)
+	l.next = l.next.Add(docs.BlockIndexReconcileInterval)
+	return l.next
+}
+
+// tick runs the loop's next tick and waits until it has run (it arms the one after).
+func (l *blockIndexLoop) tick(t *testing.T) {
+	t.Helper()
+	l.fake.AwaitArmedAt(t, "the block-index loop's tick after the one the test made due", l.due())
+}
+
+// tickUntil runs the loop's ticks until done holds, which what names.
+func (l *blockIndexLoop) tickUntil(t *testing.T, what string, done func() (string, bool)) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		if read, ok := done(); ok {
+			return read, true
+		}
+		l.tick(t)
+		return done()
+	})
+}
+
+// blockIndexCursor is the newest event any block-index cursor of database has read to, 0 where
+// none has.
+func blockIndexCursor(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var cursor int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(event_id), 0) from block_index_event_cursors`).Scan(&cursor); err != nil {
+		t.Fatalf("read the block-index cursors: %v", err)
+	}
+	return cursor
+}
+
+// appendAsThePreviousBuild appends one event of eventType on issue, through the broker under the issue's
+// owner lock, as a write of the release before does (no node stated), and answers its id: write,
+// when set, writes its rows in the same transaction first and answers the event's payload, which
+// is {} without it.
+func appendAsThePreviousBuild(t *testing.T, database *store.Store, issue, eventType string, actor model.Actor, write func(ctx context.Context, tx pgx.Tx) any) int64 {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of %s: %v", eventType, err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	var payload any = map[string]any{}
+	if write != nil {
+		payload = write(ctx, tx)
+	}
+	appended, err := events.NewBroker().Append(ctx, tx, model.Event{IssueKey: &issue, Type: eventType, Actor: actor, Payload: payload})
+	if err != nil {
+		t.Fatalf("append %s on %s: %v", eventType, issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s on %s: %v", eventType, issue, err)
+	}
+	return appended.ID
+}
+
+// seedIssueWithoutEvents writes project and its issue <project>-1 as rows alone, with no event,
+// as the release before's seed leaves them, so the first event a test appends on the issue is the
+// log's next id.
+func seedIssueWithoutEvents(t *testing.T, database *store.Store, project string) string {
+	t.Helper()
+	issue := project + "-1"
+	execEach(t, database,
+		`insert into projects (key, name, default_assignee) values ('`+project+`', '`+project+`', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('`+issue+`', '`+project+`', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+	return issue
+}
+
+// resetAlice is the person the rows these tests write as the release before name as their actor.
+var resetAlice = model.Actor{Kind: "user", ID: "alice"}
+
+// Every reader of the event log a process runs reads the first event written after a reset: each
+// is started before the reset, reads past event 3, and, untouched by the test across the reset,
+// shows the effect of processing the new log's event 1 after it. Not parallel: the rows hold
+// passes inside the process's one test gate, at which the resets of the tests beside them would
+// wait, and close it themselves.
+func TestResetHookReadersStartedBeforeItReadTheFirstEventAfterIt(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	// The relay reads the new log from its first event: a socket made after the reset is sent event
+	// 1 live, and one resuming from 0 is replayed it. The relay's own reset check is held off
+	// (holdRelayReads) from the reset to the discriminator, so it is the hook that ended the
+	// generation (requireGenerationEndedByTheReset). The negative control is a ResetForTest that
+	// does not end the running generation, which the discriminator finds still running.
+	t.Run("live_events_subscription", func(t *testing.T) {
+		rig := newResetSocketRig(t, testServerOptions{})
+		relay := rig.served.eventRelay
+		reads := holdRelayReads(t, relay)
+		before := rig.dial(t, withBearer("agent-token"))
+		subscribeEvents(t, before, "events", nil)
+		issue := createPlainIssue(t, rig.handler, "OLD")
+		renameIssue(t, rig.handler, issue, "Renamed before the reset")
+		old := eventHead(t, rig.database)
+		if old < 3 {
+			t.Fatalf("the log stands at event %d before the reset, want past 3", old)
+		}
+		expectEventsInOrder(t, before, "events", old)
+		reads.hold(t)
+		running := runningRelayGeneration(relay)
+		horizon := rig.served.horizon().Generation()
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+		requireGenerationEndedByTheReset(t, relay, running)
+		if got := rig.served.horizon().Generation(); got <= horizon {
+			t.Fatalf("the shared horizon stands at generation %d when the reset answered, want above %d", got, horizon)
+		}
+		reads.release()
+		cold := rig.dial(t, withBearer("agent-token"))
+		if start := subscribeEvents(t, cold, "events", nil); start != 0 {
+			t.Fatalf("a socket subscribed after the reset starts after event %d, want 0 on the emptied log", start)
+		}
+		createPlainIssue(t, rig.handler, "NEW")
+		if _, first := nextEvent(t, cold, "events"); first.ID != 1 || first.Type != "project.created" {
+			t.Fatalf("the first event sent live after the reset = %+v, want event 1, the new log's project.created", first)
+		}
+		replayed := rig.dial(t, withBearer("agent-token"))
+		if start := subscribeEvents(t, replayed, "events", new(int64(0))); start != 0 {
+			t.Fatalf("a socket resuming from 0 starts after event %d, want 0", start)
+		}
+		if _, first := nextEvent(t, replayed, "events"); first.ID != 1 || first.Type != "project.created" {
+			t.Fatalf("the first event replayed from 0 after the reset = %+v, want event 1, the new log's project.created", first)
+		}
+
+		// A subscription open at the reset, and one opening across it, are ended (behind) on the
+		// socket, which stays open: (i) one subscribed and read to event 3, with the relay's reads
+		// held as above; (ii) one whose relay start the test holds once it has read its first
+		// cursor, accepted before the reset and let go after it and after event 1 committed, which
+		// installs no generation. The negative controls: no end of the generation in ResetForTest,
+		// which the discriminator of (i) finds running; and no check of the epoch, where (ii)'s
+		// start installs a generation and its socket is sent events_start.
+		t.Run("ended_at_reset", func(t *testing.T) {
+			rig := newResetSocketRig(t, testServerOptions{})
+			relay := rig.served.eventRelay
+			var armed atomic.Bool
+			startRead, letStartGo := make(chan struct{}), make(chan struct{})
+			releaseStart := sync.OnceFunc(func() { close(letStartGo) })
+			rig.served.hooks.afterRelayStartRead = func(ctx context.Context) {
+				if armed.CompareAndSwap(true, false) {
+					close(startRead)
+					select {
+					case <-letStartGo:
+					case <-ctx.Done():
+					}
+				}
+			}
+			t.Cleanup(releaseStart)
+			reads := holdRelayReads(t, relay)
+
+			open := rig.dial(t, withBearer("agent-token"))
+			subscribeEvents(t, open, "open", nil)
+			issue := createPlainIssue(t, rig.handler, "OLD")
+			renameIssue(t, rig.handler, issue, "Renamed before the reset")
+			expectEventsInOrder(t, open, "open", eventHead(t, rig.database))
+			reads.hold(t)
+			running := runningRelayGeneration(relay)
+			requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+			requireGenerationEndedByTheReset(t, relay, running)
+			reads.release()
+			requireEndedBehind(t, open, "open")
+
+			armed.Store(true)
+			across := rig.dial(t, withBearer("agent-token"))
+			sendEventsSubscribe(t, across, "across", nil)
+			testwait.Receive(t, "the relay's start for the subscription to read its first cursor", startRead)
+			requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+			createPlainIssue(t, rig.handler, "NEW")
+			releaseStart()
+			requireEndedBehind(t, across, "across")
+			if now := runningRelayGeneration(relay); now != nil {
+				t.Fatalf("the start the reset crossed installed a generation at cursor %d, want none", now.cursor)
+			}
+		})
+	})
+
+	// The delivery hub's generation is ended and started again with the same subscription: a
+	// recompute of the old generation held across the reset sends nothing once let go, the
+	// subscription's next body frame is the snapshot of the emptied database once delivery is
+	// configured again (the change log's seq 1), and the change after it (seq 2) reaches it as a
+	// delta. Negative controls: a ResetForTest that keeps the old generation and only re-arms the
+	// snapshot, whose held recompute sends its pre-reset body, naming the old pull requests; and a
+	// Phase 3 that does not reset the hub, whose subscription is sent a delta and no snapshot.
+	t.Run("delivery_hub_recompute", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		hub := rig.served.deliveryHub
+		var holdNext atomic.Bool
+		reading, letGo := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(letGo) })
+		hub.observe = func(note deliveryHubNote) {
+			if note.what == "recompute read" && strings.HasPrefix(note.view, deliveryLiveTimeline) && holdNext.CompareAndSwap(true, false) {
+				close(reading)
+				<-letGo
+			}
+		}
+		t.Cleanup(release)
+		seedHubSettings(t, rig.database)
+		conn := newFakeLiveConn()
+		hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+		conn.snapshot(t, "t")
+		for _, number := range []int{1, 3} {
+			upsertPR(t, rig.database, hubPR(number, time.Now().Add(-time.Hour)))
+			nextDeltaNaming(t, conn, "t", deliveryLiveTimeline, nil, number)
+		}
+		holdNext.Store(true)
+		upsertPR(t, rig.database, hubPR(4, time.Now().Add(-time.Hour)))
+		testwait.Receive(t, "a recompute of the timeline, held between its read and its answer", reading)
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+		release()
+
+		seedHubSettings(t, rig.database)
+		awaitHubChangeCursor(t, hub, 1)
+		snapshot := awaitSnapshotOnceConfigured(t, conn, "t", rig.handler, 1, 3, 4)
+		upsertPR(t, rig.database, hubPR(2, time.Now().Add(-time.Hour)))
+		held, delta := nextDeltaNaming(t, conn, "t", deliveryLiveTimeline, snapshot.Body, 2, 1, 3, 4)
+		awaitHubChangeCursor(t, hub, 2)
+		requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	})
+
+	// The block index commits no cursor of the old log across the reset, whichever way a tick
+	// meets it: (a) a tick paused after it read the safe horizon before the reset began, which
+	// Phase 1's gate waits for and the test lets go of once the gate names its lease; (b) a tick
+	// that falls due while the reset's transaction waits, held at the gate until Phase 3 has run.
+	// The cursors stand at 0 after both. The same loop then indexes the new log's event 1, a
+	// comment's creation whose row names no node: the comment's node is written and its row
+	// names it, and the cursor reads 1.
+	t.Run("docs_block_index", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		service, ok := rig.deps.Docs.(*docs.Service)
+		if !ok {
+			t.Fatal("the test server holds no document service to run the block index with")
+		}
+		loop := startBlockIndexLoop(t, service, rig.database)
+		issue := createPlainIssue(t, rig.handler, "BLOK")
+		renameIssue(t, rig.handler, issue, "Renamed before the reset")
+		old := eventHead(t, rig.database)
+		loop.tickUntil(t, fmt.Sprintf("the block index to read through event %d", old), func() (string, bool) {
+			cursor := blockIndexCursor(t, rig.database)
+			return fmt.Sprintf("cursor %d", cursor), cursor >= old && cursor >= 3
+		})
+
+		var pause atomic.Bool
+		paused, letGo := make(chan int64, 1), make(chan struct{})
+		release := sync.OnceFunc(func() { close(letGo) })
+		service.AfterBlockIndexSafeReadForTest(func(ctx context.Context, safe int64) {
+			if pause.CompareAndSwap(true, false) {
+				paused <- safe
+				select {
+				case <-letGo:
+				case <-ctx.Done():
+				}
+			}
+		})
+		t.Cleanup(func() {
+			service.AfterBlockIndexSafeReadForTest(nil)
+			release()
+		})
+		pause.Store(true)
+		after := loop.due()
+		if safe := testwait.Receive(t, "a tick paused after reading the safe horizon", paused); safe < 3 {
+			t.Fatalf("the paused tick read the safe horizon at %d, want past 3", safe)
+		}
+		blocker := holdTableLock(t, rig.database, "issues")
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- sendReset(rig.handler) }()
+		testwait.Until(t, "the reset's gate to wait for the paused tick's lease", func() ([]string, bool) {
+			waiting := testgate.WaitingOn()
+			return waiting, slices.Contains(waiting, docs.BlockIndexLease)
+		})
+		release()
+		loop.fake.AwaitArmedAt(t, "the tick after the paused one", after)
+		awaitResetWaitingFor(t, rig.database, answered, "issues")
+		if cursor := blockIndexCursor(t, rig.database); cursor < old {
+			t.Fatalf("the cursors stand at %d before the reset's transaction, want the paused tick's commit rolled back, not a cursor moved back", cursor)
+		}
+		after = loop.due()
+		testwait.Until(t, "the tick due during the reset to be held at the gate", func() ([]string, bool) {
+			waiters := testgate.Waiters()
+			return waiters, slices.Contains(waiters, docs.BlockIndexLease)
+		})
+		if err := blocker.Rollback(t.Context()); err != nil {
+			t.Fatalf("let go of issues: %v", err)
+		}
+		requireResetAnsweredOK(t, testwait.Receive(t, "the reset's answer", answered))
+		loop.fake.AwaitArmedAt(t, "the tick after the one held at the gate", after)
+		if cursor := blockIndexCursor(t, rig.database); cursor != 0 {
+			t.Fatalf("the block-index cursors stand at %d after the reset and both ticks, want 0: a tick committed a cursor of the old log", cursor)
+		}
+
+		project := seedIssueWithoutEvents(t, rig.database, "BLOK")
+		var comment string
+		id := appendAsThePreviousBuild(t, rig.database, project, "comment.created", resetAlice, func(ctx context.Context, tx pgx.Tx) any {
+			if err := tx.QueryRow(ctx, `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Indexed after the reset.') returning id::text`, project).Scan(&comment); err != nil {
+				t.Fatalf("write the comment: %v", err)
+			}
+			return map[string]any{"id": comment, "issue_key": project, "body": "Indexed after the reset."}
+		})
+		if id != 1 {
+			t.Fatalf("the comment's event is %d, want the new log's first", id)
+		}
+		loop.tickUntil(t, "the block index to index event 1's comment", func() (string, bool) {
+			var cursor int64
+			var named, node bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select coalesce((select max(event_id) from block_index_event_cursors), 0),
+					(select node_kind is not null from comments where id = $1::uuid),
+					exists (select 1 from graph_nodes where kind = $2 and id = $1::text)`, comment, graphstore.KindComment).Scan(&cursor, &named, &node); err != nil {
+				t.Fatalf("read what the block index made of event 1: %v", err)
+			}
+			return fmt.Sprintf("cursor %d, the comment names a node %t, its node is written %t", cursor, named, node), cursor == 1 && named && node
+		})
+	})
+
+	// The keyword fill's goroutine, started before the reset and run on the shared horizon, indexes
+	// the new log's event 1 into search_text_versions.
+	t.Run("textversions_fill", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		fill := startKeywordFillOn(t, rig)
+		broker := events.NewBroker()
+		textversionstest.SeedProject(t, rig.database)
+		textversionstest.AwaitRows(t, rig.database, versionedEvents(t, textversionstest.WriteIssue(t, rig.database, broker, 1), 3), fill.Wake)
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+		textversionstest.SeedProject(t, rig.database)
+		written := textversionstest.WriteIssue(t, rig.database, broker, 1)
+		if written[0].ID != 1 || written[0].Versions != 1 {
+			t.Fatalf("the new log's first event is %+v, want event 1 starting one version", written[0])
+		}
+		textversionstest.AwaitRows(t, rig.database, []int64{1}, fill.Wake)
+	})
+
+	// The Legion facts consumer, started before the reset on the shared horizon, computes the
+	// facts of an issue whose Legion phase work an event after the reset gives it.
+	t.Run("legionfacts_consumer", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		wake := startFactsConsumerOn(t, rig)
+		awaitPhaseWorkFacts(t, rig, wake, "FACT")
+		if head := eventHead(t, rig.database); head < 3 {
+			t.Fatalf("the log stands at event %d before the reset, want past 3", head)
+		}
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+		awaitPhaseWorkFacts(t, rig, wake, "FACT")
+	})
+
+	// The suggestion outcome sweep, started before the reset on the shared horizon, has its cursor
+	// past event 3; after the reset the same sweep reads the new log from its first event, so its
+	// cursor comes to the new log's head. It runs the server's loop (runSuggestionOutcomeSweep)
+	// with no gap between its passes and no wait for a page to settle (suggestionSweepAtOnce), so
+	// each wake the test gives it is a pass.
+	t.Run("suggestion_outcome_sweep", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		wake := make(chan struct{}, 1)
+		runSweep(t, func(ctx context.Context) {
+			runSuggestionOutcomeSweep(ctx, rig.database.Pool, rig.served.horizon(), wake, suggestionSweepAtOnce)
+		})
+		issue := createPlainIssue(t, rig.handler, "SWEE")
+		renameIssue(t, rig.handler, issue, "Renamed before the reset")
+		awaitSweepCursor(t, rig.database, wake, eventHead(t, rig.database))
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+		createPlainIssue(t, rig.handler, "SWEE")
+		awaitSweepCursor(t, rig.database, wake, eventHead(t, rig.database))
+	})
+
+	// The decisions step, registered with the reset and caught up past event 3 before it, applies
+	// the new log's event 1, an ask.answered of the release before, on its next Tick, though the
+	// log has by then climbed past the mark it held: the ask's node holds the answer, stated under
+	// event 1.
+	t.Run("decision_step", func(t *testing.T) {
+		rig := newResetRig(t, testServerOptions{})
+		step := docs.NewDecisionStep(rig.database, resetHookCommit, nil)
+		rig.served.deps.TestHooks.Resetters.Register("decision_step", step)
+		ctx := testwait.Context(t)
+		issue := createPlainIssue(t, rig.handler, "DECI")
+		for index := range 4 {
+			renameIssue(t, rig.handler, issue, fmt.Sprintf("Renamed before the reset %d", index))
+		}
+		mark := eventHead(t, rig.database)
+		if err := step.Tick(ctx); err != nil {
+			t.Fatalf("the step's tick before the reset: %v", err)
+		}
+
+		requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+		project := seedIssueWithoutEvents(t, rig.database, "DECI")
+		var ask string
+		if err := rig.database.Pool.QueryRow(ctx, `
+			insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?')
+			returning id::text`, project).Scan(&ask); err != nil {
+			t.Fatalf("seed the ask: %v", err)
+		}
+		if _, err := graphcensus.BackfillAsks(ctx, rig.database); err != nil {
+			t.Fatalf("state the ask on its node: %v", err)
+		}
+		answered := answerAskAsThePreviousBuild(t, rig.database, project, ask)
+		if answered != 1 {
+			t.Fatalf("the ask.answered is event %d, want the new log's first", answered)
+		}
+		for eventHead(t, rig.database) <= mark {
+			appendAsThePreviousBuild(t, rig.database, project, "issue.updated", resetAlice, nil)
+		}
+		if err := step.Tick(ctx); err != nil {
+			t.Fatalf("the step's tick after the reset: %v", err)
+		}
+		var state string
+		var event int64
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select to_id, source_event from graph_tuples
+			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4
+			order by seq desc limit 1`, graphstore.KindAsk, ask, graphstore.TupleAnswerState, graphstore.KindValue).Scan(&state, &event); err != nil {
+			t.Fatalf("read the ask's answer state: %v", err)
+		}
+		if state != asks.StateAnswered || event != answered {
+			t.Fatalf("the ask's node holds the answer state %q under event %d, want %q under event %d", state, event, asks.StateAnswered, answered)
+		}
+	})
+}
+
+// answerAskAsThePreviousBuild answers ask on issue yes as the answer route of the release before
+// does: the asks row and its ask.answered, and nothing stated on the node, which only the
+// decisions step's catch-up then states. It answers the event's id.
+func answerAskAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
+	t.Helper()
+	return appendAsThePreviousBuild(t, database, issue, "ask.answered", resetAlice, func(ctx context.Context, tx pgx.Tx) any {
+		answer, err := json.Marshal(model.AskAnswer{User: resetAlice.ID, Selected: []string{"yes"}, At: time.Now().UTC()})
+		if err != nil {
+			t.Fatalf("encode the answer: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1::uuid`, ask, answer); err != nil {
+			t.Fatalf("answer the ask: %v", err)
+		}
+		read, err := docs.ScanAsk(tx.QueryRow(ctx, `select `+docs.AskColumns+` from asks a where a.id = $1::uuid`, ask))
+		if err != nil {
+			t.Fatalf("read the answered ask: %v", err)
+		}
+		return model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(read, model.ReferenceChanges{})}
+	})
+}
+
+// startKeywordFillOn runs the keyword fill (textversions.Run) on rig's database and its shared
+// horizon, as the server runs it, until the test ends.
+func startKeywordFillOn(t *testing.T, rig resetRig) *textversionstest.Fill {
+	t.Helper()
+	serving := make(chan struct{})
+	close(serving)
+	config := textversions.Config{
+		Leases:  reserveKeywordFillLeases(t, rig.database.Pool),
+		Horizon: rig.served.horizon(),
+		Latency: sessionanswers.NewLatency(time.Now),
+		Serving: serving,
+	}
+	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
+		config.Events, config.Logger = wake, logger
+		return textversions.Run(ctx, config)
+	})
+}
+
+// versionedEvents is the ids of written that each start one version, which must reach past least.
+func versionedEvents(t *testing.T, written []textversionstest.Written, least int64) []int64 {
+	t.Helper()
+	var ids []int64
+	for _, event := range written {
+		if event.Versions == 1 {
+			ids = append(ids, event.ID)
+		}
+	}
+	if len(ids) == 0 || ids[len(ids)-1] < least {
+		t.Fatalf("the written events %+v start no version past event %d", written, least)
+	}
+	return ids
+}
+
+// startFactsConsumerOn runs the Legion facts consumer (legionfacts.Run) on rig's database and its
+// shared horizon, as the server runs it, until the test ends, and answers its events wake.
+func startFactsConsumerOn(t *testing.T, rig resetRig) chan struct{} {
+	t.Helper()
+	wake := make(chan struct{}, 1)
+	leases := storetest.Leases(t, rig.database.Pool)
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		legionfacts.Run(ctx, legionfacts.Deps{
+			Pool: rig.database.Pool, Build: boardFactsBuild, Horizon: rig.served.horizon(), Leases: leases, Events: wake,
+		})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the facts consumer to stop", stopped)
+	})
+	return wake
+}
+
+// awaitPhaseWorkFacts creates project and an issue in it through the API, names the project's
+// Legion daemon, writes an event of an implementer session titled for the issue, which gives the
+// issue Legion phase work (legion.RoleSessionWorks), and waits, waking the consumer, until the
+// issue's facts row is written.
+func awaitPhaseWorkFacts(t *testing.T, rig resetRig, wake chan struct{}, project string) {
+	t.Helper()
+	issue := createPlainIssue(t, rig.handler, project)
+	nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		with moved as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, last_seq, 'comment.created', $2::jsonb, '{}'::jsonb, false from moved`, issue, legiontest.SessionActor("implementer", issue)); err != nil {
+		t.Fatalf("write the implementer's event on %s: %v", issue, err)
+	}
+	testwait.Until(t, "the facts row of "+issue, func() (bool, bool) {
+		signal(wake)
+		var held bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select 1 from issue_facts where issue_key = $1)`, issue).Scan(&held); err != nil {
+			t.Fatalf("read the facts of %s: %v", issue, err)
+		}
+		return held, held
+	})
+}
+
+// suggestionSweepAtOnce is the suggestion sweep's schedule for a test that wakes it itself: the
+// server's page, with no gap between two passes and no page held back to settle, on the real
+// clock, so each wake is a pass that reads to the safe horizon.
+var suggestionSweepAtOnce = suggestionSchedule{page: suggestionOutcomePage}
+
+// awaitSweepCursor waits, waking the suggestion outcome sweep, until its cursor stands at head.
+func awaitSweepCursor(t *testing.T, database *store.Store, wake chan struct{}, head int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the suggestion outcome sweep's cursor to stand at the log's head, %d", head), func() (string, bool) {
+		signal(wake)
+		var cursor *int64
+		if err := database.Pool.QueryRow(t.Context(), `select event_id from suggestion_outcome_cursor`).Scan(&cursor); err != nil {
+			t.Fatalf("read the sweep's cursor: %v", err)
+		}
+		if cursor == nil {
+			return "no cursor", false
+		}
+		return fmt.Sprintf("cursor %d", *cursor), *cursor == head
+	})
+}
+
+// awaitHubChangeCursor waits until hub's running generation stands at seq in the delivery change
+// log.
+func awaitHubChangeCursor(t *testing.T, hub *deliveryHub, seq int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the hub's change cursor to reach %d", seq), func() (int64, bool) {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		if hub.generation == nil {
+			return -1, false
+		}
+		return hub.generation.change.Seq, hub.generation.change.Seq >= seq
+	})
+}
+
+// callerLine is the line of the call to it, in its caller's file.
+func callerLine() int {
+	_, _, line, _ := runtime.Caller(1)
+	return line
+}
+
+// The reset checks, at its end, that it reset every horizon the process made on its store, each
+// of which a reader of the event log reads through. On a server running every reader of
+// TestResetHookReadersStartedBeforeItReadTheFirstEventAfterIt, the horizons made on its store are
+// the three the server makes: the shared one (the relay, the keyword fill, the facts consumer and
+// the suggestion sweep read through it), the block index's and the decisions step's; a reset
+// advances each one's generation. A horizon the test makes on the store itself, which no reset
+// touches, makes the reset answer 500 TEST_HOOK_FAILED naming the test's line. The negative
+// control is a decisions step whose ResetForTest leaves its horizon, and the reset fails naming
+// docs/decision_step.go's line.
+func TestResetHookAdvancesEveryHorizonTheProcessMade(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	ctx := testwait.Context(t)
+	step := docs.NewDecisionStep(rig.database, resetHookCommit, nil)
+	rig.served.deps.TestHooks.Resetters.Register("decision_step", step)
+	fill := startKeywordFillOn(t, rig)
+	facts := startFactsConsumerOn(t, rig)
+	sweep := make(chan struct{}, 1)
+	runSweep(t, func(ctx context.Context) {
+		runSuggestionOutcomeSweep(ctx, rig.database.Pool, rig.served.horizon(), sweep, suggestionSweepAtOnce)
+	})
+	createPlainIssue(t, rig.handler, "HORI")
+	fill.Wake()
+	signal(facts)
+	signal(sweep)
+	if err := step.Tick(ctx); err != nil {
+		t.Fatalf("the decisions step's tick: %v", err)
+	}
+	windowOwedOwners(t, rig.deps)
+
+	marks := rig.served.horizonMarks()
+	sites := make([]string, 0, len(marks))
+	for _, mark := range marks {
+		file, _, _ := strings.Cut(mark.site, ":")
+		sites = append(sites, file)
+	}
+	slices.Sort(sites)
+	if want := []string{"api/event_stream_relay.go", "docs/block_index_roll.go", "docs/decision_step.go"}; !slices.Equal(sites, want) {
+		t.Fatalf("the horizons made on the server's store were made in %q, want one in each of %q", sites, want)
+	}
+
+	requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+
+	for _, mark := range marks {
+		if got := mark.horizon.Generation(); got <= mark.generation {
+			t.Errorf("the horizon made at %s stands at generation %d after the reset, want above %d", mark.site, got, mark.generation)
+		}
+	}
+	own, line := events.NewHorizon(rig.database.Pool), callerLine()
+	requireResetFailed(t, postReset(t, rig.handler, nil), "api/test_hooks_reset_test.go:"+strconv.Itoa(line))
+	runtime.KeepAlive(own)
+}
+
+// gateProbe is a registered component that records, at each of its ResetForTest calls, whether
+// the process's test gate was closed then (testGateClosed), and fails each with fail when it is
+// set.
+type gateProbe struct {
+	mu     sync.Mutex
+	closed []bool
+	fail   error
+}
+
+func (p *gateProbe) ResetForTest(context.Context) error {
+	closed := testGateClosed()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = append(p.closed, closed)
+	return p.fail
+}
+
+// failWith has each later ResetForTest call fail with err, or none when it is nil.
+func (p *gateProbe) failWith(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fail = err
+}
+
+// calls is whether the gate was closed at each ResetForTest call so far.
+func (p *gateProbe) calls() []bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.closed)
+}
+
+// testGateClosed answers whether the process's test gate is closed now: an Enter of its own either
+// passes the gate, which is then open, or is held at it, where the gate's waiters name it.
+func testGateClosed() bool {
+	const label = "the registry's gate probe"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
+	go func() {
+		_, leave := testgate.Enter(ctx, label)
+		leave()
+		close(entered)
+	}()
+	for {
+		select {
+		case <-entered:
+			return false
+		default:
+		}
+		if slices.Contains(testgate.Waiters(), label) {
+			cancel()
+			<-entered
+			return true
+		}
+		runtime.Gosched()
+	}
+}
+
+// requireGateOpen fails t unless a pass enters the process's test gate, which only an open gate
+// lets it do.
+func requireGateOpen(t *testing.T, after string) {
+	t.Helper()
+	testwait.Returns(t, "a pass to enter the test gate "+after, func() {
+		_, leave := testgate.Enter(testwait.Context(t), "a pass after the reset")
+		leave()
+	})
+}
+
+// Each registered component of each process of this build is reset exactly once by a reset, while
+// that process's test gate is closed, and the gate is open once the reset has answered. A
+// component whose ResetForTest fails makes the reset answer 500 TEST_HOOK_FAILED naming it, with
+// the gate open afterwards; a reset whose transaction fails resets no component, and leaves the
+// gate open. Not parallel: it reads the process's one test gate, which the resets beside it would
+// close.
+func TestResetHookResetsEveryRegisteredResetter(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	peer := secondResetProcess(t, rig.database)
+	here, there := &gateProbe{}, &gateProbe{}
+	rig.served.deps.TestHooks.Resetters.Register("probe", here)
+	peer.served.deps.TestHooks.Resetters.Register("probe", there)
+
+	requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+	for process, probe := range map[string]*gateProbe{"this process": here, "the peer": there} {
+		if calls := probe.calls(); !slices.Equal(calls, []bool{true}) {
+			t.Errorf("%s's component was reset with the gate closed at each call: %v, want once, closed", process, calls)
+		}
+	}
+	requireGateOpen(t, "after a reset")
+
+	here.failWith(errors.New("the probe refuses"))
+	requireResetFailed(t, postReset(t, rig.handler, nil), "reset probe: the probe refuses")
+	requireGateOpen(t, "after a reset whose component failed")
+	here.failWith(nil)
+
+	rig.served.hooks.resetFailAfter.Store(true)
+	requireResetFailed(t, postReset(t, rig.handler, nil))
+	rig.served.hooks.resetFailAfter.Store(false)
+	if hereCalls, thereCalls := len(here.calls()), len(there.calls()); hereCalls != 2 || thereCalls != 2 {
+		t.Errorf("after a reset whose transaction failed the components were reset %d times here and %d there, want 2 each, as before it", hereCalls, thereCalls)
+	}
+	requireGateOpen(t, "after a reset whose transaction failed")
+}
+
+// heldLeasedPass is a leased pass (duty.Exclusive) a test holds running: inside closes once it
+// runs, and it waits there until release.
+type heldLeasedPass struct {
+	inside   chan struct{}
+	release  func()
+	returned chan struct{}
+}
+
+// startHeldLeasedPass runs a pass under the lease name on leases on a goroutine of its own, held
+// until release; the test's end releases it and waits for it to return.
+func startHeldLeasedPass(t *testing.T, leases duty.Leases, name string) *heldLeasedPass {
+	t.Helper()
+	held := &heldLeasedPass{inside: make(chan struct{}), returned: make(chan struct{})}
+	proceed := make(chan struct{})
+	held.release = sync.OnceFunc(func() { close(proceed) })
+	go func() {
+		defer close(held.returned)
+		duty.Exclusive(context.Background(), nil, leases, name, time.Time{}, 0, func(context.Context) {
+			close(held.inside)
+			<-proceed
+		})
+	}()
+	t.Cleanup(func() {
+		held.release()
+		testwait.Receive(t, "the held pass of "+name+" to return", held.returned)
+	})
+	testwait.Receive(t, "the pass of "+name+" to run", held.inside)
+	return held
+}
+
+// awaitGateWaitingOn waits until the reset whose answer comes on answered waits at its gate for
+// the pass of lease name (testgate.WaitingOn), failing at once should the reset answer first.
+func awaitGateWaitingOn(t *testing.T, answered <-chan *httptest.ResponseRecorder, name string) {
+	t.Helper()
+	testwait.Until(t, "the reset's gate to wait for the pass of "+name, func() ([]string, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the reset answered %d %s while the pass of %s ran", response.Code, response.Body.String(), name)
+		default:
+		}
+		waiting := testgate.WaitingOn()
+		return waiting, slices.Contains(waiting, name)
+	})
+}
+
+// A reset waits for the leased passes running as it begins, at its gate, before its transaction:
+// one held past the gate's bound (testHookTimeout, on the server's clock, a fake the test moves to
+// it) makes the reset answer 500 TEST_HOOK_FAILED naming its lease, with the gate open afterwards
+// and the database as it was; one the test lets go once the gate names its lease lets the reset
+// succeed. A leased loop whose tick falls while the reset's transaction runs starts its pass only
+// once the reset has reset every registered component, which a recording component shows. Not
+// parallel: it holds a pass inside the process's one test gate, at which the resets beside it
+// would wait.
+func TestResetHookWaitsForARunningLeasedPass(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	fake := clocktest.New(time.Now())
+	rig := newResetRig(t, testServerOptions{clock: fake})
+	leases := storetest.Leases(t, rig.database.Pool)
+	kept := createPlainIssue(t, rig.handler, "LEAS")
+
+	t.Run("held past the gate's bound", func(t *testing.T) {
+		const name = "reset-test-held-past-the-bound"
+		pass := startHeldLeasedPass(t, leases, name)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- sendReset(rig.handler) }()
+		awaitGateWaitingOn(t, answered, name)
+		fake.Advance(testHookTimeout)
+		// The answer names the lease quoted, as the gate quotes it, inside its JSON string.
+		requireResetFailed(t, testwait.Receive(t, "the reset's answer at its gate's bound", answered), `\"`+name+`\"`)
+		testwait.Returns(t, "a pass of another lease once the reset reached its bound", func() {
+			if !duty.Exclusive(testwait.Context(t), nil, leases, "reset-test-after-the-bound", time.Time{}, 0, func(context.Context) {}) {
+				t.Error("a pass of another lease did not run once the reset reached its gate's bound")
+			}
+		})
+		if issue := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+kept, nil, "alice"); issue.Code != http.StatusOK {
+			t.Errorf("%s after the reset that reached its bound: status=%d, want it kept", kept, issue.Code)
+		}
+		pass.release()
+	})
+
+	t.Run("let go while the gate waits", func(t *testing.T) {
+		const name = "reset-test-let-go"
+		pass := startHeldLeasedPass(t, leases, name)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- sendReset(rig.handler) }()
+		awaitGateWaitingOn(t, answered, name)
+		pass.release()
+		requireResetAnsweredOK(t, testwait.Receive(t, "the reset's answer once the pass ended", answered))
+	})
+
+	t.Run("a tick during the reset", func(t *testing.T) {
+		const name = "reset-test-tick-during"
+		var mu sync.Mutex
+		var order []string
+		note := func(what string) {
+			mu.Lock()
+			order = append(order, what)
+			mu.Unlock()
+		}
+		rig.served.deps.TestHooks.Resetters.Register("order", resetterFunc(func(context.Context) error {
+			note("reset")
+			return nil
+		}))
+		createPlainIssue(t, rig.handler, "TICK")
+		blocker := holdTableLock(t, rig.database, "issues")
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- sendReset(rig.handler) }()
+		awaitResetWaitingFor(t, rig.database, answered, "issues")
+		ran := make(chan struct{})
+		loopCtx, stop := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			duty.RunLeased(loopCtx, leases, name, time.Hour, duty.TickAtStart, func(context.Context) {
+				note("pass")
+				close(ran)
+			})
+		}()
+		t.Cleanup(func() {
+			stop()
+			testwait.Receive(t, "the leased loop to return", done)
+		})
+		testwait.Until(t, "the loop's tick to be held at the gate", func() ([]string, bool) {
+			waiters := testgate.Waiters()
+			return waiters, slices.Contains(waiters, name)
+		})
+		if err := blocker.Rollback(t.Context()); err != nil {
+			t.Fatalf("let go of issues: %v", err)
+		}
+		requireResetAnsweredOK(t, testwait.Receive(t, "the reset's answer", answered))
+		testwait.Receive(t, "the loop's pass to run once the reset opened the gate", ran)
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(order, []string{"reset", "pass"}) {
+			t.Errorf("the reset's component and the loop's pass ran in the order %q, want the reset first", order)
+		}
+	})
+}
+
+// resetterFunc is a function as a registered component.
+type resetterFunc func(ctx context.Context) error
+
+func (f resetterFunc) ResetForTest(ctx context.Context) error { return f(ctx) }
+
+// A client that gives up while the reset's transaction waits for a lock cancels the transaction's
+// statement, which takes every lock the transaction held with it and ends no other session: the
+// reset answers at once, with a failure, the session holding the lock is still there, and once it
+// lets go the next reset succeeds. The clean-up runs on a context of its own, so the cancelled
+// reset released the block-index fence and the test gate it held: the block-index loop, a leased
+// pass through the gate, indexes the new log's events after the next reset.
+func TestResetHookCancelledClientReleasesLocksForNextReset(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	loop := startBlockIndexLoop(t, rig.deps.Docs.(*docs.Service), rig.database)
+	createPlainIssue(t, rig.handler, "CANC")
+	blocker := holdTableLock(t, rig.database, "issues")
+	client, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- sendResetOn(client, rig.handler) }()
+	awaitResetWaitingFor(t, rig.database, answered, "issues")
+
+	giveUp()
+	if response := testwait.Receive(t, "the cancelled reset's answer", answered); response.Code == http.StatusOK {
+		t.Fatalf("a reset whose client gave up answered %d %s, want a failure", response.Code, response.Body.String())
+	}
+	if _, err := blocker.Exec(t.Context(), `select 1`); err != nil {
+		t.Fatalf("the session holding issues after the cancelled reset: %v, want it alive", err)
+	}
+	if err := blocker.Rollback(t.Context()); err != nil {
+		t.Fatalf("let go of issues: %v", err)
+	}
+
+	requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+	createPlainIssue(t, rig.handler, "CANC")
+	head := eventHead(t, rig.database)
+	loop.tickUntil(t, fmt.Sprintf("the block-index loop to read the new log through event %d", head), func() (string, bool) {
+		cursor := blockIndexCursor(t, rig.database)
+		return fmt.Sprintf("cursor %d", cursor), cursor >= head
+	})
+}
+
+// The same on two processes: while the reset's transaction waits, the peer holds its block-index
+// fence and its test gate for it; the client that gives up then still has the peer released, on
+// the clean-up's own context, before the reset answers; and after the next reset, the peer's
+// block-index loop indexes the new log's events.
+func TestResetHookCancelledClientReleasesPeerBlockIndexHold(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	peer := secondResetProcess(t, rig.database)
+	loop := startBlockIndexLoop(t, peer.documents, peer.database)
+	createPlainIssue(t, rig.handler, "CANC")
+	blocker := holdTableLock(t, rig.database, "issues")
+	client, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- sendResetOn(client, rig.handler) }()
+	awaitResetWaitingFor(t, rig.database, answered, "issues")
+	requireOneResetHold(t, peer.served, "while the reset's transaction waits,")
+
+	giveUp()
+	if response := testwait.Receive(t, "the cancelled reset's answer", answered); response.Code == http.StatusOK {
+		t.Fatalf("a reset whose client gave up answered %d %s, want a failure", response.Code, response.Body.String())
+	}
+	if holds := resetHolds(peer.served); len(holds) != 0 {
+		t.Fatalf("the peer still holds %d resets' holds once the cancelled reset answered, want none", len(holds))
+	}
+	if err := blocker.Rollback(t.Context()); err != nil {
+		t.Fatalf("let go of issues: %v", err)
+	}
+
+	requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+	createPlainIssue(t, rig.handler, "CANC")
+	head := eventHead(t, rig.database)
+	loop.tickUntil(t, fmt.Sprintf("the peer's block-index loop to read the new log through event %d", head), func() (string, bool) {
+		cursor := blockIndexCursor(t, rig.database)
+		return fmt.Sprintf("cursor %d", cursor), cursor >= head
+	})
 }

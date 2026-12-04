@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -199,7 +201,7 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 	// The lock goes once the server has ended the closed connection's backend, which the third
 	// poll must find gone.
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
-		held, err := served.hooks.fanout.heldKeys(ctx)
+		held, err := served.hooks.fanout.heldKeys(ctx, testHookLockNamespace)
 		if err != nil {
 			t.Fatalf("read the held test-hook locks: %v", err)
 		}
@@ -246,7 +248,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	if _, err := served.hooks.fanout.awaitOwnLock(testwait.Context(t)); err != nil {
+	if _, _, err := served.hooks.fanout.awaitOwnLock(testwait.Context(t), testHookLockNamespace); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)
@@ -313,5 +315,246 @@ func TestAHookNotificationNamingMorePartsThanAnyCallIsDropped(t *testing.T) {
 	fanout.heard("too-many 1 " + strconv.Itoa(testHookMaxParts+1) + " {")
 	if partial, kept := fanout.partial["too-many"]; kept {
 		t.Fatalf("a notification naming %d parts, one past the cap, was kept for %d parts", testHookMaxParts+1, len(partial.pieces))
+	}
+}
+
+// resetPeer is a second process of this build on the database a reset test runs on, as
+// secondResetProcess builds it: its server, its own store on that database, its document
+// service, and the address it serves at.
+type resetPeer struct {
+	served    *server
+	database  *store.Store
+	documents *docs.Service
+	url       string
+}
+
+// secondResetProcess is a second dispatchd-test process of this build on database, as
+// secondHookProcess builds one: a pool of its own (and so a listening connection and locks of its
+// own), its own document service, stamped with resetHookCommit, with the test hooks on and an
+// empty registry of the components its reset resets, which a test fills. It answers once that
+// process holds its test reset lock, so every reset sent from then on reaches it and waits for
+// it (testHookFanout.callReset).
+func secondResetProcess(t *testing.T, database *store.Store) *resetPeer {
+	t.Helper()
+	second := storetest.SecondProcess(t, database)
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	deps, err := NewDeps(DepsInput{
+		Store:             second,
+		Identity:          headerIdentity(second),
+		AgentTokens:       sharedAgentTokens(t, "agent-token"),
+		ServerURL:         testServerURL,
+		Docs:              documents,
+		Events:            broker,
+		BuildCommit:       resetHookCommit,
+		HorizonStallAfter: horizontest.StallWarning,
+		HorizonWarnEvery:  horizontest.StallWarning,
+		TestHooks:         TestHooks{Enabled: true, Resetters: &TestResetters{}},
+	})
+	if err != nil {
+		t.Fatalf("second process's dependencies: %v", err)
+	}
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	if _, _, err := served.hooks.fanout.awaitOwnLock(testwait.Context(t), testHookResetLockNamespace); err != nil {
+		t.Fatalf("the second process's test-hook listener did not take its reset lock: %v", err)
+	}
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return &resetPeer{served: served, database: second, documents: documents, url: server.URL}
+}
+
+// dial opens a GET /ws/live socket to the peer and reads it.
+func (p *resetPeer) dial(t *testing.T) *socketClient {
+	t.Helper()
+	return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(p.url, "http")+"/ws/live", withBearer("agent-token")).servedBy(p.database).read()
+}
+
+// resetHolds is every hold another process's reset left on served (hookHoldReaders), by reset.
+func resetHolds(served *server) map[string]resetHold {
+	fanout := served.hooks.fanout
+	fanout.mu.Lock()
+	defer fanout.mu.Unlock()
+	holds := map[string]resetHold{}
+	for reset, hold := range fanout.resets {
+		holds[reset] = *hold
+	}
+	return holds
+}
+
+// requireOneResetHold fails t unless served holds exactly one reset's hold, with its block-index
+// fence held and the test gate closed.
+func requireOneResetHold(t *testing.T, served *server, while string) {
+	t.Helper()
+	holds := resetHolds(served)
+	if len(holds) != 1 {
+		t.Fatalf("%s the peer holds %d resets' holds, want one", while, len(holds))
+	}
+	for _, hold := range holds {
+		if hold.fence == nil || !hold.gateClosed {
+			t.Fatalf("%s the peer's hold holds the block-index fence %t and the closed gate %t, want both", while, hold.fence != nil, hold.gateClosed)
+		}
+	}
+}
+
+// countingResetter is a registered component that counts its ResetForTest calls, and fails
+// each one with fail when it is set.
+type countingResetter struct {
+	mu    sync.Mutex
+	calls int
+	fail  error
+}
+
+func (c *countingResetter) ResetForTest(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	return c.fail
+}
+
+func (c *countingResetter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+// A reset sent to one process of this build reaches the other: Phase 1 holds that process's
+// block-index fence and closes its gate for the reset while the transaction runs (the hook is held
+// in its transaction by a lock on issues the test holds), and resets nothing there yet; after the
+// commit, its Phase 3 resets its registered components once, its relay (its reset epoch moves) and
+// its event horizon (its generation advances), and leaves it holding nothing.
+func TestResetHookFanoutAcrossTwoHeadProcesses(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	peer := secondResetProcess(t, rig.database)
+	ctx := testwait.Context(t)
+	here, there := &countingResetter{}, &countingResetter{}
+	rig.served.deps.TestHooks.Resetters.Register("here", here)
+	peer.served.deps.TestHooks.Resetters.Register("there", there)
+	peerHorizon := peer.served.horizon()
+	generation, epoch := peerHorizon.Generation(), peer.served.eventRelay.epoch()
+	createPlainIssue(t, rig.handler, "FANO")
+
+	blocker := holdTableLock(t, rig.database, "issues")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- sendReset(rig.handler) }()
+	awaitResetWaitingFor(t, rig.database, answered, "issues")
+	requireOneResetHold(t, peer.served, "while the reset's transaction waits,")
+	if here.count() != 0 || there.count() != 0 {
+		t.Fatalf("while the reset's transaction waits, the components were reset %d times here and %d there, want none", here.count(), there.count())
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatalf("let go of issues: %v", err)
+	}
+
+	requireResetAnsweredOK(t, testwait.Receive(t, "the reset's answer", answered))
+	if here.count() != 1 || there.count() != 1 {
+		t.Errorf("the reset reset the components %d times here and %d there, want once each", here.count(), there.count())
+	}
+	if got := peerHorizon.Generation(); got <= generation {
+		t.Errorf("the peer's event horizon stands at generation %d after the reset, want above %d", got, generation)
+	}
+	if got := peer.served.eventRelay.epoch(); got != epoch+1 {
+		t.Errorf("the peer's relay stands at reset epoch %d after the reset, want %d", got, epoch+1)
+	}
+	if holds := resetHolds(peer.served); len(holds) != 0 {
+		t.Errorf("after the reset the peer still holds %d resets' holds, want none", len(holds))
+	}
+}
+
+// olderBuildProcess is a process of an older build on the database, as far as the test hooks go:
+// it listens on testHooksChannel alone and holds the test-hook lock, keyed by its connection's
+// backend pid, but no test reset lock, and acknowledges each call it hears as that build does:
+// 200 for a hook it knows, and 500 TEST_HOOK_FAILED for one it does not (runTestHook). heard is
+// every hook it was sent, in order.
+type olderBuildProcess struct {
+	mu    sync.Mutex
+	hooks []string
+}
+
+func (p *olderBuildProcess) heard() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.hooks)
+}
+
+// startOlderBuildProcess starts an olderBuildProcess on database, listening and holding its lock
+// before it answers; it stops at the test's end.
+func startOlderBuildProcess(t *testing.T, database *store.Store) *olderBuildProcess {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open the older build's listening connection: %v", err)
+	}
+	key := int32(conn.PgConn().PID())
+	if _, err := conn.Exec(t.Context(), "listen "+testHooksChannel); err != nil {
+		t.Fatalf("listen as the older build: %v", err)
+	}
+	if _, err := conn.Exec(t.Context(), `select pg_advisory_lock($1, $2)`, testHookLockNamespace, key); err != nil {
+		t.Fatalf("take the older build's test-hook lock: %v", err)
+	}
+	older := &olderBuildProcess{}
+	known := []string{hookDisconnectSockets, hookRotateSockets, hookQuiesceDocuments, hookPublishFrame}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		partial := map[string][]string{}
+		for {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				return
+			}
+			id, part, parts, piece, ok := parseTestHookPart(notification.Payload)
+			if !ok {
+				continue
+			}
+			if partial[id] == nil {
+				partial[id] = make([]string, parts)
+			}
+			partial[id][part-1] = piece
+			if slices.Contains(partial[id], "") {
+				continue
+			}
+			var call testHookCall
+			_ = json.Unmarshal([]byte(strings.Join(partial[id], "")), &call)
+			delete(partial, id)
+			older.mu.Lock()
+			older.hooks = append(older.hooks, call.Hook)
+			older.mu.Unlock()
+			ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
+			if !slices.Contains(known, call.Hook) {
+				ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "a process does not know the hook "+call.Hook)
+			}
+			payload, _ := json.Marshal(ack)
+			_, _ = database.Pool.Exec(ctx, `select pg_notify($1, $2)`, testHookAcksChannel, string(payload))
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the older build's listener to stop", done)
+		_ = conn.Close(context.Background())
+	})
+	return older
+}
+
+// A process of an older build holds the test-hook lock and acts on the quiesce every reset sends
+// to every process, but holds no test reset lock: the reset sends it none of its own messages,
+// whose names that build does not know, and waits for it on none of them. The reset answers 200,
+// and the older process heard the quiesce alone. A reset that sent its messages where every
+// process hears them, or waited for every process holding the test-hook lock, answers the older
+// build's 500 naming the message it does not know.
+func TestResetHookFanoutSkipsPeerWithoutResetLock(t *testing.T) {
+	// Not parallel: the reset closes the process's one test gate (testgate.Close), which waits for
+	// every gated pass inside it, so it may not run beside a parallel test that holds one open.
+	rig := newResetRig(t, testServerOptions{})
+	older := startOlderBuildProcess(t, rig.database)
+
+	requireResetAnsweredOK(t, postReset(t, rig.handler, nil))
+	if heard := older.heard(); !slices.Equal(heard, []string{hookQuiesceDocuments}) {
+		t.Fatalf("the older build's process heard %q, want the quiesce alone", heard)
 	}
 }

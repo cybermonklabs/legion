@@ -67,6 +67,16 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 // The TTLs are judged on the database's clock, which a test moves by a write (expireStoredRoster).
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: fakeRosterListener(t, roster), clock: clocktest.Held()})
+	return handler, database, served
+}
+
+// fakeRosterListener is the listener of routeStatusServer and cachedRouteStatusServer, closed at
+// the test's end, and answers its URL: its GET /v1/sessions answers roster, counting every call,
+// a plain 503 while roster.down is set, and the listener's refilling answer with Retry-After 7
+// while roster.refilling is set.
+func fakeRosterListener(t *testing.T, roster *fakeRoster) string {
+	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
 			http.NotFound(w, r)
@@ -90,8 +100,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-	return handler, database, served
+	return listener.URL
 }
 
 // routedIssue is the part of an issue read (detail or list row) a route-status test asserts on.

@@ -4,15 +4,22 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
 )
 
 // testResetInput is the body of POST /api/v1/_test/reset and POST /api/v2/_test/reset: the logins
@@ -27,14 +34,16 @@ var defaultResetLogins = []string{"alice", "bob"}
 
 // resetTestDatabase is POST /api/v1/_test/reset and POST /api/v2/_test/reset, {logins?}: it puts
 // the database the server runs on back to what the migrations, the servers' boot and the browser
-// harness's people leave (resetDatabaseForTest), then, once that transaction has committed, fills
-// the search coverage counts on this process as a fresh boot's fill does, and answers
-// {"ok": true}. The coverage routes answer only once a fill has ended (search_coverage_filled),
-// and the counts loop writes that marker only at its start-time fill, which the reset emptied with
-// the rest; so the fill runs here, before the answer, and the next row's coverage read finds the
-// counts of the emptied tables. A failure answers 500 TEST_HOOK_FAILED naming what failed. It
-// takes any credential, the shared agent token among them, so a harness whose server serves no
-// dev sign-in resets as one that does. Test-only: mounted only under Deps.TestHooks.Enabled.
+// harness's people leave, and every event reader and cache of every process of this build back to
+// what that database leaves them (resetForTest), then fills the search coverage counts on this
+// process as a fresh boot's fill does, and answers {"ok": true}. The coverage routes answer only
+// once a fill has ended (search_coverage_filled), and the counts loop writes that marker only at
+// its start-time fill, which the reset emptied with the rest; so the fill runs here, before the
+// answer, and the next row's coverage read finds the counts of the emptied tables. A failure
+// answers 500 TEST_HOOK_FAILED naming what failed, or the answer of the call to every process
+// that failed. It takes any credential, the shared agent token among them, so a harness whose
+// server serves no dev sign-in resets as one that does. Test-only: mounted only under
+// Deps.TestHooks.Enabled.
 func (s *server) resetTestDatabase(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -48,8 +57,15 @@ func (s *server) resetTestDatabase(w http.ResponseWriter, r *http.Request) {
 	if logins == nil {
 		logins = defaultResetLogins
 	}
-	if err := s.resetDatabaseForTest(r.Context(), logins); err != nil {
-		writeError(w, r, apicode.TestHookFailed, "reset the database: "+err.Error())
+	if err := s.resetForTest(r.Context(), logins); err != nil {
+		var answered *testHookAnswer
+		if errors.As(err, &answered) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(answered.status)
+			_, _ = w.Write(answered.body)
+			return
+		}
+		writeError(w, r, apicode.TestHookFailed, err.Error())
 		return
 	}
 	if err := embedqueue.FillCoverage(r.Context(), s.deps.Store); err != nil {
@@ -57,6 +73,237 @@ func (s *server) resetTestDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, testHookOK{OK: true})
+}
+
+// testHookAnswer is a failure some process answered a call to every process with
+// (callTestHookEverywhere, testHookFanout.callReset): the status and body the hook writes as they
+// came.
+type testHookAnswer struct {
+	status int
+	body   []byte
+}
+
+func (a *testHookAnswer) Error() string { return string(a.body) }
+
+// resetForTest is the reset in its three phases, on this process and on every other process of
+// this build, which the test reset lock names (testHookFanout.callReset).
+//
+// Phase 1 quiesces the documents of every process, of every build, as the quiesce hook does: each
+// closes its live rooms and drains their settlements. Then each process of this build reads the
+// generation of every horizon made on its store (horizonMarks), holds its block-index fence, and
+// closes the test gate, which waits for every gated pass already inside it: this process first
+// (holdForReset), then the others (hookHoldReaders). Phase 2 is the transaction
+// (resetDatabaseForTest), run once, here. Phase 3 takes its outcome on each process. After a
+// commit, each resets its readers, its caches and its registered components, checks that each
+// horizon it read advanced, and opens the gate (finishReset): this process first, then the others
+// (hookResetReaders). After a rollback, or a failure before the transaction, each only releases
+// its fence and opens its gate (hookReleaseReaders), and nothing is reset anywhere. That clean-up
+// runs on a bounded context of its own, so a client that gave up still releases every process.
+func (s *server) resetForTest(ctx context.Context, logins []string) error {
+	if status, body := s.callTestHookEverywhere(ctx, testHookCall{Hook: hookQuiesceDocuments}); status != http.StatusOK {
+		return &testHookAnswer{status: status, body: body}
+	}
+	hold, err := s.holdForReset(ctx)
+	if err != nil {
+		return err
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), testHookTimeout)
+	defer cancel()
+	reset := rand.Text()
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		if err := s.finishReset(cleanup, hold, false); err != nil {
+			slog.Warn("dispatch: the test reset hook's release after a failed reset", "error", err)
+		}
+		if err := s.callResetPeers(cleanup, testResetCall{Hook: hookReleaseReaders, Reset: reset}); err != nil {
+			slog.Warn("dispatch: the test reset hook's release of the other processes after a failed reset", "error", err)
+		}
+	}()
+	if err := s.callResetPeers(ctx, testResetCall{Hook: hookHoldReaders, Reset: reset}); err != nil {
+		return err
+	}
+	if err := s.resetDatabaseForTest(ctx, logins); err != nil {
+		return fmt.Errorf("reset the database: %w", err)
+	}
+	committed = true
+	err = s.finishReset(cleanup, hold, true)
+	if peers := s.callResetPeers(cleanup, testResetCall{Hook: hookResetReaders, Reset: reset}); err == nil {
+		err = peers
+	}
+	return err
+}
+
+// callResetPeers sends call to every other process of this build (testHookFanout.callReset) and
+// answers the failure one of them answered; a server with no fan-out has no other process.
+func (s *server) callResetPeers(ctx context.Context, call testResetCall) error {
+	if s.hooks.fanout == nil {
+		return nil
+	}
+	if status, body := s.hooks.fanout.callReset(ctx, call); status != http.StatusOK {
+		return &testHookAnswer{status: status, body: body}
+	}
+	return nil
+}
+
+// runResetHook is a reset message of another process of this build (testHookFanout.heardReset),
+// acted on here, the process holding lock key key: the hold of Phase 1, kept under the reset's id
+// until that reset's next message, or Phase 3 after a commit or after a rollback, on what the hold
+// kept. A Phase 3 that finds no hold, the hold message having reached this process before it
+// listened, resets as after a commit but neither releases a fence nor opens the gate, since it
+// holds neither.
+func (s *server) runResetHook(ctx context.Context, key int32, call testResetCall) (int, []byte) {
+	fanout := s.hooks.fanout
+	failed := func(err error) (int, []byte) {
+		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+": "+err.Error())
+	}
+	switch call.Hook {
+	case hookHoldReaders:
+		hold, err := s.holdForReset(ctx)
+		if err != nil {
+			return failed(err)
+		}
+		fanout.mu.Lock()
+		fanout.resets[call.Reset] = hold
+		fanout.mu.Unlock()
+	case hookResetReaders, hookReleaseReaders:
+		fanout.mu.Lock()
+		hold := fanout.resets[call.Reset]
+		delete(fanout.resets, call.Reset)
+		fanout.mu.Unlock()
+		if hold == nil {
+			hold = &resetHold{}
+		}
+		if err := s.finishReset(ctx, hold, call.Hook == hookResetReaders); err != nil {
+			return failed(err)
+		}
+	default:
+		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "a process does not know the reset's message "+call.Hook)
+	}
+	return http.StatusOK, nil
+}
+
+// blockIndexResetFence is the document service's block-index fence across a test reset
+// (docs.Service.HoldBlockIndexReset), which a document service of a test may lack.
+type blockIndexResetFence interface {
+	HoldBlockIndexReset()
+	ReleaseBlockIndexReset(committed bool)
+}
+
+// resetHold is what Phase 1 holds on one process for the rest of a reset: the horizons made on
+// its store with the generation each stood at, its block-index fence, nil once released or where
+// the process has none, and whether it closed the test gate, which only an Open undoes.
+type resetHold struct {
+	horizons   []horizonMark
+	fence      blockIndexResetFence
+	gateClosed bool
+}
+
+// horizonMark is one horizon made on this server's store and the generation it stood at as the
+// reset began.
+type horizonMark struct {
+	horizon    *events.Horizon
+	site       string
+	generation uint64
+}
+
+// holdForReset is Phase 1 on this process: it reads each horizon made on the server's store
+// (horizonMarks), before the gate closes, so a reader the reset leaves out is named however its
+// generation moves after; holds the block-index fence (docs.Service.HoldBlockIndexReset), so no
+// tick commits a cursor across the reset; and closes the test gate, which waits for every gated
+// pass inside it (testgate.Close), bounded by testHookTimeout on the server's clock. At that bound
+// the gate is open again, the fence released, and the error names the labels still open.
+func (s *server) holdForReset(ctx context.Context) (*resetHold, error) {
+	hold := &resetHold{horizons: s.horizonMarks()}
+	if fence, ok := s.deps.Docs.(blockIndexResetFence); ok {
+		fence.HoldBlockIndexReset()
+		hold.fence = fence
+	}
+	bound, cancel := s.clock().WithTimeout(ctx, testHookTimeout)
+	defer cancel()
+	if err := testgate.Close(bound); err != nil {
+		_ = s.finishReset(ctx, hold, false)
+		return nil, err
+	}
+	hold.gateClosed = true
+	return hold, nil
+}
+
+// finishReset is Phase 3 on this process, on what its Phase 1 held. After a commit it moves the
+// event stream relay onto the emptied log (eventStreamRelay.ResetForTest), starts the delivery
+// hub's generation again (deliveryHub.ResetForTest), releases the block-index fence, which resets
+// the block index's horizon (ReleaseBlockIndexReset(true)), forgets the caches
+// (resetCachesForTest), resets every registered component (TestResetters.ResetEach: the block
+// schema's install among them where main registered it), and checks that every horizon held
+// advanced, all while the gate is still closed; then it opens the gate. After a rollback it resets
+// nothing: it releases the fence with ReleaseBlockIndexReset(false) and opens the gate. It answers
+// the first component that failed, else the horizons that did not advance.
+func (s *server) finishReset(ctx context.Context, hold *resetHold, committed bool) error {
+	if !committed {
+		if hold.fence != nil {
+			hold.fence.ReleaseBlockIndexReset(false)
+		}
+		if hold.gateClosed {
+			testgate.Open()
+		}
+		return nil
+	}
+	if s.eventRelay != nil {
+		s.eventRelay.ResetForTest()
+	}
+	if s.deliveryHub != nil {
+		s.deliveryHub.ResetForTest()
+	}
+	if hold.fence != nil {
+		hold.fence.ReleaseBlockIndexReset(true)
+	}
+	s.resetCachesForTest()
+	err := s.deps.TestHooks.Resetters.ResetEach(ctx)
+	if err == nil {
+		err = hold.unadvanced()
+	}
+	if hold.gateClosed {
+		testgate.Open()
+	}
+	return err
+}
+
+// horizonMarks reads every horizon made in this process (events.MadeHorizons) whose database is
+// this server's store, its request pool or its horizon pool, with the generation it stands at.
+// Each reader of the event log on this server reads through one of them, so a reset that leaves
+// one on its generation left that reader on the emptied log (resetHold.unadvanced).
+func (s *server) horizonMarks() []horizonMark {
+	if s.deps.Store == nil {
+		return nil
+	}
+	own := []events.HorizonDB{s.deps.Store.Pool}
+	if pool, err := s.deps.Store.Pool.Horizon(); err == nil {
+		own = append(own, pool)
+	}
+	var marks []horizonMark
+	for _, made := range events.MadeHorizons() {
+		if slices.Contains(own, made.DB) {
+			marks = append(marks, horizonMark{horizon: made.Horizon, site: made.Site, generation: made.Horizon.Generation()})
+		}
+	}
+	return marks
+}
+
+// unadvanced is the error naming, by its creation site, each horizon of the hold whose generation
+// has not moved since Phase 1 read it, nil when every one has.
+func (h *resetHold) unadvanced() error {
+	var stale []string
+	for _, mark := range h.horizons {
+		if mark.horizon.Generation() <= mark.generation {
+			stale = append(stale, mark.site)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the reset left the event horizon made at %s on the generation it read before the reset", strings.Join(stale, ", "))
 }
 
 // resetDatabaseForTest runs the reset's transaction (resetDatabaseBlock) for logins and answers nil

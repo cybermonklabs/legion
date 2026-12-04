@@ -41,9 +41,17 @@ import (
 // local action when it hears it and acknowledges on testHookAcksChannel under its lock key; the
 // caller answers once every process it is waiting for has acknowledged, with the first error any
 // of them reported, or 504 TEST_HOOK_TIMEOUT after testHookTimeout naming those that did not.
+//
+// The test reset hook's own messages to the other processes (callReset) travel the same way on a
+// channel of their own, testResetChannel, and wait only for the processes holding a lock in a
+// namespace of their own, testHookResetLockNamespace, which each process of this build takes on
+// the same connection beside its test-hook lock, keyed by the same backend pid. A process of an
+// older build listens on neither and holds no such lock, so it hears none of those messages, is
+// waited for by none, and is never sent a hook name it does not know.
 const (
 	testHooksChannel    = "dispatch_test_hooks"
 	testHookAcksChannel = "dispatch_test_hook_acks"
+	testResetChannel    = "dispatch_test_reset"
 	// testHookLockNamespace is the first key of every test-hook lock ("HOOK"), in the two-key form
 	// so it can never collide with the single-key locks internal/dispatch/docs takes, and apart
 	// from the other two-key namespaces of the server: the loop leases' (duty.leaseNamespace,
@@ -56,6 +64,11 @@ const (
 	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
 	// backend pid, which no other live connection has, so two processes' keys never meet.
 	testHookLockNamespace int32 = 0x484F4F4B
+	// testHookResetLockNamespace is the first key of every test reset lock ("RSET"): the lock a
+	// process of this build holds beside its test-hook lock, on the same connection and under the
+	// same second key, saying it hears testResetChannel. It is apart from testHookLockNamespace
+	// and from every namespace that one is apart from.
+	testHookResetLockNamespace int32 = 0x52534554
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of
 	// each live document - takes milliseconds in a test; ten seconds is a process that is not
@@ -93,6 +106,17 @@ const (
 	hookPublishFrame      = "agents.publish"
 )
 
+// The messages the test reset hook sends the other processes of this build on testResetChannel
+// (callReset), each naming the reset it belongs to: hold the block-index fence and close the test
+// gate before the reset's transaction; after a commit, reset the readers, the caches and the
+// registered components, check the horizons and open the gate; after a rollback, only release
+// the fence and open the gate (runResetHook).
+const (
+	hookHoldReaders    = "readers.hold"
+	hookResetReaders   = "readers.reset"
+	hookReleaseReaders = "readers.release"
+)
+
 // testHookCall is one hook and its own arguments: for hookPublishFrame the session, the `as` form
 // ("replay", "drop", "responder", or empty for a live frame) and the frame, or for the responder
 // form whether the session answers.
@@ -104,6 +128,15 @@ type testHookCall struct {
 	Responding bool   `json:"responding,omitempty"`
 }
 
+// testResetCall is one message of the test reset hook to the other processes of this build: the
+// hook, the reset it belongs to (one id for the hold and for the reset or release that follows
+// it), and the process that sent it (testHookFanout.self), which does not act on its own message.
+type testResetCall struct {
+	Hook  string `json:"hook"`
+	Reset string `json:"reset"`
+	From  string `json:"from"`
+}
+
 // testHookAck is one process's acknowledgement of a call: its lock key, and the status and body
 // its local action answered. Only a failure carries a body; 200 is the hook's {"ok": true}.
 type testHookAck struct {
@@ -113,21 +146,28 @@ type testHookAck struct {
 	Body   json.RawMessage `json:"body,omitempty"`
 }
 
-// testHookFanout is this process's side of the fan-out: its listening connection and lock, the
-// calls it is reassembling, and the acknowledgements its own callers wait for.
+// testHookFanout is this process's side of the fan-out: its listening connection and locks, the
+// calls it is reassembling, the acknowledgements its own callers wait for, and the holds the test
+// reset hooks of other processes left here.
 type testHookFanout struct {
 	server   *server
 	lifetime context.Context
 	running  sync.WaitGroup
+	// self names this process in the reset messages it sends (testResetCall.From), so it does not
+	// act on its own message when its listener hears it.
+	self string
 
 	mu sync.Mutex
-	// key is the backend pid of the listening connection holding this process's lock, zero
+	// key is the backend pid of the listening connection holding this process's locks, zero
 	// between connections.
 	key int32
 	// partial is every call whose parts have not all arrived, by call id.
 	partial map[string]*testHookParts
 	// waiting is every call this process sent and has not answered, by call id.
 	waiting map[string]*testHookWait
+	// resets is what each reset of another process holds here (hookHoldReaders), by the reset's
+	// id, until its reset or release message ends it.
+	resets map[string]*resetHold
 }
 
 type testHookParts struct {
@@ -165,13 +205,15 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 	fanout := &testHookFanout{
 		server:   s,
 		lifetime: lifetime,
+		self:     rand.Text(),
 		partial:  map[string]*testHookParts{},
 		waiting:  map[string]*testHookWait{},
+		resets:   map[string]*resetHold{},
 	}
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     fanout.dial,
-		Channels: []string{testHooksChannel, testHookAcksChannel},
+		Channels: []string{testHooksChannel, testHookAcksChannel, testResetChannel},
 		OnNotify: fanout.onNotify,
 	}
 	fanout.running.Add(1)
@@ -183,11 +225,12 @@ func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
 func (f *testHookFanout) wait() { f.running.Wait() }
 
 // dial opens the listening connection, from the pool's listener pool and so outside the shared
-// pool, listens, and then takes this process's lock on it. Listening first is what makes the lock
-// mean something to a caller: a lock it reads before it sends a call belongs to a connection that
-// was already listening, so that process hears the call. pglisten.Listener issues the same LISTEN
-// again once this returns, which changes nothing. A reconnect forgets every partial call, whose
-// remaining parts may have been sent while there was no connection to hear them.
+// pool, listens, and then takes this process's two locks on it, the test-hook lock and the test
+// reset lock. Listening first is what makes a lock mean something to a caller: a lock it reads
+// before it sends a call belongs to a connection that was already listening, so that process
+// hears the call. pglisten.Listener issues the same LISTEN again once this returns, which changes
+// nothing. A reconnect forgets every partial call, whose remaining parts may have been sent while
+// there was no connection to hear them.
 func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.mu.Lock()
 	f.key = 0
@@ -200,11 +243,12 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, pglisten.DefaultPingTimeout)
 	defer cancel()
 	key := int32(conn.PgConn().PID())
-	var held bool
-	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
-		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
+	var held, resetHeld bool
+	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel+"; listen "+testResetChannel); err == nil {
+		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $3), pg_try_advisory_lock($2, $3)`,
+			testHookLockNamespace, testHookResetLockNamespace, key).Scan(&held, &resetHeld)
 	}
-	if err == nil && !held {
+	if err == nil && (!held || !resetHeld) {
 		err = fmt.Errorf("test-hook lock %d is held by another connection", key)
 	}
 	if err != nil {
@@ -228,6 +272,8 @@ func (f *testHookFanout) onNotify(channel, payload string) {
 	switch channel {
 	case testHooksChannel:
 		f.heard(payload)
+	case testResetChannel:
+		f.heardReset(payload)
 	case testHookAcksChannel:
 		f.acknowledged(payload)
 	}
@@ -235,15 +281,57 @@ func (f *testHookFanout) onNotify(channel, payload string) {
 
 // heard takes one part of a call, and once the call is whole runs it and acknowledges it.
 func (f *testHookFanout) heard(payload string) {
+	id, encoded, key, whole := f.assemble(payload)
+	if !whole {
+		return
+	}
+	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
+	var call testHookCall
+	if err := json.Unmarshal([]byte(encoded), &call); err != nil {
+		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
+	} else {
+		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
+		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
+		cancel()
+	}
+	f.acknowledge(ack)
+}
+
+// heardReset takes one part of a reset message (testResetChannel), and once the message is whole
+// runs it (runResetHook) and acknowledges it, unless this process sent it: the reset that sent it
+// acts on its own process itself.
+func (f *testHookFanout) heardReset(payload string) {
+	id, encoded, key, whole := f.assemble(payload)
+	if !whole {
+		return
+	}
+	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
+	var call testResetCall
+	if err := json.Unmarshal([]byte(encoded), &call); err != nil {
+		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the reset's message: "+err.Error())
+	} else if call.From == f.self {
+		return
+	} else {
+		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
+		ack.Status, ack.Body = f.server.runResetHook(ctx, key, call)
+		cancel()
+	}
+	f.acknowledge(ack)
+}
+
+// assemble takes one part of a call, and answers the call's id, its encoding and this process's
+// lock key once every part has arrived (whole); a part that is malformed, or that disagrees with
+// the parts before it, is dropped.
+func (f *testHookFanout) assemble(payload string) (id, encoded string, key int32, whole bool) {
 	id, part, parts, piece, ok := parseTestHookPart(payload)
 	if !ok {
 		slog.Warn("dispatch: a test-hook notification is malformed; ignored", "payload_bytes", len(payload))
-		return
+		return "", "", 0, false
 	}
 	if parts > testHookMaxParts {
 		slog.Warn("dispatch: a test-hook notification names more parts than any call is split into; ignored",
 			"call", id, "parts", parts, "max_parts", testHookMaxParts)
-		return
+		return "", "", 0, false
 	}
 	f.mu.Lock()
 	partial := f.partial[id]
@@ -255,29 +343,20 @@ func (f *testHookFanout) heard(payload string) {
 		delete(f.partial, id)
 		f.mu.Unlock()
 		slog.Warn("dispatch: a test-hook call's parts disagree; ignored", "call", id)
-		return
+		return "", "", 0, false
 	}
 	partial.pieces[part-1] = piece
 	partial.have++
-	whole := partial.have == parts
+	whole = partial.have == parts
 	if whole {
 		delete(f.partial, id)
 	}
-	key := f.key
+	key = f.key
 	f.mu.Unlock()
 	if !whole {
-		return
+		return "", "", 0, false
 	}
-	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
-	var call testHookCall
-	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
-		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
-	} else {
-		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
-		ack.Status, ack.Body = f.server.runTestHook(ctx, call)
-		cancel()
-	}
-	f.acknowledge(ack)
+	return id, strings.Join(partial.pieces, ""), key, true
 }
 
 // acknowledge sends ack through the shared pool: the listening connection is busy waiting.
@@ -327,8 +406,29 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "encode the call: "+err.Error())
 	}
+	return f.send(ctx, testHooksChannel, testHookLockNamespace, string(encoded), false)
+}
+
+// callReset sends one message of the test reset hook (testResetCall) to every other process of
+// this build, those holding a test reset lock (testHookResetLockNamespace), on testResetChannel,
+// and answers as call does once each of them has acknowledged it. This process sends it and does
+// not act on it: its reset acts here itself. A process of an older build holds no such lock and
+// is not waited for.
+func (f *testHookFanout) callReset(ctx context.Context, call testResetCall) (int, []byte) {
+	call.From = f.self
+	encoded, err := json.Marshal(call)
+	if err != nil {
+		return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "encode the reset's message: "+err.Error())
+	}
+	return f.send(ctx, testResetChannel, testHookResetLockNamespace, string(encoded), true)
+}
+
+// send is call and callReset: it sends encoded on channel and waits for the acknowledgement of
+// every process holding a lock in namespace when it sends, this process's own among them unless
+// othersOnly, as call says.
+func (f *testHookFanout) send(ctx context.Context, channel string, namespace int32, encoded string, othersOnly bool) (int, []byte) {
 	id := rand.Text()
-	parts := splitTestHookCall(id, string(encoded))
+	parts := splitTestHookCall(id, encoded)
 	ctx, cancel := f.server.clock().WithTimeout(ctx, testHookTimeout)
 	defer cancel()
 
@@ -342,13 +442,16 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 		f.mu.Unlock()
 	}()
 
-	awaited, err := f.awaitOwnLock(ctx)
+	awaited, own, err := f.awaitOwnLock(ctx, namespace)
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
+	if othersOnly {
+		awaited = slices.DeleteFunc(awaited, func(key int32) bool { return key == own })
+	}
 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, channel, part); err != nil {
 				return err
 			}
 		}
@@ -398,7 +501,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 		case <-wait.arrived:
 		case <-poll.C():
 			poll.Took()
-			held, err := f.heldKeys(ctx)
+			held, err := f.heldKeys(ctx, namespace)
 			if err != nil {
 				if ctx.Err() != nil {
 					return timedOut(missing)
@@ -413,37 +516,40 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	}
 }
 
-// awaitOwnLock waits until this process's own lock is among the held ones, and answers them.
-func (f *testHookFanout) awaitOwnLock(ctx context.Context) ([]int32, error) {
+// awaitOwnLock waits until this process's own lock in namespace is among the held ones, and
+// answers them and this process's own key.
+func (f *testHookFanout) awaitOwnLock(ctx context.Context, namespace int32) ([]int32, int32, error) {
 	for {
-		held, err := f.heldKeys(ctx)
+		held, err := f.heldKeys(ctx, namespace)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		f.mu.Lock()
 		own := f.key
 		f.mu.Unlock()
 		if own != 0 && slices.Contains(held, own) {
-			return held, nil
+			return held, own, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, 0, ctx.Err()
 		case <-time.After(testHookPoll):
 		}
 	}
 }
 
-// heldKeys is every granted test-hook lock on this database: one per live process with the hooks
-// on. Advisory locks are per database, and other databases on the server are other deployments.
-func (f *testHookFanout) heldKeys(ctx context.Context) ([]int32, error) {
+// heldKeys is every granted lock in namespace on this database: one per live process with the
+// hooks on (testHookLockNamespace), or one per live process of this build with them on
+// (testHookResetLockNamespace). Advisory locks are per database, and other databases on the
+// server are other deployments.
+func (f *testHookFanout) heldKeys(ctx context.Context, namespace int32) ([]int32, error) {
 	rows, err := f.server.deps.Store.Pool.Query(ctx, `
 		select objid::bigint
 		from pg_locks
 		where locktype = 'advisory' and objsubid = 2 and granted
 		  and classid::bigint = $1
 		  and database = (select oid from pg_database where datname = current_database())`,
-		int64(testHookLockNamespace))
+		int64(namespace))
 	if err != nil {
 		return nil, err
 	}
@@ -477,16 +583,9 @@ type testHookOK struct {
 	OK bool `json:"ok"`
 }
 
-// runTestHookEverywhere runs call on every process and writes the answer. A server with no
-// database shares nothing with any other process, so it runs the hook on itself.
+// runTestHookEverywhere runs call on every process (callTestHookEverywhere) and writes the answer.
 func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, call testHookCall) {
-	var status int
-	var body []byte
-	if s.hooks.fanout == nil {
-		status, body = s.runTestHook(r.Context(), call)
-	} else {
-		status, body = s.hooks.fanout.call(r.Context(), call)
-	}
+	status, body := s.callTestHookEverywhere(r.Context(), call)
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})
 		return
@@ -494,6 +593,16 @@ func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, c
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// callTestHookEverywhere runs call on every process and answers the status and body the caller
+// writes. A server with no database shares nothing with any other process, so it runs the hook
+// on itself.
+func (s *server) callTestHookEverywhere(ctx context.Context, call testHookCall) (int, []byte) {
+	if s.hooks.fanout == nil {
+		return s.runTestHook(ctx, call)
+	}
+	return s.hooks.fanout.call(ctx, call)
 }
 
 // runTestHook is a hook's local action on this process, answering 200 or the status and body a
