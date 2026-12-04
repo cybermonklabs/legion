@@ -15,6 +15,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -260,8 +261,8 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 
 // A test peer reads the whole of an answer, not its last frame. A room answers a SyncStep1 for a
 // document past the frame cap in several frames, and no one frame holds the document: each Update
-// carries a part of it and the closing SyncStep2 the rest. docstest.Peer.Answers carries every
-// frame of one answer, and docstest.AnswerDoc applies them in the order the room sent them, as a
+// carries a part of it and the closing SyncStep2 the rest. docspeer.Peer.Answers carries every
+// frame of one answer, and docspeer.AnswerDoc applies them in the order the room sent them, as a
 // browser's provider does, so the document it builds holds the room's whole state. The test peers
 // of api and cmd/dispatch read the room's document this way (barrier's roomHolds, roomRendering);
 // a peer that kept one frame would read a part of the document and take it for the room's.
@@ -287,7 +288,7 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 	if len(answer) < 2 {
 		t.Fatalf("the peer's answer holds %d frame(s), want several: the room cuts a state past the frame cap into Updates and a closing SyncStep2", len(answer))
 	}
-	built, err := docstest.AnswerDoc(answer)
+	built, err := docspeer.AnswerDoc(answer)
 	if err != nil {
 		t.Fatalf("build the document from the peer's answer of %d frames: %v", len(answer), err)
 	}
@@ -527,7 +528,7 @@ func chainedClientsUpdate(t *testing.T, clients int) []byte {
 	for i := range clients {
 		client := firstChainedClient + crdt.ClientID(i)
 		standalone := crdt.New(crdt.WithClientID(client))
-		standaloneUpdate := docstest.Transact(standalone, paragraphAt(standalone, 0, chainedParagraph))
+		standaloneUpdate := docspeer.Transact(standalone, paragraphAt(standalone, 0, chainedParagraph))
 		if i == 0 {
 			add(standaloneUpdate, "the chain's first paragraph")
 		} else {
@@ -535,7 +536,7 @@ func chainedClientsUpdate(t *testing.T, clients int) []byte {
 			if err := crdt.ApplyUpdateV1(writer, alone, nil); err != nil {
 				t.Fatalf("give client %d the paragraph it appends after: %v", i, err)
 			}
-			add(docstest.Transact(writer, paragraphAt(writer, 1, chainedParagraph)), fmt.Sprintf("the paragraph of client %d", i))
+			add(docspeer.Transact(writer, paragraphAt(writer, 1, chainedParagraph)), fmt.Sprintf("the paragraph of client %d", i))
 		}
 		alone = standaloneUpdate
 	}
