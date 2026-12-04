@@ -2,8 +2,7 @@ import { z } from "zod";
 import type { components } from "./dispatch-api.generated";
 import {
   AskAnsweredEventPayloadSchema,
-  AskResolutionSchema,
-  askEventPayloadFields,
+  AskResolvedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -101,15 +100,6 @@ type OpenApiPayloadOf<T extends EventType> = {
 export type EventPayloadContract<T extends EventType> =
   | { readonly zod: z.ZodType<PayloadOf<T>> }
   | { readonly openapi: OpenApiPayloadOf<T> };
-
-/** `ask.resolved`: the ask row with its resolution, which every resolved ask carries. */
-const AskResolvedEventPayloadSchema = z
-  .strictObject({
-    ...askEventPayloadFields,
-    state: z.literal("resolved"),
-    resolution: AskResolutionSchema,
-  })
-  .readonly();
 
 /** `project.controller_changed`: the project's controller session moved from `previous_session`
  *  to `session`, either null for none, at `written_at` (`projectControllerChange` in the Go

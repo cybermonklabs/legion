@@ -1,10 +1,11 @@
 import { z } from "zod";
-import type { Actor, AskResolution, Project } from "./dispatch-api.generated";
+import type { Actor, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskResolvedEventPayload,
 } from "./dispatch-api-asks";
 import type {
   CommentDeliveryEventPayload,
@@ -266,10 +267,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "ask.resolved";
-      readonly payload: AskEventPayload & {
-        readonly state: "resolved";
-        readonly resolution: AskResolution;
-      };
+      readonly payload: AskResolvedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "block.repaired";
