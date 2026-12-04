@@ -23,8 +23,9 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // Dashboard's code is in the chunk of its own that today's page loads it from too, fetched only
   // when the reader opens Dashboard (dispatch://INFRA-5702 R14). Where the new page first draws at
   // an address that draws this view, the chunk comes down beside the outline's own, and the
-  // outline waits for both (`IssuePage.tsx`), so Dashboard draws in this commit and its reads go
-  // out beside the outline's. Every other opening - from another view, or at an address the reader
+  // outline waits for both (`IssuePage.tsx`), so the module has arrived when this view first
+  // mounts: `DashboardTab`'s `lazy` waits on no fetch, and Dashboard's reads go out in the same
+  // wave as the outline's. Every other opening - from another view, or at an address the reader
   // goes to after the first - asks for the chunk as the view mounts, where no earlier opening has
   // fetched it, and the view draws nothing until it has arrived (`dashboard-chunk.ts`).
   return (
