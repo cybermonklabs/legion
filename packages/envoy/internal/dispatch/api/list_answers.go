@@ -268,14 +268,15 @@ func (s *server) listETag(hash hash.Hash, trees bool) string {
 }
 
 // answerNotModified answers a request whose If-None-Match names etag, and reports whether it did.
-// On /api/v1 the field names etag only where the whole field is etag, so that each /api/v1 status
-// stays as it is: `*`, the tag marked weak, a list that names it and two field lines answer 200
-// there. On /api/v2 the field is read as every /api/v2 route reads it, by RFC 9110 §13.1.2
-// (ifNoneMatchMatches): a list of tags, compared weakly, or `*`. The ETag goes on the answer
-// either way, as RFC 9110 §15.4.5 asks of a 304, and so do the two Vary headers every route
-// carries (varyOnDisplayTrees, compressAnswers), which the layers above this one have already set
-// on both answers. On a /api/v2 route the conditional-read layer passes both answers through with
-// this ETag and adds their Cache-Control (tagAnswers).
+// On /api/v1 the field names etag only where its first field line is exactly etag (Header.Get),
+// so that each /api/v1 status stays as it is: `*`, the tag marked weak, a list that names it, and
+// a second field line that names it after another first line answer 200 there. On /api/v2 the
+// field is read as every /api/v2 route reads it, by RFC 9110 §13.1.2 (ifNoneMatchMatches): a list
+// of tags, compared weakly, or `*`. The ETag goes on the answer either way, as RFC 9110 §15.4.5
+// asks of a 304, and so do the two Vary headers every route carries (varyOnDisplayTrees,
+// compressAnswers), which the layers above this one have already set on both answers. On a /api/v2
+// route the conditional-read layer passes both answers through with this ETag and adds their
+// Cache-Control (tagAnswers).
 func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
 	var matches bool

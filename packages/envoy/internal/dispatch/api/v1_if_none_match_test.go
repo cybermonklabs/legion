@@ -10,10 +10,11 @@ import (
 // TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore holds that on /api/v1 the reads that
 // answer 304 to a validator of their own (answerNotModified) — an issue's comment list, its event
 // feed, its references, and the event feed read at a past cut (writePastListAnswer) — compare the
-// whole If-None-Match field with their tag as text: `*`, the tag marked weak, a list that names
-// the tag and two field lines answer 200 with the whole body, and only the tag alone answers 304.
-// On /api/v2 the field is read by RFC 9110 §13.1.2, while /api/v1 keeps the exact whole-field
-// comparison so that each /api/v1 status stays as it is.
+// first If-None-Match field line with their tag (Header.Get): `*`, the tag marked weak, a list
+// that names the tag, and two field lines whose second line is the tag answer 200 with the whole
+// body, while a first field line equal to the tag answers 304. On /api/v2 the field is read by
+// RFC 9110 §13.1.2, while /api/v1 keeps the comparison of the first field line so that each
+// /api/v1 status stays as it is.
 func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	t.Run("present", func(t *testing.T) {
@@ -42,8 +43,9 @@ func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 }
 
 // requireV1FieldReadAsAtTheBase reads target once for its tag, then holds it to /api/v1's reading
-// of If-None-Match: the tag alone answers 304, and every other form of the field that names it
-// answers 200 with the bytes the first read answered.
+// of If-None-Match: a first field line equal to the tag answers 304, and each of the four forms
+// below whose first line is not the tag — `*`, the tag marked weak, a list naming the tag, and a
+// second field line naming the tag — answers 200 with the bytes the first read answered.
 func requireV1FieldReadAsAtTheBase(t *testing.T, handler http.Handler, target string) {
 	t.Helper()
 	first := listRead(t, handler, target, listReadOptions{})

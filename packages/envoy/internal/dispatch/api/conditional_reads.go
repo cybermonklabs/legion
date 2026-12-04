@@ -82,8 +82,8 @@ func (route apiRoute) tagsItsAnswers() bool {
 // It is the one reading of the field for every /api/v2 route: the layer's tags
 // (taggingWriter.finish), a file version's and a document's Markdown download's
 // (versionNotModified), and the validators the five lists read for themselves (answerNotModified).
-// On /api/v1 those five lists keep the exact match of the whole field (answerNotModified), and no
-// other /api/v1 route reads the field.
+// On /api/v1 those five lists keep the exact match against the first field line
+// (answerNotModified), and no other /api/v1 route reads the field.
 func ifNoneMatchMatches(values []string, tag string) bool {
 	if tag == "" {
 		return false
