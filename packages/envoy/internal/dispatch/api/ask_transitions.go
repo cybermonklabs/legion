@@ -673,14 +673,16 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	return ask, events, nil
 }
 
+const askOwnerForTransitionQuery = `
+		select ` + askOwnerColumns + `,
+			case when not ` + events.AskOpenedEventExistsSQL + ` then a.id::text end
+		` + askOwnerByID
+
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
 // readAskForTransition resolves the canonical event id after the caller locks the owner.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
 	var issueKey, artifactID, missingIdentityOf *string
-	if err := tx.QueryRow(ctx, `
-		select `+askOwnerColumns+`,
-			case when not `+events.AskOpenedEventExistsSQL+` then a.id::text end
-		`+askOwnerByID, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
+	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
 		return owner{}, err
 	}
 	if missingIdentityOf != nil {

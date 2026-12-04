@@ -43,12 +43,14 @@ A cold issue comment list reads mentions and delivery attempts for its comments 
 The query reads both tables independently and orders each comment's mentions by target and its attempts by target and attempt number.
 Reply blocks still use their own visibility check. A warm list still uses its existing validator and kept answer without reading the side tables.
 
-`replyChainQuery` starts with comment IDs selected by `ask_id` or `reply_to`.
-It follows `reply_to` to all descendants and keeps only UUIDs in the recursive `UNION`, so cycles and multiple paths do not repeat a result.
-For live reads, a lateral subquery with `OFFSET 0` lets PostgreSQL use `comments_reply_to` to find all children of each parent.
-The final lookup fetches each result once by ID, using the primary key on live reads.
-The query sorts the results by `created_at`, then `id`.
-The unqualified `comments` name still resolves to the comments shadow for reads at a past time.
+For live reads, `replyChainQuery` starts with comment IDs selected by `ask_id` or `reply_to`.
+It follows `reply_to` to all descendants. The recursive `UNION` keeps each UUID once, even across cycles or multiple paths.
+A lateral subquery with `OFFSET 0` lets PostgreSQL use `comments_reply_to` to find each parent's children.
+The final lookup fetches each result once by primary key.
+
+For reads at a past time, `replyChainAtCutQuery` carries the comment columns through the recursive `UNION`.
+It uses the rows directly so a second lookup does not repeat the creation and state event reads in the comments shadow.
+Both queries return replies in one statement, ordered by `created_at`, then `id`.
 
 After commit, `writeComment` publishes `comment.created` before it schedules delivery.
 Publishing stores the normalized event body's display tree in the same mode that comment reads use.

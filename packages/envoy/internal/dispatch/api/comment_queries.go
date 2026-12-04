@@ -302,9 +302,10 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return commentRead{}, err
 	}
+	_, atCut := asof.CutFrom(ctx)
 	query := focusedReplyChainQuery
 	if comment.ReplyTo == nil && comment.AskID == nil {
-		query = fmt.Sprintf(replyChainQuery, "reply_to")
+		query = replyChainStatement("reply_to", atCut)
 	}
 	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
 	if err != nil {
@@ -314,7 +315,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if atCut {
 		thread := append([]model.Comment{comments[0]}, replies...)
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
@@ -341,11 +342,11 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	return read, nil
 }
 
-// replyChainQuery returns the comments matching "<seedColumn> = $1" and all their
+// replyChainQuery returns live comments matching "<seedColumn> = $1" and all their
 // descendants, oldest first. UNION keeps each UUID once, even when a cycle or multiple
 // paths reach it. OFFSET 0 keeps PostgreSQL from flattening the per-parent child lookup
 // without limiting the children. LIMIT 1 keeps the final fetch a lookup by primary key.
-// Leave comments unqualified so reads at a cut use the comments shadow.
+// query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
 			select c.id as comment_id
@@ -363,6 +364,28 @@ const replyChainQuery = `
 			select * from comments where id = r.comment_id limit 1
 		) c
 		order by created_at, id`
+
+// replyChainAtCutQuery carries comment columns through the walk so the final select
+// does not read the comments shadow again by ID. UNION deduplicates repeated rows.
+const replyChainAtCutQuery = `
+		with recursive replies as (
+			select ` + commentThreadColumns + `
+			from comments c where c.%s = $1
+			union
+			select ` + commentThreadColumns + `
+			from comments c join replies r on c.reply_to = r.id
+		)
+		select ` + commentColumns + `
+		from replies
+		order by created_at, id`
+
+func replyChainStatement(seedColumn string, atCut bool) string {
+	query := replyChainQuery
+	if atCut {
+		query = replyChainAtCutQuery
+	}
+	return fmt.Sprintf(query, seedColumn)
+}
 
 // focusedReplyChainQuery follows direct answers below a comment within a thread. A
 // newer reply stores the thread head in reply_to and the comment it answers in
@@ -402,7 +425,8 @@ const inboxAskReplyChainsQuery = `
 // that replies to one of those via reply_to). seedColumn is caller-controlled
 // and never derived from request input.
 func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor, seedColumn, seedValue string) ([]model.Comment, error) {
-	return s.readReplyChain(ctx, q, who, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
+	_, atCut := asof.CutFrom(ctx)
+	return s.readReplyChain(ctx, q, who, replyChainStatement(seedColumn, atCut), seedValue)
 }
 
 func (s *server) readReplyChain(ctx context.Context, q queryer, who model.Actor, query, seedValue string) ([]model.Comment, error) {

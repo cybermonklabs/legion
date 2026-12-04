@@ -1524,7 +1524,8 @@ With `--no-migrate`, use a schema that already includes project access.
 From the repository root, run the reduced profile test against a private test Postgres:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go test -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
 ```
 
 To trace the six API cases, make a fresh writable clone named `dispatch_press_trace` from the completed seed on a private PostgreSQL server listening on `127.0.0.1:5433`.
@@ -1559,7 +1560,8 @@ The test logs the files it writes in a new subdirectory there; delete them when 
 Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go test -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
 Each of the six route subtests checks an exact SQL statement count, including every statement in a batch.
@@ -1569,7 +1571,8 @@ These counts set no timing bound.
 Check the same six response bodies against the pre-change bytes:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go test -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
 
 For the negative control, add `-args -expert-press-drop-claimant`.

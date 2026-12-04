@@ -45,6 +45,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := timeAt(index, len(r.plan.documents))
+	versionAt := func(number int) time.Time {
+		return created.Add(time.Duration(number-1) * versionStep)
+	}
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
 	// states carries the sentinel.
@@ -89,7 +92,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		rows = append(rows, []any{
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
-			created.Add(time.Duration(number-1) * versionStep),
+			versionAt(number),
 		})
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
@@ -98,9 +101,6 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return fmt.Errorf("version rows: %w", err)
 	}
 
-	versionAt := func(number int) time.Time {
-		return created.Add(time.Duration(number-1) * versionStep)
-	}
 	latest := indexed[len(indexed)-1]
 	located := text.ExtractAt(latest.markdown, seedOrigins)
 	for offset, rendered := range indexed {

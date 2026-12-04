@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -195,7 +196,7 @@ func (p *seedPlan) expertPressDocumentMentions(index int) []string {
 	mentions := make([]string, 0, distinct+repeats)
 	if chain := p.documents[index].Chain; chain >= 0 {
 		target := p.documentReference(chain)
-		mentions = append(mentions, target, target+"#b-"+text.EncodeBlockID(firstParagraphBlock))
+		mentions = append(mentions, target, refs.BlockRef(target, firstParagraphBlock))
 	}
 	if index == p.hub {
 		for _, project := range p.expertPressPrivateProjects() {
